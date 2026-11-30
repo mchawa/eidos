@@ -1508,12 +1508,15 @@ def _run_detached_semantic_worker(
     eidos_dir: str | Path,
     lock_path: str | Path,
     lock_fd: int | None = None,
+    *,
+    _exit_on_error: bool = False,
 ) -> None:
     """Execute detached background semantic embedding synchronization while holding ``semantic_sync.lock``."""
     resolved_db = Path(db_path).resolve()
     resolved_eidos = Path(eidos_dir).resolve()
     resolved_lock = Path(lock_path).resolve()
     conn: sqlite3.Connection | None = None
+    exit_code = 0
     try:
         if lock_fd is not None and os.name != "nt":
             with contextlib.suppress(OSError):
@@ -1533,6 +1536,18 @@ def _run_detached_semantic_worker(
                 conn.execute("PRAGMA journal_mode=WAL;")
         sync_spec_embeddings(conn, resolved_eidos, force=False, _holds_worker_lock=True)
         _clear_semantic_worker_log(resolved_eidos, truncate_stderr=True)
+    except BaseException:
+        if not _exit_on_error:
+            raise
+        import sys
+        import traceback
+
+        # Flush traceback into semantic_sync.log BEFORE finally releases semantic_sync.lock
+        # so readers observing an unlocked status never race against an in-flight stderr write.
+        with contextlib.suppress(OSError):
+            traceback.print_exc(file=sys.stderr)
+            sys.stderr.flush()
+        exit_code = 1
     finally:
         if conn is not None:
             with contextlib.suppress(sqlite3.Error):
@@ -1549,6 +1564,10 @@ def _run_detached_semantic_worker(
         else:
             with contextlib.suppress(OSError):
                 resolved_lock.unlink(missing_ok=True)
+    if exit_code:
+        import sys
+
+        sys.exit(exit_code)
 
 
 def _spawn_detached_semantic_worker(
@@ -1609,7 +1628,7 @@ def _spawn_detached_semantic_worker(
             worker_code = (
                 "from eidos.core.index.semantic import _run_detached_semantic_worker; "
                 f"_run_detached_semantic_worker({str(Path(db_path).resolve())!r}, "
-                f"{str(resolved_eidos)!r}, {str(lock_path)!r}, {inherited_fd!r})"
+                f"{str(resolved_eidos)!r}, {str(lock_path)!r}, {inherited_fd!r}, _exit_on_error=True)"
             )
             popen_kwargs: dict[str, Any] = {
                 "start_new_session": True,
