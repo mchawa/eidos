@@ -3378,11 +3378,12 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         (m_dir_lock / "onnx" / "model_quantized.onnx_data").write_bytes(b"qd")
         monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-        sem_mod._SUPPRESS_AUTO_SEMANTIC_REFRESH = 0
+        monkeypatch.setattr(sem_mod, "_SUPPRESS_AUTO_SEMANTIC_REFRESH", 0)
 
         lock_file = eidos_dir / ".cache" / "semantic_sync.lock"
         held_fd = _try_acquire_semantic_worker_lock(lock_file)
         assert held_fd is not None
+        real_popen = subprocess.Popen
         spawned_while_locked: list[list[str]] = []
         monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: spawned_while_locked.append(list(args)))
         try:
@@ -3391,6 +3392,92 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
             assert spawned_while_locked == []
         finally:
             _release_semantic_worker_lock(held_fd, lock_file)
+
+        # Once unlocked, _trigger_auto_semantic_refresh emits syntactically valid worker code that runs end-to-end
+        # in a real child Python process, updates stale embeddings, flips semantic_sync_complete '0'->'1', and releases lock.
+        import os
+        import sys
+
+        conn_l.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
+        conn_l.commit()
+
+        captured_spawns: list[tuple[list[str], dict[str, object]]] = []
+        worker_outcomes: list[tuple[int, str, str]] = []
+
+        def _capture_and_run_worker(args: list[str], **kw: object) -> object:
+            captured_spawns.append((list(args), dict(kw)))
+            worker_src = args[2]
+            compile(worker_src, "<detached-semantic-worker>", "exec")
+            # Execute the exact worker code in a real subprocess with a deterministic stub engine (no ONNX required)
+            stub_preamble = (
+                "import eidos.core.index.semantic as _s\n"
+                "class _StubEng:\n"
+                "    def encode_texts(self, texts, is_query=False):\n"
+                "        return [_s.pack_embedding_f32([1.0] + [0.0]*1023) for _ in texts]\n"
+                "_s.get_semantic_engine = lambda _d: _StubEng()\n"
+            )
+            run_kwargs: dict[str, object] = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+            }
+            if "pass_fds" in kw:
+                run_kwargs["pass_fds"] = kw["pass_fds"]
+            proc = real_popen([sys.executable, "-c", stub_preamble + worker_src], **run_kwargs)
+            out, err = proc.communicate(timeout=30)
+            worker_outcomes.append((proc.returncode, out, err))
+            return proc
+
+        monkeypatch.setattr(subprocess, "Popen", _capture_and_run_worker)
+        _trigger_auto_semantic_refresh(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
+        assert len(captured_spawns) == 1
+        assert len(worker_outcomes) == 1
+        rc, out, err = worker_outcomes[0]
+        assert rc == 0, f"Detached worker failed (rc={rc}): stdout={out!r} stderr={err!r}"
+        sha_after = conn_l.execute(
+            "SELECT content_sha256 FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-GUARD';"
+        ).fetchone()
+        assert sha_after is not None and sha_after[0] != "force_stale"
+        complete_row = conn_l.execute("SELECT value FROM metadata WHERE key = 'semantic_sync_complete';").fetchone()
+        assert complete_row is not None and complete_row[0] == "1"
+        assert sem_mod._is_semantic_sync_locked_by_other(eidos_dir) is False
+        if os.name != "nt":
+            assert lock_file.read_text(encoding="utf-8") == ""
+        reacquired = _try_acquire_semantic_worker_lock(lock_file)
+        assert reacquired is not None
+        _release_semantic_worker_lock(reacquired, lock_file)
+        assert sem_mod._is_semantic_sync_locked_by_other(eidos_dir) is False
+
+        # When stale_count == 0 but semantic_sync_complete == '0', _trigger_auto_semantic_refresh still heals the marker
+        conn_l.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
+        conn_l.commit()
+        captured_spawns.clear()
+        worker_outcomes.clear()
+        _trigger_auto_semantic_refresh(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
+        assert len(captured_spawns) == 1 and worker_outcomes[0][0] == 0
+        assert conn_l.execute("SELECT value FROM metadata WHERE key = 'semantic_sync_complete';").fetchone()[0] == "1"
+
+        # Verify _run_detached_semantic_worker still releases lock cleanly when sync_spec_embeddings raises
+        err_fd = _try_acquire_semantic_worker_lock(lock_file)
+        assert err_fd is not None
+        if os.name == "nt":
+            os.close(err_fd)
+        monkeypatch.setattr(
+            sem_mod, "sync_spec_embeddings", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom"))
+        )
+        with pytest.raises(RuntimeError, match="boom"):
+            sem_mod._run_detached_semantic_worker(
+                eidos_dir / ".cache" / "index.db",
+                eidos_dir,
+                lock_file,
+                lock_fd=err_fd if os.name != "nt" else None,
+            )
+        assert sem_mod._is_semantic_sync_locked_by_other(eidos_dir) is False
+        if os.name != "nt":
+            assert lock_file.read_text(encoding="utf-8") == ""
+        reacquired_after_err = _try_acquire_semantic_worker_lock(lock_file)
+        assert reacquired_after_err is not None
+        _release_semantic_worker_lock(reacquired_after_err, lock_file)
     finally:
         idx_lock_test.close()
 
@@ -3777,7 +3864,8 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
         monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: spawned.append(list(args)))
         sem_mod._SUPPRESS_AUTO_SEMANTIC_REFRESH = 0
         _trigger_auto_semantic_refresh(conn, eidos_dir, eidos_dir / ".cache" / "index.db")
-        assert len(spawned) == 1 and "sync_spec_embeddings" in spawned[0][2]
+        assert len(spawned) == 1 and "_run_detached_semantic_worker" in spawned[0][2]
+        compile(spawned[0][2], "<detached-semantic-worker>", "exec")
 
         # query_semantic_embeddings edge cases + NumPy BLAS path
         assert query_semantic_embeddings(conn, b"") == []
@@ -4684,7 +4772,7 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         gi._INDEX_INSTANCES.pop(eidos_dir.resolve(), None)
 
 
-def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path) -> None:
+def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypatch) -> None:
     """Verify INV-SEMANTIC-COMPLETE-RRF-GATE: interrupted mid-batch sync_spec_embeddings sets semantic_sync_complete='0',
     is_semantic_index_complete returns False, and execute_fts_query falls back deterministically to FTS5 BM25 until a full sync completes."""
     from eidos.core.index.fts_query import execute_fts_query
@@ -4780,10 +4868,92 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path) -> None:
         assert hybrid_hits
         assert any(hit["provenance"] in ("hybrid_rrf", "semantic_rrf") for hit in hybrid_hits)
 
-        # 5. Small incremental edit (+1 new spec) after clean sync keeps index complete for lazy refresh
-        create_spec(eidos_dir, "container", "CNT-SVC-99", title="Service Container 99")
-        idx.sync(force=False)
-        assert is_semantic_index_complete(idx._get_connection()) is True
+        # 5. Exact incremental gap boundary: missing == 10 stays complete & refreshes inline; missing == 11 is incomplete
+        for extra_i in range(1, 11):
+            create_spec(eidos_dir, "container", f"CNT-INC-{extra_i:02d}", title=f"Incremental Container {extra_i:02d}")
+        idx.sync(force=False, auto_semantic=False)
+        assert is_semantic_index_complete(conn) is True
+        from eidos.core.index.semantic import _refresh_stale_embeddings_for_query
+
+        refreshed_10 = _refresh_stale_embeddings_for_query(conn, eidos_dir)
+        assert refreshed_10 == 10
+        assert get_semantic_index_status(conn, eidos_dir)["stale_or_missing_embeddings"] == 0
+
+        # 6. >10 stale specs defers to background catch-up worker instead of blocking query
+        import eidos.core.index.semantic as sem_mod
+
+        sem_mod._CUSTOM_ENCODE_FNS.pop(str(eidos_dir.resolve()), None)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setattr(sem_mod, "_SUPPRESS_AUTO_SEMANTIC_REFRESH", 0)
+        monkeypatch.setattr(
+            sem_mod,
+            "is_semantic_runtime_available",
+            lambda: {"onnxruntime": True, "tokenizers": True, "numpy": True, "available": True},
+        )
+        monkeypatch.setattr(sem_mod, "get_semantic_engine", lambda _d: object())
+        catchup_calls: list[tuple[Path, Path, bool]] = []
+        monkeypatch.setattr(
+            sem_mod,
+            "_trigger_auto_semantic_refresh",
+            lambda _c, ed, dbp, **kw: catchup_calls.append((ed, dbp, bool(kw.get("_skip_staleness_check", False)))),
+        )
+
+        # Mark 11 specs stale (> default max_stale=10): inline refresh returns 0 and triggers background catch-up
+        stale_ids = [
+            r[0] for r in conn.execute("SELECT entity_id FROM spec_embeddings ORDER BY entity_id LIMIT 11;").fetchall()
+        ]
+        assert len(stale_ids) == 11
+        with conn:
+            conn.executemany(
+                "UPDATE spec_embeddings SET content_sha256 = 'stale_many' WHERE entity_id = ?;",
+                [(eid,) for eid in stale_ids],
+            )
+        assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 0
+        assert len(catchup_calls) == 1
+        assert catchup_calls[0][1] == (eidos_dir / ".cache" / "index.db").resolve()
+        assert catchup_calls[0][2] is True  # avoids duplicate catalog SHA-256 scan
+
+        # 7. Incomplete index (missing == 11 OR semantic_sync_complete == '0') in execute_fts_query
+        #    falls back to BM25 AND triggers background catch-up when use_semantic=True
+        with conn:
+            conn.executemany(
+                "DELETE FROM spec_embeddings WHERE entity_id = ?;",
+                [(eid,) for eid in stale_ids],
+            )
+        assert is_semantic_index_complete(conn) is False
+        catchup_calls.clear()
+        bm25_catchup = execute_fts_query(conn, "Service Container", limit=5, use_semantic=True, eidos_dir=eidos_dir)
+        assert bm25_catchup and all(h["provenance"] == "fts_bm25" for h in bm25_catchup)
+        assert len(catchup_calls) == 1
+
+        # PRAGMA query_only = ON never mutates or spawns background catch-up workers
+        catchup_calls.clear()
+        conn.execute("PRAGMA query_only = ON;")
+        try:
+            assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 0
+            execute_fts_query(conn, "Service Container", limit=5, use_semantic=True, eidos_dir=eidos_dir)
+            assert catchup_calls == []
+        finally:
+            conn.execute("PRAGMA query_only = OFF;")
+
+        # use_semantic=False never triggers background catch-up
+        catchup_calls.clear()
+        execute_fts_query(conn, "Service Container", limit=5, use_semantic=False, eidos_dir=eidos_dir)
+        assert catchup_calls == []
+
+        # context.semantic.enabled: false in eidos/eidos.yaml suppresses query-time catch-up
+        (eidos_dir / "eidos.yaml").write_text(
+            "version: 1\ncontext:\n  semantic:\n    enabled: false\n", encoding="utf-8"
+        )
+        execute_fts_query(conn, "Service Container", limit=5, use_semantic=True, eidos_dir=eidos_dir)
+        assert catchup_calls == []
+        (eidos_dir / "eidos.yaml").unlink()
+
+        # Empty spec_embeddings never triggers background catch-up
+        with conn:
+            conn.execute("DELETE FROM spec_embeddings;")
+        execute_fts_query(conn, "Service Container", limit=5, use_semantic=True, eidos_dir=eidos_dir)
+        assert catchup_calls == []
     finally:
         idx.close()
         import eidos.core.index.graph_index as gi

@@ -307,9 +307,14 @@ def execute_fts_query(
         has_embeddings = False
         if use_semantic:
             try:
-                from eidos.core.index.semantic import is_semantic_index_complete
+                from eidos.core.index.semantic import (
+                    _maybe_trigger_semantic_catchup_for_query,
+                    is_semantic_index_complete,
+                )
 
                 has_embeddings = is_semantic_index_complete(conn)
+                if not has_embeddings and query_embedding is None and eidos_dir is not None:
+                    _maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
             except sqlite3.OperationalError:
                 has_embeddings = False
 

@@ -492,7 +492,7 @@ def encode_semantic_query(text: str, eidos_dir: Path | None = None) -> bytes | N
 
 
 SEMANTIC_SYNC_COMPLETE_KEY = "semantic_sync_complete"
-_SEMANTIC_MAX_INCREMENTAL_GAP = 4
+_SEMANTIC_MAX_INCREMENTAL_GAP = 10
 _SEMANTIC_MIN_COMPLETE_RATIO = 0.85
 
 
@@ -620,13 +620,21 @@ def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
     """Atomically acquire ``semantic_sync.lock`` via non-blocking ``flock`` / ``O_EXCL`` before worker spawn."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":  # pragma: no cover
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o666)
-        except OSError:
-            return None
-        with contextlib.suppress(OSError):
-            os.write(fd, f"{os.getpid()}\n".encode())
-        return fd
+        for attempt in range(2):
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o666)
+                with contextlib.suppress(OSError):
+                    os.write(fd, f"{os.getpid()}\n".encode())
+                return fd
+            except FileExistsError:
+                if attempt == 0 and not _is_lockfile_pid_alive(lock_path):
+                    with contextlib.suppress(OSError):
+                        lock_path.unlink(missing_ok=True)
+                    continue
+                return None
+            except OSError:
+                return None
+        return None
 
     import fcntl
 
@@ -636,9 +644,9 @@ def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
         return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Keep POSIX lockfile empty until the child worker writes its own PID; kernel flock already
+        # enforces mutual exclusion across parent->child handoff without risking stale parent-PID poisoning.
         os.ftruncate(fd, 0)
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, f"{os.getpid()}\n".encode())
         return fd
     except (BlockingIOError, OSError):
         with contextlib.suppress(OSError):
@@ -646,13 +654,30 @@ def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
         return None
 
 
+def _is_lockfile_pid_alive(lock_path: Path) -> bool:
+    """Return True if ``lock_path`` contains a live non-self PID."""
+    try:
+        pid_val = int(lock_path.read_text(encoding="utf-8").strip())
+        if pid_val == os.getpid():
+            return False
+        os.kill(pid_val, 0)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
 def _release_semantic_worker_lock(fd: int, lock_path: Path) -> None:
-    """Release and unlink ``semantic_sync.lock`` on failed worker startup."""
+    """Release ``semantic_sync.lock`` cleanly on failed worker startup (truncating without unlinking on POSIX)."""
     if os.name != "nt":
         import fcntl
 
         with contextlib.suppress(OSError):
+            os.ftruncate(fd, 0)
+        with contextlib.suppress(OSError):
             fcntl.flock(fd, fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        return
     with contextlib.suppress(OSError):
         os.close(fd)
     with contextlib.suppress(OSError):
@@ -1269,13 +1294,68 @@ def sync_spec_embeddings(
     }
 
 
+def _is_conn_read_only(conn: sqlite3.Connection) -> bool:
+    """Return True if ``conn`` has ``PRAGMA query_only = ON``."""
+    try:
+        row = conn.execute("PRAGMA query_only;").fetchone()
+        return bool(row and int(row[0]) != 0)
+    except sqlite3.Error:
+        return False
+
+
+def _maybe_trigger_semantic_catchup_for_query(
+    conn: sqlite3.Connection,
+    eidos_dir: Path | None,
+    *,
+    _skip_staleness_check: bool = False,
+) -> None:
+    """Trigger a non-blocking background semantic sync when a populated index is incomplete or >max_stale behind."""
+    if eidos_dir is None:
+        return
+    try:
+        if _SUPPRESS_AUTO_SEMANTIC_REFRESH > 0 or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        if _is_conn_read_only(conn):
+            return
+        has_any = conn.execute("SELECT 1 FROM spec_embeddings LIMIT 1;").fetchone() is not None
+        if not has_any:
+            return
+        resolved_eidos = Path(eidos_dir).resolve()
+        if _CUSTOM_ENCODE_FNS.get(str(resolved_eidos)) is not None:
+            return
+        if _is_semantic_sync_locked_by_other(resolved_eidos):
+            return
+        if not is_semantic_runtime_available()["available"]:
+            return
+        from eidos.core.index.storage import _resolve_conn_db_path
+
+        db_path = _resolve_conn_db_path(conn)
+        if db_path is None:
+            return
+        from eidos.core.workspace.config import load_repo_config_with_errors
+
+        cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_eidos)
+        if not cfg.context.semantic.enabled:
+            return
+        _trigger_auto_semantic_refresh(
+            conn,
+            resolved_eidos,
+            db_path,
+            _skip_staleness_check=_skip_staleness_check,
+        )
+    except Exception:
+        return
+
+
 def _refresh_stale_embeddings_for_query(
     conn: sqlite3.Connection,
     eidos_dir: Path | None,
-    max_stale: int = 4,
+    max_stale: int = _SEMANTIC_MAX_INCREMENTAL_GAP,
 ) -> int:
-    """Incrementally re-embed up to ``max_stale`` modified specifications before a semantic query.
+    """Incrementally re-embed up to ``max_stale`` (default 10) modified specifications before a semantic query.
 
+    When more than ``max_stale`` specifications are stale, defers re-embedding to a non-blocking
+    background worker (``_maybe_trigger_semantic_catchup_for_query``) so query latency stays bounded.
     Because the subsequent ``encode_semantic_query`` call reuses the same ``_SESSION_CACHE``
     ``SemanticEmbeddingEngine`` singleton, refreshing modified specs here incurs 0.0ms of
     additional ONNX session initialization overhead.
@@ -1283,6 +1363,8 @@ def _refresh_stale_embeddings_for_query(
     if eidos_dir is None:
         return 0
     try:
+        if _is_conn_read_only(conn):
+            return 0
         has_any = conn.execute("SELECT 1 FROM spec_embeddings LIMIT 1;").fetchone() is not None
         if not has_any:
             return 0
@@ -1294,22 +1376,75 @@ def _refresh_stale_embeddings_for_query(
             return 0
         records = _collect_embeddable_spec_records(conn)
         existing = {
-            str(r[0]): str(r[1])
-            for r in conn.execute("SELECT entity_id, content_sha256 FROM spec_embeddings;").fetchall()
+            str(r[0]): (str(r[1]), str(r[2]))
+            for r in conn.execute("SELECT entity_id, content_sha256, model_id FROM spec_embeddings;").fetchall()
         }
-        stale_count = sum(1 for rec in records if existing.get(rec["entity_id"]) != rec["content_sha256"])
+        stale_count = sum(
+            1 for rec in records if existing.get(rec["entity_id"]) != (rec["content_sha256"], HARRIER_MODEL_ID)
+        )
         if 1 <= stale_count <= max_stale:
             res = sync_spec_embeddings(conn, resolved_eidos, force=False, encode_fn=custom_fn)
             return int(res.get("encoded_entities", 0))
+        if stale_count > max_stale and custom_fn is None:
+            _maybe_trigger_semantic_catchup_for_query(conn, resolved_eidos, _skip_staleness_check=True)
     except Exception:
         return 0
     return 0
+
+
+def _run_detached_semantic_worker(
+    db_path: str | Path,
+    eidos_dir: str | Path,
+    lock_path: str | Path,
+    lock_fd: int | None = None,
+) -> None:
+    """Execute detached background semantic embedding synchronization while holding ``semantic_sync.lock``."""
+    resolved_db = Path(db_path).resolve()
+    resolved_eidos = Path(eidos_dir).resolve()
+    resolved_lock = Path(lock_path).resolve()
+    conn: sqlite3.Connection | None = None
+    try:
+        if lock_fd is not None and os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.ftruncate(lock_fd, 0)
+                os.lseek(lock_fd, 0, os.SEEK_SET)
+                os.write(lock_fd, f"{os.getpid()}\n".encode())
+        else:
+            with contextlib.suppress(OSError):
+                resolved_lock.parent.mkdir(parents=True, exist_ok=True)
+                resolved_lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+        conn = sqlite3.connect(str(resolved_db), timeout=30.0)
+        conn.execute("PRAGMA busy_timeout=30000;")
+        jm_row = conn.execute("PRAGMA journal_mode;").fetchone()
+        if not jm_row or str(jm_row[0]).lower() != "wal":
+            with contextlib.suppress(sqlite3.OperationalError):
+                conn.execute("PRAGMA journal_mode=WAL;")
+        sync_spec_embeddings(conn, resolved_eidos, force=False, _holds_worker_lock=True)
+    finally:
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+        if lock_fd is not None and os.name != "nt":
+            import fcntl
+
+            with contextlib.suppress(OSError):
+                os.ftruncate(lock_fd, 0)
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
+        else:
+            with contextlib.suppress(OSError):
+                resolved_lock.unlink(missing_ok=True)
 
 
 def _trigger_auto_semantic_refresh(
     conn: sqlite3.Connection,
     eidos_dir: Path,
     db_path: Path,
+    *,
+    _skip_staleness_check: bool = False,
 ) -> None:
     """Auto-refresh ``spec_embeddings`` when living specifications are modified during ``sync_index``."""
     try:
@@ -1317,27 +1452,34 @@ def _trigger_auto_semantic_refresh(
         if not has_any:
             return
         resolved_eidos = Path(eidos_dir).resolve()
-        records = _collect_embeddable_spec_records(conn)
-        existing = {
-            str(r[0]): str(r[1])
-            for r in conn.execute("SELECT entity_id, content_sha256 FROM spec_embeddings;").fetchall()
-        }
-        stale_count = sum(1 for rec in records if existing.get(rec["entity_id"]) != rec["content_sha256"])
-        if stale_count == 0:
-            return
         custom_fn = _CUSTOM_ENCODE_FNS.get(str(resolved_eidos))
+        if custom_fn is None:
+            # Evaluate cheap O(1) gates before hashing the full specification catalog.
+            if _SUPPRESS_AUTO_SEMANTIC_REFRESH > 0 or "PYTEST_CURRENT_TEST" in os.environ:
+                return
+            runtime = is_semantic_runtime_available()
+            if not runtime["available"]:
+                return
+            model_dir = resolve_semantic_model_dir(resolved_eidos)
+            if _detect_installed_variant(model_dir) is None or not (model_dir / "tokenizer.json").is_file():
+                return
+            if _is_semantic_sync_locked_by_other(resolved_eidos):
+                return
+
+        if not _skip_staleness_check:
+            records = _collect_embeddable_spec_records(conn)
+            existing = {
+                str(r[0]): (str(r[1]), str(r[2]))
+                for r in conn.execute("SELECT entity_id, content_sha256, model_id FROM spec_embeddings;").fetchall()
+            }
+            stale_count = sum(
+                1 for rec in records if existing.get(rec["entity_id"]) != (rec["content_sha256"], HARRIER_MODEL_ID)
+            )
+            if stale_count == 0 and is_semantic_index_complete(conn):
+                return
+
         if custom_fn is not None:
             sync_spec_embeddings(conn, resolved_eidos, force=False, encode_fn=custom_fn)
-            return
-        if _SUPPRESS_AUTO_SEMANTIC_REFRESH > 0 or "PYTEST_CURRENT_TEST" in os.environ:
-            return
-        runtime = is_semantic_runtime_available()
-        if not runtime["available"]:
-            return
-        model_dir = resolve_semantic_model_dir(resolved_eidos)
-        if _detect_installed_variant(model_dir) is None or not (model_dir / "tokenizer.json").is_file():
-            return
-        if _is_semantic_sync_locked_by_other(resolved_eidos):
             return
 
         lock_path = resolved_eidos / ".cache" / "semantic_sync.lock"
@@ -1349,23 +1491,19 @@ def _trigger_auto_semantic_refresh(
         import sys
 
         popen_succeeded = False
+        fd_open = True
         try:
+            inherited_fd = lock_fd if os.name != "nt" else None
+            if os.name == "nt":  # pragma: no cover
+                # On Windows, close the parent's O_EXCL handle before spawning so the child worker
+                # can write its PID and unlink semantic_sync.lock without WinError 32 contention.
+                with contextlib.suppress(OSError):
+                    os.close(lock_fd)
+                fd_open = False
             worker_code = (
-                "import os, pathlib, sqlite3; "
-                "from eidos.core.index.semantic import sync_spec_embeddings; "
-                f"lock = pathlib.Path({str(lock_path)!r}); "
-                "lock.parent.mkdir(parents=True, exist_ok=True); "
-                "lock.write_text(str(os.getpid()), encoding='utf-8'); "
-                "conn = sqlite3.connect("
-                f"{str(Path(db_path).resolve())!r}, timeout=30.0"
-                "); "
-                "conn.execute('PRAGMA journal_mode=WAL;'); "
-                "conn.execute('PRAGMA busy_timeout=30000;'); "
-                "try:\n"
-                f"    sync_spec_embeddings(conn, pathlib.Path({str(resolved_eidos)!r}), force=False, _holds_worker_lock=True)\n"
-                "finally:\n"
-                "    conn.close()\n"
-                "    lock.unlink(missing_ok=True)\n"
+                "from eidos.core.index.semantic import _run_detached_semantic_worker; "
+                f"_run_detached_semantic_worker({str(Path(db_path).resolve())!r}, "
+                f"{str(resolved_eidos)!r}, {str(lock_path)!r}, {inherited_fd!r})"
             )
             popen_kwargs: dict[str, Any] = {
                 "start_new_session": True,
@@ -1373,20 +1511,18 @@ def _trigger_auto_semantic_refresh(
                 "stdout": subprocess.DEVNULL,
                 "stderr": subprocess.DEVNULL,
             }
-            if os.name != "nt":
-                popen_kwargs["pass_fds"] = (lock_fd,)
-            proc = subprocess.Popen([sys.executable, "-c", worker_code], **popen_kwargs)
+            if inherited_fd is not None:
+                popen_kwargs["pass_fds"] = (inherited_fd,)
+            subprocess.Popen([sys.executable, "-c", worker_code], **popen_kwargs)
             popen_succeeded = True
-            child_pid = getattr(proc, "pid", None)
-            if isinstance(child_pid, int) and child_pid > 0:
-                with contextlib.suppress(OSError):
-                    os.ftruncate(lock_fd, 0)
-                    os.lseek(lock_fd, 0, os.SEEK_SET)
-                    os.write(lock_fd, f"{child_pid}\n".encode())
         finally:
             if not popen_succeeded:
-                _release_semantic_worker_lock(lock_fd, lock_path)
-            else:
+                if fd_open:
+                    _release_semantic_worker_lock(lock_fd, lock_path)
+                else:  # pragma: no cover
+                    with contextlib.suppress(OSError):
+                        lock_path.unlink(missing_ok=True)
+            elif fd_open:
                 with contextlib.suppress(OSError):
                     os.close(lock_fd)
     except Exception:
