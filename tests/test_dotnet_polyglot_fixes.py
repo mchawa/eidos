@@ -148,11 +148,18 @@ def test_parallel_sync_lock_and_cli_no_semantic_json(tmp_path: Path, monkeypatch
         assert clean_data["semantic_enabled"] is False
         assert clean_data["semantic"] == {"status": "skipped", "reason": "disabled_by_flag"}
 
-        # Force rebuild with default semantic + --json triggers foreground semantic sync ONCE without auto background spawn
+        # Force rebuild with default semantic + --json triggers foreground semantic sync ONCE without background spawn;
+        # sync_index itself never spawns semantic workers and does not accept auto_semantic.
+        import inspect
+
+        from eidos.core.index.sync import sync_index
+
+        assert "auto_semantic" not in inspect.signature(ArchitecturalIndex.sync).parameters
+        assert "auto_semantic" not in inspect.signature(sync_index).parameters
         spawn_calls: list[int] = []
         sync_sem_calls: list[bool] = []
         monkeypatch.setattr(
-            "eidos.core.index.semantic._trigger_auto_semantic_refresh",
+            "eidos.core.index.semantic._spawn_detached_semantic_worker",
             lambda *_a, **_kw: spawn_calls.append(1),
         )
         monkeypatch.setattr(
@@ -563,7 +570,7 @@ def test_dotnet_test_detection_namespace_edges_and_public_surface(tmp_path: Path
                 "INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type) VALUES (?, 1.0, 'stale', 'CNT-MODEL', 'code/source');",
                 ("GBFSolution/GBF.Tests/PartyTests.cs",),
             )
-        idx.sync(force=False, auto_semantic=False)
+        idx.sync(force=False)
 
         test_docs = {
             r[0]: r[1]

@@ -1352,7 +1352,7 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
 
     # 7. Graph isolation: DeletionAuditor, blast-radius Hop-2/archived, delta_verifier, index health memory_audit
     idx = get_architectural_index(repo_root=repo, eidos_dir=eidos_dir)
-    idx.sync(force=True, auto_semantic=False)
+    idx.sync(force=True)
     conn = idx._get_connection()
     incoming = idx.get_incoming_references("CMP-CORE")
     assert not any(str(r.get("source_id", "")).startswith("MEM-") for r in incoming)

@@ -550,13 +550,26 @@ def is_semantic_index_complete(conn: sqlite3.Connection | None) -> bool:
         return False
 
 
-def get_semantic_index_status(conn: sqlite3.Connection, eidos_dir: Path) -> dict[str, Any]:
-    """Return telemetry for the optional semantic embedding index (`eidos index semantic status`)."""
+def get_semantic_index_status(conn: sqlite3.Connection | None, eidos_dir: Path) -> dict[str, Any]:
+    """Return read-only telemetry for the optional semantic embedding index (`eidos index semantic status` / `eidos index status`)."""
+    resolved_eidos = Path(eidos_dir).resolve()
     runtime = is_semantic_runtime_available()
-    model_dir = resolve_semantic_model_dir(eidos_dir)
+    runtime_available = bool(runtime.get("available"))
+    model_dir = resolve_semantic_model_dir(resolved_eidos)
     active_variant = _detect_installed_variant(model_dir)
     tokenizer_ready = (model_dir / "tokenizer.json").is_file()
     model_ready = bool(active_variant and tokenizer_ready)
+
+    enabled = True
+    try:
+        from eidos.core.workspace.config import load_repo_config_with_errors
+
+        cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_eidos)
+        enabled = bool(cfg.context.semantic.enabled)
+    except Exception:
+        enabled = True
+
+    sync_in_progress = _is_semantic_sync_locked_by_other(resolved_eidos)
 
     embedded_count = 0
     total_sliceable = 0
@@ -567,31 +580,55 @@ def get_semantic_index_status(conn: sqlite3.Connection, eidos_dir: Path) -> dict
             embedded_count = int(row[0]) if row else 0
             spec_rows = _collect_embeddable_spec_records(conn)
             total_sliceable = len(spec_rows)
-            existing_shas = {
-                r[0]: r[1] for r in conn.execute("SELECT entity_id, content_sha256 FROM spec_embeddings;").fetchall()
+            existing_rows = {
+                str(r[0]): (str(r[1]), str(r[2]))
+                for r in conn.execute("SELECT entity_id, content_sha256, model_id FROM spec_embeddings;").fetchall()
             }
             for rec in spec_rows:
-                if existing_shas.get(rec["entity_id"]) == rec["content_sha256"]:
+                if existing_rows.get(rec["entity_id"]) == (rec["content_sha256"], HARRIER_MODEL_ID):
                     matching_fresh += 1
         except sqlite3.Error:
             pass
 
+    stale_or_missing = max(0, total_sliceable - matching_fresh)
+    is_complete = is_semantic_index_complete(conn)
+
+    if not enabled:
+        state = "disabled"
+    elif not runtime_available:
+        state = "not_installed"
+    elif not model_ready:
+        state = "not_provisioned"
+    elif sync_in_progress:
+        state = "syncing"
+    elif embedded_count <= 0:
+        state = "not_synced"
+    elif not is_complete:
+        state = "incomplete"
+    elif stale_or_missing > 0:
+        state = "stale"
+    else:
+        state = "ready"
+
     return {
+        "state": state,
+        "enabled": enabled,
+        "sync_in_progress": sync_in_progress,
         "model_id": HARRIER_MODEL_ID,
         "embedding_dim": HARRIER_EMBEDDING_DIM,
         "model_dir": str(model_dir),
         "model_ready": model_ready,
         "active_variant": active_variant,
         "runtime": runtime,
-        "runtime_available": bool(runtime.get("available")),
+        "runtime_available": runtime_available,
         "embedded_entities": embedded_count,
         "total_embeddable_entities": total_sliceable,
         "total_sliceable_entities": total_sliceable,
         "fresh_entities": matching_fresh,
         "fresh_embeddings": matching_fresh,
-        "stale_or_missing_entities": max(0, total_sliceable - matching_fresh),
-        "stale_or_missing_embeddings": max(0, total_sliceable - matching_fresh),
-        "is_complete": is_semantic_index_complete(conn),
+        "stale_or_missing_entities": stale_or_missing,
+        "stale_or_missing_embeddings": stale_or_missing,
+        "is_complete": is_complete,
         "hybrid_rrf": {
             "k0": HYBRID_RRF_K0,
             "w_lex": HYBRID_RRF_W_LEX,
@@ -690,15 +727,19 @@ def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
     if not lock_path.is_file():
         return False
     if os.name != "nt":
+        import errno
         import fcntl
 
         probe_fd: int | None = None
         try:
-            probe_fd = os.open(str(lock_path), os.O_RDWR)
+            probe_fd = os.open(str(lock_path), os.O_RDONLY)
             fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(probe_fd, fcntl.LOCK_UN)
-        except (BlockingIOError, OSError):
+        except BlockingIOError:
             return True
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                return True
         finally:
             if probe_fd is not None:
                 with contextlib.suppress(OSError):
@@ -1303,6 +1344,17 @@ def _is_conn_read_only(conn: sqlite3.Connection) -> bool:
         return False
 
 
+def _passes_detached_worker_preflight(conn: sqlite3.Connection, resolved_eidos: Path) -> bool:
+    """Shared O(1) preflight gate before spawning a detached background semantic sync worker."""
+    if _SUPPRESS_AUTO_SEMANTIC_REFRESH > 0 or "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+    if not is_semantic_runtime_available()["available"]:
+        return False
+    if _is_semantic_sync_locked_by_other(resolved_eidos):
+        return False
+    return conn.execute("SELECT 1 FROM spec_embeddings LIMIT 1;").fetchone() is not None
+
+
 def _maybe_trigger_semantic_catchup_for_query(
     conn: sqlite3.Connection,
     eidos_dir: Path | None,
@@ -1313,19 +1365,12 @@ def _maybe_trigger_semantic_catchup_for_query(
     if eidos_dir is None:
         return
     try:
-        if _SUPPRESS_AUTO_SEMANTIC_REFRESH > 0 or "PYTEST_CURRENT_TEST" in os.environ:
-            return
         if _is_conn_read_only(conn):
-            return
-        has_any = conn.execute("SELECT 1 FROM spec_embeddings LIMIT 1;").fetchone() is not None
-        if not has_any:
             return
         resolved_eidos = Path(eidos_dir).resolve()
         if _CUSTOM_ENCODE_FNS.get(str(resolved_eidos)) is not None:
             return
-        if _is_semantic_sync_locked_by_other(resolved_eidos):
-            return
-        if not is_semantic_runtime_available()["available"]:
+        if not _passes_detached_worker_preflight(conn, resolved_eidos):
             return
         from eidos.core.index.storage import _resolve_conn_db_path
 
@@ -1337,11 +1382,12 @@ def _maybe_trigger_semantic_catchup_for_query(
         cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_eidos)
         if not cfg.context.semantic.enabled:
             return
-        _trigger_auto_semantic_refresh(
+        _spawn_detached_semantic_worker(
             conn,
             resolved_eidos,
             db_path,
             _skip_staleness_check=_skip_staleness_check,
+            _preflight_checked=True,
         )
     except Exception:
         return
@@ -1439,32 +1485,22 @@ def _run_detached_semantic_worker(
                 resolved_lock.unlink(missing_ok=True)
 
 
-def _trigger_auto_semantic_refresh(
+def _spawn_detached_semantic_worker(
     conn: sqlite3.Connection,
     eidos_dir: Path,
     db_path: Path,
     *,
     _skip_staleness_check: bool = False,
+    _preflight_checked: bool = False,
 ) -> None:
-    """Auto-refresh ``spec_embeddings`` when living specifications are modified during ``sync_index``."""
+    """Spawn a lock-deduplicated detached background worker to catch up ``spec_embeddings`` on query-time drift."""
     try:
-        has_any = conn.execute("SELECT 1 FROM spec_embeddings LIMIT 1;").fetchone() is not None
-        if not has_any:
-            return
         resolved_eidos = Path(eidos_dir).resolve()
-        custom_fn = _CUSTOM_ENCODE_FNS.get(str(resolved_eidos))
-        if custom_fn is None:
-            # Evaluate cheap O(1) gates before hashing the full specification catalog.
-            if _SUPPRESS_AUTO_SEMANTIC_REFRESH > 0 or "PYTEST_CURRENT_TEST" in os.environ:
-                return
-            runtime = is_semantic_runtime_available()
-            if not runtime["available"]:
-                return
-            model_dir = resolve_semantic_model_dir(resolved_eidos)
-            if _detect_installed_variant(model_dir) is None or not (model_dir / "tokenizer.json").is_file():
-                return
-            if _is_semantic_sync_locked_by_other(resolved_eidos):
-                return
+        if not _preflight_checked and not _passes_detached_worker_preflight(conn, resolved_eidos):
+            return
+        model_dir = resolve_semantic_model_dir(resolved_eidos)
+        if _detect_installed_variant(model_dir) is None or not (model_dir / "tokenizer.json").is_file():
+            return
 
         if not _skip_staleness_check:
             records = _collect_embeddable_spec_records(conn)
@@ -1477,10 +1513,6 @@ def _trigger_auto_semantic_refresh(
             )
             if stale_count == 0 and is_semantic_index_complete(conn):
                 return
-
-        if custom_fn is not None:
-            sync_spec_embeddings(conn, resolved_eidos, force=False, encode_fn=custom_fn)
-            return
 
         lock_path = resolved_eidos / ".cache" / "semantic_sync.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)

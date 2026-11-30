@@ -520,7 +520,7 @@ def detect_drift(
         body_comp_mappings = [m for m in all_comp_mappings if m[0] not in structural_set]
         idx = get_architectural_index(repo_root=eval_root, eidos_dir=eval_eidos) if eval_eidos.exists() else None
         if idx is not None and snap_root is not None:
-            idx.sync(auto_semantic=False)
+            idx.sync()
 
         # 2. Extract declared targets from active deltas (excluding rejected or pre-existing applied deltas)
         from eidos.core.spec.models import FrontmatterModel

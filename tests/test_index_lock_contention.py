@@ -157,7 +157,7 @@ def test_nonblocking_caches_strict_freshness_and_lock_wait_diagnostics(
 
     # Initialize and sync the DB cleanly first
     idx = ArchitecturalIndex(db_path=db_path, repo_root=repo, eidos_dir=eidos_dir)
-    idx.sync(auto_semantic=False)
+    idx.sync()
     idx.close()
 
     # Hold OS lock from a separate process

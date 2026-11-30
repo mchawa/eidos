@@ -20,4 +20,4 @@ def pytest_sessionstart(session) -> None:
         from eidos.core.index.graph_index import get_architectural_index
 
         idx = get_architectural_index(eidos_dir=eidos_dir)
-        idx.sync(auto_semantic=False)
+        idx.sync()

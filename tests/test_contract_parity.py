@@ -399,7 +399,7 @@ source_path: "src/Web"
     # Verify http_linker recognizes protocol: rest_http and links CNT-WEB -> CTR-API-HTTP.
     idx = ArchitecturalIndex(repo_root=tmp_path, eidos_dir=eidos_dir)
     try:
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
         conn = idx._get_connection()
         rows = conn.execute(
             "SELECT source_id, target_id, rel_type, provenance FROM edges WHERE provenance = 'ast_http';"

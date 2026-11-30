@@ -187,7 +187,6 @@ def evaluate_import_boundaries(
         sync_index(
             idx,
             dirty_state=dirty_state if has_entities else None,
-            auto_semantic=False,
             _pre_data_version=pre_dv,
         )
     conn = idx._get_connection()

@@ -269,7 +269,7 @@ def test_decomposed_index_submodule_edge_cases(tmp_path):
     idx = ArchitecturalIndex(
         db_path=eidos_dir / ".cache" / "index.db", repo_root=tmp_path / "repo_sync", eidos_dir=eidos_dir
     )
-    idx.sync(force=True, auto_semantic=False)
+    idx.sync(force=True)
     c2 = idx._get_connection()
     c2.execute(
         "INSERT OR REPLACE INTO indexed_files (rel_path, doc_type, mtime, sha256) VALUES ('src/app/OrderTests.cs', 'code/source', 0.0, 'old');"

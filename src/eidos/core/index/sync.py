@@ -783,7 +783,6 @@ def sync_index(
     dirty_state: tuple[bool, list[Path], list[Path]] | None = None,
     strict: bool = False,
     *,
-    auto_semantic: bool = True,
     _pre_data_version: int | None = None,
 ) -> IndexSyncStats:
     """Incrementally synchronize the index with specifications and code on disk."""
@@ -793,11 +792,10 @@ def sync_index(
     lock_db = _resolve_conn_db_path(conn, getattr(index, "db_path", None))
     cfg, _ = load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=index.root)
 
-    spec_updates: list[Path] = []
     with _advisory_db_lock(lock_db, non_blocking=True) as got_immediate_lock:
         contended = not got_immediate_lock
         with _advisory_db_lock(lock_db, non_blocking=False, notify_wait=contended):
-            spec_updates = _sync_index_locked(
+            _sync_index_locked(
                 index,
                 conn,
                 stats,
@@ -808,11 +806,6 @@ def sync_index(
                 _pre_data_version=_pre_data_version,
                 repo_config=cfg,
             )
-
-    if auto_semantic and cfg.context.semantic.enabled and spec_updates:
-        from eidos.core.index.semantic import _trigger_auto_semantic_refresh
-
-        _trigger_auto_semantic_refresh(conn, index.eidos_dir, index.db_path)
 
     stats.duration_ms = (time.perf_counter() - t0) * 1000
     index._last_synced_check = time.monotonic()
@@ -830,7 +823,7 @@ def _sync_index_locked(
     contended: bool = False,
     _pre_data_version: int | None = None,
     repo_config: EidosConfig | None = None,
-) -> list[Path]:
+) -> None:
     """Execute one serialized sync pass while holding ``index.db.lock``."""
     cfg = (
         repo_config
@@ -875,7 +868,7 @@ def _sync_index_locked(
         dirty, to_update, deleted = dirty_state
     if not dirty and not force:
         stats.was_clean = True
-        return []
+        return
 
     stats.was_clean = False
 
@@ -1712,5 +1705,3 @@ def _sync_index_locked(
             )
         prune_stale_test_binding_edges(conn)
         _reconcile_invariant_coverage(index, conn, ast_idx, repo_config=cfg)
-
-    return spec_updates

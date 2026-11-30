@@ -97,6 +97,52 @@ def index_status_cmd(
             f"across [bold green]{ast_info.get('tested_invariants', 0)}[/bold green] invariants",
         )
 
+    sem_info = status.get("semantic")
+    if isinstance(sem_info, dict):
+        sem_state = str(sem_info.get("state") or "")
+        fresh = int(sem_info.get("fresh_entities") or 0)
+        total_emb = int(sem_info.get("total_embeddable_entities") or 0)
+        stale = int(sem_info.get("stale_or_missing_entities") or 0)
+        variant = sem_info.get("active_variant") or ""
+        if sem_state == "ready":
+            var_part = f" · {variant}" if variant else ""
+            sem_display = f"[bold green]READY[/bold green] [dim]({fresh}/{total_emb} fresh{var_part})[/dim]"
+        elif sem_state == "syncing":
+            sem_display = (
+                f"[bold cyan]SYNCING (Background worker active)[/bold cyan] "
+                f"[dim]({fresh}/{total_emb} fresh, {stale} pending)[/dim]"
+            )
+        elif sem_state == "stale":
+            hint = (
+                "refreshes on next semantic query"
+                if stale <= 10
+                else "background catch-up on next query or 'eidos index semantic sync'"
+            )
+            sem_display = (
+                f"[bold yellow]STALE[/bold yellow] [dim]({fresh}/{total_emb} fresh, {stale} stale — {hint})[/dim]"
+            )
+        elif sem_state == "incomplete":
+            sem_display = (
+                f"[bold red]INCOMPLETE (BM25 fallback)[/bold red] "
+                f"[dim]({fresh}/{total_emb} fresh, {stale} stale/missing — run 'eidos index semantic sync')[/dim]"
+            )
+        elif sem_state == "not_synced":
+            sem_display = (
+                f"[yellow]NOT SYNCED (Model ready)[/yellow] "
+                f"[dim](0/{total_emb} embedded — run 'eidos index semantic sync')[/dim]"
+            )
+        elif sem_state == "not_provisioned":
+            sem_display = "[dim]NOT PROVISIONED (Runtime installed — run 'eidos index semantic setup')[/dim]"
+        elif sem_state == "not_installed":
+            sem_display = "[dim]NOT INSTALLED (FTS5 BM25 only — optional 'eidos-ai\\[semantic]')[/dim]"
+        else:
+            sem_display = (
+                "[dim]DISABLED (context.semantic.enabled: false in eidos.yaml)[/dim]"
+                if sem_state == "disabled"
+                else f"[dim]{sem_state or 'unknown'}[/dim]"
+            )
+        grid.add_row("Semantic Index:", sem_display)
+
     console.print(Panel(grid, title="[bold blue]Eidos Architectural Knowledge Graph Index[/bold blue]", expand=False))
 
     if status.get("entity_counts_by_type"):
@@ -157,7 +203,7 @@ def index_sync_cmd(
     from eidos.core.index.semantic import _semantic_cli_progress
 
     with _semantic_cli_progress(console=console, mode="sync", enabled=not json_output):
-        stats = idx.sync(force=force, auto_semantic=False)
+        stats = idx.sync(force=force)
 
         if not json_output:
             if stats.was_clean and not force:

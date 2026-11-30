@@ -1,0 +1,241 @@
+---
+type: delta/mutation
+id: DLT-2026-187-DECOUPLE-STRUCTURAL-3B4A
+title: Decouple Structural Sync from Semantic Workers via Query-Time Semantic Sync
+status: applied
+intent:
+  kind: enabler
+  motivation: Eliminate the over-engineered 4-path semantic sync architecture and auto_semantic=False suppression sprawl across 5 production callers and 11 test files by confining sync_index strictly to structural/AST/FTS5 synchronization (plus synchronous orphan pruning) and consolidating automatic semantic embedding synchronization to the single query-time boundary where spec_embeddings are actually consumed (1-10 inline refresh, >10 or incomplete non-blocking background catch-up, plus explicit foreground eidos index sync / eidos index semantic sync).
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: Record DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC in CNT-EIDOS-INDEX decisions, mark the superseded auto_semantic=False clause in DEC-INDEX-SERIALIZED-SYNC-AND-CSHARP-NAMESPACES as superseded by DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC, and update Internal Structure prose to reflect query-time semantic synchronization.
+    expect:
+      frontmatter:
+        status: active
+        decisions.id:
+          - "DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC"
+          - "DEC-INDEX-SERIALIZED-SYNC-AND-CSHARP-NAMESPACES"
+      body:
+        contains:
+          - "DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: Remove the auto_semantic keyword argument and _trigger_auto_semantic_refresh hook from sync_index in src/eidos/core/index/sync.py, change _sync_index_locked to return None (removing dead spec_updates return plumbing), keep sync_index strictly structural/AST/FTS5 with synchronous orphan spec_embeddings pruning, and update Public Surface and Key Responsibilities in incremental-sync-engine.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/sync.py
+          - src/eidos/core/index/code_graph.py
+          - src/eidos/core/index/spec_edges.py
+      body:
+        contains:
+          - "DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC"
+          - "sync_index(index: Any, force: bool = False, dirty_state: tuple[bool, list[Path], list[Path]] | None = None, strict: bool = False) -> IndexSyncStats"
+        not_contains:
+          - "auto_semantic"
+          - "_trigger_auto_semantic_refresh"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: Remove the auto_semantic parameter from ArchitecturalIndex.sync and include read-only semantic index telemetry (state, enabled, runtime_available, model_ready, active_variant, is_complete, sync_in_progress, embedded_entities, total_embeddable_entities, fresh_entities, stale_or_missing_entities) in ArchitecturalIndex.get_index_status in src/eidos/core/index/graph_index.py; update graph-storage.adoc prose accordingly.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/storage.py
+          - src/eidos/core/index/graph_index.py
+      body:
+        contains:
+          - "semantic"
+        not_contains:
+          - "auto_semantic"
+  - operation: modify
+    target: CMP-SEMANTIC-EMBEDDING-ENGINE
+    details: "Rename _trigger_auto_semantic_refresh to _spawn_detached_semantic_worker in src/eidos/core/index/semantic.py, remove its dead _CUSTOM_ENCODE_FNS branch and deduplicate overlapping O(1) guards with _maybe_trigger_semantic_catchup_for_query, consolidate automatic semantic refresh strictly to query-time entrypoints (1-10 inline refresh and >10/incomplete non-blocking background catch-up via _run_detached_semantic_worker with PRAGMA query_only, context.semantic.enabled, and POSIX/Windows semantic_sync.lock hardening), extend get_semantic_index_status with enabled, sync_in_progress, and normalized state (disabled|not_installed|not_provisioned|syncing|not_synced|incomplete|stale|ready), and align query_semantic_embeddings Public Surface parameter name (limit: int = 20) in semantic-embedding-engine.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/core/index/semantic.py
+      body:
+        contains:
+          - "DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC"
+          - "query-time"
+          - "_spawn_detached_semantic_worker"
+          - "limit: int = 20"
+        not_contains:
+          - "auto_semantic"
+          - "_trigger_auto_semantic_refresh"
+  - operation: modify
+    target: CMP-FTS-QUERY-ENGINE
+    details: "Document execute_fts_query (use_semantic=True, query_embedding=None, eidos_dir!=None) in fts-query-engine.adoc as the single automatic semantic refresh boundary delegating 1-10 inline refresh and >10/incomplete non-blocking background catch-up to CMP-SEMANTIC-EMBEDDING-ENGINE while preserving deterministic FTS5 BM25 fallback, and align execute_fts_query Public Surface to include query_embedding: Any | None = None."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/core/index/fts_query.py
+      body:
+        contains:
+          - "DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC"
+          - "INV-SEMANTIC-COMPLETE-RRF-GATE"
+          - "query_embedding: Any | None = None"
+  - operation: modify
+    target: CMP-CLI-INDEX-COMMANDS
+    details: Remove redundant auto_semantic=False from index_sync_cmd and display clear Semantic Index status (state, fresh/total/stale counts, active variant, syncing/fallback hints) in index_status_cmd Rich panel and --json payload in src/eidos/cli/index_commands.py; update cli-index-commands.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/index_commands.py
+      body:
+        contains:
+          - "semantic"
+        not_contains:
+          - "auto_semantic"
+  - operation: modify
+    target: CMP-ARCHITECTURE-BOUNDARY-VALIDATOR
+    details: Remove redundant auto_semantic=False from evaluate_import_boundaries in src/eidos/core/spec/boundary_validator.py and update architecture-boundary-validator.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/spec/surface_validator.py
+          - src/eidos/core/spec/boundary_validator.py
+      body:
+        not_contains:
+          - "auto_semantic"
+  - operation: modify
+    target: CMP-PORTAL-GENERATOR
+    details: Remove redundant auto_semantic=False from get_portal_data in src/eidos/portal/generator.py (preserving strict non-debounced dirty sync) and update portal-generator.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/portal/generator.py
+          - src/eidos/portal/mermaid.py
+      body:
+        not_contains:
+          - "auto_semantic"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: Bump CAP-AST-CODE-GRAPH to 1.13.0, update INV-INDEX-SYNC-CLI-CONTROLS to require sync_index to never spawn background ONNX semantic workers, and extend INV-INDEX-STATUS-AST-TELEMETRY to include read-only semantic index status telemetry in get_index_status() and eidos index status.
+    expect:
+      frontmatter:
+        status: active
+        version: "1.13.0"
+        technical.invariants.id:
+          - "INV-INDEX-SYNC-CLI-CONTROLS"
+          - "INV-INDEX-STATUS-AST-TELEMETRY"
+      body:
+        contains:
+          - "INV-INDEX-SYNC-CLI-CONTROLS"
+  - operation: modify
+    target: INV-INDEX-SYNC-CLI-CONTROLS
+    details: Update INV-INDEX-SYNC-CLI-CONTROLS rule to remove auto_semantic=False and guarantee sync_index never spawns background ONNX semantic workers while preserving eidos index sync --no-semantic, --json, and serialized semantic_sync.lock verification (bound to tests/test_dotnet_polyglot_fixes.py::test_parallel_sync_lock_and_cli_no_semantic_json).
+    expect:
+      frontmatter:
+        rule: "never spawn"
+        test_binding: "tests/test_dotnet_polyglot_fixes.py::test_parallel_sync_lock_and_cli_no_semantic_json"
+  - operation: modify
+    target: INV-INDEX-STATUS-AST-TELEMETRY
+    details: Extend INV-INDEX-STATUS-AST-TELEMETRY rule so ArchitecturalIndex.get_index_status() and eidos index status (Rich + --json) also surface read-only semantic index telemetry (state, enabled, sync_in_progress, is_complete, fresh_entities, stale_or_missing_entities) without loading ONNX weights (bound to tests/test_graph_index.py::test_index_status_ast_telemetry).
+    expect:
+      frontmatter:
+        rule: "semantic"
+        test_binding: "tests/test_graph_index.py::test_index_status_ast_telemetry"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: Bump CAP-AGENT-ADAPTER to 1.25.0 and update INV-SEMANTIC-COMPLETE-RRF-GATE and body prose to capture query-time 1-10 inline refresh and >10/incomplete non-blocking background catch-up (DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC).
+    expect:
+      frontmatter:
+        status: active
+        version: "1.25.0"
+        technical.invariants.id:
+          - "INV-SEMANTIC-COMPLETE-RRF-GATE"
+      body:
+        contains:
+          - "INV-SEMANTIC-COMPLETE-RRF-GATE"
+          - "DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC"
+  - operation: modify
+    target: INV-SEMANTIC-COMPLETE-RRF-GATE
+    details: Extend INV-SEMANTIC-COMPLETE-RRF-GATE rule to cover the 1-10 query-time inline refresh threshold, non-blocking background catch-up when >10 specs are stale or coverage is incomplete (honoring PRAGMA query_only and context.semantic.enabled), and deterministic FTS5 BM25 fallback (bound to tests/test_graph_index.py::test_partial_semantic_embeddings_fall_back_to_bm25).
+    expect:
+      frontmatter:
+        rule: "query-time"
+        test_binding: "tests/test_graph_index.py::test_partial_semantic_embeddings_fall_back_to_bm25"
+vcs:
+  branch: main
+  base_commit: 2a6366d4188d0aa147434fa934fa25cf127e50b2
+---
+= SpecDelta: Decouple Structural Sync from Semantic Workers via Query-Time Semantic Sync
+:toc: left
+
+== Problem Statement
+Semantic embedding synchronization has accumulated four overlapping trigger paths that fight one another and spread opt-out plumbing across unrelated containers:
+
+1. Explicit foreground CLI sync (`eidos index sync` / `eidos index semantic sync`).
+2. Eager background worker spawning inside `sync_index(..., auto_semantic=True)` (`src/eidos/core/index/sync.py`).
+3. Inline query-time refresh inside `execute_fts_query` (`_refresh_stale_embeddings_for_query`, `1–10` stale specs).
+4. Background query-time catch-up inside `execute_fts_query` (`_maybe_trigger_semantic_catchup_for_query`, `> 10` stale or incomplete).
+
+Because non-semantic commands (`eidos validate`, `eidos portal`, `eidos drift` snapshots, `eidos memory`, foreground `eidos index sync`, and unit tests) do not want surprise background ONNX processes spawned during structural indexing, five production call sites (`index_commands.py`, `boundary_validator.py`, `generator.py`, `memory_engine.py`, `drift.py`) and eleven test files pass `auto_semantic=False` to disable path (2). That creates inconsistent behavior—for example, `eidos drift --uncommitted` spawns a background semantic worker when code + spec files change, but suppresses it via `boundary_validator.py` / `memory_engine.py` when only `.adoc` files change—and wastes CPU eagerly embedding specs edited during workflows that never execute a semantic query.
+
+Only semantic text queries (`eidos index search`, `eidos context -t`, `eidos memory search`, plus explicit `eidos index sync` / `eidos index semantic sync`) consume `spec_embeddings`. Moving automatic semantic refresh exclusively to the query-time boundary removes all `auto_semantic=False` sprawl, deletes dead `_CUSTOM_ENCODE_FNS` / `spec_updates` plumbing, and keeps every non-query command strictly structural, sub-10ms, and free of background ONNX spawns.
+
+== Proposed Specification Changes
+1. **`CNT-EIDOS-INDEX` (`eidos/architecture/containers/index.adoc`)**:
+   * Record `DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC` in `decisions:` capturing the clean two-mode semantic synchronization boundary (and explicitly superseding the `auto_semantic=False` clause of `DEC-INDEX-SERIALIZED-SYNC-AND-CSHARP-NAMESPACES`):
+     ** **Explicit foreground sync**: `eidos index sync` (unless `--no-semantic` or `context.semantic.enabled: false`) and `eidos index semantic sync` run `sync_spec_embeddings` synchronously under `semantic_sync.lock`.
+     ** **Query-time automatic sync (`execute_fts_query`)**: When `use_semantic=True`, `query_embedding is None`, and `eidos_dir is not None`, `execute_fts_query` refreshes `1–10` stale specs inline synchronously (zero extra ONNX session initialization cost since the query itself loads Harrier; explicit `use_semantic=True` overrides `context.semantic.enabled: false` for inline refresh, matching `--semantic` CLI override precedence) when `is_semantic_index_complete(conn)` is `True`, and spawns a single lock-deduplicated detached background catch-up worker (`_spawn_detached_semantic_worker` -> `_run_detached_semantic_worker`) when `> 10` specs are stale or the index is incomplete (gated on `context.semantic.enabled`, `PRAGMA query_only = OFF`, and falling back deterministically to FTS5 BM25 on incomplete indexes).
+     ** **Pure structural `sync_index`**: `sync_index` and `ArchitecturalIndex.sync` remove `auto_semantic` and never spawn semantic workers, retaining only synchronous orphan pruning of deleted `spec_embeddings` rows (`DELETE FROM spec_embeddings WHERE ...`).
+   * Document rejected alternatives in `DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC`:
+     ** Retaining dual `sync_index` + query-time triggers with `auto_semantic=False` suppression across five production callers (inconsistent drift/validate behavior and opt-out flag sprawl).
+     ** Triggering background sync exclusively from `sync_index` without query-time self-healing (fails to recover after interrupted workers or `--no-semantic` runs and burns CPU on specs never queried semantically).
+     ** Removing background catch-up workers altogether (forces manual `eidos index semantic sync` after every `> 10`-spec `git pull` or rebase).
+   * Revise `DEC-INDEX-SERIALIZED-SYNC-AND-CSHARP-NAMESPACES` to mark the `auto_semantic=False` suppression clause superseded by `DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC` so guardrails context slices never surface contradictory decisions, and reference `DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC` under `== Internal Structure & Key Mechanisms`.
+
+2. **`CMP-INCREMENTAL-SYNC-ENGINE` (`src/eidos/core/index/sync.py`, `eidos/architecture/components/incremental-sync-engine.adoc`)**:
+   * Remove `auto_semantic: bool = True` from `sync_index(...)` signature, delete the post-lock `_trigger_auto_semantic_refresh(...)` block, and change `_sync_index_locked(...) -> None:` (removing dead `spec_updates` return plumbing).
+   * Update `== Key Responsibilities & Collaborators` and `== Public Surface` to remove `auto_semantic` and `_trigger_auto_semantic_refresh`, stating explicitly that `sync_index` is strictly structural/AST/FTS5 (plus synchronous orphan `spec_embeddings` pruning) under `DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC`.
+
+3. **`CMP-GRAPH-STORAGE` (`src/eidos/core/index/graph_index.py`, `eidos/architecture/components/graph-storage.adoc`)**:
+   * Remove `auto_semantic: bool = True` from `ArchitecturalIndex.sync(...)`, include read-only `semantic` summary telemetry in `ArchitecturalIndex.get_index_status()` (derived from `get_semantic_index_status(conn, self.eidos_dir)` without calling `_ensure_synced()` or loading ONNX weights), and update `graph-storage.adoc` accordingly.
+
+4. **`CMP-SEMANTIC-EMBEDDING-ENGINE` (`src/eidos/core/index/semantic.py`, `eidos/architecture/components/semantic-embedding-engine.adoc`)**:
+   * Rename `_trigger_auto_semantic_refresh` to `_spawn_detached_semantic_worker`, delete its now-unreachable `_CUSTOM_ENCODE_FNS` inline branch (preserving strictly `> 90.0%` coverage under `POL-STATEMENT-TEST-COVERAGE`), and deduplicate overlapping O(1) guards (`_SUPPRESS_AUTO_SEMANTIC_REFRESH`, `PYTEST_CURRENT_TEST`, `is_semantic_runtime_available`, `_is_semantic_sync_locked_by_other`) between `_maybe_trigger_semantic_catchup_for_query` and `_spawn_detached_semantic_worker`.
+   * Extend `get_semantic_index_status(conn, eidos_dir)` with `enabled` (from `eidos/eidos.yaml`), `sync_in_progress` (`_is_semantic_sync_locked_by_other`), and normalized `state` (`disabled` | `not_installed` | `not_provisioned` | `syncing` | `not_synced` | `incomplete` | `stale` | `ready`) computed strictly read-only without loading ONNX weights.
+   * Update `semantic-embedding-engine.adoc` to document query-time `1–10` inline refresh (`_SEMANTIC_MAX_INCREMENTAL_GAP = 10`) and `> 10`/incomplete detached background catch-up via `_spawn_detached_semantic_worker` / `_run_detached_semantic_worker` (`DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC`), align `query_semantic_embeddings` `== Public Surface` parameter (`limit: int = 20`), and keep `EMBEDDING_SCHEMA_VERSION` unchanged (`DEC-SEMANTIC-EMBEDDING-SCHEMA-BUMP-CONTRACT`).
+
+5. **`CMP-FTS-QUERY-ENGINE` (`src/eidos/core/index/fts_query.py`, `eidos/architecture/components/fts-query-engine.adoc`)**:
+   * Update `fts-query-engine.adoc` to document `execute_fts_query` as the single automatic semantic refresh boundary (`1–10` inline when complete; `> 10` or incomplete deferred to non-blocking background catch-up while preserving deterministic BM25 fallback, `DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC`, `INV-SEMANTIC-COMPLETE-RRF-GATE`) and align `execute_fts_query` `== Public Surface` to include `query_embedding: Any | None = None`.
+
+6. **Call-Site Cleanup & `eidos index status` Semantic Display (`CMP-CLI-INDEX-COMMANDS`, `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, `CMP-PORTAL-GENERATOR`, plus body-only `CMP-MEMORY-ENGINE` and `CMP-DRIFT-DETECTOR`)**:
+   * Remove `auto_semantic=False` from `src/eidos/cli/index_commands.py` (`CMP-CLI-INDEX-COMMANDS`), `src/eidos/core/spec/boundary_validator.py` (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`), `src/eidos/portal/generator.py` (`CMP-PORTAL-GENERATOR`, preserving strict non-debounced dirty sync), `src/eidos/core/lifecycle/memory_engine.py` (`CMP-MEMORY-ENGINE`, `(body-only; no spec mutation)`), and `src/eidos/vcs/drift.py` (`CMP-DRIFT-DETECTOR`, `(body-only; no spec mutation)`).
+   * Add a `Semantic Index:` row to `index_status_cmd`'s Rich summary panel in `src/eidos/cli/index_commands.py` displaying the semantic state (`READY`, `SYNCING`, `STALE`, `INCOMPLETE (BM25 fallback)`, `NOT SYNCED`, `NOT PROVISIONED`, `NOT INSTALLED`, `DISABLED`), fresh/total/stale counts, active model variant, and actionable next-step hint, while surfacing the full `semantic` object in `eidos index status --json`.
+   * Update prose in `cli-index-commands.adoc`, `architecture-boundary-validator.adoc`, and `portal-generator.adoc` to remove stale `auto_semantic=False` references (`CNT-EIDOS-CLI`, `CNT-EIDOS-CORE`, and `CNT-EIDOS-PORTAL` covered via mutated child `CMP-*` components; `CTR-EIDOS-CLI` unchanged because no CLI flags or exit codes change; `docs/` requires zero updates under `POL-CONTINUOUS-DOCUMENTATION-SYNC`).
+
+7. **Capabilities & Invariants (`CAP-AST-CODE-GRAPH` `1.13.0`, `CAP-AGENT-ADAPTER` `1.25.0`)**:
+   * Update `INV-INDEX-SYNC-CLI-CONTROLS` in `CAP-AST-CODE-GRAPH` (`1.13.0`) to remove `auto_semantic=False` and require `sync_index` to never spawn background ONNX semantic workers while preserving `eidos index sync --no-semantic --json` and serialized `semantic_sync.lock` verification.
+   * Extend `INV-INDEX-STATUS-AST-TELEMETRY` in `CAP-AST-CODE-GRAPH` (`1.13.0`) to require read-only `semantic` index telemetry (`state`, `enabled`, `sync_in_progress`, `is_complete`, `fresh_entities`, `stale_or_missing_entities`) in `ArchitecturalIndex.get_index_status()` and `eidos index status` (Rich + `--json`).
+   * Update `INV-SEMANTIC-COMPLETE-RRF-GATE` in `CAP-AGENT-ADAPTER` (`1.25.0`) to cover the `1–10` incremental inline refresh threshold, non-blocking query-time background catch-up on `> 10` stale or incomplete indexes (honoring `PRAGMA query_only` and `context.semantic.enabled`), and deterministic FTS5 BM25 fallback.
+
+== Implementation Plan
+1. **Decouple Structural Sync (`src/eidos/core/index/sync.py`, `src/eidos/core/index/graph_index.py`)**:
+   * Remove `auto_semantic: bool = True` from `sync_index` (`CMP-INCREMENTAL-SYNC-ENGINE`, parent `CNT-EIDOS-INDEX`) and `ArchitecturalIndex.sync` (`CMP-GRAPH-STORAGE`, parent `CNT-EIDOS-INDEX`), change `_sync_index_locked(...) -> None:` (dropping dead `spec_updates` return plumbing), delete the post-lock `_trigger_auto_semantic_refresh` invocation in `sync_index` while preserving synchronous orphan `spec_embeddings` deletion, and surface read-only `semantic` telemetry in `ArchitecturalIndex.get_index_status()`.
+2. **Consolidate & Deduplicate Query-Time Semantic Sync (`src/eidos/core/index/semantic.py`, `src/eidos/core/index/fts_query.py`)**:
+   * Rename `_trigger_auto_semantic_refresh` to `_spawn_detached_semantic_worker` in `src/eidos/core/index/semantic.py` (`CMP-SEMANTIC-EMBEDDING-ENGINE`), remove its unreachable `_CUSTOM_ENCODE_FNS` branch, deduplicate overlapping O(1) guards with `_maybe_trigger_semantic_catchup_for_query`, and extend `get_semantic_index_status` with `enabled`, `sync_in_progress`, and normalized `state` (`src/eidos/core/index/fts_query.py` already delegates both paths cleanly; `(body-only; no runtime edits needed)` — only `fts-query-engine.adoc` updates).
+3. **Remove `auto_semantic=False` Sprawl & Render Semantic Status in CLI**:
+   * Clean up `index_sync_cmd` and add the `Semantic Index:` Rich summary row in `index_status_cmd` (`src/eidos/cli/index_commands.py`, `CMP-CLI-INDEX-COMMANDS`, parent `CNT-EIDOS-CLI` covered via child `CMP-*`; `CTR-EIDOS-CLI` unchanged).
+   * Clean up `src/eidos/core/spec/boundary_validator.py` (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, parent `CNT-EIDOS-CORE` covered via child `CMP-*`).
+   * Clean up `src/eidos/portal/generator.py` (`CMP-PORTAL-GENERATOR`, parent `CNT-EIDOS-PORTAL` covered via child `CMP-*`, retaining strict non-debounced dirty sync).
+   * Clean up `src/eidos/core/lifecycle/memory_engine.py` (`CMP-MEMORY-ENGINE`, `(body-only; no spec mutation)`) and `src/eidos/vcs/drift.py` (`CMP-DRIFT-DETECTOR`, `(body-only; no spec mutation)`).
+4. **Co-Evolve Living Specifications**:
+   * Apply all 13 declared `mutations:` across `CNT-EIDOS-INDEX`, `CMP-INCREMENTAL-SYNC-ENGINE`, `CMP-GRAPH-STORAGE`, `CMP-SEMANTIC-EMBEDDING-ENGINE`, `CMP-FTS-QUERY-ENGINE`, `CMP-CLI-INDEX-COMMANDS`, `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, `CMP-PORTAL-GENERATOR`, `CAP-AST-CODE-GRAPH` (`1.13.0` / `INV-INDEX-SYNC-CLI-CONTROLS`, `INV-INDEX-STATUS-AST-TELEMETRY`), and `CAP-AGENT-ADAPTER` (`1.25.0` / `INV-SEMANTIC-COMPLETE-RRF-GATE`).
+5. **Update & Harden Tests (Strictly `> 90.0%` Per-File Coverage Under `POL-STATEMENT-TEST-COVERAGE`)**:
+   * Remove `auto_semantic=False` kwargs across all 11 test files (`tests/conftest.py`, `tests/test_graph_index.py`, `tests/test_config.py`, `tests/test_context.py`, `tests/test_dotnet_polyglot_fixes.py`, `tests/test_index_lock_contention.py`, `tests/test_contract_parity.py`, `tests/test_memory.py`, `tests/test_http_autolink.py`, `tests/test_modular_architecture.py`, `tests/test_portal.py`).
+   * Extend `tests/test_graph_index.py::test_index_status_ast_telemetry` (paired with modified `INV-INDEX-STATUS-AST-TELEMETRY`) to verify `get_index_status()["semantic"]` and `eidos index status` (Rich + `--json`) across all 8 semantic states (`ready`, `stale`, `incomplete`, `syncing`, `not_synced`, `not_provisioned`, `not_installed`, `disabled`).
+   * Update `tests/test_dotnet_polyglot_fixes.py::test_parallel_sync_lock_and_cli_no_semantic_json` (paired with modified `INV-INDEX-SYNC-CLI-CONTROLS`) to spy on `_spawn_detached_semantic_worker` and verify `sync_index` never triggers semantic workers and rejects `auto_semantic`.
+   * Update `tests/test_graph_index.py::test_hybrid_semantic_rrf_and_deterministic_fallback` (paired with `INV-AGENT-HYBRID-SEMANTIC-FALLBACK`, whose rule text remains unchanged) so the `.adoc`-edit refresh assertion triggers via `idx.query_fts(...)` (query-time `1–10` inline refresh) while asserting `idx.sync(force=False)` leaves `spec_embeddings` untouched until queried, and update direct worker tests to call `_spawn_detached_semantic_worker`.
+   * Update `tests/test_graph_index.py::test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage` and `tests/test_graph_index.py::test_partial_semantic_embeddings_fall_back_to_bm25` (paired with modified `INV-SEMANTIC-COMPLETE-RRF-GATE`) to spy on `_spawn_detached_semantic_worker` and verify `10` vs `11` boundary, inline refresh, background catch-up, `PRAGMA query_only`, and `context.semantic.enabled: false`.
+   * Update `tests/test_config.py::test_drift_and_validator_config_enforcement_and_head_snapshot_isolation` (paired with `INV-DRIFT-CONFIG-ENFORCEMENT-AND-SNAPSHOT-ISOLATION`, rule text unchanged) to verify `sync_index` never triggers `_spawn_detached_semantic_worker` and `context.semantic.enabled: false` suppresses query-time catch-up.
+   * Update `tests/test_portal.py::test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snapshot` (paired with `INV-PORTAL-LIVE-DRIFT-SSE`, rule text unchanged) to verify `get_portal_data` calls `sync()` without invoking `_spawn_detached_semantic_worker` or `sync_spec_embeddings`.
+6. **Verification & Delta Lifecycle Gate**:
+   * Run `ruff check src/ tests/`, `ruff format --check src/ tests/`, targeted + coverage `pytest` verifying strictly `> 90.0%` statement coverage on every modified Python module (`POL-STATEMENT-TEST-COVERAGE`), `eidos delta verify DLT-2026-187 --json`, `eidos delta apply DLT-2026-187`, `eidos delta audit DLT-2026-187 --strict --json`, and `eidos drift --uncommitted --json`.

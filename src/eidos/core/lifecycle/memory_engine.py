@@ -661,7 +661,7 @@ def find_memory_by_id_or_path(
 def _sync_index_silently(eidos_dir: Path) -> Any:
     repo_root = _resolve_repo_root(eidos_dir)
     idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
-    idx.sync(force=False, auto_semantic=False)
+    idx.sync(force=False)
     return idx
 
 

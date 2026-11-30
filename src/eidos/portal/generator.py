@@ -235,7 +235,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         pre_dv = int(pre_dv_row[0]) if pre_dv_row else 0
         dirty_state = arch_idx.is_dirty()
         if dirty_state[0]:
-            arch_idx.sync(dirty_state=dirty_state, auto_semantic=False, _pre_data_version=pre_dv)
+            arch_idx.sync(dirty_state=dirty_state, _pre_data_version=pre_dv)
         arch_idx._last_synced_check = time.monotonic()
     conn = arch_idx._get_connection()
     _resolve_ref_id = build_spec_path_resolver(conn)

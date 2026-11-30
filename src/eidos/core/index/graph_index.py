@@ -244,7 +244,6 @@ class ArchitecturalIndex:
         dirty_state: tuple[bool, list[Path], list[Path]] | None = None,
         strict: bool = False,
         *,
-        auto_semantic: bool = True,
         _pre_data_version: int | None = None,
     ) -> IndexSyncStats:
         """Incrementally synchronize the index with specifications and code on disk."""
@@ -253,7 +252,6 @@ class ArchitecturalIndex:
             force=force,
             dirty_state=dirty_state,
             strict=strict,
-            auto_semantic=auto_semantic,
             _pre_data_version=_pre_data_version,
         )
 
@@ -447,6 +445,23 @@ class ArchitecturalIndex:
 
         db_size_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
 
+        from eidos.core.index.semantic import get_semantic_index_status
+
+        sem_full = get_semantic_index_status(conn, self.eidos_dir)
+        semantic_summary = {
+            "state": sem_full["state"],
+            "enabled": sem_full["enabled"],
+            "runtime_available": sem_full["runtime_available"],
+            "model_ready": sem_full["model_ready"],
+            "active_variant": sem_full["active_variant"],
+            "is_complete": sem_full["is_complete"],
+            "sync_in_progress": sem_full["sync_in_progress"],
+            "embedded_entities": sem_full["embedded_entities"],
+            "total_embeddable_entities": sem_full["total_embeddable_entities"],
+            "fresh_entities": sem_full["fresh_entities"],
+            "stale_or_missing_entities": sem_full["stale_or_missing_entities"],
+        }
+
         return {
             "db_path": str(self.db_path),
             "schema_version": self.SCHEMA_VERSION,
@@ -462,6 +477,7 @@ class ArchitecturalIndex:
             "entity_counts_by_type": type_counts,
             "edge_counts_by_provenance": edge_counts_by_provenance,
             "ast": ast_telemetry,
+            "semantic": semantic_summary,
         }
 
     def get_components(self) -> list[dict[str, Any]]:

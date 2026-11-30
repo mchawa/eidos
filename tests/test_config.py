@@ -985,7 +985,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     assert "INV-GHOST-1" not in ng_orphans  # eidos:fixture
 
     # sync.py: repo_config_sha256 dirty detection, no indexed_files pollution, bidirectional code/source <-> code/test,
-    # and context.semantic.enabled: false suppressing _trigger_auto_semantic_refresh
+    # strictly structural sync_index (never spawning semantic workers), and context.semantic.enabled: false suppressing query-time catch-up
     (repo / "src" / "custom_qa_check.py").write_text("def check_custom():\n    return True\n", encoding="utf-8")
     (repo / "src" / "tests").mkdir(exist_ok=True)
     (repo / "src" / "tests" / "test_fixture_like.py").write_text(
@@ -1009,11 +1009,36 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         sem_triggered: list[bool] = []
         import eidos.core.index.semantic as sem_mod
 
-        orig_trigger = sem_mod._trigger_auto_semantic_refresh
-        monkeypatch.setattr(sem_mod, "_trigger_auto_semantic_refresh", lambda *a, **kw: sem_triggered.append(True))
-        sync_index(idx, force=True, auto_semantic=True)
-        assert sem_triggered == []  # context.semantic.enabled: false suppressed auto semantic refresh!
-        monkeypatch.setattr(sem_mod, "_trigger_auto_semantic_refresh", orig_trigger)
+        with monkeypatch.context() as mp:
+            mp.setattr(sem_mod, "_spawn_detached_semantic_worker", lambda *a, **kw: sem_triggered.append(True))
+            sync_index(idx, force=True)
+            assert sem_triggered == []  # sync_index is strictly structural and never spawns semantic workers
+            # context.semantic.enabled: false suppresses query-time catch-up; positive control with enabled: true triggers it
+            conn.execute(
+                "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, ?, ?, ?);",
+                ("CNT-CORE", "stale", sem_mod.HARRIER_MODEL_ID, b"\x00" * (sem_mod.HARRIER_EMBEDDING_DIM * 4)),
+            )
+            conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
+            conn.commit()
+            mp.delenv("PYTEST_CURRENT_TEST", raising=False)
+            mp.setattr(sem_mod, "_SUPPRESS_AUTO_SEMANTIC_REFRESH", 0)
+            mp.setattr(
+                sem_mod,
+                "is_semantic_runtime_available",
+                lambda: {"onnxruntime": True, "tokenizers": True, "numpy": True, "available": True},
+            )
+            sem_mod._maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
+            assert sem_triggered == []
+            saved_cfg = cfg_path.read_text(encoding="utf-8")
+            cfg_path.write_text(saved_cfg.replace("enabled: false", "enabled: true"), encoding="utf-8")
+            try:
+                sem_mod._maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
+                assert sem_triggered == [True]
+            finally:
+                cfg_path.write_text(saved_cfg, encoding="utf-8")
+                conn.execute("DELETE FROM spec_embeddings;")
+                conn.execute("DELETE FROM metadata WHERE key = 'semantic_sync_complete';")
+                conn.commit()
 
         # eidos/eidos.yaml is tracked in metadata['repo_config_sha256'], NOT in indexed_files
         sha_row = conn.execute("SELECT value FROM metadata WHERE key = 'repo_config_sha256'").fetchone()
@@ -1033,7 +1058,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
         cfg_path.write_text("version: 1\nworkspace:\n  exclude: ['generated/**']\n", encoding="utf-8")
         dirty_now, _changed, _deleted = check_index_dirty(idx)
         assert dirty_now is True
-        sync_index(idx, force=False, auto_semantic=False)
+        sync_index(idx, force=False)
         indexed_map_after = {
             row["rel_path"]: row["doc_type"]
             for row in conn.execute("SELECT rel_path, doc_type FROM indexed_files").fetchall()
@@ -1780,7 +1805,7 @@ def test_config_cli_shared_and_sync_edge_branches(tmp_path: Path, monkeypatch: p
     )
     prune_idx = ArchitecturalIndex(repo_root=prune_repo, eidos_dir=prune_eidos)
     try:
-        sync_index(prune_idx, force=True, auto_semantic=False)
+        sync_index(prune_idx, force=True)
         p_conn = prune_idx._get_connection()
         rels = {r[0] for r in p_conn.execute("SELECT rel_path FROM indexed_files").fetchall()}
         assert "src/app.py" in rels
@@ -2001,7 +2026,7 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     )
     s_idx = ArchitecturalIndex(repo_root=sec_repo, eidos_dir=sec_eidos)
     try:
-        sync_index(s_idx, force=True, auto_semantic=False)
+        sync_index(s_idx, force=True)
         conn = s_idx._get_connection()
         test_rels = {
             r[0] for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/test';").fetchall()
@@ -2023,7 +2048,7 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
             "version: 1\nworkspace:\n  tests:\n    exclude: ['tests/test_app.py']\n",
             encoding="utf-8",
         )
-        sync_index(s_idx, force=False, auto_semantic=False)
+        sync_index(s_idx, force=False)
         inv_row = conn.execute("SELECT data_json FROM entities WHERE id = 'INV-APP-001';").fetchone()  # eidos:fixture
         assert inv_row is not None and orjson.loads(inv_row[0])["has_test_coverage"] is False
         assert (
@@ -2042,12 +2067,12 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
             "version: 1\nworkspace:\n  exclude: ['src/app.py']\n",
             encoding="utf-8",
         )
-        sync_index(s_idx, force=False, auto_semantic=False)
+        sync_index(s_idx, force=False)
         assert conn.execute("SELECT 1 FROM indexed_files WHERE rel_path = 'src/app.py';").fetchone() is None
 
         # Removing eidos/eidos.yaml deletes unowned qa/login.e2e.py AND rediscovers src/app.py cleanly without --force
         (sec_eidos / CONFIG_FILENAME).unlink()
-        sync_index(s_idx, force=False, auto_semantic=False)
+        sync_index(s_idx, force=False)
         all_rels = {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()}
         assert "src/app.py" in all_rels
         assert "qa/login.e2e.py" not in all_rels

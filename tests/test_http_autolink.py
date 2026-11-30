@@ -313,7 +313,7 @@ def test_static_frontend_request_to_backend_endpoint_autolink(tmp_path: Path) ->
 
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
     try:
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
         conn = idx._get_connection()
 
         edges = {

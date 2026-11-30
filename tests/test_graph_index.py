@@ -303,8 +303,13 @@ def test_repo_root_discovery_and_no_nested_eidos(tmp_path, monkeypatch):
         idx.close()
 
 
-def test_index_status_ast_telemetry(temp_index):
-    """Verify INV-INDEX-STATUS-AST-TELEMETRY: AST engine, symbol kinds, and invariant assertions."""
+def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
+    """Verify INV-INDEX-STATUS-AST-TELEMETRY: AST engine, symbol kinds, invariant assertions, and read-only semantic index status."""
+    from typer.testing import CliRunner
+
+    import eidos.core.index.semantic as sem_mod
+    from eidos.cli.main import app
+
     status = temp_index.get_index_status()
     assert "ast" in status
     ast = status["ast"]
@@ -322,6 +327,156 @@ def test_index_status_ast_telemetry(temp_index):
     assert "function" in ast["symbols_by_kind"]
     assert ast["test_invariant_assertions"] >= 1
     assert ast["tested_invariants"] >= 1
+
+    # Verify read-only semantic telemetry block in get_index_status() and `eidos index status` across all 8 states
+    assert "semantic" in status
+    sem_keys = {
+        "state",
+        "enabled",
+        "runtime_available",
+        "model_ready",
+        "active_variant",
+        "is_complete",
+        "sync_in_progress",
+        "embedded_entities",
+        "total_embeddable_entities",
+        "fresh_entities",
+        "stale_or_missing_entities",
+    }
+    assert sem_keys.issubset(status["semantic"].keys())
+
+    # Hermetic 8-state verification on an isolated index (never loads ONNX weights)
+    from eidos.core.lifecycle.initializer import init_repository
+    from eidos.core.lifecycle.scaffolder import create_spec
+
+    iso_root = tmp_path / "status_sem_repo"
+    init_repository(iso_root, title="Status Semantic Repo")
+    iso_eidos = iso_root / "eidos"
+    create_spec(iso_eidos, "container", "CNT-STAT-A", title="Status Container A")
+    iso_idx = ArchitecturalIndex(db_path=iso_eidos / ".cache" / "index.db", repo_root=iso_root, eidos_dir=iso_eidos)
+    runner = CliRunner()
+    try:
+        iso_idx.sync(force=True)
+        conn = iso_idx._get_connection()
+
+        # 1. disabled (context.semantic.enabled: false)
+        (iso_eidos / "eidos.yaml").write_text(
+            "version: 1\ncontext:\n  semantic:\n    enabled: false\n", encoding="utf-8"
+        )
+        st_dis = iso_idx.get_index_status()["semantic"]
+        assert st_dis["state"] == "disabled" and st_dis["enabled"] is False
+        r_dis = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_dis.exit_code == 0 and "DISABLED" in r_dis.stdout
+        (iso_eidos / "eidos.yaml").unlink()
+
+        # 2. not_installed (runtime unavailable)
+        monkeypatch.setattr(
+            sem_mod,
+            "is_semantic_runtime_available",
+            lambda: {"onnxruntime": False, "tokenizers": False, "numpy": False, "available": False},
+        )
+        st_no_rt = iso_idx.get_index_status()["semantic"]
+        assert st_no_rt["state"] == "not_installed" and st_no_rt["runtime_available"] is False
+        r_no_rt = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_no_rt.exit_code == 0 and "NOT INSTALLED" in r_no_rt.stdout
+        assert "eidos-ai[semantic]" in r_no_rt.stdout
+
+        # 3. not_provisioned (runtime available, model missing)
+        monkeypatch.setattr(
+            sem_mod,
+            "is_semantic_runtime_available",
+            lambda: {"onnxruntime": True, "tokenizers": True, "numpy": True, "available": True},
+        )
+        m_dir = iso_eidos / ".cache" / "models" / "harrier-oss-v1-0.6b"
+        monkeypatch.setattr(sem_mod, "resolve_semantic_model_dir", lambda _d: m_dir)
+        st_no_mod = iso_idx.get_index_status()["semantic"]
+        assert st_no_mod["state"] == "not_provisioned" and st_no_mod["model_ready"] is False
+        r_no_mod = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_no_mod.exit_code == 0 and "NOT PROVISIONED" in r_no_mod.stdout
+
+        # Provision stub model files on disk
+        (m_dir / "onnx").mkdir(parents=True, exist_ok=True)
+        (m_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+        (m_dir / "onnx" / "model_quantized.onnx").write_bytes(b"q")
+        (m_dir / "onnx" / "model_quantized.onnx_data").write_bytes(b"qd")
+
+        # 4. not_synced (model ready, 0 embeddings)
+        st_un = iso_idx.get_index_status()["semantic"]
+        assert st_un["state"] == "not_synced" and st_un["embedded_entities"] == 0
+        r_un = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_un.exit_code == 0 and "NOT SYNCED" in r_un.stdout
+
+        # 5. syncing (lock held by another worker)
+        monkeypatch.setattr(sem_mod, "_is_semantic_sync_locked_by_other", lambda _d: True)
+        st_sync = iso_idx.get_index_status()["semantic"]
+        assert st_sync["state"] == "syncing" and st_sync["sync_in_progress"] is True
+        r_sync = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_sync.exit_code == 0 and "SYNCING" in r_sync.stdout
+        monkeypatch.setattr(sem_mod, "_is_semantic_sync_locked_by_other", lambda _d: False)
+
+        # Populate embeddings via stub encoder -> 6. ready
+        unit_vec = sem_mod.pack_embedding_f32([1.0] + [0.0] * (sem_mod.HARRIER_EMBEDDING_DIM - 1))
+        sem_mod.sync_spec_embeddings(conn, iso_eidos, force=True, encode_fn=lambda texts: [unit_vec for _ in texts])
+        st_ready = iso_idx.get_index_status()["semantic"]
+        assert st_ready["state"] == "ready" and st_ready["is_complete"] is True
+        assert (
+            st_ready["stale_or_missing_entities"] == 0
+            and st_ready["fresh_entities"] == st_ready["total_embeddable_entities"]
+        )
+        r_ready = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_ready.exit_code == 0 and "READY" in r_ready.stdout
+        r_json = runner.invoke(app, ["index", "status", "-p", str(iso_eidos), "--json"])
+        assert r_json.exit_code == 0 and orjson.loads(r_json.stdout)["semantic"]["state"] == "ready"
+
+        # 7. stale (complete index with 1 stale row <= 10, model_id mismatch, and > 10 stale hint)
+        with conn:
+            conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale_one' WHERE entity_id = 'CNT-STAT-A';")
+        st_stale = iso_idx.get_index_status()["semantic"]
+        assert st_stale["state"] == "stale" and st_stale["stale_or_missing_entities"] == 1
+        r_stale = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        stale_flat = " ".join(r_stale.stdout.replace("│", " ").split())
+        assert r_stale.exit_code == 0 and "STALE" in stale_flat and "refreshes on next semantic query" in stale_flat
+
+        # Re-sync and verify model_id mismatch alone marks row stale
+        sem_mod.sync_spec_embeddings(conn, iso_eidos, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
+        with conn:
+            conn.execute("UPDATE spec_embeddings SET model_id = 'other/model' WHERE entity_id = 'CNT-STAT-A';")
+        st_model = iso_idx.get_index_status()["semantic"]
+        assert st_model["state"] == "stale" and st_model["stale_or_missing_entities"] == 1
+
+        # Verify > 10 stale hint in Rich output
+        orig_get_sem = sem_mod.get_semantic_index_status
+        monkeypatch.setattr(
+            sem_mod,
+            "get_semantic_index_status",
+            lambda c, d: {**orig_get_sem(c, d), "state": "stale", "stale_or_missing_entities": 12},
+        )
+        r_stale_many = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        stale_many_flat = " ".join(r_stale_many.stdout.replace("│", " ").split())
+        assert (
+            r_stale_many.exit_code == 0
+            and "STALE" in stale_many_flat
+            and "background catch-up on next query" in stale_many_flat
+        )
+        monkeypatch.setattr(sem_mod, "get_semantic_index_status", orig_get_sem)
+
+        # 8. incomplete (semantic_sync_complete = '0')
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
+        st_inc = iso_idx.get_index_status()["semantic"]
+        assert st_inc["state"] == "incomplete" and st_inc["is_complete"] is False
+        r_inc = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
+        assert r_inc.exit_code == 0 and "INCOMPLETE" in r_inc.stdout
+    finally:
+        iso_idx.close()
+        import eidos.core.index.graph_index as gi
+
+        cached_iso = gi._INDEX_INSTANCES.pop(iso_eidos.resolve(), None)
+        if cached_iso is not None:
+            cached_iso.close()
+        if gi._INDEX_INSTANCE is cached_iso or gi._INDEX_INSTANCE is iso_idx:
+            gi._INDEX_INSTANCE = None
+        sem_mod._CUSTOM_ENCODE_FNS.pop(str(iso_eidos.resolve()), None)
 
 
 def test_code_aware_dirty_checking_and_sync(tmp_path):
@@ -3193,7 +3348,8 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         assert status_after_force["embedded_entities"] == sync_res1["encoded_entities"]
         assert status_after_force["stale_or_missing_embeddings"] == 0
 
-        # Editing a living specification (.adoc) automatically refreshes its embedding during idx.sync(force=False)
+        # Editing a living specification (.adoc) leaves spec_embeddings untouched during structural idx.sync(force=False)
+        # and refreshes inline on the next semantic query (DEC-INDEX-QUERY-TIME-SEMANTIC-SYNC)
         old_guard_sha = (
             idx._get_connection()
             .execute("SELECT content_sha256 FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-GUARD';")
@@ -3208,6 +3364,16 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         )
         _touch_later(cmp_sec_path, offset=20)
         idx.sync(force=False)
+        sha_after_sync = (
+            idx._get_connection()
+            .execute("SELECT content_sha256 FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-GUARD';")
+            .fetchone()[0]
+        )
+        assert sha_after_sync == old_guard_sha
+        assert idx.get_semantic_status()["stale_or_missing_embeddings"] == 1
+
+        # 5. Conceptual zero-keyword query ("egress firewall") refreshes the 1 stale spec inline and retrieves via Hybrid RRF
+        sem_hits = idx.query_fts("egress firewall", limit=5, use_semantic=True)
         new_guard_sha = (
             idx._get_connection()
             .execute("SELECT content_sha256 FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-GUARD';")
@@ -3215,9 +3381,6 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         )
         assert new_guard_sha != old_guard_sha
         assert idx.get_semantic_status()["stale_or_missing_embeddings"] == 0
-
-        # 5. Conceptual zero-keyword query ("egress firewall") retrieves CMP-HERMETIC-GUARD via Hybrid RRF (cos >= 0.50)
-        sem_hits = idx.query_fts("egress firewall", limit=5, use_semantic=True)
         assert any(h["id"] == "CMP-HERMETIC-GUARD" for h in sem_hits)
         guard_hit = next(h for h in sem_hits if h["id"] == "CMP-HERMETIC-GUARD")
         assert guard_hit["match_source"] in ("semantic", "hybrid")
@@ -3301,7 +3464,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         HARRIER_HF_REVISION,
         _detect_installed_variant,
         _release_semantic_worker_lock,
-        _trigger_auto_semantic_refresh,
+        _spawn_detached_semantic_worker,
         _try_acquire_semantic_worker_lock,
         resolve_semantic_model_dir,
         setup_semantic_model,
@@ -3398,12 +3561,12 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: spawned_while_locked.append(list(args)))
         try:
             assert _try_acquire_semantic_worker_lock(lock_file) is None
-            _trigger_auto_semantic_refresh(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
+            _spawn_detached_semantic_worker(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
             assert spawned_while_locked == []
         finally:
             _release_semantic_worker_lock(held_fd, lock_file)
 
-        # Once unlocked, _trigger_auto_semantic_refresh emits syntactically valid worker code that runs end-to-end
+        # Once unlocked, _spawn_detached_semantic_worker emits syntactically valid worker code that runs end-to-end
         # in a real child Python process, updates stale embeddings, flips semantic_sync_complete '0'->'1', and releases lock.
         import os
         import sys
@@ -3439,7 +3602,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
             return proc
 
         monkeypatch.setattr(subprocess, "Popen", _capture_and_run_worker)
-        _trigger_auto_semantic_refresh(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
+        _spawn_detached_semantic_worker(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
         assert len(captured_spawns) == 1
         assert len(worker_outcomes) == 1
         rc, out, err = worker_outcomes[0]
@@ -3458,12 +3621,12 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         _release_semantic_worker_lock(reacquired, lock_file)
         assert sem_mod._is_semantic_sync_locked_by_other(eidos_dir) is False
 
-        # When stale_count == 0 but semantic_sync_complete == '0', _trigger_auto_semantic_refresh still heals the marker
+        # When stale_count == 0 but semantic_sync_complete == '0', _spawn_detached_semantic_worker still heals the marker
         conn_l.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
         conn_l.commit()
         captured_spawns.clear()
         worker_outcomes.clear()
-        _trigger_auto_semantic_refresh(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
+        _spawn_detached_semantic_worker(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
         assert len(captured_spawns) == 1 and worker_outcomes[0][0] == 0
         assert conn_l.execute("SELECT value FROM metadata WHERE key = 'semantic_sync_complete';").fetchone()[0] == "1"
 
@@ -3595,8 +3758,8 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
         _nullcontext,
         _refresh_stale_embeddings_for_query,
         _semantic_cli_progress,
+        _spawn_detached_semantic_worker,
         _strip_unused_gqa_outputs,
-        _trigger_auto_semantic_refresh,
         encode_semantic_query,
         format_harrier_query,
         fuse_hybrid_rrf,
@@ -3842,7 +4005,7 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
     q_blob = encode_semantic_query("query text", eidos_dir)
     assert q_blob is not None and len(q_blob) == HARRIER_EMBEDDING_DIM * 4
 
-    # 7. sync_spec_embeddings with encode_fn=None, _refresh_stale_embeddings_for_query, _trigger_auto_semantic_refresh,
+    # 7. sync_spec_embeddings with encode_fn=None, _refresh_stale_embeddings_for_query, _spawn_detached_semantic_worker,
     #    query_semantic_embeddings (NumPy BLAS + filters), and fuse_hybrid_rrf edge cases
     init_repository(tmp_path, title="sem-cov-repo")
     create_spec(eidos_dir, "domain", "DOM-SEM", title="Semantic Domain")
@@ -3859,7 +4022,7 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
         sync_out = sync_spec_embeddings(conn, eidos_dir, force=True, encode_fn=None)
         assert sync_out["encoded_entities"] >= 2
 
-        # Mark one row stale and test _refresh_stale_embeddings_for_query + _trigger_auto_semantic_refresh subprocess
+        # Mark one row stale and test _refresh_stale_embeddings_for_query + _spawn_detached_semantic_worker subprocess
         conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale' WHERE entity_id = 'CNT-SEM';")
         conn.commit()
         lock_path.write_text(str(os.getppid()), encoding="utf-8")
@@ -3873,7 +4036,7 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
         monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: spawned.append(list(args)))
         sem_mod._SUPPRESS_AUTO_SEMANTIC_REFRESH = 0
-        _trigger_auto_semantic_refresh(conn, eidos_dir, eidos_dir / ".cache" / "index.db")
+        _spawn_detached_semantic_worker(conn, eidos_dir, eidos_dir / ".cache" / "index.db")
         assert len(spawned) == 1 and "_run_detached_semantic_worker" in spawned[0][2]
         compile(spawned[0][2], "<detached-semantic-worker>", "exec")
 
@@ -4418,7 +4581,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
 
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
     try:
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
         conn = idx._get_connection()
 
         # 1. Verify upsert_edge strict precedence: declared_spec > ast_import > ast_http > ast_symbol > inferred_ownership
@@ -4881,7 +5044,7 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypat
         # 5. Exact incremental gap boundary: missing == 10 stays complete & refreshes inline; missing == 11 is incomplete
         for extra_i in range(1, 11):
             create_spec(eidos_dir, "container", f"CNT-INC-{extra_i:02d}", title=f"Incremental Container {extra_i:02d}")
-        idx.sync(force=False, auto_semantic=False)
+        idx.sync(force=False)
         assert is_semantic_index_complete(conn) is True
         from eidos.core.index.semantic import _refresh_stale_embeddings_for_query
 
@@ -4904,7 +5067,7 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypat
         catchup_calls: list[tuple[Path, Path, bool]] = []
         monkeypatch.setattr(
             sem_mod,
-            "_trigger_auto_semantic_refresh",
+            "_spawn_detached_semantic_worker",
             lambda _c, ed, dbp, **kw: catchup_calls.append((ed, dbp, bool(kw.get("_skip_staleness_check", False)))),
         )
 
@@ -5219,7 +5382,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     db_path = eidos_dir / ".cache" / "index.db"
     idx = ArchitecturalIndex(db_path=db_path, repo_root=repo, eidos_dir=eidos_dir)
     try:
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
         conn = idx._get_connection()
 
         # 1. All 4 agent/memory docs exist in entities, while ONLY active non-archived enters specs_fts
@@ -5292,7 +5455,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
             active_mem.read_text(encoding="utf-8").replace("CMP-MEM-A", "CMP-MEM-B"),
             encoding="utf-8",
         )
-        idx.sync(force=False, auto_semantic=False)
+        idx.sync(force=False)
         edges_after_edit = {
             (r["source_id"], r["target_id"], r["rel_type"])
             for r in conn.execute(
@@ -5309,7 +5472,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
             [("MEM-DRAFT-44DD", c0, "draftsha", "fresh", "cached", "2026-11-24")],
         )
         draft_mem.unlink()
-        idx.sync(force=False, auto_semantic=False)
+        idx.sync(force=False)
         assert conn.execute("SELECT 1 FROM entities WHERE id = 'MEM-DRAFT-44DD';").fetchone() is None
         assert "MEM-DRAFT-44DD" not in load_memory_freshness_cache(db_path)
 
@@ -5317,7 +5480,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
             db_path,
             [("MEM-ACTIVE-ANCHOR-11AA", c0, "forcesha", "fresh", "cached", "2026-11-24")],
         )
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
         assert load_memory_freshness_cache(db_path) == {}
 
         # 5. Exercise all 8 Git freshness edge cases + cache hit/invalidation
@@ -5620,7 +5783,7 @@ source_path: "src/svc_{i:02d}"
 
     idx = ArchitecturalIndex(db_path=db_path, repo_root=repo, eidos_dir=eidos_dir)
     try:
-        idx.sync(auto_semantic=False)
+        idx.sync()
         conn = idx._get_connection()
 
         # 1. Fresh DB stamps EMBEDDING_SCHEMA_VERSION and passes _is_schema_current
@@ -5685,7 +5848,7 @@ source_path: "src/svc_{i:02d}"
         assert conn.execute("SELECT COUNT(*) FROM spec_embeddings;").fetchone()[0] == 9  # preserved!
         assert conn.execute("SELECT value FROM metadata WHERE key = 'semantic_sync_complete';").fetchone()[0] == "0"
 
-        idx.sync(auto_semantic=False)
+        idx.sync()
         assert is_semantic_index_complete(conn) is False
         # Prove non-vacuity: removing preserved '0' flips the >=10 ratio heuristic to True
         conn.execute("DELETE FROM metadata WHERE key = 'semantic_sync_complete';")
@@ -5706,7 +5869,7 @@ source_path: "src/svc_{i:02d}"
         assert conn.execute("SELECT COUNT(*) FROM spec_embeddings;").fetchone()[0] == 9
 
         # 5. EMBEDDING_SCHEMA_VERSION mismatch on same SCHEMA_VERSION drops only spec_embeddings
-        idx.sync(auto_semantic=False)
+        idx.sync()
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('embedding_schema_ver', '0');")
         conn.commit()
         with pytest.raises(sqlite3.OperationalError):
@@ -5727,7 +5890,7 @@ source_path: "src/svc_{i:02d}"
         assert conn.execute("SELECT value FROM metadata WHERE key = 'semantic_sync_complete';").fetchone() is None
 
         # 7. Incompatible spec_embeddings schema (missing PRIMARY KEY on same version, wrong type on cross version)
-        idx.sync(auto_semantic=False)
+        idx.sync()
         conn.execute("DROP TABLE spec_embeddings;")
         conn.execute(
             "CREATE TABLE spec_embeddings (entity_id TEXT, content_sha256 TEXT NOT NULL, model_id TEXT NOT NULL, embedding BLOB NOT NULL);"
@@ -5754,7 +5917,7 @@ source_path: "src/svc_{i:02d}"
         assert _is_schema_current(conn)
 
         # 8. Partial managed-table subset (user_tables < _MANAGED_TABLES) + extra unmanaged table guards
-        idx.sync(auto_semantic=False)
+        idx.sync()
         _seed_embeddings(conn, count=4)
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '1');")
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('embedding_schema_ver', '0');")
@@ -5818,7 +5981,7 @@ source_path: "src/svc_{i:02d}"
         assert _is_schema_current(conn)
 
         # 10. Atomic rollback on mid-migration failure leaves spec_embeddings and metadata intact
-        idx.sync(auto_semantic=False)
+        idx.sync()
         _seed_embeddings(conn, count=6)
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '1');")
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.22.0');")
@@ -5872,7 +6035,7 @@ source_path: "src/svc_{i:02d}"
         conn.commit()
         ensure_cache_schema(conn, db_path=db_path)
         assert conn.execute("SELECT COUNT(*) FROM spec_embeddings;").fetchone()[0] == 6
-        idx.sync(auto_semantic=False)
+        idx.sync()
         remaining_ids = {r[0] for r in conn.execute("SELECT entity_id FROM spec_embeddings;").fetchall()}
         assert remaining_ids == {f"CNT-ITEM-{i:02d}" for i in range(1, 6)}
 
@@ -5954,7 +6117,7 @@ def test_repo_map_ranks_by_code_couplings_centrality_and_degrades_gracefully(tmp
 
     idx = ArchitecturalIndex(db_path=repo / "eidos" / ".cache" / "index.db", repo_root=repo, eidos_dir=repo / "eidos")
     try:
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
         tight_map = idx.get_repo_map(max_tokens=70)
         assert "src/app/z_shared_hub.py" in tight_map
         assert "class SharedHub" in tight_map

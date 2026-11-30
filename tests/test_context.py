@@ -1247,7 +1247,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
 
     idx = ArchitecturalIndex(eidos_dir=eidos_dir, repo_root=repo)
     try:
-        idx.sync(auto_semantic=False)
+        idx.sync()
         conn = idx._get_connection()
 
         # Test imports persisted in code_symbols (is_test = 1) with ZERO leakage into production code_couplings
@@ -1291,7 +1291,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
         conn.commit()
         dirty_before, _, _ = idx.is_dirty()
         assert dirty_before is True
-        idx.sync(auto_semantic=False)
+        idx.sync()
         assert (
             conn.execute("SELECT COUNT(*) FROM code_symbols WHERE kind = 'import' AND is_test = 1;").fetchone()[0] >= 2
         )
@@ -1497,7 +1497,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
     try:
-        idx.sync(force=True, auto_semantic=False)
+        idx.sync(force=True)
 
         # 1. Zero memories -> memories key omitted from JSON and section omitted from Markdown (0-token overhead)
         sl_empty_mem = idx.get_tiered_context_slice(files=["src/pay/ledger.py"], tier="guardrails", use_semantic=False)
@@ -1613,7 +1613,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             encoding="utf-8",
         )
 
-        idx.sync(force=False, auto_semantic=False)
+        idx.sync(force=False)
 
         # 3. Anchor tier: <=2 anchored, 0 globals, minimal JSON keys, within 300-token budget
         sl_anchor = idx.get_tiered_context_slice(files=["src/pay/ledger.py"], tier="anchor", use_semantic=False)
@@ -1671,7 +1671,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             "== Why\nConcurrent retries previously caused phantom balance drift.\n",
             encoding="utf-8",
         )
-        idx.sync(force=False, auto_semantic=False)
+        idx.sync(force=False)
         sl_guard_clip = idx.get_tiered_context_slice(files=["src/pay/ledger.py"], tier="guardrails", use_semantic=False)
         exact_guard_clip = next(m for m in sl_guard_clip.to_dict()["memories"] if m["id"] == "MEM-LEDGER-EXACT-1111")
         assert len(exact_guard_clip["guidance"]) <= 220 and exact_guard_clip["guidance"].endswith("...")
@@ -1965,7 +1965,7 @@ def test_context_structural_tie_breaking_for_capabilities_and_policies(tmp_path)
     )
 
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
-    idx.sync(force=True, auto_semantic=False)
+    idx.sync(force=True)
     sl = build_tiered_context_slice(idx, files=["src/cli/entry.py"], tier="deep", use_semantic=False)
     assert [c["id"] for c in sl.capabilities[:2]] == ["CAP-ZETA-CORE", "CAP-ALPHA-TINY"]
     assert [p["id"] for p in sl.policies] == ["POL-ZETA-BLOCKING", "POL-MID-BLOCKING", "POL-ALPHA-ADVISORY"]
