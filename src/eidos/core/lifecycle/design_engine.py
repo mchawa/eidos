@@ -1,5 +1,6 @@
 """Design engine: scaffolds Multi-Design Systems, W3C DTCG tokens, UI components, screens, clients, and flows."""
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -7,6 +8,8 @@ from typing import Any
 import orjson
 
 from eidos.core.workspace.assets import render_spec_template
+
+_logger = logging.getLogger(__name__)
 
 DESIGN_SPEC_KEYS = ("design-system", "ui-component", "screen", "client", "flow")
 
@@ -38,8 +41,8 @@ def _resolve_design_entity_ref(
                     if doc_id:
                         parsed_id = doc_id
                         break
-                except Exception:
-                    pass
+                except (OSError, ValueError) as exc:
+                    _logger.debug("Skipping unreadable design spec %s: %s", cf, exc)
         if rel_path.name.lower() == default_filename and rel_path.parent.name:
             clean_slug = rel_path.parent.name.lower().removeprefix(prefix_lower)
         elif parsed_id:

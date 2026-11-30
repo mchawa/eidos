@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import subprocess
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
+
+_logger = logging.getLogger(__name__)
 
 
 def _sanitize_changelog_text(text: str) -> str:
@@ -212,12 +215,14 @@ class ChangelogGenerator:
                 if p not in candidates and p.is_file() and not p.is_symlink():
                     candidates.append(p)
         for cand in candidates:
-            with contextlib.suppress(Exception):
+            try:
                 doc = parse_spec_file(cand)
                 if doc.doc_type == "product/system":
                     title = str(doc.frontmatter.get("title") or doc.title or "").strip()
                     if title:
                         return title
+            except (OSError, ValueError) as exc:
+                _logger.debug("Skipping unreadable system spec candidate %s: %s", cand, exc)
         return self.root.name or "this project"
 
     def _batch_resolve_delta_commits(self, deltas_dir: Path) -> tuple[dict[Path, str], dict[str, str]]:
@@ -422,7 +427,8 @@ class ChangelogGenerator:
                         "commit": commit,
                     }
                 )
-            except Exception:
+            except (OSError, ValueError) as exc:
+                _logger.debug("Skipping unreadable SpecDelta %s during changelog scan: %s", df, exc)
                 continue
 
         results.sort(key=lambda item: str(item["id"]).lower())

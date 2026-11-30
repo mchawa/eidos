@@ -4,6 +4,7 @@ from pathlib import Path
 
 import orjson
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -27,6 +28,16 @@ def _nested_subproject_hints(path: Path | None) -> list[str]:
         return []
     nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd())]
     return format_rel_eidos_paths(nested) if nested else []
+
+
+def _format_semantic_error_cell(eidos_dir: Path, last_err: object, log_path_raw: object) -> str:
+    """Format a Rich-escaped error summary cell with optional relative path to ``semantic_sync.log``."""
+    log_display = ""
+    if log_path_raw:
+        lp = Path(str(log_path_raw))
+        log_display = str(lp.relative_to(eidos_dir.parent)) if lp.is_relative_to(eidos_dir.parent) else str(lp)
+    log_suffix = f" [dim](see {escape(log_display)})[/dim]" if log_display else ""
+    return f"[bold red]{escape(str(last_err))}[/bold red]{log_suffix}"
 
 
 index_app = typer.Typer(
@@ -142,6 +153,13 @@ def index_status_cmd(
                 else f"[dim]{sem_state or 'unknown'}[/dim]"
             )
         grid.add_row("Semantic Index:", sem_display)
+        if sem_info.get("last_sync_error"):
+            grid.add_row(
+                "Semantic Sync Error:",
+                _format_semantic_error_cell(
+                    eidos_dir, sem_info["last_sync_error"], sem_info.get("last_sync_error_log")
+                ),
+            )
 
     console.print(Panel(grid, title="[bold blue]Eidos Architectural Knowledge Graph Index[/bold blue]", expand=False))
 
@@ -238,6 +256,8 @@ def index_sync_cmd(
                         )
             except Exception as exc:
                 sem_payload = {"status": "error", "error": str(exc)}
+                if not json_output:
+                    console.print(f"[bold yellow]⚠ Semantic sync failed:[/bold yellow] {escape(str(exc))}")
 
         if json_output:
             sync_status = "clean" if (stats.was_clean and not force) else ("rebuilt" if force else "synchronized")
@@ -611,6 +631,11 @@ def index_semantic_cmd(
             f"[bold white]{status['embedded_entities']}[/bold white] / {status['total_sliceable_entities']} "
             f"[dim]({status['fresh_embeddings']} fresh, {status['stale_or_missing_embeddings']} pending)[/dim]",
         )
+        if status.get("last_sync_error"):
+            grid.add_row(
+                "Last Sync Error:",
+                _format_semantic_error_cell(eidos_dir, status["last_sync_error"], status.get("last_sync_error_log")),
+            )
         console.print(
             Panel(grid, title="[bold blue]Eidos Semantic Embedding Index (Harrier ONNX)[/bold blue]", expand=False)
         )

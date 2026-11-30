@@ -460,6 +460,8 @@ class ArchitecturalIndex:
             "total_embeddable_entities": sem_full["total_embeddable_entities"],
             "fresh_entities": sem_full["fresh_entities"],
             "stale_or_missing_entities": sem_full["stale_or_missing_entities"],
+            "last_sync_error": sem_full["last_sync_error"],
+            "last_sync_error_log": sem_full["last_sync_error_log"],
         }
 
         return {

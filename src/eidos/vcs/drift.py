@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import logging
 import re
+import sqlite3
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,6 +77,8 @@ from eidos.vcs.structural import (
     _SymbolMapCache,
     get_system_level_spec_paths,
 )
+
+_logger = logging.getLogger(__name__)
 
 __all__ = [
     "POLYGLOT_TEST_PATTERNS",
@@ -203,7 +207,7 @@ def find_affected_memories(
     conn = None
     eff_catalog_ids = set(catalog_ids) if catalog_ids is not None else set()
     if idx is not None:
-        with contextlib.suppress(Exception):
+        try:
             conn = idx._get_connection()
             eff_catalog_ids.update(str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall())
             # Expand leaf touched CMP-* components to their owning parent CNT-* container IDs
@@ -232,6 +236,8 @@ def find_affected_memories(
                         sid = str(row["id"] or "").strip().upper()
                         if sid:
                             touched_set.add(sid)
+        except (sqlite3.Error, OSError) as exc:
+            _logger.debug("Skipping index-backed entity expansion in memory drift matching: %s", exc)
 
     mem_root = mem_dir.resolve()
     eval_root_res = eval_root.resolve()

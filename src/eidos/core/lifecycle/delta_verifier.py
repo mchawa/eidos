@@ -2,6 +2,8 @@
 
 import contextlib
 import hashlib
+import logging
+import sqlite3
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +17,8 @@ from eidos.core.lifecycle.catalog import (
 )
 from eidos.core.spec.models import resolve_entity_prefix_meta
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
+
+_logger = logging.getLogger(__name__)
 
 SUPPORTED_MUTATION_OPERATIONS: frozenset[str] = frozenset({"add", "modify", "remove", "deprecate"})
 
@@ -1200,7 +1204,7 @@ def detect_delta_conflicts(
             t_ids = sorted(rec["targets"].keys())
             if not t_ids:
                 continue
-            with contextlib.suppress(Exception):
+            try:
                 neighbors = idx.get_k_hop_neighborhood(t_ids, max_depth=1)
                 rec["neighbors"] = {
                     str(n["id"])
@@ -1209,6 +1213,8 @@ def detect_delta_conflicts(
                     and str(n["id"]) not in rec["targets"]
                     and str(n.get("type") or "") not in excluded_neighbor_types
                 }
+            except (sqlite3.Error, OSError, RuntimeError) as exc:
+                _logger.debug("Skipping 1-hop neighborhood expansion for %s: %s", t_ids, exc)
 
     destructive_ops = {"remove", "deprecate"}
     direct_conflicts: list[dict[str, Any]] = []

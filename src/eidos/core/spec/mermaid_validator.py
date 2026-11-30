@@ -14,6 +14,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import logging
 import os
 import queue
 import re
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.workspace.assets import get_mermaid_bundle_path
+
+_logger = logging.getLogger(__name__)
 
 MERMAID_BUNDLE_VERSION = "12.1.0"
 MERMAID_BUNDLE_SHA256 = "21007c7d6934db06f60540ba97e84bb20a9f8d55243a7234dfc394985e7a86bc"
@@ -451,7 +454,8 @@ class _QuickJSMermaidWorker:
             try:
                 ctx.eval_bytecode(bc_path.read_bytes())
                 return
-            except Exception:
+            except Exception as exc:
+                _logger.debug("Discarding unreadable QuickJS bytecode cache %s: %s", bc_path, exc)
                 with contextlib.suppress(OSError):
                     bc_path.unlink(missing_ok=True)
 
@@ -522,7 +526,7 @@ class _QuickJSMermaidWorker:
             self._closed = True
             reply_q: queue.Queue[tuple[bool, str]] = queue.Queue(maxsize=1)
             self._req_q.put((None, reply_q))
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(queue.Empty):
                 reply_q.get(timeout=2.0)
 
 

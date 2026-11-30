@@ -6148,3 +6148,574 @@ def test_repo_map_ranks_by_code_couplings_centrality_and_degrades_gracefully(tmp
         assert "class SharedHub" in fallback_map
     finally:
         idx.close()
+
+
+def test_detached_semantic_worker_stderr_log_capture_and_cli_surfacing(tmp_path: Path, monkeypatch) -> None:
+    """Verify detached worker stderr is captured in semantic_sync.log, surfaced in status/doctor, and cleared on success."""
+    import json
+    import time
+
+    from typer.testing import CliRunner
+
+    from eidos.cli.main import app
+    from eidos.core.index.semantic import (
+        _get_semantic_worker_log_path,
+        _read_last_semantic_worker_error,
+        _release_semantic_worker_lock,
+        _spawn_detached_semantic_worker,
+        _try_acquire_semantic_worker_lock,
+        get_semantic_index_status,
+        resolve_semantic_model_dir,
+        sync_spec_embeddings,
+    )
+    from eidos.core.lifecycle.initializer import init_repository
+
+    repo = tmp_path / "worker_log_repo"
+    init_repository(repo, title="Worker Log Repo")
+    eidos_dir = repo / "eidos"
+    db_path = eidos_dir / ".cache" / "index.db"
+
+    # Provision fake invalid model artifacts so the real detached child process fails at runtime
+    model_dir = resolve_semantic_model_dir(eidos_dir)
+    (model_dir / "onnx").mkdir(parents=True, exist_ok=True)
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"not-a-valid-onnx-file")
+    (model_dir / "onnx" / "model_quantized.onnx_data").write_bytes(b"fake-weights")
+    (model_dir / "tokenizer.json").write_text("{not-valid-json", encoding="utf-8")
+
+    idx = ArchitecturalIndex(db_path=db_path, repo_root=repo, eidos_dir=eidos_dir)
+    try:
+        idx.sync(force=True)
+        conn = idx._get_connection()
+
+        # Unset PYTEST_CURRENT_TEST so _spawn_detached_semantic_worker spawns a real child Python process
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        _spawn_detached_semantic_worker(conn, eidos_dir, db_path, _preflight_checked=True, _skip_staleness_check=True)
+
+        log_path = _get_semantic_worker_log_path(eidos_dir)
+        lock_path = eidos_dir / ".cache" / "semantic_sync.lock"
+
+        # Wait up to 10s for the real child process to crash, write stderr, and release the lock
+        deadline = time.monotonic() + 10.0
+        captured_err: str | None = None
+        while time.monotonic() < deadline:
+            captured_err = _read_last_semantic_worker_error(eidos_dir)
+            if captured_err:
+                break
+            time.sleep(0.05)
+
+        assert log_path.is_file()
+        assert captured_err is not None and len(captured_err) > 0
+
+        # While a worker lock is actively held, last_sync_error is suppressed to avoid false alarms
+        lock_fd = _try_acquire_semantic_worker_lock(lock_path)
+        assert lock_fd is not None
+        try:
+            assert _read_last_semantic_worker_error(eidos_dir, sync_in_progress=True) is None
+        finally:
+            _release_semantic_worker_lock(lock_fd, lock_path)
+
+        # Include Rich-bracket characters in log to verify Rich markup escaping across status and doctor
+        log_path.write_text(
+            "Traceback (most recent call last):\nOSError: [Errno 13] Permission denied\n", encoding="utf-8"
+        )
+
+        st = get_semantic_index_status(conn, eidos_dir)
+        assert st["last_sync_error"] == "OSError: [Errno 13] Permission denied"
+        assert st["last_sync_error_log"] == str(log_path)
+
+        runner = CliRunner()
+        res_status_json = runner.invoke(app, ["index", "status", "-p", str(eidos_dir), "--json"])
+        assert res_status_json.exit_code == 0, res_status_json.output
+        payload_status = json.loads(res_status_json.output)
+        assert payload_status["semantic"]["last_sync_error"] == "OSError: [Errno 13] Permission denied"
+
+        res_status_rich = runner.invoke(app, ["index", "status", "-p", str(eidos_dir)])
+        assert res_status_rich.exit_code == 0, res_status_rich.output
+        assert "Semantic Sync Error:" in res_status_rich.output
+        assert "[Errno 13] Permission denied" in res_status_rich.output
+        assert "semantic_sync.log" in res_status_rich.output
+
+        res_sem_rich = runner.invoke(app, ["index", "semantic", "status", "-p", str(eidos_dir)])
+        assert res_sem_rich.exit_code == 0, res_sem_rich.output
+        assert "Last Sync Error:" in res_sem_rich.output
+        assert "[Errno 13] Permission denied" in res_sem_rich.output
+
+        res_doc_json = runner.invoke(app, ["doctor", "-p", str(repo), "--json"])
+        payload_doc = json.loads(res_doc_json.output)
+        assert payload_doc["checks"]["semantic_index"]["status"] == "worker_error"
+        assert payload_doc["checks"]["semantic_index"]["last_sync_error"] == "OSError: [Errno 13] Permission denied"
+
+        res_doc_rich = runner.invoke(app, ["doctor", "-p", str(repo)])
+        assert "Semantic Index" in res_doc_rich.output
+        assert "[Errno 13] Permission denied" in res_doc_rich.output
+
+        # A subsequent successful sync clears semantic_sync.log and resets last_sync_error to None
+        import struct
+
+        def _fake_encode(texts: list[str]) -> list[bytes]:
+            return [struct.pack("<4f", 1.0, 0.0, 0.0, 0.0) for _ in texts]
+
+        sync_spec_embeddings(conn, eidos_dir, force=True, encode_fn=_fake_encode)
+        assert not log_path.exists()
+        assert get_semantic_index_status(conn, eidos_dir)["last_sync_error"] is None
+
+        # Edge cases: empty log, whitespace-only log, >240-char truncation, truncate_stderr=True, and Popen OSError capture
+        from eidos.cli.doctor_hook_commands import _check_semantic_index
+        from eidos.core.index.semantic import _clear_semantic_worker_log
+
+        log_path.write_text("", encoding="utf-8")
+        assert _read_last_semantic_worker_error(eidos_dir) is None
+        log_path.write_text("   \n\t\n", encoding="utf-8")
+        assert _read_last_semantic_worker_error(eidos_dir) is None
+        log_path.write_text("E" * 300 + "\n", encoding="utf-8")
+        trunc_err = _read_last_semantic_worker_error(eidos_dir)
+        assert trunc_err is not None and len(trunc_err) == 240 and trunc_err.endswith("...")
+        _clear_semantic_worker_log(eidos_dir, truncate_stderr=True)
+        assert not log_path.exists()
+
+        # Popen failure records spawn error in semantic_sync.log and releases lock
+        import subprocess as _sub
+
+        def _raise_popen(*args, **kwargs):
+            raise OSError("spawn blocked")
+
+        monkeypatch.setattr(_sub, "Popen", _raise_popen)
+        _spawn_detached_semantic_worker(conn, eidos_dir, db_path, _preflight_checked=True, _skip_staleness_check=True)
+        assert "spawn blocked" in (_read_last_semantic_worker_error(eidos_dir) or "")
+        _clear_semantic_worker_log(eidos_dir, truncate_stderr=False)
+
+        # Verify doctor _check_semantic_index covers unavailable and every semantic state cleanly
+        assert _check_semantic_index(None, repo)["status"] == "unavailable"
+        for state_name in (
+            "ready",
+            "syncing",
+            "stale",
+            "incomplete",
+            "not_synced",
+            "not_provisioned",
+            "not_installed",
+            "disabled",
+        ):
+            chk = _check_semantic_index(
+                {
+                    "state": state_name,
+                    "fresh_entities": 2,
+                    "total_embeddable_entities": 4,
+                    "stale_or_missing_entities": 2,
+                    "last_sync_error": None,
+                    "last_sync_error_log": None,
+                },
+                repo,
+            )
+            assert chk["status"] == state_name and chk["ok"] is True
+    finally:
+        idx.close()
+
+
+def test_index_sync_non_json_prints_semantic_error_warning(tmp_path: Path, monkeypatch) -> None:
+    """Verify non-JSON `eidos index sync` surfaces semantic sync exceptions instead of swallowing them silently."""
+    from typer.testing import CliRunner
+
+    from eidos.cli.main import app
+    from eidos.core.lifecycle.initializer import init_repository
+
+    repo = tmp_path / "sync_err_repo"
+    init_repository(repo, title="Sync Err Repo")
+    eidos_dir = repo / "eidos"
+
+    monkeypatch.setattr(
+        ArchitecturalIndex,
+        "get_semantic_status",
+        lambda self: {"runtime_available": True, "model_ready": True, "stale_or_missing_embeddings": 3},
+    )
+
+    def _boom(self, force: bool = False):
+        raise RuntimeError("ONNX session exploded at [/model/st/0]")
+
+    monkeypatch.setattr(ArchitecturalIndex, "sync_semantic", _boom)
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["index", "sync", "-p", str(eidos_dir)])
+    assert res.exit_code == 0, res.output
+    assert "Semantic sync failed" in res.output
+    assert "[/model/st/0]" in res.output
+
+
+def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, monkeypatch, caplog) -> None:
+    """Verify narrowed exception handlers log structured diagnostics instead of silently swallowing errors."""
+    import builtins
+    import logging
+    import sqlite3
+    import sys
+
+    from eidos.core.index import semantic as sem_mod
+    from eidos.core.lifecycle import audit as audit_mod
+    from eidos.core.lifecycle import changelog as changelog_mod
+    from eidos.core.lifecycle import design_engine as design_mod
+    from eidos.core.lifecycle.initializer import init_repository
+    from eidos.vcs import drift as drift_mod
+    from eidos.vcs import structural as structural_mod
+
+    repo = tmp_path / "narrow_exc_repo"
+    init_repository(repo, title="Narrow Exc Repo")
+    eidos_dir = repo / "eidos"
+
+    with caplog.at_level(logging.DEBUG):
+        # 1. semantic.py: custom encoder + engine failures log warnings and degrade to None
+        sem_mod._CUSTOM_ENCODE_FNS[str(eidos_dir.resolve())] = lambda _t: (_ for _ in ()).throw(
+            RuntimeError("bad custom")
+        )
+        try:
+            assert sem_mod.encode_semantic_query("billing", eidos_dir) is None
+        finally:
+            sem_mod._CUSTOM_ENCODE_FNS.pop(str(eidos_dir.resolve()), None)
+
+        class _BoomEngine:
+            def encode_texts(self, texts, is_query=False):
+                raise RuntimeError("bad engine")
+
+        monkeypatch.setattr(sem_mod, "get_semantic_engine", lambda _d: _BoomEngine())
+        assert sem_mod.encode_semantic_query("billing", eidos_dir) is None
+
+        # 2. semantic.py: _clear_semantic_worker_log truncates active stderr when stderr IS semantic_sync.log
+        log_path = sem_mod._get_semantic_worker_log_path(eidos_dir)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("warning noise\n", encoding="utf-8")
+        with open(log_path, "r+", encoding="utf-8") as fake_err:
+            monkeypatch.setattr(sys, "stderr", fake_err)
+            sem_mod._clear_semantic_worker_log(eidos_dir, truncate_stderr=True)
+        assert not log_path.exists()
+
+        # 3. semantic.py: _read_last_semantic_worker_error handles OSError cleanly
+        log_path.write_text("boom\n", encoding="utf-8")
+        orig_open = builtins.open
+
+        def _deny_log_open(file, *args, **kwargs):
+            if Path(file) == log_path:
+                raise OSError("denied")
+            return orig_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", _deny_log_open)
+        assert sem_mod._read_last_semantic_worker_error(eidos_dir, sync_in_progress=False) is None
+        monkeypatch.setattr(builtins, "open", orig_open)
+        log_path.unlink(missing_ok=True)
+
+        # 4. semantic.py: config OSError in get_semantic_index_status & _maybe_trigger_semantic_catchup_for_query
+        from eidos.core.workspace import config as cfg_mod
+
+        def _boom_cfg(*args, **kwargs):
+            raise OSError("cfg unreadable")
+
+        monkeypatch.setattr(cfg_mod, "load_repo_config_with_errors", _boom_cfg)
+        st = sem_mod.get_semantic_index_status(None, eidos_dir)
+        assert st["enabled"] is True
+
+        idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
+        try:
+            idx.sync(force=True)
+            conn = idx._get_connection()
+            monkeypatch.setattr(sem_mod, "_passes_detached_worker_preflight", lambda _c, _d: True)
+            sem_mod._maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
+
+            # _refresh_stale_embeddings_for_query degrades cleanly on sqlite3.Error
+            class _BadConn:
+                def execute(self, sql, *args, **kwargs):
+                    if "spec_embeddings" in sql:
+                        raise sqlite3.OperationalError("table locked")
+                    return conn.execute(sql, *args, **kwargs)
+
+            assert sem_mod._refresh_stale_embeddings_for_query(_BadConn(), eidos_dir) == 0
+
+            # _run_detached_semantic_worker clears log on successful sync
+            monkeypatch.setattr(sem_mod, "sync_spec_embeddings", lambda *a, **kw: {"encoded_entities": 0})
+            log_path.write_text("stale err\n", encoding="utf-8")
+            sem_mod._run_detached_semantic_worker(idx.db_path, eidos_dir, eidos_dir / ".cache" / "w.lock", None)
+            assert not log_path.exists()
+        finally:
+            idx.close()
+        monkeypatch.undo()
+
+        # 5. structural.py: invalid YAML frontmatter and SQLite error in sibling lookup
+        assert structural_mod._parse_frontmatter(":::\n  [unclosed") is None
+
+        class _BrokenIdx:
+            def _get_connection(self):
+                raise sqlite3.OperationalError("db closed")
+
+        assert structural_mod._filter_sibling_relocated_symbols(
+            ["foo"],
+            cf="src/a.py",
+            cid="CMP-A",
+            all_comp_mappings=[],
+            smap=None,
+            idx=_BrokenIdx(),
+        ) == ["foo"]
+
+        # 6. design_engine.py, audit.py, changelog.py: unreadable spec file logs debug and degrades cleanly
+        sample_spec = eidos_dir / "system.adoc"
+
+        def _boom_parse(_p):
+            raise OSError("unreadable spec")
+
+        monkeypatch.setattr(design_mod, "render_spec_template", design_mod.render_spec_template)
+        from eidos.core.spec import parser as parser_mod
+
+        monkeypatch.setattr(parser_mod, "parse_spec_file", _boom_parse)
+        ref_id, _ = design_mod._resolve_design_entity_ref(str(sample_spec), "DS-", "design-system.adoc", eidos_dir)
+        assert ref_id.startswith("DS-")
+
+        monkeypatch.setattr(audit_mod, "parse_spec_file", _boom_parse)
+        auditor = audit_mod.AuditEngine(eidos_dir=eidos_dir, repo_root=repo)
+        assert auditor._is_delta_applied("eidos/system.adoc") is False
+
+        monkeypatch.setattr(changelog_mod, "parse_spec_file", _boom_parse)
+        cg = changelog_mod.ChangelogGenerator(repo_root=repo, eidos_dir=eidos_dir)
+        assert cg._resolve_project_name() == repo.name
+        (eidos_dir / "deltas").mkdir(exist_ok=True)
+        (eidos_dir / "deltas" / "dlt-2026-001.adoc").write_text("---\nid: DLT-2026-001\n---\n", encoding="utf-8")
+        assert cg.get_applied_deltas() == []
+
+        # 7. drift.py: find_affected_memories degrades cleanly on sqlite3.Error from index
+        monkeypatch.undo()
+        mem_dir = eidos_dir / "memory"
+        mem_dir.mkdir(exist_ok=True)
+        (mem_dir / "mem-sample-1234.adoc").write_text(
+            "---\ntype: agent/memory\nid: MEM-SAMPLE-1234\ntitle: Sample\ncategory: feedback\n"
+            "status: active\nsummary: Sample.\nverified_at: '2026-11-30'\ntargets:\n  paths:\n    - src/a.py\n---\n= Sample\n",
+            encoding="utf-8",
+        )
+        res_mem = drift_mod.find_affected_memories(
+            eval_eidos=eidos_dir,
+            eval_root=repo,
+            changed_non_memory_paths=["src/a.py"],
+            touched_components=["CMP-A"],
+            idx=_BrokenIdx(),
+        )
+        assert isinstance(res_mem, list)
+
+
+def _build_synthetic_harrier_onnx_bytes() -> bytes:
+    """Build a valid ~8.8 KiB ONNX opset-13 model matching Harrier's exact I/O and GQA dummy-output contract."""
+    import numpy as np
+
+    def _varint(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            if n:
+                out.append(b | 0x80)
+            else:
+                out.append(b)
+                break
+        return bytes(out)
+
+    def _tag(field: int, wt: int) -> bytes:
+        return _varint((field << 3) | wt)
+
+    def _bytes_field(field: int, data: bytes) -> bytes:
+        return _tag(field, 2) + _varint(len(data)) + data
+
+    def _str_field(field: int, s: str) -> bytes:
+        return _bytes_field(field, s.encode("utf-8"))
+
+    def _int_field(field: int, v: int) -> bytes:
+        return _tag(field, 0) + _varint(v)
+
+    def _attr_int(name: str, v: int) -> bytes:
+        return _str_field(1, name) + _int_field(3, v) + _int_field(20, 2)
+
+    def _node(op_type: str, inputs: list[str], outputs: list[str], name: str, attrs: list[bytes] = ()) -> bytes:
+        buf = b"".join(_str_field(1, i) for i in inputs)
+        buf += b"".join(_str_field(2, o) for o in outputs)
+        buf += _str_field(3, name) + _str_field(4, op_type)
+        buf += b"".join(_bytes_field(5, a) for a in attrs)
+        return buf
+
+    def _value_info(name: str, elem_type: int, dims: list[int | str]) -> bytes:
+        dim_msgs = [_bytes_field(1, _int_field(1, d) if isinstance(d, int) else _str_field(2, d)) for d in dims]
+        tensor_type = _int_field(1, elem_type) + _bytes_field(2, b"".join(dim_msgs))
+        return _str_field(1, name) + _bytes_field(2, _bytes_field(1, tensor_type))
+
+    def _tensor_init(name: str, elem_type: int, dims: list[int], raw_data: bytes) -> bytes:
+        return (
+            b"".join(_int_field(1, d) for d in dims)
+            + _int_field(2, elem_type)
+            + _str_field(8, name)
+            + _bytes_field(9, raw_data)
+        )
+
+    weights = np.zeros((2, 1024), dtype=np.float32)
+    weights[0, 0] = 1.0
+    weights[1, 1] = 10.0
+    axes_1 = np.array([1], dtype=np.int64)
+    zero_ratio = np.array(0.0, dtype=np.float32)
+
+    nodes = [
+        _node("Cast", ["input_ids"], ["ids_f"], "cast_ids", [_attr_int("to", 1)]),
+        _node("Cast", ["attention_mask"], ["mask_f"], "cast_mask", [_attr_int("to", 1)]),
+        _node("Mul", ["ids_f", "mask_f"], ["masked_ids"], "mul_mask"),
+        _node("ReduceSum", ["masked_ids", "axes_1"], ["f0"], "sum_ids", [_attr_int("keepdims", 1)]),
+        _node("ReduceSum", ["mask_f", "axes_1"], ["f1"], "sum_mask", [_attr_int("keepdims", 1)]),
+        _node("Concat", ["f0", "f1"], ["feats"], "concat_feats", [_attr_int("axis", 1)]),
+        _node("MatMul", ["feats", "W"], ["raw_emb"], "proj_emb"),
+        _node("Dropout", ["raw_emb", "zero_ratio"], ["sentence_embedding", "/layer0/present_k_dummy"], "drop_gqa"),
+    ]
+    inits = [
+        _tensor_init("W", 1, [2, 1024], weights.tobytes()),
+        _tensor_init("axes_1", 7, [1], axes_1.tobytes()),
+        _tensor_init("zero_ratio", 1, [], zero_ratio.tobytes()),
+    ]
+    inputs = [
+        _value_info("input_ids", 7, ["batch", "seq"]),
+        _value_info("attention_mask", 7, ["batch", "seq"]),
+    ]
+    outputs = [
+        _value_info("sentence_embedding", 1, ["batch", 1024]),
+    ]
+    graph = (
+        b"".join(_bytes_field(1, n) for n in nodes)
+        + _str_field(2, "synthetic_harrier")
+        + b"".join(_bytes_field(5, i) for i in inits)
+        + b"".join(_bytes_field(11, x) for x in inputs)
+        + b"".join(_bytes_field(12, o) for o in outputs)
+    )
+    opset = _str_field(1, "") + _int_field(2, 13)
+    return _int_field(1, 7) + _bytes_field(7, graph) + _bytes_field(8, opset)
+
+
+def test_real_onnx_runtime_end_to_end_sync_query_and_detached_worker(tmp_path: Path, monkeypatch) -> None:
+    """Exercise real onnxruntime + tokenizers + numpy end-to-end (pruning, sync, cosine search, and real detached worker)."""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("onnxruntime")
+    tokenizers = pytest.importorskip("tokenizers")
+    import time
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    from eidos.core.index.semantic import (
+        _SESSION_CACHE,
+        _get_semantic_worker_log_path,
+        _spawn_detached_semantic_worker,
+        encode_semantic_query,
+        get_semantic_index_status,
+        query_semantic_embeddings,
+        resolve_semantic_model_dir,
+        sync_spec_embeddings,
+    )
+    from eidos.core.lifecycle.initializer import init_repository
+    from eidos.core.lifecycle.scaffolder import create_spec
+
+    _ = tokenizers  # imported via importorskip
+    repo = tmp_path / "real_onnx_repo"
+    init_repository(repo, title="Real ONNX Repo")
+    eidos_dir = repo / "eidos"
+    db_path = eidos_dir / ".cache" / "index.db"
+
+    cap_billing = create_spec(eidos_dir, "capability", "CAP-BILLING", title="billing invoice")
+    cap_billing.write_text(
+        cap_billing.read_text(encoding="utf-8") + "\nbilling invoice payment\n",
+        encoding="utf-8",
+    )
+    cap_oauth = create_spec(eidos_dir, "capability", "CAP-OAUTH", title="oauth token")
+    cap_oauth.write_text(
+        cap_oauth.read_text(encoding="utf-8") + "\noauth token jwt session\n",
+        encoding="utf-8",
+    )
+
+    model_dir = resolve_semantic_model_dir(eidos_dir)
+    (model_dir / "onnx").mkdir(parents=True, exist_ok=True)
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(_build_synthetic_harrier_onnx_bytes())
+    (model_dir / "onnx" / "model_quantized.onnx_data").write_bytes(b"unused")
+
+    vocab = {
+        "<unk>": 1,
+        "billing": 2,
+        "invoice": 3,
+        "payment": 4,
+        "oauth": 60,
+        "token": 70,
+        "jwt": 80,
+        "session": 90,
+        "<|endoftext|>": 151643,
+    }
+    tok = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = Whitespace()
+    tok.save(str(model_dir / "tokenizer.json"))
+
+    cache_key = (str(model_dir.resolve()), "onnx/model_quantized.onnx")
+    idx = ArchitecturalIndex(db_path=db_path, repo_root=repo, eidos_dir=eidos_dir)
+    try:
+        idx.sync(force=True)
+        conn = idx._get_connection()
+
+        # 1. Real unmocked foreground sync through onnxruntime + tokenizers + GQA protobuf pruner
+        res = sync_spec_embeddings(conn, eidos_dir, force=True)
+        assert res["encoded_entities"] >= 3
+        assert (model_dir / "onnx" / "model_quantized.pruned.onnx").is_file()
+
+        st = get_semantic_index_status(conn, eidos_dir)
+        assert st["state"] == "ready"
+        assert st["stale_or_missing_entities"] == 0
+        assert st["last_sync_error"] is None
+
+        # Verify persisted SQLite BLOBs are finite, unit-norm 1,024-dim float32 vectors
+        rows = conn.execute("SELECT entity_id, embedding FROM spec_embeddings;").fetchall()
+        assert len(rows) >= 3
+        for row in rows:
+            blob = row["embedding"]
+            assert len(blob) == 1024 * 4
+            vec = np.frombuffer(blob, dtype=np.float32)
+            assert np.all(np.isfinite(vec))
+            assert abs(float(np.linalg.norm(vec)) - 1.0) < 1e-4
+
+        # 2. Real unmocked query encoding + right-padding mask verification + cosine scan + Hybrid RRF search
+        from eidos.core.index.semantic import get_semantic_engine
+
+        live_engine = get_semantic_engine(eidos_dir)
+        assert live_engine is not None
+        padded_blobs = live_engine.encode_texts(["billing", "billing invoice payment oauth token jwt session"])
+        assert len(padded_blobs) == 2
+        v_short = np.frombuffer(padded_blobs[0], dtype=np.float32)
+        v_single = np.frombuffer(live_engine.encode_texts(["billing"])[0], dtype=np.float32)
+        # Right-padded tokens (pad_id=151643) must be masked out identically to an unpadded single-item batch
+        assert float(np.dot(v_short, v_single)) > 0.9999
+
+        q_blob = encode_semantic_query("billing invoice", eidos_dir)
+        assert q_blob is not None and len(q_blob) == 1024 * 4
+        sem_hits = query_semantic_embeddings(conn, q_blob, limit=10, tau_min=0.0)
+        scores_by_id = {h["id"]: h["semantic_score"] for h in sem_hits}
+        assert scores_by_id["CAP-BILLING"] > scores_by_id["CAP-OAUTH"]
+
+        hybrid_hits = idx.query_fts("billing invoice", use_semantic=True)
+        assert hybrid_hits and hybrid_hits[0]["id"] == "CAP-BILLING"
+
+        # 3. Real unmocked detached child subprocess re-embeds a modified spec and clears semantic_sync.log
+        cap_oauth.write_text(
+            cap_oauth.read_text(encoding="utf-8") + "\noauth token jwt refreshed\n",
+            encoding="utf-8",
+        )
+        idx.sync(force=True)
+        assert get_semantic_index_status(conn, eidos_dir)["stale_or_missing_entities"] == 1
+
+        log_path = _get_semantic_worker_log_path(eidos_dir)
+        log_path.write_text("stale prior error\n", encoding="utf-8")
+
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        _spawn_detached_semantic_worker(conn, eidos_dir, db_path, _preflight_checked=True, _skip_staleness_check=True)
+
+        deadline = time.monotonic() + 15.0
+        final_st = get_semantic_index_status(conn, eidos_dir)
+        while time.monotonic() < deadline and final_st["state"] != "ready":
+            time.sleep(0.05)
+            final_st = get_semantic_index_status(conn, eidos_dir)
+
+        assert final_st["state"] == "ready", final_st
+        assert final_st["stale_or_missing_entities"] == 0
+        assert final_st["last_sync_error"] is None
+        assert not log_path.exists()
+    finally:
+        _SESSION_CACHE.pop(cache_key, None)
+        idx.close()

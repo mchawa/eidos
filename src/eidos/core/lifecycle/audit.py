@@ -10,6 +10,7 @@ Implements INV-DELTA-DELETION-AUDIT:
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -23,6 +24,8 @@ from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
 from eidos.core.spec.models import infer_entity_type_from_path
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.workspace.project import is_polyglot_test_file
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -290,8 +293,8 @@ class AuditEngine:
                                 if doc_id:
                                     resolved_id = doc_id
                                     break
-                            except Exception:
-                                pass
+                            except (OSError, ValueError) as exc:
+                                _logger.debug("Skipping unreadable candidate spec %s: %s", cf, exc)
                     if not resolved_id:
                         inferred = infer_entity_type_from_path(clean_p)
                         if inferred is not None and inferred[0] != "DLT-":
@@ -781,5 +784,6 @@ class AuditEngine:
             full_p = self.repo_root / delta_path
             doc = parse_spec_file(full_p)
             return str(doc.frontmatter.get("status", "")).strip().lower() in ("applied", "rejected")
-        except Exception:
+        except (OSError, ValueError) as exc:
+            _logger.debug("Unable to inspect delta status for %s: %s", delta_path, exc)
             return False

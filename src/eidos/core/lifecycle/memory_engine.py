@@ -9,7 +9,7 @@ formal ``DEC-*``, ``INV-*``, or ``POL-*`` specifications.
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import re
 import secrets
 import sqlite3
@@ -36,6 +36,8 @@ from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import find_repo_root
+
+_logger = logging.getLogger(__name__)
 
 VALID_MEMORY_CATEGORIES: tuple[str, ...] = ("feedback", "project", "reference")
 VALID_MEMORY_STATUSES: tuple[str, ...] = ("draft", "active", "promoted", "archived")
@@ -781,7 +783,9 @@ def _scan_precomputed_semantic_overlaps(
         if q_norm <= 1e-12:
             return None
         q_vec = q_vec / q_norm
-    except Exception:  # pragma: no cover
+    except Exception as exc:  # pragma: no cover
+        # onnxruntime pybind11 and tokenizers Rust FFI exceptions inherit directly from Exception
+        _logger.debug("Semantic query encoding failed during memory overlap scan; falling back to lexical: %s", exc)
         return None
 
     expected_rows = conn.execute(
@@ -1745,7 +1749,7 @@ def _audit_overlaps_for_active_memories(
 
     # Fast pre-computed semantic BLOB scan (0 ONNX inference calls!) when embeddings are complete
     if use_semantic:
-        with contextlib.suppress(ImportError, Exception):
+        try:
             import numpy as np
 
             from eidos.core.index.semantic import is_semantic_index_complete, unpack_embedding_f32
@@ -1826,6 +1830,8 @@ def _audit_overlaps_for_active_memories(
                     dup_pairs.sort(key=lambda r: (-r["score"], r["memory_a"], r["memory_b"]))
                     spec_overlaps.sort(key=lambda r: (-r["score"], r["memory_id"], r["spec_id"]))
                     return dup_pairs, spec_overlaps
+        except (ImportError, sqlite3.Error, ValueError, TypeError, struct.error, OSError) as exc:
+            _logger.debug("Semantic audit overlap scan unavailable; falling back to lexical: %s", exc)
 
     # Deterministic FTS5 BM25 fallback
     seen_pairs: set[tuple[str, str]] = set()

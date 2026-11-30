@@ -6,7 +6,9 @@ specification diffs, and evaluates 1-hop and design subgraph coverage.
 
 from __future__ import annotations
 
+import logging
 import re
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +16,11 @@ from typing import Any
 
 import orjson
 
-from eidos.core.spec.parser import safe_load_yaml, split_frontmatter_and_body
+from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
 from eidos.core.workspace.project import match_path_pattern
 from eidos.vcs.diff import _get_file_versions
+
+_logger = logging.getLogger(__name__)
 
 SYSTEM_LEVEL_SPEC_PATHS = (
     "eidos/system.adoc",
@@ -262,8 +266,8 @@ def _filter_sibling_relocated_symbols(
                     present_in_siblings.add(sym)
                     if parent:
                         present_in_siblings.add(f"{parent}.{sym}")
-        except Exception:
-            pass
+        except (sqlite3.Error, OSError) as exc:
+            _logger.debug("Skipping sibling symbol lookup due to SQLite error: %s", exc)
         remaining = [s for s in remaining if s not in present_in_siblings]
     return remaining
 
@@ -304,7 +308,7 @@ def _parse_frontmatter(raw: str | None) -> dict[str, Any] | None:
         return {}
     try:
         data = safe_load_yaml(raw)
-    except Exception:
+    except YamlError:
         return None
     if data is None:
         return {}
@@ -387,13 +391,13 @@ class _SpecDiffInspector:
         if spec_lower.endswith(".json"):
             try:
                 return _canonical(orjson.loads(old)) != _canonical(orjson.loads(new))
-            except Exception:
+            except (orjson.JSONDecodeError, TypeError, ValueError):
                 return _normalize_ws(old) != _normalize_ws(new)
 
         if spec_lower.endswith((".yaml", ".yml")):
             try:
                 return _canonical(safe_load_yaml(old)) != _canonical(safe_load_yaml(new))
-            except Exception:
+            except (YamlError, TypeError, ValueError):
                 return _normalize_ws(old) != _normalize_ws(new)
 
         old_raw, old_body = _split_spec(old)

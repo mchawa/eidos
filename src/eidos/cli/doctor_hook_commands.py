@@ -9,6 +9,7 @@ from typing import Any
 
 import orjson
 import typer
+from rich.markup import escape
 from rich.table import Table
 
 import eidos
@@ -229,6 +230,72 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
     }
 
 
+_DOCTOR_SEMANTIC_BADGES: dict[str, str] = {
+    "worker_error": "[bold yellow]WARN[/bold yellow]",
+    "ready": "[bold green]PASS[/bold green]",
+    "syncing": "[bold cyan]SYNCING[/bold cyan]",
+    "stale": "[bold yellow]WARN[/bold yellow]",
+    "incomplete": "[bold yellow]WARN[/bold yellow]",
+    "not_synced": "[yellow]NOT SYNCED[/yellow]",
+    "disabled": "[dim]DISABLED[/dim]",
+    "not_provisioned": "[dim]OPTIONAL[/dim]",
+    "not_installed": "[dim]OPTIONAL[/dim]",
+}
+
+
+def _check_semantic_index(sem_info: dict[str, Any] | None, repo_root: Path) -> dict[str, Any]:
+    """Report non-blocking advisory health summary of the optional semantic embedding index and worker log."""
+    if not isinstance(sem_info, dict):
+        return {
+            "ok": True,
+            "status": "unavailable",
+            "state": None,
+            "last_sync_error": None,
+            "last_sync_error_log": None,
+            "detail": "Index not initialized",
+        }
+    state = str(sem_info.get("state") or "unknown")
+    fresh = int(sem_info.get("fresh_entities") or 0)
+    total_emb = int(sem_info.get("total_embeddable_entities") or 0)
+    stale = int(sem_info.get("stale_or_missing_entities") or 0)
+    last_err = sem_info.get("last_sync_error")
+    log_raw = sem_info.get("last_sync_error_log")
+    if last_err:
+        log_display = ""
+        if log_raw:
+            lp = Path(str(log_raw))
+            log_display = str(lp.relative_to(repo_root)) if lp.is_relative_to(repo_root) else str(lp)
+        loc_hint = f" (see {log_display}; run 'eidos index semantic sync')" if log_display else ""
+        return {
+            "ok": True,
+            "status": "worker_error",
+            "state": state,
+            "last_sync_error": str(last_err),
+            "last_sync_error_log": str(log_raw) if log_raw else None,
+            "detail": f"Background worker failed: {last_err}{loc_hint}",
+        }
+    details = {
+        "ready": f"READY ({fresh}/{total_emb} fresh)",
+        "syncing": f"SYNCING ({fresh}/{total_emb} fresh, {stale} pending)",
+        "stale": (
+            f"STALE ({fresh}/{total_emb} fresh, {stale} stale — refreshes on next query or 'eidos index semantic sync')"
+        ),
+        "incomplete": f"INCOMPLETE ({fresh}/{total_emb} fresh — run 'eidos index semantic sync')",
+        "not_synced": f"Model ready (0/{total_emb} embedded — run 'eidos index semantic sync')",
+        "not_provisioned": "Runtime installed — run 'eidos index semantic setup'",
+        "not_installed": "Optional (FTS5 BM25 only; install 'eidos-ai[semantic]')",
+        "disabled": "Disabled via eidos.yaml (context.semantic.enabled: false)",
+    }
+    return {
+        "ok": True,
+        "status": state,
+        "state": state,
+        "last_sync_error": None,
+        "last_sync_error_log": None,
+        "detail": details.get(state, state),
+    }
+
+
 def doctor_cmd(
     path: Path | None = typer.Option(
         None,
@@ -334,12 +401,16 @@ def doctor_cmd(
     db_path = eidos_dir / ".cache" / "index.db"
     index_ok = False
     index_entities = 0
+    semantic_info: dict[str, Any] | None = None
     if specs_exist:
         try:
             idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
             st = idx.get_index_status()
             index_ok = True
             index_entities = st.get("total_entities", 0)
+            sem_raw = st.get("semantic")
+            if isinstance(sem_raw, dict):
+                semantic_info = sem_raw
         except (OSError, RuntimeError):
             index_ok = False
 
@@ -361,6 +432,7 @@ def doctor_cmd(
     agents_md_check = _check_onboarding_governance(plugin_root)
     open_deltas_check = _check_open_deltas(eidos_dir, specs_exist, schema_error_paths=schema_error_paths)
     team_memories_check = _check_team_memories(eidos_dir, specs_exist)
+    semantic_index_check = _check_semantic_index(semantic_info, repo_root)
     cli_update = (
         check_cli_update_status() if repo_cfg.plugin.updates_check else check_cli_update_status(allow_network=False)
     )
@@ -421,6 +493,7 @@ def doctor_cmd(
         "agents_md": agents_md_check,
         "open_deltas": open_deltas_check,
         "team_memories": team_memories_check,
+        "semantic_index": semantic_index_check,
     }
     overall_ok = (
         cli_ok
@@ -559,6 +632,14 @@ def doctor_cmd(
         "Team Memories",
         mem_badge,
         str(team_memories_check["detail"]),
+    )
+
+    sem_chk_status = str(semantic_index_check.get("status") or "unavailable")
+    sem_badge = _DOCTOR_SEMANTIC_BADGES.get(sem_chk_status, "[dim]SKIPPED[/dim]")
+    table.add_row(
+        "Semantic Index",
+        sem_badge,
+        escape(str(semantic_index_check["detail"])),
     )
 
     console.print(table)

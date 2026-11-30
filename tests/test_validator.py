@@ -6266,3 +6266,139 @@ def test_agent_memory_schema_defs_and_nonblocking_isolation(tmp_path):
         doc = parse_spec_file(bad_p)
         errs = sv.validate_document(doc, root_dir=eidos_dir)
         assert not doc.is_valid and errs, f"Expected {fname} to fail agent/memory schema validation"
+
+
+def test_no_silent_broad_except_or_devnull_worker_subprocesses() -> None:
+    """Guardrail preventing silent broad exception swallowing, DEVNULL Popen stderr, and multi-statement python -c strings."""
+    import ast
+
+    def _is_devnull_expr(expr: ast.AST | None) -> bool:
+        return (isinstance(expr, ast.Attribute) and expr.attr == "DEVNULL") or (
+            isinstance(expr, ast.Name) and expr.id == "DEVNULL"
+        )
+
+    def _extract_str_fragments(expr: ast.AST | None, bindings: dict[str, ast.AST], depth: int = 0) -> str:
+        if expr is None or depth > 6:
+            return ""
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            return expr.value
+        if isinstance(expr, ast.JoinedStr):
+            return "".join(_extract_str_fragments(v, bindings, depth + 1) for v in expr.values)
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            return _extract_str_fragments(expr.left, bindings, depth + 1) + _extract_str_fragments(
+                expr.right, bindings, depth + 1
+            )
+        if isinstance(expr, ast.Name) and expr.id in bindings:
+            return _extract_str_fragments(bindings[expr.id], bindings, depth + 1)
+        return ""
+
+    def _is_broad_exc_type(exc_type: ast.AST | None) -> bool:
+        if exc_type is None:
+            return True
+        if isinstance(exc_type, ast.Name):
+            return exc_type.id in ("Exception", "BaseException")
+        if isinstance(exc_type, ast.Tuple):
+            return any(_is_broad_exc_type(e) for e in exc_type.elts)
+        return False
+
+    src_root = Path(__file__).resolve().parent.parent / "src" / "eidos"
+    violations: list[str] = []
+
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(src_root.parent.parent).as_posix()
+        if rel.startswith("src/eidos/portal/frontend/"):
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=rel)
+
+        parent_map: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parent_map[child] = parent
+
+        def _enclosing_func(
+            node: ast.AST,
+            pmap: dict[ast.AST, ast.AST] = parent_map,
+        ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+            cur = pmap.get(node)
+            while cur is not None:
+                if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    return cur
+                cur = pmap.get(cur)
+            return None
+
+        def _collect_local_bindings(fn_node: ast.AST | None) -> dict[str, ast.AST]:
+            bindings: dict[str, ast.AST] = {}
+            if fn_node is None:
+                return bindings
+            for sub in ast.walk(fn_node):
+                if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name):
+                    bindings[sub.targets[0].id] = sub.value
+                elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name) and sub.value is not None:
+                    bindings[sub.target.id] = sub.value
+            return bindings
+
+        for node in ast.walk(tree):
+            # 1. Ban bare except: and silent `except Exception/BaseException: pass/continue`
+            if isinstance(node, ast.ExceptHandler):
+                if node.type is None:
+                    violations.append(f"{rel}:{node.lineno}: bare 'except:' is forbidden")
+                elif (
+                    _is_broad_exc_type(node.type)
+                    and len(node.body) == 1
+                    and isinstance(node.body[0], (ast.Pass, ast.Continue))
+                ):
+                    violations.append(f"{rel}:{node.lineno}: silent broad 'except ...: pass/continue' is forbidden")
+
+            # 2. Ban contextlib.suppress(Exception/BaseException) outside __del__
+            if isinstance(node, ast.Call):
+                fn = node.func
+                is_suppress = (isinstance(fn, ast.Attribute) and fn.attr == "suppress") or (
+                    isinstance(fn, ast.Name) and fn.id == "suppress"
+                )
+                enclosing = _enclosing_func(node)
+                if is_suppress and (enclosing is None or enclosing.name != "__del__"):
+                    for arg in node.args:
+                        if _is_broad_exc_type(arg):
+                            violations.append(
+                                f"{rel}:{node.lineno}: contextlib.suppress(Exception/BaseException) outside __del__ is forbidden"
+                            )
+
+                # 3. Ban unconditional subprocess.Popen(..., stderr=DEVNULL) — including via **kwargs dicts
+                is_popen = (isinstance(fn, ast.Attribute) and fn.attr == "Popen") or (
+                    isinstance(fn, ast.Name) and fn.id == "Popen"
+                )
+                if is_popen:
+                    local_bindings = _collect_local_bindings(enclosing)
+                    for kw in node.keywords:
+                        if kw.arg == "stderr" and _is_devnull_expr(kw.value):
+                            violations.append(
+                                f"{rel}:{node.lineno}: subprocess.Popen(..., stderr=DEVNULL) hides worker crashes"
+                            )
+                        elif kw.arg is None:
+                            dict_node = local_bindings.get(kw.value.id) if isinstance(kw.value, ast.Name) else kw.value
+                            if isinstance(dict_node, ast.Dict):
+                                for k_node, v_node in zip(dict_node.keys, dict_node.values, strict=False):
+                                    if (
+                                        isinstance(k_node, ast.Constant)
+                                        and k_node.value == "stderr"
+                                        and _is_devnull_expr(v_node)
+                                    ):
+                                        violations.append(
+                                            f"{rel}:{node.lineno}: subprocess.Popen(..., **kwargs) sets stderr=DEVNULL"
+                                        )
+
+                    # 4. Ban multi-statement control flow inside `python -c "..."` strings (including local f-string vars)
+                    if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+                        elts = node.args[0].elts
+                        for idx_elt, elt in enumerate(elts[:-1]):
+                            if isinstance(elt, ast.Constant) and elt.value == "-c":
+                                code_text = _extract_str_fragments(elts[idx_elt + 1], local_bindings)
+                                for kw_tok in ("try:", "except ", "for ", "while ", "if ", "def ", "class "):
+                                    if kw_tok in code_text:
+                                        violations.append(
+                                            f"{rel}:{node.lineno}: multi-statement '{kw_tok.strip()}' in python -c string"
+                                        )
+
+    assert not violations, "Boundary / silent-failure guardrails violated:\n" + "\n".join(
+        f"  - {v}" for v in violations
+    )

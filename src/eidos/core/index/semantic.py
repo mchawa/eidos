@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib.util
+import logging
 import math
 import os
 import sqlite3
@@ -28,6 +29,7 @@ from typing import Any
 
 import orjson
 
+_logger = logging.getLogger(__name__)
 _STDLIB_URLOPEN = urllib.request.urlopen
 
 
@@ -372,7 +374,8 @@ def _ensure_pruned_onnx_graph(onnx_path: Path) -> Path:
         tmp_path.write_bytes(pruned_bytes)
         tmp_path.replace(pruned_path)
         return pruned_path
-    except Exception:
+    except (OSError, ValueError, RuntimeError, IndexError) as exc:
+        _logger.warning("Failed to write pruned ONNX graph for %s; falling back to original: %s", onnx_path.name, exc)
         return onnx_path
 
 
@@ -479,7 +482,8 @@ def encode_semantic_query(text: str, eidos_dir: Path | None = None) -> bytes | N
         try:
             blobs = custom_fn([format_harrier_query(text)])
             return blobs[0] if blobs else None
-        except Exception:
+        except Exception as exc:
+            _logger.warning("Custom semantic encoder failed; falling back to BM25: %s", exc)
             return None
     engine = get_semantic_engine(eidos_dir)
     if engine is None:
@@ -487,13 +491,63 @@ def encode_semantic_query(text: str, eidos_dir: Path | None = None) -> bytes | N
     try:
         blobs = engine.encode_texts([text], is_query=True)
         return blobs[0] if blobs else None
-    except Exception:
+    except Exception as exc:
+        _logger.warning("Semantic query encoding failed; falling back to BM25: %s", exc)
         return None
 
 
 SEMANTIC_SYNC_COMPLETE_KEY = "semantic_sync_complete"
+SEMANTIC_SYNC_LOG_NAME = "semantic_sync.log"
 _SEMANTIC_MAX_INCREMENTAL_GAP = 10
 _SEMANTIC_MIN_COMPLETE_RATIO = 0.85
+
+
+def _get_semantic_worker_log_path(eidos_dir: Path) -> Path:
+    """Return the path to the per-run detached semantic worker stderr log (``eidos/.cache/semantic_sync.log``)."""
+    return Path(eidos_dir).resolve() / ".cache" / SEMANTIC_SYNC_LOG_NAME
+
+
+def _clear_semantic_worker_log(eidos_dir: Path, *, truncate_stderr: bool = False) -> None:
+    """Clear ``eidos/.cache/semantic_sync.log`` after a successful semantic sync."""
+    log_path = _get_semantic_worker_log_path(eidos_dir)
+    if truncate_stderr:
+        import sys
+
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            sys.stderr.flush()
+            stderr_fd = sys.stderr.fileno()
+            if log_path.is_file() and os.path.samestat(os.fstat(stderr_fd), log_path.stat()):
+                os.ftruncate(stderr_fd, 0)
+                os.lseek(stderr_fd, 0, os.SEEK_SET)
+    with contextlib.suppress(OSError):
+        log_path.unlink(missing_ok=True)
+
+
+def _read_last_semantic_worker_error(eidos_dir: Path, *, sync_in_progress: bool | None = None) -> str | None:
+    """Return a concise single-line summary of the last detached worker stderr failure, or ``None`` if clean/running."""
+    resolved = Path(eidos_dir).resolve()
+    if sync_in_progress is None:
+        sync_in_progress = _is_semantic_sync_locked_by_other(resolved)
+    if sync_in_progress:
+        return None
+    log_path = _get_semantic_worker_log_path(resolved)
+    if not log_path.is_file() or log_path.is_symlink():
+        return None
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size <= 0:
+                return None
+            fh.seek(max(0, size - 8192))
+            raw = fh.read()
+    except OSError:
+        return None
+    lines = [ln.strip() for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    summary = lines[-1]
+    return summary if len(summary) <= 240 else f"{summary[:237]}..."
 
 
 def is_semantic_index_complete(conn: sqlite3.Connection | None) -> bool:
@@ -566,10 +620,13 @@ def get_semantic_index_status(conn: sqlite3.Connection | None, eidos_dir: Path) 
 
         cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_eidos)
         enabled = bool(cfg.context.semantic.enabled)
-    except Exception:
+    except (OSError, ValueError) as exc:
+        _logger.debug("Unable to load semantic config for %s; defaulting to enabled: %s", resolved_eidos, exc)
         enabled = True
 
     sync_in_progress = _is_semantic_sync_locked_by_other(resolved_eidos)
+    last_sync_error = _read_last_semantic_worker_error(resolved_eidos, sync_in_progress=sync_in_progress)
+    last_sync_error_log = str(_get_semantic_worker_log_path(resolved_eidos)) if last_sync_error else None
 
     embedded_count = 0
     total_sliceable = 0
@@ -629,6 +686,8 @@ def get_semantic_index_status(conn: sqlite3.Connection | None, eidos_dir: Path) 
         "stale_or_missing_entities": stale_or_missing,
         "stale_or_missing_embeddings": stale_or_missing,
         "is_complete": is_complete,
+        "last_sync_error": last_sync_error,
+        "last_sync_error_log": last_sync_error_log,
         "hybrid_rrf": {
             "k0": HYBRID_RRF_K0,
             "w_lex": HYBRID_RRF_W_LEX,
@@ -1010,8 +1069,8 @@ def setup_semantic_model(
         cache_gitignore = cache_dir / ".gitignore"
         if not cache_gitignore.exists():
             cache_gitignore.write_text("# Ignore all cached Eidos index and model artifacts\n*\n", encoding="utf-8")
-    except Exception:
-        pass
+    except OSError as exc:
+        _logger.debug("Unable to update semantic model cache .gitignore: %s", exc)
 
     manifest: dict[str, tuple[int | None, str]] = (
         dict(expected_manifest) if expected_manifest is not None else dict(HARRIER_ARTIFACT_MANIFEST)
@@ -1323,6 +1382,9 @@ def sync_spec_embeddings(
             (SEMANTIC_SYNC_COMPLETE_KEY, "1" if len(records) > 0 else "0"),
         )
 
+    if not _holds_worker_lock:
+        _clear_semantic_worker_log(eidos_dir, truncate_stderr=False)
+
     duration_ms = (time.perf_counter() - t0) * 1000
     return {
         "model_id": model_id,
@@ -1389,7 +1451,8 @@ def _maybe_trigger_semantic_catchup_for_query(
             _skip_staleness_check=_skip_staleness_check,
             _preflight_checked=True,
         )
-    except Exception:
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+        _logger.warning("Failed to trigger background semantic catch-up: %s", exc)
         return
 
 
@@ -1433,7 +1496,9 @@ def _refresh_stale_embeddings_for_query(
             return int(res.get("encoded_entities", 0))
         if stale_count > max_stale and custom_fn is None:
             _maybe_trigger_semantic_catchup_for_query(conn, resolved_eidos, _skip_staleness_check=True)
-    except Exception:
+    except Exception as exc:
+        # onnxruntime pybind11 and tokenizers Rust FFI exceptions inherit directly from Exception
+        _logger.warning("Query-time semantic refresh failed; proceeding with existing embeddings: %s", exc)
         return 0
     return 0
 
@@ -1467,6 +1532,7 @@ def _run_detached_semantic_worker(
             with contextlib.suppress(sqlite3.OperationalError):
                 conn.execute("PRAGMA journal_mode=WAL;")
         sync_spec_embeddings(conn, resolved_eidos, force=False, _holds_worker_lock=True)
+        _clear_semantic_worker_log(resolved_eidos, truncate_stderr=True)
     finally:
         if conn is not None:
             with contextlib.suppress(sqlite3.Error):
@@ -1524,6 +1590,8 @@ def _spawn_detached_semantic_worker(
 
         popen_succeeded = False
         fd_open = True
+        log_path = _get_semantic_worker_log_path(resolved_eidos)
+        log_file: Any = None
         try:
             inherited_fd = lock_fd if os.name != "nt" else None
             if os.name == "nt":  # pragma: no cover
@@ -1532,6 +1600,12 @@ def _spawn_detached_semantic_worker(
                 with contextlib.suppress(OSError):
                     os.close(lock_fd)
                 fd_open = False
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_file = open(log_path, "wb")  # noqa: SIM115
+            except OSError as log_exc:
+                _logger.warning("Unable to open semantic worker log %s: %s", log_path, log_exc)
+                log_file = None
             worker_code = (
                 "from eidos.core.index.semantic import _run_detached_semantic_worker; "
                 f"_run_detached_semantic_worker({str(Path(db_path).resolve())!r}, "
@@ -1541,13 +1615,16 @@ def _spawn_detached_semantic_worker(
                 "start_new_session": True,
                 "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.DEVNULL,
+                "stderr": log_file if log_file is not None else subprocess.DEVNULL,
             }
             if inherited_fd is not None:
                 popen_kwargs["pass_fds"] = (inherited_fd,)
             subprocess.Popen([sys.executable, "-c", worker_code], **popen_kwargs)
             popen_succeeded = True
         finally:
+            if log_file is not None:
+                with contextlib.suppress(OSError):
+                    log_file.close()
             if not popen_succeeded:
                 if fd_open:
                     _release_semantic_worker_lock(lock_fd, lock_path)
@@ -1557,7 +1634,12 @@ def _spawn_detached_semantic_worker(
             elif fd_open:
                 with contextlib.suppress(OSError):
                     os.close(lock_fd)
-    except Exception:
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+        _logger.warning("Failed to spawn detached semantic worker: %s", exc)
+        with contextlib.suppress(OSError):
+            err_log = _get_semantic_worker_log_path(Path(eidos_dir).resolve())
+            err_log.parent.mkdir(parents=True, exist_ok=True)
+            err_log.write_text(f"Failed to spawn detached semantic worker: {exc}\n", encoding="utf-8")
         return
 
 

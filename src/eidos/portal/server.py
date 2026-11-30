@@ -718,16 +718,20 @@ def run_portal_server(
     httpd.portal_bound_host = host
 
     def _warm_portal_caches() -> None:
-        with contextlib.suppress(Exception):
+        try:
             _get_portal_html_bundle_bytes()
             get_portal_favicon_svg()
+        except Exception as exc:
+            logger.debug("Portal static asset cache warmup failed: %s", exc)
         time.sleep(0.4)
         if getattr(httpd, "_portal_shutting_down", False):
             return
-        with contextlib.suppress(Exception):
+        try:
             warm_handler = EidosPortalHandler.__new__(EidosPortalHandler)
             warm_handler.eidos_dir = target_dir
             warm_handler._get_cached_portal_bundle()
+        except Exception as exc:
+            logger.debug("Portal payload cache warmup failed: %s", exc)
 
     threading.Thread(target=_warm_portal_caches, name="eidos-portal-warmup", daemon=True).start()
 
