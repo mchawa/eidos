@@ -6749,7 +6749,9 @@ def test_php_public_surface_validation_declaration_drift_and_disabled_test_rejec
 
     # 2. Disambiguate Public Surface with namespace-qualified declarations and remove disabled invariant -> clean
     cnt_spec.write_text(
-        cnt_spec.read_text(encoding="utf-8").replace("`Worker::run()`", "`Alpha\\Worker::run()`, `Beta\\Worker::run()`"),
+        cnt_spec.read_text(encoding="utf-8").replace(
+            "`Worker::run()`", "`Alpha\\Worker::run()`, `Beta\\Worker::run()`"
+        ),
         encoding="utf-8",
     )
     cap_spec.write_text(
@@ -6877,3 +6879,35 @@ def test_php_public_surface_validation_declaration_drift_and_disabled_test_rejec
         r.get("file") == "src/Billing/Service.php" and r.get("rule") == "stale_removed_symbol"
         for r in stale_drift.trivially_covered_files
     )
+
+    # 7. Enabled PHP test missing the bound INV-* token fails SpecValidator, and raw-string invariant verifier
+    #    enforces enabled-only PHP matching for both file-level test_binding and suite-wide scan
+    from eidos.vcs.invariants import _verify_single_invariant
+
+    inv_missing_tok = "INV" + "-PHP-MISSING-TOK"
+    cap_spec.write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-INVOICING\n"
+        "title: Invoicing\n"
+        "domain: DOM-BILLING\n"
+        "status: active\n"
+        "technical:\n"
+        "  containers:\n"
+        "    - CNT-BILLING\n"
+        "  invariants:\n"
+        f"    - id: {inv_missing_tok}\n"
+        "      rule: Bound PHP test must contain the invariant token.\n"
+        "      test_binding: tests/BillingTest.php::Tests\\Billing\\BillingTest::testActive\n"
+        "---\n= Invoicing\n",
+        encoding="utf-8",
+    )
+    vreport_missing_tok = SpecValidator().validate_directory(eidos_dir)
+    assert any(inv_missing_tok in msg for msg in vreport_missing_tok.broken_references)
+
+    raw_php_test = (tests_dir / "BillingTest.php").read_text(encoding="utf-8")
+    raw_map = {"tests/BillingTest.php": raw_php_test}
+    assert _verify_single_invariant(inv_ok, "tests/BillingTest.php", repo, raw_map, {}) == ["tests/BillingTest.php"]
+    assert _verify_single_invariant(inv_skip, "tests/BillingTest.php", repo, raw_map, {}) == []
+    assert _verify_single_invariant(inv_ok, None, repo, raw_map, {}) == ["tests/BillingTest.php"]
+    assert _verify_single_invariant(inv_skip, None, repo, raw_map, {}) == []

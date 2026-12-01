@@ -6854,13 +6854,13 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
     )
     composer_path = repo / "composer.json"
     composer_path.write_text(
-        '{\n'
+        "{\n"
         '  "autoload": {\n'
         '    "psr-4": {"App\\\\": "src/", "App\\\\Billing\\\\": "src/Billing/"},\n'
         '    "classmap": ["src/Legacy"],\n'
         '    "files": ["src/Bootstrap/helpers.php"]\n'
-        '  }\n'
-        '}\n',
+        "  }\n"
+        "}\n",
         encoding="utf-8",
     )
 
@@ -6929,7 +6929,9 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
             )
         (repo / "packages" / "a" / "src").mkdir(parents=True)
         (repo / "packages" / "b" / "src").mkdir(parents=True)
-        (repo / "packages" / "a" / "src" / "boot_a.php").write_text("<?php\nfunction boot_a(): void {}\n", encoding="utf-8")
+        (repo / "packages" / "a" / "src" / "boot_a.php").write_text(
+            "<?php\nfunction boot_a(): void {}\n", encoding="utf-8"
+        )
         (repo / "packages" / "b" / "src" / "ServiceB.php").write_text("<?php\nclass ServiceB {}\n", encoding="utf-8")
         (repo / "packages" / "a" / "composer.json").write_text(
             '{"autoload": {"files": ["src/boot_a.php"]}}\n', encoding="utf-8"
@@ -6947,8 +6949,13 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
         assert ("CNT-PKG-B", "CNT-PKG-A") not in scoped_deps
         assert ("CNT-API", "CNT-BOOTSTRAP") not in scoped_deps
 
-        # Direct PSR-0 and literal include resolution via resolve_import_target_files
-        from eidos.core.index.code_graph import resolve_import_target_files
+        # Direct PSR-0, literal include, containment, ws_exclude, nested_roots, malformed composer.json, and repo_root=None coverage
+        from eidos.core.index.code_graph import (
+            discover_php_composer_context,
+            resolve_import_target_file,
+            resolve_import_target_files,
+        )
+        from eidos.core.index.sync import _compute_php_composer_manifests_sha256
 
         (repo / "src" / "Psr0" / "Pkg").mkdir(parents=True)
         (repo / "src" / "Psr0" / "Pkg" / "Sub.php").write_text("<?php\nclass Pkg_Sub {}\n", encoding="utf-8")
@@ -6956,16 +6963,63 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
             '{"autoload": {"psr-0": {"Pkg_": "src/Psr0/"}}}\n',
             encoding="utf-8",
         )
-        known = {"src/Api/OrderController.php", "src/Psr0/Pkg/Sub.php", "src/Bootstrap/helpers.php"}
+        known = {
+            "src/Api/OrderController.php",
+            "src/Psr0/Pkg/Sub.php",
+            "src/Bootstrap/helpers.php",
+            "vendor/ext/Fake.php",
+            "README.md",
+        }
         assert resolve_import_target_files("src/Api/OrderController.php", "Pkg_Sub", known, {}, repo_root=repo) == [
             "src/Psr0/Pkg/Sub.php"
         ]
-        assert resolve_import_target_files(
-            "src/Api/OrderController.php",
-            str(repo / "src" / "Bootstrap" / "helpers.php"),
-            known,
-            {},
-            repo_root=repo,
-        ) == ["src/Bootstrap/helpers.php"]
+        assert (
+            resolve_import_target_file(
+                "src/Api/OrderController.php",
+                str(repo / "src" / "Bootstrap" / "helpers.php"),
+                known,
+                {},
+                repo_root=repo,
+            )
+            == "src/Bootstrap/helpers.php"
+        )
+        assert (
+            resolve_import_target_file("src/Api/OrderController.php", "../Bootstrap/helpers.php", known, {})
+            == "src/Bootstrap/helpers.php"
+        )
+        assert (
+            resolve_import_target_file("src/Api/OrderController.php", "../../../outside.php", known, {}, repo_root=repo)
+            is None
+        )
+
+        # ws_exclude, nested_roots, and malformed/non-dict composer.json fail closed cleanly
+        nested_dir = (repo / "packages" / "nested").resolve()
+        (nested_dir / "src").mkdir(parents=True)
+        (nested_dir / "src" / "Nested.php").write_text("<?php\nclass Nested {}\n", encoding="utf-8")
+        (nested_dir / "composer.json").write_text('{"autoload": {"psr-4": {"N\\\\": "src/"}}}\n', encoding="utf-8")
+        ctx_filtered = discover_php_composer_context(
+            repo,
+            {*known, "packages/nested/src/Nested.php"},
+            nested_roots={nested_dir},
+            ws_exclude=("src/Psr0/**", "composer.json"),
+        )
+        assert "src/Psr0/Pkg/Sub.php" not in ctx_filtered["allowed"]
+        assert "packages/nested/src/Nested.php" not in ctx_filtered["allowed"]
+        assert ctx_filtered["mappings"] == []
+
+        assert (
+            _compute_php_composer_manifests_sha256(
+                repo,
+                ["packages/nested/src/Nested.php", "src/Api/OrderController.php"],
+                {str(nested_dir)},
+                ("composer.json",),
+            )
+            == ""
+        )
+
+        composer_path.write_text("{invalid json", encoding="utf-8")
+        assert discover_php_composer_context(repo, known)["mappings"] == []
+        composer_path.write_text("[]", encoding="utf-8")
+        assert discover_php_composer_context(repo, known)["mappings"] == []
     finally:
         idx.close()

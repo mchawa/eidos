@@ -237,9 +237,7 @@ def _php_scope_index(node: Any, root: Any) -> int:
         if anc.kind() == "namespace_definition":
             return anc.range().start.index
     cur_start = node.range().start.index
-    preceding = [
-        c for c in root.children() if c.kind() == "namespace_definition" and c.range().start.index < cur_start
-    ]
+    preceding = [c for c in root.children() if c.kind() == "namespace_definition" and c.range().start.index < cur_start]
     return preceding[-1].range().start.index if preceding else -1
 
 
@@ -727,9 +725,7 @@ def extract_php_test_spans(content: str) -> list[tuple[str, int, int, str]]:
         title = _php_literal(values[0]) if values else None
         has_closure = len(values) >= 2 and values[1].kind() in {"anonymous_function", "arrow_function"}
         is_higher_order = (
-            len(values) == 1
-            and call.parent() is not None
-            and call.parent().kind() == "member_call_expression"
+            len(values) == 1 and call.parent() is not None and call.parent().kind() == "member_call_expression"
         )
         if title is None or not (has_closure or is_higher_order):
             continue

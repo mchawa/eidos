@@ -729,6 +729,31 @@ def _resolve_go_import_files(
     return [f for f in go_files_by_dir.get(clean_imp, ()) if f != norm_src]
 
 
+def _resolve_local_php_rel(
+    raw_val: str,
+    base_dir: Path | None,
+    eff_root: Path | None,
+    allowed: set[str],
+    nested_roots: set[Path],
+) -> str | None:
+    """Resolve ``raw_val`` strictly within ``eff_root`` and ``allowed`` local `.php` files, rejecting escapes and nested subprojects."""
+    if eff_root is None:
+        joined = posixpath.join(base_dir.as_posix(), raw_val) if base_dir is not None else raw_val
+        norm = _normalize_rel_path(posixpath.normpath(joined))
+        return norm if norm in allowed else None
+    try:
+        cand = Path(raw_val)
+        resolved = cand.resolve() if cand.is_absolute() else ((base_dir or eff_root) / cand).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not resolved.is_relative_to(eff_root) or any(
+        resolved == nr or resolved.is_relative_to(nr) for nr in nested_roots
+    ):
+        return None
+    rel = _normalize_rel_path(resolved.relative_to(eff_root).as_posix())
+    return rel if rel in allowed else None
+
+
 def discover_php_composer_context(
     repo_root: Path | None,
     known_files: Iterable[str],
@@ -744,9 +769,7 @@ def discover_php_composer_context(
     allowed: set[str] = set()
     for kf in known_files:
         norm = _normalize_rel_path(kf)
-        if not norm.endswith(".php"):
-            continue
-        if any(part in STANDARD_EXCLUDED_DIRS for part in Path(norm).parts):
+        if not norm.endswith(".php") or any(part in STANDARD_EXCLUDED_DIRS for part in Path(norm).parts):
             continue
         if ws_exclude and is_excluded_by_config(norm, ws_exclude):
             continue
@@ -755,35 +778,15 @@ def discover_php_composer_context(
                 resolved = (eff_root / norm).resolve()
             except (OSError, RuntimeError, ValueError):
                 continue
-            if not resolved.is_relative_to(eff_root):
-                continue
-            if any(resolved == nr or resolved.is_relative_to(nr) for nr in eff_nested):
+            if not resolved.is_relative_to(eff_root) or any(
+                resolved == nr or resolved.is_relative_to(nr) for nr in eff_nested
+            ):
                 continue
         allowed.add(norm)
 
     filtered_decls: dict[str, set[str]] | None = None
     if declarations is not None:
-        filtered_decls = {}
-        for sym_key, files in declarations.items():
-            kept = files & allowed
-            if kept:
-                filtered_decls[sym_key] = kept
-
-    def _local_rel(raw_path: str, base_dir: Path) -> str | None:
-        if eff_root is None:
-            norm = _normalize_rel_path(posixpath.normpath(raw_path))
-            return norm if norm in allowed else None
-        try:
-            cand = Path(raw_path)
-            resolved = cand.resolve() if cand.is_absolute() else (base_dir / cand).resolve()
-        except (OSError, RuntimeError, ValueError):
-            return None
-        if not resolved.is_relative_to(eff_root):
-            return None
-        if any(resolved == nr or resolved.is_relative_to(nr) for nr in eff_nested):
-            return None
-        rel = _normalize_rel_path(resolved.relative_to(eff_root).as_posix())
-        return rel if rel in allowed else None
+        filtered_decls = {sym_key: kept for sym_key, files in declarations.items() if (kept := files & allowed)}
 
     mappings: list[tuple[str, str, str, Path]] = []
     eager_files_by_manifest: dict[Path, set[str]] = {}
@@ -793,17 +796,13 @@ def discover_php_composer_context(
         manifest_dirs: set[Path] = {eff_root}
         for rel_php in allowed:
             cur = (eff_root / rel_php).parent
-            while cur != eff_root and cur.is_relative_to(eff_root):
-                if cur in eff_nested:
-                    break
+            while cur != eff_root and cur.is_relative_to(eff_root) and cur not in eff_nested:
                 manifest_dirs.add(cur)
                 cur = cur.parent
 
         for mdir in sorted(manifest_dirs):
-            if any(mdir == nr or mdir.is_relative_to(nr) for nr in eff_nested):
-                continue
             comp_file = mdir / "composer.json"
-            if not comp_file.is_file():
+            if not comp_file.is_file() or any(mdir == nr or mdir.is_relative_to(nr) for nr in eff_nested):
                 continue
             try:
                 resolved_comp = comp_file.resolve()
@@ -826,35 +825,30 @@ def discover_php_composer_context(
                     if not isinstance(prefixes, dict):
                         continue
                     for prefix, raw_paths in prefixes.items():
-                        if not isinstance(prefix, str):
-                            continue
                         path_items = raw_paths if isinstance(raw_paths, list) else [raw_paths]
                         for raw_p in path_items:
-                            if isinstance(raw_p, str):
+                            if isinstance(prefix, str) and isinstance(raw_p, str):
                                 mappings.append((prefix, raw_p, standard, mdir))
                 if section == "autoload" or include_dev_eager:
                     files_cfg = config.get("files")
                     if isinstance(files_cfg, list):
                         for raw_f in files_cfg:
-                            if isinstance(raw_f, str):
-                                rel_f = _local_rel(raw_f, mdir)
-                                if rel_f:
-                                    eager_files_by_manifest.setdefault(mdir, set()).add(rel_f)
+                            if isinstance(raw_f, str) and (
+                                rel_f := _resolve_local_php_rel(raw_f, mdir, eff_root, allowed, eff_nested)
+                            ):
+                                eager_files_by_manifest.setdefault(mdir, set()).add(rel_f)
                 cm_cfg = config.get("classmap")
                 if isinstance(cm_cfg, list):
                     for raw_cm in cm_cfg:
                         if not isinstance(raw_cm, str):
                             continue
-                        try:
+                        with contextlib.suppress(OSError, RuntimeError, ValueError):
                             cm_resolved = (mdir / raw_cm).resolve()
-                        except (OSError, RuntimeError, ValueError):
-                            continue
-                        if not cm_resolved.is_relative_to(eff_root):
-                            continue
-                        for rel_f in allowed:
-                            f_resolved = (eff_root / rel_f).resolve()
-                            if f_resolved == cm_resolved or f_resolved.is_relative_to(cm_resolved):
-                                classmap_files.add(rel_f)
+                            if cm_resolved.is_relative_to(eff_root):
+                                for rel_f in allowed:
+                                    f_resolved = (eff_root / rel_f).resolve()
+                                    if f_resolved == cm_resolved or f_resolved.is_relative_to(cm_resolved):
+                                        classmap_files.add(rel_f)
 
     mappings.sort(key=lambda m: (-len(m[0]), m[0], m[1], str(m[3])))
     return {
@@ -882,9 +876,7 @@ def build_php_composer_context_from_db(
     eff_root = Path(repo_root).resolve() if repo_root is not None else None
     ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
     nested_roots = (
-        set(discover_nested_subproject_roots(eff_root, repo_config=repo_config))
-        if eff_root is not None
-        else set()
+        set(discover_nested_subproject_roots(eff_root, repo_config=repo_config)) if eff_root is not None else set()
     )
     php_declarations: dict[str, set[str]] = {}
     for decl_sym, decl_fp in conn.execute(
@@ -923,32 +915,13 @@ def _resolve_php_import_files(
     classmap_files: set[str] = php_context.get("classmap_files", set())
     nested_roots: set[Path] = php_context.get("nested_roots", set())
 
-    def _local_rel(raw_val: str, base_dir: Path | None) -> str | None:
-        if eff_root is None:
-            if base_dir is not None:
-                norm = _normalize_rel_path(posixpath.normpath(posixpath.join(base_dir.as_posix(), raw_val)))
-            else:
-                norm = _normalize_rel_path(posixpath.normpath(raw_val))
-            return norm if norm in allowed else None
-        try:
-            cand = Path(raw_val)
-            resolved = cand.resolve() if cand.is_absolute() else ((base_dir or eff_root) / cand).resolve()
-        except (OSError, RuntimeError, ValueError):
-            return None
-        if not resolved.is_relative_to(eff_root):
-            return None
-        if any(resolved == nr or resolved.is_relative_to(nr) for nr in nested_roots):
-            return None
-        rel = _normalize_rel_path(resolved.relative_to(eff_root).as_posix())
-        return rel if rel in allowed else None
-
     targets: set[str] = set()
     reference = imp.strip()
 
     # 1. File include/require path (relative or __DIR__/__FILE__-evaluated local path)
     if "/" in reference or reference.endswith(".php"):
         src_base = (eff_root / Path(norm_src).parent) if eff_root is not None else Path(posixpath.dirname(norm_src))
-        rel_hit = _local_rel(reference, src_base)
+        rel_hit = _resolve_local_php_rel(reference, src_base, eff_root, allowed, nested_roots)
         if rel_hit and rel_hit != norm_src:
             targets.add(rel_hit)
         return sorted(targets)
@@ -981,7 +954,13 @@ def _resolve_php_import_files(
                 )
             else:
                 rel_php = f"{tail.replace(chr(92), '/')}.php"
-            cand_rel = _local_rel(posixpath.join(base_path, rel_php) if base_path else rel_php, mdir)
+            cand_rel = _resolve_local_php_rel(
+                posixpath.join(base_path, rel_php) if base_path else rel_php,
+                mdir,
+                eff_root,
+                allowed,
+                nested_roots,
+            )
             if cand_rel and (declarations is None or not candidates or cand_rel in candidates):
                 targets.add(cand_rel)
 

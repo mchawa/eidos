@@ -2154,7 +2154,9 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
     )
     assert has_structural_changes(php_v1, php_body_only, "src/Billing/InvoiceService.php") == (False, [])
 
-    php_sig_change = php_v1.replace("public function issue(Money $m): Currency", "public function issue(Money $m, int $qty): Currency")
+    php_sig_change = php_v1.replace(
+        "public function issue(Money $m): Currency", "public function issue(Money $m, int $qty): Currency"
+    )
     changed, diff_items = has_structural_changes(php_v1, php_sig_change, "src/Billing/InvoiceService.php")
     assert changed is True and diff_items
 
@@ -2244,9 +2246,9 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
         "<?php\n"
         "namespace {\n"
         "    include (__FILE__);\n"
-        "    require \"sub/\\\"quoted\\\".php\";\n"
-        "    require \"bad\\x00.php\";\n"
-        "    require \"dyn/$var.php\";\n"
+        '    require "sub/\\"quoted\\".php";\n'
+        '    require "bad\\x00.php";\n'
+        '    require "dyn/$var.php";\n'
         "    class GlobalHolder {\n"
         "        public function make(): object {\n"
         "            function nested_local_fn(): void {}\n"
@@ -2285,7 +2287,7 @@ def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) ->
         "function test_ns_standalone(): void {\n"
         f"    // {inv_p}PHP-STANDALONE\n"
         "}\n"
-        "test(\"double\\nquoted\", fn () => true);\n"
+        'test("double\\nquoted", fn () => true);\n'
         "test('no arg skip', fn () => true)->skip();\n"
         "test('bool true skip', fn () => true)->skip(true);\n"
         "test('bool false keep', fn () => true)->skip(false);\n"

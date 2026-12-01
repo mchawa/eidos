@@ -1436,8 +1436,7 @@ def _sync_index_locked(
             reconcile_code_ownership(index, conn, ast_idx, resolver, processed_code, repo_config=cfg)
 
         php_nested_dirs = {
-            os.path.normpath(str(p))
-            for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
+            os.path.normpath(str(p)) for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
         }
         tracked_php_files = [
             str(r[0])
@@ -1452,7 +1451,9 @@ def _sync_index_locked(
             php_nested_dirs,
             ws_exclude,
         )
-        comp_meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
+        comp_meta_row = conn.execute(
+            "SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';"
+        ).fetchone()
         stored_comp_sha = str(comp_meta_row[0]) if comp_meta_row is not None else None
         composer_changed = (
             force
@@ -1460,7 +1461,15 @@ def _sync_index_locked(
             or (stored_comp_sha is not None and stored_comp_sha != current_composer_sha)
         )
 
-        if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed or composer_changed:
+        if (
+            force
+            or spec_updates
+            or specs_deleted
+            or processed_code
+            or code_deleted
+            or config_changed
+            or composer_changed
+        ):
             _derive_ast_import_edges(conn, resolver, repo_root=index.root, repo_config=cfg)
 
         if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed:
