@@ -454,7 +454,7 @@ def _verify_single_invariant(
                 candidate_token_lists: list[list[str]] = []
                 if tb_func in entry.functions:
                     candidate_token_lists.append(entry.functions[tb_func])
-                elif "::" not in tb_func:
+                elif "::" not in tb_func and Path(tb_file).suffix.lower() != ".php":
                     suffix = f"::{parts[-1]}"
                     candidate_token_lists.extend(
                         toks for k, toks in entry.functions.items() if k == parts[-1] or k.endswith(suffix)
@@ -481,7 +481,7 @@ def _verify_single_invariant(
             candidate_bodies: list[str] = []
             if tb_func in funcs:
                 candidate_bodies.append(funcs[tb_func])
-            elif "::" not in tb_func:
+            elif "::" not in tb_func and Path(tb_file).suffix.lower() != ".php":
                 suffix = f"::{parts[-1]}"
                 candidate_bodies.extend(body for k, body in funcs.items() if k == parts[-1] or k.endswith(suffix))
             if not candidate_bodies:
@@ -489,6 +489,11 @@ def _verify_single_invariant(
             if not any(pattern.search(body) for body in candidate_bodies):
                 return []
             return list(dict.fromkeys([f"{tb_file}::{tb_func}", *inv_to_test_funcs.get(iid, [])]))
+        if Path(tb_file).suffix.lower() == ".php":
+            from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+
+            _, php_tokens, _, _ = extract_test_file_cache_payload(tb_file, file_content, ast_idx)
+            return list(dict.fromkeys([tb_file, *inv_to_test_funcs.get(iid, [])])) if iid in php_tokens else []
         cleaned_file_content = _strip_commented_out_code_blocks(file_content, tb_file)
         searchable_content = (
             _strip_ts_disabled_and_suite_calls(cleaned_file_content)
@@ -508,6 +513,13 @@ def _verify_single_invariant(
             else:
                 if pattern is None:
                     pattern = _inv_token_pattern(iid)
+                if Path(tpath).suffix.lower() == ".php":
+                    from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+
+                    _, php_tokens, _, _ = extract_test_file_cache_payload(tpath, str(entry), ast_idx)
+                    if iid in php_tokens:
+                        matching.append(tpath)
+                    continue
                 cleaned_str = _strip_commented_out_code_blocks(str(entry), tpath)
                 searchable = (
                     _strip_ts_disabled_and_suite_calls(cleaned_str)

@@ -288,29 +288,9 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix == ".php":
-                php_root = SgRoot(content, "php").root()
-                for udecl in php_root.find_all(kind="namespace_use_declaration"):
-                    prefix_ns = next(
-                        (ch.text().strip() for ch in udecl.children() if ch.kind() == "namespace_name"), ""
-                    )
-                    clauses = list(udecl.find_all(kind="namespace_use_clause"))
-                    for clause in clauses:
-                        raw_clause = clause.text().strip().split(" as ", 1)[0].strip().lstrip("\\")
-                        if raw_clause:
-                            _add(f"{prefix_ns}\\{raw_clause}" if prefix_ns else raw_clause)
-                for req_kind in (
-                    "require_expression",
-                    "require_once_expression",
-                    "include_expression",
-                    "include_once_expression",
-                ):
-                    for req in php_root.find_all(kind=req_kind):
-                        for s_kind in ("string", "encapsed_string"):
-                            for s_node in req.find_all(kind=s_kind):
-                                val = s_node.text().strip("'\"")
-                                if val:
-                                    _add(val)
-                return imports
+                from eidos.core.index.ast_php import extract_php_imports
+
+                return extract_php_imports(p, content)
 
             if suffix == ".swift":
                 sw_root = SgRoot(content, "swift").root()
@@ -335,13 +315,18 @@ class BaseAstIndexer(ABC):
         """Extract declared namespace/package names (e.g. C# namespace, Java/Kotlin package) via syntax trees."""
         p = Path(file_path)
         suffix = p.suffix.lower()
-        if suffix not in (".cs", ".java", ".kt", ".kts"):
+        if suffix not in (".cs", ".java", ".kt", ".kts", ".php"):
             return []
         if content is None:
             try:
                 content = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 return []
+
+        if suffix == ".php":
+            from eidos.core.index.ast_php import extract_php_declared_namespaces
+
+            return extract_php_declared_namespaces(content)
 
         namespaces: list[str] = []
         seen: set[str] = set()

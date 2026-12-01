@@ -24,6 +24,7 @@ from eidos.core.workspace.project import (
     discover_nested_subproject_roots,
     extract_entity_paths,
     is_dotnet_bin_dir,
+    is_excluded_by_config,
     is_polyglot_test_file,
     match_path_pattern,
 )
@@ -728,6 +729,270 @@ def _resolve_go_import_files(
     return [f for f in go_files_by_dir.get(clean_imp, ()) if f != norm_src]
 
 
+def discover_php_composer_context(
+    repo_root: Path | None,
+    known_files: Iterable[str],
+    *,
+    declarations: dict[str, set[str]] | None = None,
+    nested_roots: set[Path] | None = None,
+    ws_exclude: tuple[str, ...] = (),
+    include_dev_eager: bool = False,
+) -> dict[str, Any]:
+    """Discover repository-contained local PHP files and declarative Composer autoload metadata without executing PHP/Composer."""
+    eff_root = repo_root.resolve() if repo_root is not None else None
+    eff_nested = nested_roots or set()
+    allowed: set[str] = set()
+    for kf in known_files:
+        norm = _normalize_rel_path(kf)
+        if not norm.endswith(".php"):
+            continue
+        if any(part in STANDARD_EXCLUDED_DIRS for part in Path(norm).parts):
+            continue
+        if ws_exclude and is_excluded_by_config(norm, ws_exclude):
+            continue
+        if eff_root is not None:
+            try:
+                resolved = (eff_root / norm).resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not resolved.is_relative_to(eff_root):
+                continue
+            if any(resolved == nr or resolved.is_relative_to(nr) for nr in eff_nested):
+                continue
+        allowed.add(norm)
+
+    filtered_decls: dict[str, set[str]] | None = None
+    if declarations is not None:
+        filtered_decls = {}
+        for sym_key, files in declarations.items():
+            kept = files & allowed
+            if kept:
+                filtered_decls[sym_key] = kept
+
+    def _local_rel(raw_path: str, base_dir: Path) -> str | None:
+        if eff_root is None:
+            norm = _normalize_rel_path(posixpath.normpath(raw_path))
+            return norm if norm in allowed else None
+        try:
+            cand = Path(raw_path)
+            resolved = cand.resolve() if cand.is_absolute() else (base_dir / cand).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if not resolved.is_relative_to(eff_root):
+            return None
+        if any(resolved == nr or resolved.is_relative_to(nr) for nr in eff_nested):
+            return None
+        rel = _normalize_rel_path(resolved.relative_to(eff_root).as_posix())
+        return rel if rel in allowed else None
+
+    mappings: list[tuple[str, str, str, Path]] = []
+    eager_files_by_manifest: dict[Path, set[str]] = {}
+    classmap_files: set[str] = set()
+
+    if eff_root is not None:
+        manifest_dirs: set[Path] = {eff_root}
+        for rel_php in allowed:
+            cur = (eff_root / rel_php).parent
+            while cur != eff_root and cur.is_relative_to(eff_root):
+                if cur in eff_nested:
+                    break
+                manifest_dirs.add(cur)
+                cur = cur.parent
+
+        for mdir in sorted(manifest_dirs):
+            if any(mdir == nr or mdir.is_relative_to(nr) for nr in eff_nested):
+                continue
+            comp_file = mdir / "composer.json"
+            if not comp_file.is_file():
+                continue
+            try:
+                resolved_comp = comp_file.resolve()
+                if not resolved_comp.is_relative_to(eff_root):
+                    continue
+                rel_comp = _normalize_rel_path(resolved_comp.relative_to(eff_root).as_posix())
+                if ws_exclude and is_excluded_by_config(rel_comp, ws_exclude):
+                    continue
+                metadata = orjson.loads(resolved_comp.read_bytes())
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
+            for section in ("autoload", "autoload-dev"):
+                config = metadata.get(section)
+                if not isinstance(config, dict):
+                    continue
+                for standard in ("psr-4", "psr-0"):
+                    prefixes = config.get(standard)
+                    if not isinstance(prefixes, dict):
+                        continue
+                    for prefix, raw_paths in prefixes.items():
+                        if not isinstance(prefix, str):
+                            continue
+                        path_items = raw_paths if isinstance(raw_paths, list) else [raw_paths]
+                        for raw_p in path_items:
+                            if isinstance(raw_p, str):
+                                mappings.append((prefix, raw_p, standard, mdir))
+                if section == "autoload" or include_dev_eager:
+                    files_cfg = config.get("files")
+                    if isinstance(files_cfg, list):
+                        for raw_f in files_cfg:
+                            if isinstance(raw_f, str):
+                                rel_f = _local_rel(raw_f, mdir)
+                                if rel_f:
+                                    eager_files_by_manifest.setdefault(mdir, set()).add(rel_f)
+                cm_cfg = config.get("classmap")
+                if isinstance(cm_cfg, list):
+                    for raw_cm in cm_cfg:
+                        if not isinstance(raw_cm, str):
+                            continue
+                        try:
+                            cm_resolved = (mdir / raw_cm).resolve()
+                        except (OSError, RuntimeError, ValueError):
+                            continue
+                        if not cm_resolved.is_relative_to(eff_root):
+                            continue
+                        for rel_f in allowed:
+                            f_resolved = (eff_root / rel_f).resolve()
+                            if f_resolved == cm_resolved or f_resolved.is_relative_to(cm_resolved):
+                                classmap_files.add(rel_f)
+
+    mappings.sort(key=lambda m: (-len(m[0]), m[0], m[1], str(m[3])))
+    return {
+        "root": eff_root,
+        "allowed": allowed,
+        "declarations": filtered_decls,
+        "mappings": mappings,
+        "eager_files_by_manifest": eager_files_by_manifest,
+        "classmap_files": classmap_files,
+        "nested_roots": eff_nested,
+    }
+
+
+def build_php_composer_context_from_db(
+    conn: sqlite3.Connection,
+    repo_root: Path | None,
+    known_files: Iterable[str],
+    *,
+    repo_config: Any = None,
+) -> dict[str, Any] | None:
+    """Build a shared Composer + local-declaration PHP context from SQLite, honoring monorepo & exclude config."""
+    norm_known = [_normalize_rel_path(kf) for kf in known_files if kf]
+    if not any(kf.endswith(".php") for kf in norm_known):
+        return None
+    eff_root = Path(repo_root).resolve() if repo_root is not None else None
+    ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
+    nested_roots = (
+        set(discover_nested_subproject_roots(eff_root, repo_config=repo_config))
+        if eff_root is not None
+        else set()
+    )
+    php_declarations: dict[str, set[str]] = {}
+    for decl_sym, decl_fp in conn.execute(
+        """
+        SELECT symbol, file_path FROM code_symbols
+        WHERE file_path LIKE '%.php'
+          AND parent_symbol = ''
+          AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+          AND is_test = 0;
+        """
+    ).fetchall():
+        if decl_sym and decl_fp:
+            php_declarations.setdefault(str(decl_sym).lower(), set()).add(_normalize_rel_path(str(decl_fp)))
+    return discover_php_composer_context(
+        eff_root,
+        norm_known,
+        declarations=php_declarations,
+        nested_roots=nested_roots,
+        ws_exclude=ws_exclude,
+    )
+
+
+def _resolve_php_import_files(
+    src_file: str,
+    imp: str,
+    php_context: dict[str, Any],
+) -> list[str]:
+    """Resolve one PHP namespace import, class reference, or literal include path to local indexed `.php` files."""
+    if not imp:
+        return []
+    norm_src = _normalize_rel_path(src_file)
+    eff_root: Path | None = php_context.get("root")
+    allowed: set[str] = php_context.get("allowed", set())
+    declarations: dict[str, set[str]] | None = php_context.get("declarations")
+    mappings: list[tuple[str, str, str, Path]] = php_context.get("mappings", [])
+    classmap_files: set[str] = php_context.get("classmap_files", set())
+    nested_roots: set[Path] = php_context.get("nested_roots", set())
+
+    def _local_rel(raw_val: str, base_dir: Path | None) -> str | None:
+        if eff_root is None:
+            if base_dir is not None:
+                norm = _normalize_rel_path(posixpath.normpath(posixpath.join(base_dir.as_posix(), raw_val)))
+            else:
+                norm = _normalize_rel_path(posixpath.normpath(raw_val))
+            return norm if norm in allowed else None
+        try:
+            cand = Path(raw_val)
+            resolved = cand.resolve() if cand.is_absolute() else ((base_dir or eff_root) / cand).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if not resolved.is_relative_to(eff_root):
+            return None
+        if any(resolved == nr or resolved.is_relative_to(nr) for nr in nested_roots):
+            return None
+        rel = _normalize_rel_path(resolved.relative_to(eff_root).as_posix())
+        return rel if rel in allowed else None
+
+    targets: set[str] = set()
+    reference = imp.strip()
+
+    # 1. File include/require path (relative or __DIR__/__FILE__-evaluated local path)
+    if "/" in reference or reference.endswith(".php"):
+        src_base = (eff_root / Path(norm_src).parent) if eff_root is not None else Path(posixpath.dirname(norm_src))
+        rel_hit = _local_rel(reference, src_base)
+        if rel_hit and rel_hit != norm_src:
+            targets.add(rel_hit)
+        return sorted(targets)
+
+    clean_ref = reference.lstrip("\\")
+    candidates = declarations.get(clean_ref.lower(), set()) if declarations is not None else set()
+
+    # 2. Composer classmap (unambiguous local declaration)
+    if declarations is not None and classmap_files:
+        mapped = candidates & classmap_files
+        if len(mapped) == 1:
+            targets.update(mapped)
+
+    # 3. Composer PSR-4 / PSR-0 deterministic longest-prefix resolution
+    matched = [m for m in mappings if clean_ref.startswith(m[0])]
+    if matched:
+        longest = len(matched[0][0])
+        for prefix, base_path, standard, mdir in matched:
+            if len(prefix) != longest:
+                break
+            tail = clean_ref[len(prefix) :] if standard == "psr-4" else clean_ref
+            if not tail:
+                continue
+            if standard == "psr-0":
+                ns_part, sep, cls_part = tail.rpartition("\\")
+                rel_php = (
+                    f"{ns_part.replace(chr(92), '/')}/{cls_part.replace('_', '/')}.php"
+                    if sep
+                    else f"{cls_part.replace('_', '/')}.php"
+                )
+            else:
+                rel_php = f"{tail.replace(chr(92), '/')}.php"
+            cand_rel = _local_rel(posixpath.join(base_path, rel_php) if base_path else rel_php, mdir)
+            if cand_rel and (declarations is None or not candidates or cand_rel in candidates):
+                targets.add(cand_rel)
+
+    # 4. Fallback: unambiguous local indexed declaration when no Composer mapping resolved it
+    if not targets and declarations is not None and len(candidates) == 1:
+        targets.update(candidates)
+
+    targets.discard(norm_src)
+    return sorted(targets)
+
+
 def resolve_import_target_files(
     src_file: str,
     imp: str,
@@ -739,8 +1004,9 @@ def resolve_import_target_files(
     go_modules: list[tuple[str, str]] | None = None,
     go_files_by_dir: dict[str, list[str]] | None = None,
     rust_crates: dict[str, str] | None = None,
+    php_context: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Resolve one extracted AST import string to one or more known repo-relative source files (Go/Rust aware)."""
+    """Resolve one extracted AST import string to one or more known repo-relative source files (Go/Rust/PHP aware)."""
     if not src_file or not imp:
         return []
     norm_src = _normalize_rel_path(src_file)
@@ -756,6 +1022,9 @@ def resolve_import_target_files(
         eff_crates = rust_crates if rust_crates is not None else discover_rust_crate_map(repo_root, norm_known)
         rs_hit = _resolve_rust_import_file(norm_src, imp, norm_known, rust_crates=eff_crates)
         return [rs_hit] if rs_hit else []
+    if norm_src.endswith(".php"):
+        eff_php = php_context if php_context is not None else discover_php_composer_context(repo_root, norm_known)
+        return _resolve_php_import_files(norm_src, imp, eff_php)
     single = resolve_import_target_file(norm_src, imp, norm_known, module_to_file, fallback_parent=fallback_parent)
     return [single] if single else []
 
@@ -793,6 +1062,13 @@ def resolve_import_target_file(
             norm_known,
             rust_crates=discover_rust_crate_map(repo_root, norm_known),
         )
+    if norm_src.endswith(".php"):
+        php_hits = _resolve_php_import_files(
+            norm_src,
+            imp,
+            discover_php_composer_context(repo_root, norm_known),
+        )
+        return php_hits[0] if php_hits else None
     if norm_src.endswith(".py"):
         if imp.startswith("."):
             level = len(imp) - len(imp.lstrip("."))
@@ -828,6 +1104,8 @@ def _derive_ast_import_edges(
     conn: sqlite3.Connection,
     resolver: _CodeOwnershipResolver | None = None,
     repo_root: Path | None = None,
+    *,
+    repo_config: Any = None,
 ) -> None:
     """Derive component consumes_api and container depends_on edges from AST imports, namespaces, .csproj ProjectReferences, and contract links."""
     if resolver is None:
@@ -894,6 +1172,7 @@ def _derive_ast_import_edges(
         if kf.endswith(".go") and not kf.endswith("_test.go"):
             go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
     rust_crates = _discover_rust_crate_map(eff_root, known_files)
+    php_context = build_php_composer_context_from_db(conn, eff_root, known_files, repo_config=repo_config)
 
     ns_to_owners: dict[str, set[tuple[str, str]]] = {}
     file_declared_ns: dict[str, set[str]] = {}
@@ -1040,6 +1319,7 @@ def _derive_ast_import_edges(
             go_modules=go_modules,
             go_files_by_dir=go_files_by_dir,
             rust_crates=rust_crates,
+            php_context=php_context,
         )
 
         if not dst_files:
@@ -1117,6 +1397,36 @@ def _derive_ast_import_edges(
                 upsert_edge(conn, src_cmp, dst_cmp, "consumes_api", "ast_import", ev_imp)
             if src_cnt and dst_cnt and src_cnt != dst_cnt and src_cnt.startswith("CNT-") and dst_cnt.startswith("CNT-"):
                 ast_cnt_deps.setdefault((src_cnt, dst_cnt), ev_imp)
+
+    if php_context is not None and php_context["eager_files_by_manifest"] and eff_root is not None:
+        for mdir, eager_set in sorted(php_context["eager_files_by_manifest"].items(), key=lambda kv: str(kv[0])):
+            eager_targets = sorted(eager_set)
+            for php_src in sorted(php_context["allowed"]):
+                try:
+                    if not (eff_root / php_src).resolve().is_relative_to(mdir):
+                        continue
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                src_cnt, src_cmp = _effective_cnt_and_comp(php_src)
+                if not src_cnt and not src_cmp:
+                    continue
+                for eager_dst in eager_targets:
+                    if eager_dst == php_src:
+                        continue
+                    dst_cnt, dst_cmp = _effective_cnt_and_comp(eager_dst)
+                    ev_eager = f"{php_src}:1 -> {eager_dst}"
+                    if (src_cmp and dst_cmp and src_cmp != dst_cmp) or (src_cnt and dst_cnt and src_cnt != dst_cnt):
+                        _record_coupling(src_cnt, src_cmp, dst_cnt, dst_cmp, "ast_import", php_src, 1, eager_dst)
+                    if src_cmp and dst_cmp and src_cmp != dst_cmp:
+                        upsert_edge(conn, src_cmp, dst_cmp, "consumes_api", "ast_import", ev_eager)
+                    if (
+                        src_cnt
+                        and dst_cnt
+                        and src_cnt != dst_cnt
+                        and src_cnt.startswith("CNT-")
+                        and dst_cnt.startswith("CNT-")
+                    ):
+                        ast_cnt_deps.setdefault((src_cnt, dst_cnt), ev_eager)
 
     conn.execute("DELETE FROM edges WHERE rel_type = 'depends_on';")
 

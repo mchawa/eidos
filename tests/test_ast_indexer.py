@@ -2060,3 +2060,309 @@ def test_ast_diff_normalizes_cli_help_kwargs_only():
     assert _normalize_signature_for_diff("def broken(x = typer.Option(help='unterminated)") == (
         "def broken(x = typer.Option(help='unterminated)"
     )
+
+
+def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) -> None:
+    """Verify INV-PHP-AST-SYMBOLS-AND-IMPORTS: namespace-qualified PHP symbols (PHP 7.4-8.5), normalized fingerprints, imports/includes, fail-closed syntax errors, and PHPUnit/Pest discovery."""
+    from eidos.core.index.ast_diff import has_structural_changes
+    from eidos.core.index.ast_indexer import AstGrepIndexer, extract_test_file_cache_payload
+
+    indexer = AstGrepIndexer()
+    inv_p = "INV" + "-"
+
+    # 1. PHP 7.4-8.5 declarations across braced & semicolon namespaces, CRLF, Unicode, hooks, asymmetric visibility, DNF, pipes, clone-with
+    php_v1 = (
+        "<?php\r\n"
+        "namespace App\\Billing;\r\n"
+        "use App\\Shared\\{Money, TaxRule as Tax};\r\n"
+        "use function App\\Shared\\round_cents;\r\n"
+        "require_once __DIR__ . '/helpers.php';\r\n"
+        "\r\n"
+        "/** Billing currency enum. */\r\n"
+        "enum Currency: string {\r\n"
+        "    case Usd = 'USD';\r\n"
+        "}\r\n"
+        "\r\n"
+        "/** Invoice service docs v1. */\r\n"
+        "#[\\NoDiscard]\r\n"
+        "readonly class InvoiceService extends BaseService implements Payable {\r\n"
+        "    public const string VERSION = '1.0';\r\n"
+        "    public private(set) string $label = 'inv' {\r\n"
+        "        get => trim($this->label);\r\n"
+        "    }\r\n"
+        "    private function __construct(\r\n"
+        "        public readonly (Money&Countable)|null $amount,\r\n"
+        "        private int $secret,\r\n"
+        "    ) {}\r\n"
+        "    public function issue(Money $m): Currency {\r\n"
+        "        $x = 'ok' |> strlen(...);\r\n"
+        "        $copy = clone($m, ['cents' => 10]);\r\n"
+        "        return Currency::Usd;\r\n"
+        "    }\r\n"
+        "    protected function calcTax(): int { return Tax::RATE; }\r\n"
+        "    private function secretHelper(): void {}\r\n"
+        "}\r\n"
+        "function format_total(): string { return round_cents(10); }\r\n"
+        "function _internal_helper(): void {}\r\n"
+        "const DEFAULT_TAX = 5;\r\n"
+    )
+    php_path = tmp_path / "src" / "Billing" / "InvoiceService.php"
+    php_path.parent.mkdir(parents=True)
+    php_path.write_text(php_v1, encoding="utf-8")
+
+    syms = indexer.extract_symbols(php_path, php_v1)
+    by_key = {(s.parent_symbol or "", s.name): s for s in syms}
+
+    assert ("", "App\\Billing\\Currency") in by_key
+    assert by_key[("", "App\\Billing\\Currency")].kind == "enum"
+    assert ("App\\Billing\\Currency", "Usd") in by_key
+    assert by_key[("App\\Billing\\Currency", "Usd")].kind == "enum_case"
+
+    cls_sym = by_key[("", "App\\Billing\\InvoiceService")]
+    assert cls_sym.kind == "class"
+    assert cls_sym.is_public is True
+    assert cls_sym.docstring == "Invoice service docs v1."
+
+    assert by_key[("App\\Billing\\InvoiceService", "VERSION")].kind == "constant"
+    assert by_key[("App\\Billing\\InvoiceService", "$label")].is_public is True
+    assert by_key[("App\\Billing\\InvoiceService", "$amount")].is_public is True
+    assert by_key[("App\\Billing\\InvoiceService", "$secret")].is_public is False
+    assert by_key[("App\\Billing\\InvoiceService", "issue")].is_public is True
+    assert by_key[("App\\Billing\\InvoiceService", "calcTax")].is_public is True
+    assert by_key[("App\\Billing\\InvoiceService", "secretHelper")].is_public is False
+    assert by_key[("", "App\\Billing\\format_total")].is_public is True
+    assert by_key[("", "App\\Billing\\_internal_helper")].is_public is False
+    assert by_key[("", "App\\Billing\\DEFAULT_TAX")].kind == "constant"
+
+    # Declared namespaces
+    assert indexer.extract_declared_namespaces(php_path, php_v1) == ["App\\Billing"]
+
+    # Imports include `use`, resolved type/call refs, and __DIR__ literal include
+    imps = indexer.extract_imports(php_path, php_v1)
+    assert "App\\Shared\\Money" in imps
+    assert "App\\Shared\\TaxRule" in imps
+    assert "App\\Shared\\round_cents" in imps
+    assert "App\\Billing\\BaseService" in imps
+    assert "App\\Billing\\Payable" in imps
+    assert str(php_path.parent) + "/helpers.php" in imps
+
+    # 2. Body-only, property hook body, and PHPDoc edits produce ZERO structural drift; public signature edits DO
+    php_body_only = (
+        php_v1.replace("Invoice service docs v1.", "Updated PHPDoc prose only.")
+        .replace("trim($this->label)", "strtoupper($this->label)")
+        .replace("'cents' => 10", "'cents' => 99")
+    )
+    assert has_structural_changes(php_v1, php_body_only, "src/Billing/InvoiceService.php") == (False, [])
+
+    php_sig_change = php_v1.replace("public function issue(Money $m): Currency", "public function issue(Money $m, int $qty): Currency")
+    changed, diff_items = has_structural_changes(php_v1, php_sig_change, "src/Billing/InvoiceService.php")
+    assert changed is True and diff_items
+
+    # 3. Malformed PHP fails closed without fabricating exports
+    assert indexer.extract_symbols("Broken.php", "<?php class Broken { public function (") == []
+    assert indexer.extract_imports("Broken.php", "<?php use App\\Broken; function (") == []
+
+    # 4. Braced multi-namespace collision keeps distinct qualified identities
+    braced = (
+        "<?php\n"
+        "namespace Alpha { class Worker { public function run(): void {} } }\n"
+        "namespace Beta { class Worker { public function run(): void {} } }\n"
+    )
+    braced_names = {(s.parent_symbol or "", s.name) for s in indexer.extract_symbols("Multi.php", braced)}
+    assert ("", "Alpha\\Worker") in braced_names
+    assert ("", "Beta\\Worker") in braced_names
+    assert ("Alpha\\Worker", "run") in braced_names
+    assert ("Beta\\Worker", "run") in braced_names
+
+    # 5. PHPUnit (name, @test doc, #[Test] alias, conditional vs unconditional skip) + Pest (describe, it/test, skip/todo, collisions)
+    phpunit_src = (
+        "<?php\n"
+        "namespace Tests\\Billing;\n"
+        "use PHPUnit\\Framework\\Attributes\\Test as PhpUnitTest;\n"
+        "class BillingTest {\n"
+        "    public function testNamed(): void {\n"
+        f"        // {inv_p}PHP-NAMED\n"
+        "    }\n"
+        "    /** @test */\n"
+        "    public function docblock_case(): void {\n"
+        f"        // {inv_p}PHP-DOC\n"
+        "    }\n"
+        "    #[PhpUnitTest]\n"
+        "    public function attr_case(): void {\n"
+        f"        // {inv_p}PHP-ATTR\n"
+        "    }\n"
+        "    public function testConditionalSkip(bool $cond): void {\n"
+        f"        // {inv_p}PHP-COND\n"
+        "        if ($cond) { $this->markTestSkipped('env'); }\n"
+        "    }\n"
+        "    public function testSkipped(): void {\n"
+        f"        // {inv_p}PHP-SKIP\n"
+        "        $this->markTestSkipped('always');\n"
+        "    }\n"
+        "    public function testIncomplete(): void {\n"
+        f"        // {inv_p}PHP-INCOMPLETE\n"
+        "        $this->markTestIncomplete('wip');\n"
+        "    }\n"
+        "}\n"
+    )
+    pu_funcs, pu_file_tokens, _, _ = extract_test_file_cache_payload("tests/BillingTest.php", phpunit_src, indexer)
+    assert f"{inv_p}PHP-NAMED" in pu_funcs["Tests\\Billing\\BillingTest::testNamed"]
+    assert f"{inv_p}PHP-DOC" in pu_funcs["Tests\\Billing\\BillingTest::docblock_case"]
+    assert f"{inv_p}PHP-ATTR" in pu_funcs["Tests\\Billing\\BillingTest::attr_case"]
+    assert f"{inv_p}PHP-COND" in pu_funcs["Tests\\Billing\\BillingTest::testConditionalSkip"]
+    assert "Tests\\Billing\\BillingTest::testSkipped" not in pu_funcs
+    assert "Tests\\Billing\\BillingTest::testIncomplete" not in pu_funcs
+    assert f"{inv_p}PHP-SKIP" not in pu_file_tokens
+    assert f"{inv_p}PHP-INCOMPLETE" not in pu_file_tokens
+
+    pest_src = (
+        "<?php\n"
+        "describe('Billing', function () {\n"
+        "    it('charges card', function () {\n"
+        f"        // {inv_p}PEST-OK\n"
+        "    })->with([100, 200]);\n"
+        "    test('skipped case', fn () => true)->skip('broken');\n"
+        "    test('todo case', fn () => true)->todo();\n"
+        "});\n"
+        "describe('SkippedSuite', function () {\n"
+        "    it('hidden', function () {\n"
+        f"        // {inv_p}PEST-SUITE-SKIP\n"
+        "    });\n"
+        "})->skip('suite disabled');\n"
+    )
+    pest_funcs, pest_file_tokens, _, _ = extract_test_file_cache_payload("tests/BillingPestTest.php", pest_src, indexer)
+    assert f"{inv_p}PEST-OK" in pest_funcs["Billing::charges card"]
+    assert f"{inv_p}PEST-OK" in pest_funcs["charges card"]
+    assert "Billing::skipped case" not in pest_funcs
+    assert "Billing::todo case" not in pest_funcs
+    assert "SkippedSuite::hidden" not in pest_funcs
+    assert f"{inv_p}PEST-SUITE-SKIP" not in pest_file_tokens
+
+    # 6. Edge cases: global braced namespace, relative namespace\ ref, double-quoted escapes, __FILE__ include,
+    #    anonymous classes, abstract/private PHPUnit filters, standalone namespaced test fn, Pest skip(true)/no-arg/nested-closure/duplicates
+    edge_php = (
+        "<?php\n"
+        "namespace {\n"
+        "    include (__FILE__);\n"
+        "    require \"sub/\\\"quoted\\\".php\";\n"
+        "    require \"bad\\x00.php\";\n"
+        "    require \"dyn/$var.php\";\n"
+        "    class GlobalHolder {\n"
+        "        public function make(): object {\n"
+        "            function nested_local_fn(): void {}\n"
+        "            return new class { public function anonMethod(): void {} };\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "namespace Edge {\n"
+        "    use App\\Util\\{Helper as H};\n"
+        "    function run_edge(): namespace\\LocalType {\n"
+        "        return H::create();\n"
+        "    }\n"
+        "}\n"
+    )
+    edge_syms = {(s.parent_symbol or "", s.name) for s in indexer.extract_symbols("Edge.php", edge_php)}
+    assert ("", "GlobalHolder") in edge_syms
+    assert ("", "nested_local_fn") not in edge_syms
+    assert all(name != "anonMethod" for _, name in edge_syms)
+    edge_imps = indexer.extract_imports(Path("src/Edge.php"), edge_php)
+    assert "src/Edge.php" in edge_imps
+    assert 'sub/"quoted".php' in edge_imps
+    assert "Edge\\LocalType" in edge_imps
+    assert "App\\Util\\Helper" in edge_imps
+    assert indexer.extract_declared_namespaces("Broken.php", "<?php namespace Broken {") == []
+
+    edge_tests = (
+        "<?php\n"
+        "namespace Tests\\Edge;\n"
+        "abstract class BaseTest { public function testAbstractParent(): void {} }\n"
+        "class ConcreteTest {\n"
+        "    private function testPrivate(): void {}\n"
+        "    public function helperMethod(): void {}\n"
+        "    public function testDup(): void {}\n"
+        "    public function testDup(): void {}\n"
+        "}\n"
+        "function test_ns_standalone(): void {\n"
+        f"    // {inv_p}PHP-STANDALONE\n"
+        "}\n"
+        "test(\"double\\nquoted\", fn () => true);\n"
+        "test('no arg skip', fn () => true)->skip();\n"
+        "test('bool true skip', fn () => true)->skip(true);\n"
+        "test('bool false keep', fn () => true)->skip(false);\n"
+        "(function () { test('inside closure ignored', fn () => true); })();\n"
+    )
+    edge_test_funcs = indexer.list_test_functions("tests/EdgeTest.php", edge_tests)
+    assert "Tests\\Edge\\test_ns_standalone" in edge_test_funcs
+    assert "test_ns_standalone" in edge_test_funcs
+    assert "double\nquoted" in edge_test_funcs
+    assert "bool false keep" in edge_test_funcs
+    assert "Tests\\Edge\\BaseTest::testAbstractParent" not in edge_test_funcs
+    assert "Tests\\Edge\\ConcreteTest::testPrivate" not in edge_test_funcs
+    assert "Tests\\Edge\\ConcreteTest::helperMethod" not in edge_test_funcs
+    assert "Tests\\Edge\\ConcreteTest::testDup" not in edge_test_funcs
+    assert "no arg skip" not in edge_test_funcs
+    assert "bool true skip" not in edge_test_funcs
+    assert "inside closure ignored" not in edge_test_funcs
+
+    # 7. Adversarial soundness regressions: closure-default promoted prop, dynamic $obj:: non-leakage,
+    #    scoped prop/attr/instanceof imports, mixed const visibility, @test/protected/custom-#[Test] PHPUnit guards,
+    #    and Pest named-arg skip + higher-order test chains
+    sound_php = (
+        "<?php\n"
+        "namespace App\\Sound;\n"
+        "#[LocalAttr]\n"
+        "class SoundService {\n"
+        "    public function __construct(\n"
+        "        public mixed $cb = static function ($localParam) { $tmp = $localParam; return $tmp; }\n"
+        "    ) {}\n"
+        "    public function run(object $obj): bool {\n"
+        "        $obj::dynamicMethod();\n"
+        "        $c = $obj::class;\n"
+        "        $x = $obj::SOME_CONST;\n"
+        "        $s = StaticHolder::$count;\n"
+        "        return $obj instanceof TargetContract;\n"
+        "    }\n"
+        "}\n"
+        "const PUBLIC_ONE = 1, _PRIVATE_ONE = 2;\n"
+    )
+    sound_syms = {(s.parent_symbol or "", s.name): s for s in indexer.extract_symbols("Sound.php", sound_php)}
+    assert ("App\\Sound\\SoundService", "$cb") in sound_syms
+    assert ("App\\Sound\\SoundService", "$localParam") not in sound_syms
+    assert ("App\\Sound\\SoundService", "$tmp") not in sound_syms
+    assert sound_syms[("", "App\\Sound\\PUBLIC_ONE")].is_public is True
+    assert sound_syms[("", "App\\Sound\\_PRIVATE_ONE")].is_public is False
+
+    sound_imps = indexer.extract_imports(Path("src/Sound.php"), sound_php)
+    assert "App\\Sound\\LocalAttr" in sound_imps
+    assert "App\\Sound\\StaticHolder" in sound_imps
+    assert "App\\Sound\\TargetContract" in sound_imps
+    assert "App\\Sound\\dynamicMethod" not in sound_imps
+    assert "App\\Sound\\class" not in sound_imps
+    assert "App\\Sound\\SOME_CONST" not in sound_imps
+
+    phpunit_guards = (
+        "<?php\n"
+        "namespace Tests\\Guard;\n"
+        "use App\\Annotations\\Test;\n"
+        "class GuardTest {\n"
+        "    /** Validates email@test.com format. */\n"
+        "    public function checkEmail(): void {}\n"
+        "    // @test\n"
+        "    public function lineCommentNotPhpdoc(): void {}\n"
+        "    /** @test-custom */\n"
+        "    public function customTag(): void {}\n"
+        "    protected function testProtectedNotRunnable(): void {}\n"
+        "    #[Test]\n"
+        "    public function customTestAttrNotPhpUnit(): void {}\n"
+        "}\n"
+        "test('named cond skip', fn () => true)->skip(message: 'ci', condition: $isCi);\n"
+        "test('higher order check')->expect(true)->toBeTrue();\n"
+    )
+    guard_funcs = indexer.list_test_functions("tests/GuardTest.php", phpunit_guards)
+    assert "Tests\\Guard\\GuardTest::checkEmail" not in guard_funcs
+    assert "Tests\\Guard\\GuardTest::lineCommentNotPhpdoc" not in guard_funcs
+    assert "Tests\\Guard\\GuardTest::customTag" not in guard_funcs
+    assert "Tests\\Guard\\GuardTest::testProtectedNotRunnable" not in guard_funcs
+    assert "Tests\\Guard\\GuardTest::customTestAttrNotPhpUnit" not in guard_funcs
+    assert "named cond skip" in guard_funcs
+    assert "higher order check" in guard_funcs

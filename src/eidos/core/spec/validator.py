@@ -1302,6 +1302,8 @@ class SpecValidator:
 
         suffix = test_file.suffix.lower()
         leaf_sym = symbol_parts[-1]
+        if suffix == ".php":
+            return "::".join(symbol_parts) in get_ast_indexer().list_test_functions(test_file, source)
         if suffix in AST_DIFF_EXTS:
             unqualified_names, qualified_names = cls._extract_cached_test_symbols(test_file, raw_bytes, source)
             joined_colons = "::".join(symbol_parts)
@@ -1611,10 +1613,28 @@ class SpecValidator:
                             f"Invariant '{inv_id}' references '{file_part}' which does not exist on disk"
                         )
                     elif sym_parts and not self._test_symbol_exists(resolved_tf, sym_parts):
+                        hint = (
+                            "; PHP tests must be enabled and unique: use a namespace-qualified Class::method "
+                            "or a complete Pest describe::title binding"
+                            if resolved_tf.suffix.lower() == ".php"
+                            else ""
+                        )
                         report.broken_references.append(
                             f"Broken test_binding in {doc.file_path.name}: "
-                            f"Invariant '{inv_id}' references symbol '{'::'.join(sym_parts)}' which does not exist in '{file_part}'"
+                            f"Invariant '{inv_id}' references symbol '{'::'.join(sym_parts)}' which does not exist in '{file_part}'{hint}"
                         )
+                    elif resolved_tf.suffix.lower() == ".php":
+                        from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+
+                        php_funcs, php_file_tokens, _, _ = extract_test_file_cache_payload(
+                            file_part, resolved_tf.read_text(encoding="utf-8", errors="replace")
+                        )
+                        tokens = php_funcs.get("::".join(sym_parts), []) if sym_parts else php_file_tokens
+                        if inv_id not in tokens:
+                            report.broken_references.append(
+                                f"Broken test_binding in {doc.file_path.name}: Invariant '{inv_id}' "
+                                f"must occur in its own enabled, uniquely qualified PHP test '{raw_tb}'"
+                            )
 
     _VALID_DTCG_TYPES = VALID_DTCG_TYPES
     _CONTRACT_PROTOCOL_VERIFIERS = ContractParityValidator._CONTRACT_PROTOCOL_VERIFIERS

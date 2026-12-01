@@ -22,6 +22,7 @@ from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.ast_preprocess import _parse_python_ast
 from eidos.core.index.code_graph import (
     build_module_to_file_map,
+    build_php_composer_context_from_db,
     discover_go_module_roots,
     discover_rust_crate_map,
     resolve_import_target_files,
@@ -423,6 +424,7 @@ def find_untouched_consumers(
         if kf.endswith(".go") and not kf.endswith("_test.go"):
             go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
     rust_crates = discover_rust_crate_map(idx_root, known_files)
+    php_ctx = build_php_composer_context_from_db(conn, idx_root, known_files)
 
     # Namespace index for C#, Java, and Kotlin files (including namespaces extracted from deleted files).
     ns_to_files: dict[str, set[str]] = {}
@@ -467,6 +469,7 @@ def find_untouched_consumers(
             go_modules=go_modules,
             go_files_by_dir=go_files_by_dir,
             rust_crates=rust_crates,
+            php_context=php_ctx,
         )
         if dst_files:
             is_pkg_import = src_file.endswith(".go")

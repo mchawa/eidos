@@ -26,4 +26,4 @@ Validates all 17 living specification types (including team-scoped `agent/memory
 
 == Design Constraints & Operational Notes
 * **Cache Isolation**: Cross-reference errors depend on catalog-wide state and are never persisted into per-file `spec_validation_cache` entries.
-* **Static-Only Verification**: Verifies test symbol existence and contract signatures via static AST inspection without importing or executing user code.
+* **Static-Only Verification**: Verifies test symbol existence and contract signatures via static AST inspection without importing or executing user code, validating PHPUnit/Pest `test_binding` entries through shared enabled/unique PHP AST discovery (`CMP-AST-SYMBOL-INDEXER`) and verifying `INV-*` token presence within the bound PHP test.

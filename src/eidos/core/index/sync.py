@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -131,6 +132,62 @@ def _compute_repo_config_sha256(eidos_dir: Path, repo_root: Path) -> str:
         return hashlib.sha256(cfg_path.read_bytes()).hexdigest()
     except OSError:
         return ""
+
+
+def _compute_php_composer_manifests_sha256(
+    repo_root: Path,
+    php_rel_paths: Iterable[str],
+    nested_dir_strs: set[str],
+    ws_exclude: tuple[str, ...],
+) -> str:
+    """Return deterministic SHA-256 digest of all repository-contained composer.json manifests covering PHP files."""
+    root_res = repo_root.resolve()
+    nested_prefixes = tuple(
+        os.path.relpath(nd, str(root_res)).replace("\\", "/").rstrip("/") + "/"
+        for nd in nested_dir_strs
+        if os.path.normpath(nd).startswith(str(root_res) + os.sep)
+    )
+    candidate_dirs: set[Path] = set()
+    if (root_res / "composer.json").is_file():
+        candidate_dirs.add(root_res)
+    for rel_php in php_rel_paths:
+        if not rel_php.endswith(".php"):
+            continue
+        cur = (root_res / rel_php).parent
+        while cur != root_res and cur.is_relative_to(root_res):
+            if os.path.normpath(str(cur)) in nested_dir_strs:
+                break
+            candidate_dirs.add(cur)
+            cur = cur.parent
+
+    entries: list[tuple[str, str]] = []
+    for cdir in sorted(candidate_dirs):
+        comp_path = cdir / "composer.json"
+        if not comp_path.is_file():
+            continue
+        try:
+            comp_res = comp_path.resolve()
+            if not comp_res.is_relative_to(root_res):
+                continue
+            rel_comp = comp_res.relative_to(root_res).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if nested_prefixes and rel_comp.startswith(nested_prefixes):
+            continue
+        if ws_exclude and is_excluded_by_config(rel_comp, ws_exclude):
+            continue
+        try:
+            file_digest = hashlib.sha256(comp_res.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        entries.append((rel_comp, file_digest))
+
+    if not entries:
+        return ""
+    hasher = hashlib.sha256()
+    for rel_comp, file_digest in sorted(entries):
+        hasher.update(f"{rel_comp}:{file_digest}\n".encode())
+    return hasher.hexdigest()
 
 
 def _extract_test_include_targets(
@@ -773,7 +830,18 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     config_changed = (stored_cfg_sha is None and current_cfg_sha != "") or (
         stored_cfg_sha is not None and stored_cfg_sha != current_cfg_sha
     )
-    is_dirty = len(to_update) > 0 or len(deleted) > 0 or needs_test_imports or config_changed
+    current_composer_sha = _compute_php_composer_manifests_sha256(
+        index.root,
+        [p for p in disk_files if p.endswith(".php")],
+        nested_dir_strs,
+        ws_exclude,
+    )
+    comp_meta_row = cursor.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
+    stored_comp_sha = str(comp_meta_row[0]) if comp_meta_row is not None else None
+    composer_changed = (stored_comp_sha is None and current_composer_sha != "") or (
+        stored_comp_sha is not None and stored_comp_sha != current_composer_sha
+    )
+    is_dirty = len(to_update) > 0 or len(deleted) > 0 or needs_test_imports or config_changed or composer_changed
     return is_dirty, to_update, deleted
 
 
@@ -887,6 +955,11 @@ def _sync_index_locked(
                     (d_rel,),
                 )
                 conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (d_rel,))
+                del_prefix = d_rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "::%"
+                conn.execute(
+                    "DELETE FROM edges WHERE rel_type = 'asserts' AND source_id LIKE ? ESCAPE '\\';",
+                    (del_prefix,),
+                )
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
             elif row and row["doc_id"]:
                 doc_id = row["doc_id"]
@@ -1362,8 +1435,33 @@ def _sync_index_locked(
         if force or spec_updates or specs_deleted or config_changed:
             reconcile_code_ownership(index, conn, ast_idx, resolver, processed_code, repo_config=cfg)
 
-        if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed:
-            _derive_ast_import_edges(conn, resolver, repo_root=index.root)
+        php_nested_dirs = {
+            os.path.normpath(str(p))
+            for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
+        }
+        tracked_php_files = [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' AND rel_path LIKE '%.php';"
+            ).fetchall()
+            if r[0]
+        ]
+        current_composer_sha = _compute_php_composer_manifests_sha256(
+            index.root,
+            tracked_php_files,
+            php_nested_dirs,
+            ws_exclude,
+        )
+        comp_meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
+        stored_comp_sha = str(comp_meta_row[0]) if comp_meta_row is not None else None
+        composer_changed = (
+            force
+            or (stored_comp_sha is None and current_composer_sha != "")
+            or (stored_comp_sha is not None and stored_comp_sha != current_composer_sha)
+        )
+
+        if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed or composer_changed:
+            _derive_ast_import_edges(conn, resolver, repo_root=index.root, repo_config=cfg)
 
         if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed:
             conn.execute("DELETE FROM symbol_mappings WHERE kind = 'inferred_path';")
@@ -1641,6 +1739,10 @@ def _sync_index_locked(
         conn.execute(
             "INSERT OR REPLACE INTO metadata (key, value) VALUES ('repo_config_sha256', ?);",
             (current_cfg_sha,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata (key, value) VALUES ('php_composer_manifests_sha256', ?);",
+            (current_composer_sha,),
         )
 
         conn.execute(

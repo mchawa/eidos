@@ -1,0 +1,180 @@
+---
+type: delta/mutation
+id: DLT-2026-188-COMPREHENSIVE-STATIC-6B7C
+title: Comprehensive Static PHP Language Support
+status: applied
+intent:
+  kind: feature
+  motivation: >-
+    Upgrade Eidos PHP indexing from basic regex/short-name extraction to modular,
+    namespace-safe static architectural intelligence (PHP 7.4-8.5 declarations,
+    normalized API fingerprints, declarative Composer PSR-4/PSR-0/classmap/files
+    and literal include graph resolution, :: qualified symbol lookup, Public Surface
+    collision checks, and enabled-only PHPUnit/Pest invariant traceability) cleanly
+    aligned with the refactored index, validator, and VCS architecture without
+    executing PHP or Composer.
+mutations:
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: >-
+      Add dedicated ast_php.py module under CMP-AST-SYMBOL-INDEXER for namespace-qualified
+      PHP 7.4-8.5 declarations, normalized declaration-level API fingerprints, resolved
+      imports/includes, declared namespaces, and enabled/unique PHPUnit/Pest test discovery
+      backed by ast-grep-py>=0.51.2.
+    expect:
+      frontmatter:
+        source_path:
+          - src/eidos/core/index/ast_php.py
+      body:
+        contains:
+          - ast_php.py
+          - extract_php_symbols
+          - extract_php_test_spans
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: >-
+      Add discover_php_composer_context and PHP import resolution to code_graph.py
+      emitting code_couplings and ast_import edges, track repository-contained
+      composer.json in check_index_dirty, and preserve PHP test spans in spec_edges.py.
+    expect:
+      body:
+        contains:
+          - discover_php_composer_context
+          - composer.json
+  - operation: modify
+    target: CMP-FTS-QUERY-ENGINE
+    details: >-
+      Support :: qualified PHP member lookup with exact member kind in find_symbol_in_db.
+    expect:
+      body:
+        contains:
+          - PHP `::`-qualified members
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: >-
+      Bump SCHEMA_VERSION to 2.24.0 (preserving compatible spec_embeddings) and resolve
+      :: qualified PHP member and Pest test coordinates in resolve_symbol_locations_in_db.
+    expect:
+      body:
+        contains:
+          - "2.24.0"
+          - resolve_symbol_locations_in_db
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: >-
+      Record DEC-INDEX-PHP-STATIC-SEMANTICS and reflect ast_php.py and SCHEMA_VERSION 2.24.0.
+    expect:
+      frontmatter:
+        decisions.id:
+          - DEC-INDEX-PHP-STATIC-SEMANTICS
+      body:
+        contains:
+          - ast_php.py
+          - "2.24.0"
+  - operation: modify
+    target: CMP-SPEC-VALIDATOR
+    details: >-
+      Validate PHPUnit/Pest test_binding symbols and token presence via shared PHP AST discovery.
+    expect:
+      body:
+        contains:
+          - PHPUnit/Pest
+  - operation: modify
+    target: CMP-ARCHITECTURE-BOUNDARY-VALIDATOR
+    details: >-
+      Validate PHP namespace-qualified Public Surface declarations, reject colliding ambiguous
+      short names, and link .php files by declared namespaces.
+    expect:
+      body:
+        contains:
+          - PHP Namespace-Qualified Public Surface
+  - operation: modify
+    target: CMP-INVARIANT-TRACEABILITY-VERIFIER
+    details: >-
+      Enforce strict enabled-only PHPUnit/Pest test-binding verification without loose suffix fallback.
+    expect:
+      body:
+        contains:
+          - PHPUnit/Pest
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: >-
+      Add INV-PHP-AST-SYMBOLS-AND-IMPORTS and INV-PHP-COMPOSER-GRAPH-AND-LOOKUP.
+    expect:
+      frontmatter:
+        technical.invariants.id:
+          - INV-PHP-AST-SYMBOLS-AND-IMPORTS
+          - INV-PHP-COMPOSER-GRAPH-AND-LOOKUP
+  - operation: add
+    target: INV-PHP-AST-SYMBOLS-AND-IMPORTS
+    details: >-
+      Bind PHP AST symbol, fingerprint, import, and PHPUnit/Pest discovery invariant to tests/test_ast_indexer.py.
+    expect:
+      frontmatter:
+        rule: "ast_php.py"
+        test_binding: "tests/test_ast_indexer.py::test_php_namespace_symbols_fingerprints_imports_and_tests"
+  - operation: add
+    target: INV-PHP-COMPOSER-GRAPH-AND-LOOKUP
+    details: >-
+      Bind PHP Composer dependency graph, invalidation, and :: lookup invariant to tests/test_graph_index.py.
+    expect:
+      frontmatter:
+        rule: "composer.json"
+        test_binding: "tests/test_graph_index.py::test_php_composer_dependency_edges_invalidation_and_qualified_lookup"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: >-
+      Update SCHEMA_VERSION prose reference to 2.24.0.
+    expect:
+      body:
+        contains:
+          - "2.24.0"
+  - operation: modify
+    target: CAP-DRIFT-DETECTION
+    details: >-
+      Add INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY for PHP Public Surface, declaration drift, and disabled test rejection.
+    expect:
+      frontmatter:
+        technical.invariants.id:
+          - INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY
+  - operation: add
+    target: INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY
+    details: >-
+      Bind PHP validation, structural drift, and disabled-test rejection invariant to tests/test_drift.py.
+    expect:
+      frontmatter:
+        rule: "PHPUnit/Pest"
+        test_binding: "tests/test_drift.py::test_php_public_surface_validation_declaration_drift_and_disabled_test_rejection"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: >-
+      Sync SCHEMA_VERSION 2.24.0 documentation references in docs/concepts/.
+    expect:
+      body:
+        contains:
+          - "2.24.0"
+vcs:
+  branch: main
+  base_commit: 019995fa04d7fc0b507db0266066d884bd5a5665
+---
+= SpecDelta: Comprehensive Static PHP Language Support
+:toc: left
+
+== Problem Statement
+Current PHP support in Eidos only performs flat short-name symbol extraction, basic `use`/`require` parsing, and generic method-name test matching without Composer dependency resolution, `::` qualified lookup, PHP 8.4/8.5 grammar support, or Pest/PHPUnit disabled-test filtering.
+
+== Proposed Specification Changes
+* Introduce `src/eidos/core/index/ast_php.py` under `CMP-AST-SYMBOL-INDEXER` (upgrading `ast-grep-py>=0.51.2`) and delegate PHP symbols, imports, declared namespaces, and PHPUnit/Pest test discovery to it.
+* Integrate repository-contained declarative `composer.json` (`autoload`/`autoload-dev` PSR-4, PSR-0, `classmap`, eager `files`) and literal include resolution into `code_graph.py` emitting `code_couplings` and `ast_import` edges, with `composer.json` dirty tracking in `sync.py` and PHP test span fidelity in `spec_edges.py`.
+* Bump `SCHEMA_VERSION` to `2.24.0` in `storage.py` (preserving compatible `spec_embeddings`) and support `::`-qualified PHP member and Pest test coordinate lookup across `fts_query.py` and `storage.py`.
+* Enforce PHP namespace-qualified `== Public Surface` collision validation (`surface_validator.py`) and strict enabled-only PHPUnit/Pest invariant traceability (`validator.py`, `invariants.py`).
+* Record `DEC-INDEX-PHP-STATIC-SEMANTICS` on `CNT-EIDOS-INDEX` and bind `INV-PHP-AST-SYMBOLS-AND-IMPORTS`, `INV-PHP-COMPOSER-GRAPH-AND-LOOKUP`, and `INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY`.
+
+== Implementation Plan
+1. Upgrade `ast-grep-py>=0.51.2` in `pyproject.toml` and `uv.lock` (unmapped packaging metadata).
+2. Create `src/eidos/core/index/ast_php.py` and delegate PHP paths in `src/eidos/core/index/ast_indexer.py` and `src/eidos/core/index/ast_imports.py` (`CMP-AST-SYMBOL-INDEXER`).
+3. Add `discover_php_composer_context`, `build_php_composer_context_from_db`, and PHP resolution to `src/eidos/core/index/code_graph.py`, track `composer.json` manifest digests in `metadata['php_composer_manifests_sha256']` and deleted test edge cleanup in `src/eidos/core/index/sync.py`, preserve PHP test spans in `src/eidos/core/index/spec_edges.py` (`CMP-INCREMENTAL-SYNC-ENGINE`), and reuse `build_php_composer_context_from_db` in `src/eidos/core/index/context.py` (covered via parent `CNT-EIDOS-INDEX`; body-only; no spec mutation) and `src/eidos/vcs/consumers.py` (body-only; no spec mutation).
+4. Bump `SCHEMA_VERSION` to `2.24.0` and support `::` coordinates in `src/eidos/core/index/storage.py` (`CMP-GRAPH-STORAGE`) and `src/eidos/core/index/fts_query.py` (`CMP-FTS-QUERY-ENGINE`).
+5. Update PHP test-binding and Public Surface validation in `src/eidos/core/spec/validator.py` (`CMP-SPEC-VALIDATOR`), `src/eidos/core/spec/surface_validator.py` (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`), `src/eidos/vcs/invariants.py` (`CMP-INVARIANT-TRACEABILITY-VERIFIER`), and `::` stale-removed-symbol matching in `src/eidos/vcs/structural.py` (body-only; no spec mutation).
+6. Sync `SCHEMA_VERSION` `2.24.0` references in `docs/concepts/architectural-index.md`, `docs/concepts/how-eidos-works.md`, and `docs/guides/cli.md` (`docs/guides/cli.md` body-only; no spec mutation).
+7. Add invariant-bound regression tests in `tests/test_ast_indexer.py`, `tests/test_graph_index.py`, and `tests/test_drift.py`, then verify and apply `DLT-2026-188`.

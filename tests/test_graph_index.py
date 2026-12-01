@@ -1598,7 +1598,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
     db_path = eidos_dir / ".cache" / "index.db"
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         ver = conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0]
-        assert ver == SCHEMA_VERSION == "2.23.0"
+        assert ver == SCHEMA_VERSION == "2.24.0"
         val_rows_before = conn.execute("SELECT COUNT(*) FROM spec_validation_cache;").fetchone()[0]
         assert val_rows_before == 1
 
@@ -2648,7 +2648,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.23.0"
+    assert SCHEMA_VERSION == "2.24.0"
     assert set(AstGrepIndexer.LANGUAGE_MAP.keys()) | {".proto", ".adoc"} <= _FILE_QUERY_EXTS
 
     # 1. Verify _ENTITY_ID_TOKEN_RE recognizes SYS-*, ARCH-*, PER-*, and underscore IDs
@@ -2823,7 +2823,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
     from eidos.portal.generator import get_portal_data
 
-    assert SCHEMA_VERSION == "2.23.0"
+    assert SCHEMA_VERSION == "2.24.0"
     assert _build_spec_catalog_with_invariants(tmp_path / "nonexistent_eidos") == ({}, {})
 
     init_repository(tmp_path, title="dlt-104-repo")
@@ -2959,7 +2959,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.11.0');")
         conn.commit()
         ensure_cache_schema(conn)
-        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.23.0"
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.24.0"
 
         idx.sync(force=True)
 
@@ -4544,7 +4544,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.23.0"
+    assert SCHEMA_VERSION == "2.24.0"
     assert provenance_to_confidence("declared_spec") == "observed"
     assert provenance_to_confidence("ast_symbol") == "observed"
     assert provenance_to_confidence("ast_import") == "derived"
@@ -4725,7 +4725,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         st_res = cli.invoke(app, ["index", "status", "--path", str(eidos_dir), "--json"])
         assert st_res.exit_code == 0
         st_data = orjson.loads(st_res.stdout)
-        assert st_data["schema_version"] == "2.23.0"
+        assert st_data["schema_version"] == "2.24.0"
         assert st_data["edge_counts_by_provenance"]["declared_spec"] >= 1
         assert st_data["edge_counts_by_provenance"]["ast_http"] >= 1
         st_rich = cli.invoke(app, ["index", "status", "--path", str(eidos_dir)])
@@ -5294,7 +5294,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     )
     from eidos.core.lifecycle.initializer import init_repository
 
-    assert SCHEMA_VERSION == "2.23.0"
+    assert SCHEMA_VERSION == "2.24.0"
     assert len(_MANAGED_TABLES) == 15
     assert "memory_freshness_cache" in _MANAGED_TABLES
 
@@ -6780,4 +6780,192 @@ def test_real_onnx_runtime_end_to_end_sync_query_and_detached_worker(tmp_path: P
         assert not log_path.exists()
     finally:
         _SESSION_CACHE.pop(cache_key, None)
+        idx.close()
+
+
+def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_path: Path) -> None:
+    """Verify INV-PHP-COMPOSER-GRAPH-AND-LOOKUP: Composer PSR-4/PSR-0/classmap/files + include resolution, code_couplings, composer.json dirty invalidation, and :: symbol/Pest lookup."""
+    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.storage import SCHEMA_VERSION
+    from eidos.core.lifecycle.initializer import init_repository
+    from eidos.core.lifecycle.scaffolder import create_spec
+
+    repo = tmp_path / "php_repo"
+    init_repository(repo)
+    eidos_dir = repo / "eidos"
+
+    create_spec(eidos_dir, "container", "CNT-API", "API")
+    create_spec(eidos_dir, "container", "CNT-BILLING", "Billing")
+    create_spec(eidos_dir, "container", "CNT-LEGACY", "Legacy")
+    create_spec(eidos_dir, "container", "CNT-BOOTSTRAP", "Bootstrap")
+
+    for fname, _cid, sp in (
+        ("api.adoc", "CNT-API", "src/Api"),
+        ("billing.adoc", "CNT-BILLING", "src/Billing"),
+        ("legacy.adoc", "CNT-LEGACY", "src/Legacy"),
+        ("bootstrap.adoc", "CNT-BOOTSTRAP", "src/Bootstrap"),
+    ):
+        p = eidos_dir / "architecture" / "containers" / fname
+        txt = p.read_text(encoding="utf-8")
+        txt = txt.replace("source_path: src", f"source_path: {sp}").replace("status: draft", "status: active")
+        p.write_text(txt, encoding="utf-8")
+
+    (repo / "src" / "Api").mkdir(parents=True)
+    (repo / "src" / "Billing").mkdir(parents=True)
+    (repo / "src" / "Legacy").mkdir(parents=True)
+    (repo / "src" / "Bootstrap").mkdir(parents=True)
+    (repo / "vendor" / "ext").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+
+    (repo / "vendor" / "ext" / "Fake.php").write_text(
+        "<?php\nnamespace Vendor\\Ext;\nclass Fake {}\n", encoding="utf-8"
+    )
+    (repo / "src" / "Bootstrap" / "helpers.php").write_text(
+        "<?php\nnamespace App\\Bootstrap;\nfunction boot(): void {}\n", encoding="utf-8"
+    )
+    (repo / "src" / "Billing" / "Invoice.php").write_text(
+        "<?php\nnamespace App\\Billing;\nclass Invoice {\n"
+        "    public string $currency = 'USD';\n"
+        "    public function charge(): bool { return true; }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "Legacy" / "OldLedger.php").write_text(
+        "<?php\nnamespace Legacy;\nclass OldLedger {}\n", encoding="utf-8"
+    )
+    (repo / "src" / "Api" / "OrderController.php").write_text(
+        "<?php\nnamespace App\\Api;\n"
+        "use App\\Billing\\Invoice;\n"
+        "use Legacy\\OldLedger;\n"
+        "use Vendor\\Ext\\Fake;\n"
+        "class OrderController {\n"
+        "    public function create(Invoice $inv, OldLedger $old, Fake $f): bool { return $inv->charge(); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "OrderPestTest.php").write_text(
+        "<?php\n"
+        "describe('Orders', function () {\n"
+        "    it('creates order', function () {\n"
+        "        // INV-PHP-COMPOSER-GRAPH-AND-LOOKUP\n"
+        "    });\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    composer_path = repo / "composer.json"
+    composer_path.write_text(
+        '{\n'
+        '  "autoload": {\n'
+        '    "psr-4": {"App\\\\": "src/", "App\\\\Billing\\\\": "src/Billing/"},\n'
+        '    "classmap": ["src/Legacy"],\n'
+        '    "files": ["src/Bootstrap/helpers.php"]\n'
+        '  }\n'
+        '}\n',
+        encoding="utf-8",
+    )
+
+    idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", eidos_dir=eidos_dir, repo_root=repo)
+    try:
+        idx.sync(force=True)
+        conn = idx._get_connection()
+        assert SCHEMA_VERSION == "2.24.0"
+
+        deps = {
+            (r["source_id"], r["target_id"], r["provenance"])
+            for r in conn.execute("SELECT source_id, target_id, provenance FROM edges WHERE rel_type = 'depends_on';")
+        }
+        assert ("CNT-API", "CNT-BILLING", "ast_import") in deps
+        assert ("CNT-API", "CNT-LEGACY", "ast_import") in deps
+        assert ("CNT-API", "CNT-BOOTSTRAP", "ast_import") in deps
+        # vendor/ must never be indexed or linked
+        assert not any("vendor/" in r["target_ref"] for r in conn.execute("SELECT target_ref FROM code_couplings;"))
+
+        # Qualified PHP symbol lookup (`::`) for class, method, property, and Pest test with real line coordinates
+        hits_method = idx.find_symbol("App\\Billing\\Invoice::charge")
+        assert hits_method and hits_method[0]["kind"] == "method"
+        assert hits_method[0]["location"]["file"] == "src/Billing/Invoice.php"
+        assert hits_method[0]["location"]["line_start"] == 5
+
+        hits_prop = idx.find_symbol("App\\Billing\\Invoice::$currency")
+        assert hits_prop and hits_prop[0]["kind"] == "property"
+        assert hits_prop[0]["location"]["line_start"] == 4
+
+        hits_pest = idx.find_symbol("Orders::creates order")
+        assert hits_pest and hits_pest[0]["is_test"] is True
+        assert hits_pest[0]["location"]["file"] == "tests/OrderPestTest.php"
+        assert hits_pest[0]["location"]["line_start"] == 3
+
+        # composer.json must NOT pollute indexed_files (tracked via metadata['php_composer_manifests_sha256'])
+        assert conn.execute("SELECT 1 FROM indexed_files WHERE rel_path = 'composer.json';").fetchone() is None
+        assert idx.is_dirty()[0] is False
+
+        # Editing composer.json alone marks index dirty and invalidates eager edges
+        composer_path.write_text(
+            '{"autoload": {"psr-4": {"App\\\\": "src/"}, "classmap": ["src/Legacy"]}}\n',
+            encoding="utf-8",
+        )
+        dirty_flag, _, _ = idx.is_dirty()
+        assert dirty_flag is True
+        idx.sync()
+        assert idx.is_dirty()[0] is False
+        deps_after = {
+            (r["source_id"], r["target_id"])
+            for r in conn.execute("SELECT source_id, target_id FROM edges WHERE rel_type = 'depends_on';")
+        }
+        assert ("CNT-API", "CNT-BILLING") in deps_after
+        assert ("CNT-API", "CNT-BOOTSTRAP") not in deps_after
+
+        # Subpackage composer.json eager files stay scoped to that subpackage, autoload-dev.files never leaks into
+        # production depends_on, and force=True immediately settles is_dirty() == False
+        create_spec(eidos_dir, "container", "CNT-PKG-A", "PkgA")
+        create_spec(eidos_dir, "container", "CNT-PKG-B", "PkgB")
+        for fname, sp in (("pkg-a.adoc", "packages/a/src"), ("pkg-b.adoc", "packages/b/src")):
+            p = eidos_dir / "architecture" / "containers" / fname
+            p.write_text(
+                p.read_text(encoding="utf-8")
+                .replace("source_path: src", f"source_path: {sp}")
+                .replace("status: draft", "status: active"),
+                encoding="utf-8",
+            )
+        (repo / "packages" / "a" / "src").mkdir(parents=True)
+        (repo / "packages" / "b" / "src").mkdir(parents=True)
+        (repo / "packages" / "a" / "src" / "boot_a.php").write_text("<?php\nfunction boot_a(): void {}\n", encoding="utf-8")
+        (repo / "packages" / "b" / "src" / "ServiceB.php").write_text("<?php\nclass ServiceB {}\n", encoding="utf-8")
+        (repo / "packages" / "a" / "composer.json").write_text(
+            '{"autoload": {"files": ["src/boot_a.php"]}}\n', encoding="utf-8"
+        )
+        composer_path.write_text(
+            '{"autoload": {"psr-4": {"App\\\\": "src/"}}, "autoload-dev": {"files": ["src/Bootstrap/helpers.php"]}}\n',
+            encoding="utf-8",
+        )
+        idx.sync(force=True)
+        assert idx.is_dirty()[0] is False
+        scoped_deps = {
+            (r["source_id"], r["target_id"])
+            for r in conn.execute("SELECT source_id, target_id FROM edges WHERE rel_type = 'depends_on';")
+        }
+        assert ("CNT-PKG-B", "CNT-PKG-A") not in scoped_deps
+        assert ("CNT-API", "CNT-BOOTSTRAP") not in scoped_deps
+
+        # Direct PSR-0 and literal include resolution via resolve_import_target_files
+        from eidos.core.index.code_graph import resolve_import_target_files
+
+        (repo / "src" / "Psr0" / "Pkg").mkdir(parents=True)
+        (repo / "src" / "Psr0" / "Pkg" / "Sub.php").write_text("<?php\nclass Pkg_Sub {}\n", encoding="utf-8")
+        composer_path.write_text(
+            '{"autoload": {"psr-0": {"Pkg_": "src/Psr0/"}}}\n',
+            encoding="utf-8",
+        )
+        known = {"src/Api/OrderController.php", "src/Psr0/Pkg/Sub.php", "src/Bootstrap/helpers.php"}
+        assert resolve_import_target_files("src/Api/OrderController.php", "Pkg_Sub", known, {}, repo_root=repo) == [
+            "src/Psr0/Pkg/Sub.php"
+        ]
+        assert resolve_import_target_files(
+            "src/Api/OrderController.php",
+            str(repo / "src" / "Bootstrap" / "helpers.php"),
+            known,
+            {},
+            repo_root=repo,
+        ) == ["src/Bootstrap/helpers.php"]
+    finally:
         idx.close()

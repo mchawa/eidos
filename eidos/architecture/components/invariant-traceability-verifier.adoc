@@ -24,4 +24,4 @@ Verifies static polyglot `INV-*` `test_binding` traceability (`POL-INVARIANT-TES
 * `recommend_invariants_for_unbound_tests(index_or_repo_root: Any, unbound_tests: list[str | dict[str, Any]] | None = None, *, eidos_dir: Path | None = None, top_k: int = 3, use_semantic: bool = True) -> dict[str, list[dict[str, Any]]]`
 
 == Design Constraints & Operational Notes
-* **Static-Only Traceability (`POL-INVARIANT-TEST-ENFORCEMENT`, `DEC-VCS-STATIC-INVARIANT-TRACEABILITY`)**: Confirms test symbol existence and explicit `INV-*` token references without executing project test runners or inspecting AST assertion statements.
+* **Static-Only Traceability (`POL-INVARIANT-TEST-ENFORCEMENT`, `DEC-VCS-STATIC-INVARIANT-TRACEABILITY`)**: Confirms test symbol existence and explicit `INV-*` token references without executing project test runners or inspecting AST assertion statements; enforces strict enabled-only PHPUnit/Pest matching for `.php` test files without loose suffix fallback over ambiguous or disabled tests.

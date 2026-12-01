@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from eidos.core.spec.models import SpecDocument
 
 # Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-170).
-SCHEMA_VERSION = "2.23.0"
+SCHEMA_VERSION = "2.24.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).
 # Bump whenever spec_embeddings DDL, Harrier model/revision/dim/truncation/prompt, normalization/dtype,
@@ -1211,6 +1211,17 @@ def resolve_symbol_locations_in_db(
             ORDER BY file_path, line_start;
             """,
             (entity_id, parent, name),
+        )
+    elif "::" in symbol:
+        parent, name = symbol.rsplit("::", 1)
+        cursor.execute(
+            """
+            SELECT file_path, line_start, line_end, signature, parent_symbol FROM code_symbols
+            WHERE entity_id = ? AND kind = ?
+              AND ((parent_symbol = ? AND symbol = ?) OR (parent_symbol = '' AND symbol = ?))
+            ORDER BY file_path, line_start;
+            """,
+            (entity_id, kind, parent, name, symbol),
         )
     else:
         cursor.execute(

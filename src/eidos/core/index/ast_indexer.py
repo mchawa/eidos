@@ -12,6 +12,10 @@ import orjson
 from ast_grep_py import SgRoot
 
 from eidos.core.index.ast_imports import BaseAstIndexer as BaseAstIndexer
+from eidos.core.index.ast_php import (
+    extract_php_symbols,
+    extract_php_test_spans,
+)
 from eidos.core.index.ast_preprocess import (
     _RUST_TEST_ATTR_RE,
     _blank_cpp_export_macros,
@@ -1106,6 +1110,8 @@ class AstGrepIndexer(BaseAstIndexer):
                 return []
 
         rel_path = str(p)
+        if lang == "php":
+            return extract_php_symbols(rel_path, content)
         if lang in ("vue", "svelte"):
             symbols: list[CodeSymbol] = []
             for block_text, line_offset in _extract_sfc_script_blocks(content):
@@ -1136,6 +1142,9 @@ class AstGrepIndexer(BaseAstIndexer):
                 content = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 return []
+
+        if lang == "php":
+            return extract_php_test_spans(content)
 
         spans: list[tuple[str, int, int, str]] = []
         sg_lang = "tsx" if lang in ("vue", "svelte") else lang
@@ -1437,7 +1446,9 @@ def extract_test_file_cache_payload(
         if fn_tokens:
             functions[fname] = fn_tokens
 
-    if not has_fixture:
+    if Path(rel_path).suffix.lower() == ".php":
+        file_tokens_list = list(dict.fromkeys(tok for tokens in functions.values() for tok in tokens))
+    elif not has_fixture:
         file_tokens_list = list(dict.fromkeys(INV_OR_POL_TOKEN_RE.findall(cleaned_content)))
     else:
         file_tokens_list = list(

@@ -8,6 +8,7 @@ source_path:
   - src/eidos/core/index/ast_indexer.py
   - src/eidos/core/index/ast_preprocess.py
   - src/eidos/core/index/ast_imports.py
+  - src/eidos/core/index/ast_php.py
 ---
 = Component: AstSymbolIndexer
 :toc: left
@@ -20,6 +21,7 @@ Extracts polyglot AST code symbols (`CodeSymbol`), cross-file import specifiers 
 * **Polyglot Import, Namespace & Centrality-Ranked Repo-Map Base (`ast_imports.py`)**: Implements `BaseAstIndexer` syntax-tree import extraction (`extract_imports`, including grouped Rust `use_list` expansion and bodyless `mod <name>;` declarations), declared C#/Java/Kotlin namespaces (`extract_declared_namespaces`), and token-budgeted structural repo-map formatting (`generate_repo_map`) ranking modules by architectural centrality (`file_weights`) plus public API surface richness ahead of deterministic path tie-breaking before truncating at `max_tokens`.
 * **17-Language Structural AST & Test-Binding Extraction (`ast_indexer.py`)**: Implements `AstGrepIndexer` across Python, TS/TSX/MTS/CTS, JS/JSX/MJS/CJS, Go, Rust, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift, Vue, and Svelte with exact `line_start`/`line_end` coordinates, C# properties/events/fields/records, interface/trait member signatures, polyglot test-binding extraction (`list_test_functions`, `extract_test_file_cache_payload`), delegation to `CMP-HTTP-TOPOLOGY-LINKER` (`extract_http_endpoints`, `extract_http_requests`), and lazy `__getattr__` backward-compatible resolution for symbols moved to `CMP-AST-DIFF-CLASSIFIER` and `CMP-HTTP-TOPOLOGY-LINKER`.
 * **TypeScript & JavaScript Data Bindings**: Extracts module-level TypeScript and JavaScript variable bindings (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) as non-callable `variable` symbols, covering ESM `export const`/`let`/`var`, multiple declarators, shallow object/array destructuring (including property aliases), local named exports (`export { ... }`), ambient `export declare const`, and CommonJS (`module.exports` / `exports.<name>`) exports while preserving callable `function` classification (including parenthesized callables) and keeping private or nested bindings non-public.
+* **Comprehensive Static PHP AST & Test Discovery (`ast_php.py`, `DEC-INDEX-PHP-STATIC-SEMANTICS`)**: Extracts namespace-qualified PHP 7.4–8.5 declarations (classes, interfaces, traits, enums, enum cases, functions, methods, typed/promoted properties, constants, attributes, asymmetric visibility, and property hooks) with normalized declaration-level API fingerprints excluding comments and method/hook bodies, resolves `use` aliases and static `__DIR__`/`__FILE__` literal includes, extracts declared PHP namespaces, fails closed on Tree-sitter `ERROR` nodes, and discovers enabled, uniquely named PHPUnit (named/`@test`/`#[Test]`, excluding unconditional `markTestSkipped`/`markTestIncomplete`) and Pest (`describe`/`test`/`it`, excluding unconditional `->skip`/`->todo`) test spans.
 
 == Public Surface
 * `CodeSymbol`, `TestFunctionBinding`, `BaseAstIndexer`, `AstGrepIndexer`, `get_ast_indexer() -> AstGrepIndexer`
@@ -31,6 +33,7 @@ Extracts polyglot AST code symbols (`CodeSymbol`), cross-file import specifiers 
 * `AstGrepIndexer.extract_declared_namespaces(file_path: Path | str, content: str | None = None) -> list[str]`
 * `AstGrepIndexer.list_test_functions(file_path: Path | str, content: str | None = None) -> dict[str, str]`
 * `extract_test_file_cache_payload(rel_path: str, content: str, ast_idx: Any = None) -> tuple[dict[str, list[str]], list[str], str, str]`
+* `extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]`, `extract_php_imports(path: Path, content: str) -> list[str]`, `extract_php_declared_namespaces(content: str) -> list[str]`, `extract_php_test_spans(content: str) -> list[tuple[str, int, int, str]]`
 
 == Design Constraints & Operational Notes
 * **Zero Regex False Positives on Supported Languages**: Ignores commented-out definitions, string literals, and nested local helper closures by walking the concrete `SgRoot` syntax tree after length-preserving C/C++ export macro blanking.

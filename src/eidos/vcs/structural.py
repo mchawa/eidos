@@ -446,6 +446,7 @@ class _SpecDiffInspector:
         added = list((Counter(_normalized_body_lines(new_body)) - Counter(_normalized_body_lines(old_body))).elements())
         added += [_canonical(v) for k, v in new_fm.items() if _canonical(v) != _canonical(old_fm.get(k))]
         needles = {cf, Path(cf).name, *symbol_names, *(boundary_symbol_names or ())}
+        needles.update(n.replace(".", "::") for n in list(needles) if "." in n and n not in (cf, Path(cf).name))
         patterns = [
             re.compile(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])")
             for n in sorted(needles)
@@ -480,24 +481,28 @@ class _SpecDiffInspector:
         if not lines:
             return False
         spans = [m.group(1) for line in lines for m in re.finditer(r"`([^`]+)`", line)]
-        for sym in removed_symbol_names:
-            if not sym or len(sym) < _MIN_ANCHOR_LEN:
+        for raw_sym in removed_symbol_names:
+            if not raw_sym or len(raw_sym) < _MIN_ANCHOR_LEN:
                 continue
-            is_compound = "_" in sym or "." in sym or any(c.isupper() for c in sym)
-            matched = False
-            for span in spans:
-                s_clean = span.strip()
-                if s_clean == sym or re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}\s*\(", s_clean):
-                    matched = True
-                    break
-                if is_compound and re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])", s_clean):
-                    matched = True
-                    break
-            if not matched and ("_" in sym or "." in sym):
-                pat = re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])")
-                matched = any(pat.search(line) for line in lines)
-            if matched:
-                return True
+            cand_syms = [raw_sym]
+            if "." in raw_sym:
+                cand_syms.append(raw_sym.replace(".", "::"))
+            for sym in cand_syms:
+                is_compound = "_" in sym or "." in sym or "::" in sym or any(c.isupper() for c in sym)
+                matched = False
+                for span in spans:
+                    s_clean = span.strip()
+                    if s_clean == sym or re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}\s*\(", s_clean):
+                        matched = True
+                        break
+                    if is_compound and re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])", s_clean):
+                        matched = True
+                        break
+                if not matched and ("_" in sym or "." in sym or "::" in sym):
+                    pat = re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])")
+                    matched = any(pat.search(line) for line in lines)
+                if matched:
+                    return True
         return False
 
 

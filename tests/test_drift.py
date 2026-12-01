@@ -6657,3 +6657,223 @@ def test_drift_affected_memories_advisory_isolation(tmp_path: Path) -> None:
     assert m_doc["id"] in doc_cnt_ids
     assert m_parent_cnt["id"] in doc_cnt_ids
     assert all("eidos/memory/notes.txt" not in m["matched_paths"] for m in doc_cnt_res.affected_memories)
+
+
+def test_php_public_surface_validation_declaration_drift_and_disabled_test_rejection(tmp_path: Path) -> None:
+    """Verify INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY: PHP namespace-qualified Public Surface collision detection, declaration-level drift, and disabled/ambiguous PHPUnit/Pest test rejection."""
+    import os
+    import subprocess as sp
+
+    from eidos.core.spec.validator import SpecValidator
+    from eidos.vcs.drift import detect_drift
+
+    repo = tmp_path / "php_drift"
+    eidos_dir = repo / "eidos"
+    cnt_dir = eidos_dir / "architecture" / "containers"
+    cap_dir = eidos_dir / "domains" / "billing" / "capabilities"
+    src_dir = repo / "src" / "Billing"
+    tests_dir = repo / "tests"
+    for d in (cnt_dir, cap_dir, src_dir, tests_dir):
+        d.mkdir(parents=True)
+
+    inv_ok = "INV" + "-PHP-TRACE-OK"
+    inv_skip = "INV" + "-PHP-TRACE-SKIP"
+
+    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\nclassification: core\n---\n= Billing\n",
+        encoding="utf-8",
+    )
+    (src_dir / "Service.php").write_text(
+        "<?php\n"
+        "namespace Alpha { class Worker { public function run(): int { return 1; } } }\n"
+        "namespace Beta { class Worker { public function run(): int { return 2; } } }\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "BillingTest.php").write_text(
+        "<?php\n"
+        "namespace Tests\\Billing;\n"
+        "class BillingTest {\n"
+        "    public function testActive(): void {\n"
+        f"        // {inv_ok}\n"
+        "    }\n"
+        "    public function testSkipped(): void {\n"
+        f"        // {inv_skip}\n"
+        "        $this->markTestSkipped('disabled');\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cnt_spec = cnt_dir / "billing.adoc"
+    cnt_spec.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-BILLING\n"
+        "title: Billing\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: PHP 8.4\n"
+        "source_path: src/Billing\n"
+        "---\n"
+        "= Billing\n\n"
+        "== Public Surface\n"
+        "* `Worker::run()`\n",
+        encoding="utf-8",
+    )
+    cap_spec = cap_dir / "invoicing.adoc"
+    cap_spec.write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-INVOICING\n"
+        "title: Invoicing\n"
+        "domain: DOM-BILLING\n"
+        "status: active\n"
+        "technical:\n"
+        "  containers:\n"
+        "    - CNT-BILLING\n"
+        "  invariants:\n"
+        f"    - id: {inv_ok}\n"
+        "      rule: Active PHPUnit test satisfies invariant.\n"
+        "      test_binding: tests/BillingTest.php::Tests\\Billing\\BillingTest::testActive\n"
+        f"    - id: {inv_skip}\n"
+        "      rule: Unconditionally skipped PHPUnit test must not satisfy invariant.\n"
+        "      test_binding: tests/BillingTest.php::Tests\\Billing\\BillingTest::testSkipped\n"
+        "---\n= Invoicing\n",
+        encoding="utf-8",
+    )
+
+    # 1. Ambiguous short PHP Public Surface (`Worker::run`) and disabled PHPUnit test MUST fail SpecValidator
+    vreport = SpecValidator().validate_directory(eidos_dir)
+    assert any("Worker::run" in msg and "ambiguous" in msg for msg in vreport.broken_references)
+    assert any(inv_skip in msg for msg in vreport.broken_references)
+    assert not any(inv_ok in msg for msg in vreport.broken_references)
+
+    # 2. Disambiguate Public Surface with namespace-qualified declarations and remove disabled invariant -> clean
+    cnt_spec.write_text(
+        cnt_spec.read_text(encoding="utf-8").replace("`Worker::run()`", "`Alpha\\Worker::run()`, `Beta\\Worker::run()`"),
+        encoding="utf-8",
+    )
+    cap_spec.write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-INVOICING\n"
+        "title: Invoicing\n"
+        "domain: DOM-BILLING\n"
+        "status: active\n"
+        "technical:\n"
+        "  containers:\n"
+        "    - CNT-BILLING\n"
+        "  invariants:\n"
+        f"    - id: {inv_ok}\n"
+        "      rule: Active PHPUnit test satisfies invariant.\n"
+        "      test_binding: tests/BillingTest.php::Tests\\Billing\\BillingTest::testActive\n"
+        "---\n= Invoicing\n",
+        encoding="utf-8",
+    )
+    vreport_clean = SpecValidator().validate_directory(eidos_dir)
+    assert vreport_clean.is_clean, (vreport_clean.schema_errors, vreport_clean.broken_references)
+
+    # 3. Git drift: body-only PHP edit is non-structural; public signature change triggers structural drift
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "t@e.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "t@e.com",
+    }
+    sp.run(["git", "init", "-b", "main"], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "add", "."], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "baseline"], cwd=repo, env=git_env, check=True, capture_output=True)
+
+    # Body-only edit -> clean
+    (src_dir / "Service.php").write_text(
+        "<?php\n"
+        "namespace Alpha { class Worker { public function run(): int { return 42; } } }\n"
+        "namespace Beta { class Worker { public function run(): int { return 2; } } }\n",
+        encoding="utf-8",
+    )
+    body_drift = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert body_drift.is_clean is True, body_drift.validation_errors
+    assert "src/Billing/Service.php" in body_drift.body_only_code_files
+
+    # Public signature edit -> structural drift detected
+    (src_dir / "Service.php").write_text(
+        "<?php\n"
+        "namespace Alpha { class Worker { public function run(int $x): int { return $x; } } }\n"
+        "namespace Beta { class Worker { public function run(): int { return 2; } } }\n",
+        encoding="utf-8",
+    )
+    sig_drift = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert sig_drift.drift_detected is True
+    assert "src/Billing/Service.php" in sig_drift.structural_code_files
+
+    # 4. Phantom `final` / `protected` PHP Public Surface declarations MUST NOT be silently ignored
+    cnt_spec.write_text(
+        cnt_spec.read_text(encoding="utf-8")
+        + "* `final class Alpha\\MissingClass`\n* `protected function Alpha\\Worker::missingMethod()`\n",
+        encoding="utf-8",
+    )
+    vreport_phantom = SpecValidator().validate_directory(eidos_dir)
+    assert any("Alpha\\MissingClass" in msg for msg in vreport_phantom.broken_references)
+    assert any("Alpha\\Worker::missingMethod" in msg for msg in vreport_phantom.broken_references)
+
+    # 5. Mixed-language container (PHP + TS) validates unambiguous PHP Class::method alongside TS symbols
+    (src_dir / "widget.ts").write_text("export function renderWidget(): string { return 'ok'; }\n", encoding="utf-8")
+    (src_dir / "Service.php").write_text(
+        "<?php\nnamespace Alpha { class Invoice { public function charge(): int { return 1; } } }\n",
+        encoding="utf-8",
+    )
+    cnt_spec.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-BILLING\n"
+        "title: Billing\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: PHP 8.4\n"
+        "source_path: src/Billing\n"
+        "---\n"
+        "= Billing\n\n"
+        "== Public Surface\n"
+        "* `Invoice::charge()`, `renderWidget()`\n",
+        encoding="utf-8",
+    )
+    vreport_mixed = SpecValidator().validate_directory(eidos_dir)
+    assert vreport_mixed.is_clean, (vreport_mixed.schema_errors, vreport_mixed.broken_references)
+
+    # 6. `stale_removed_symbol` catches deleted PHP Class::method left behind in the spec
+    (src_dir / "widget.ts").unlink()
+    (src_dir / "Service.php").write_text(
+        "<?php\nnamespace Alpha { class Invoice { public function charge(): int { return 1; } } }\n",
+        encoding="utf-8",
+    )
+    cnt_spec.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-BILLING\n"
+        "title: Billing\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: PHP 8.4\n"
+        "source_path: src/Billing\n"
+        "---\n"
+        "= Billing\n\n"
+        "Documents `Alpha\\Invoice::charge()`.\n",
+        encoding="utf-8",
+    )
+    sp.run(["git", "add", "."], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "php invoice baseline"], cwd=repo, env=git_env, check=True, capture_output=True)
+
+    (src_dir / "Service.php").write_text(
+        "<?php\nnamespace Alpha { class Invoice { public function refund(): int { return 0; } } }\n",
+        encoding="utf-8",
+    )
+    cnt_spec.write_text(
+        cnt_spec.read_text(encoding="utf-8") + "\nAdded `Alpha\\Invoice::refund()`.\n",
+        encoding="utf-8",
+    )
+    stale_drift = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert stale_drift.drift_detected is True
+    assert any(
+        r.get("file") == "src/Billing/Service.php" and r.get("rule") == "stale_removed_symbol"
+        for r in stale_drift.trivially_covered_files
+    )

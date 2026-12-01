@@ -511,22 +511,34 @@ def index_test_bindings(
         known_test_names = {s.name for s in test_symbols} | {
             f"{s.parent_symbol}::{s.name}" for s in test_symbols if s.parent_symbol
         }
+        if test_path.suffix.lower() == ".php":
+            known_test_names.update(
+                f"{s.parent_symbol.rsplit(chr(92), 1)[-1]}::{s.name}" for s in test_symbols if s.parent_symbol
+            )
         if functions:
             from eidos.core.index.ast_indexer import CodeSymbol
 
+            php_spans: dict[str, tuple[int, int]] = {}
+            is_php_test = test_path.suffix.lower() == ".php"
+            if is_php_test:
+                from eidos.core.index.ast_php import extract_php_test_spans
+
+                php_spans = {name: (start, end) for name, start, end, _ in extract_php_test_spans(content)}
             for fn_key in functions:
                 bare_fn = fn_key.split("::")[-1] if "::" in fn_key else fn_key
-                if fn_key not in known_test_names and bare_fn not in known_test_names:
+                if fn_key not in known_test_names and (is_php_test or bare_fn not in known_test_names):
+                    lstart, lend = php_spans.get(fn_key, (1, 1))
+                    sym_name = fn_key if is_php_test else bare_fn
                     test_symbols.append(
                         CodeSymbol(
-                            name=bare_fn,
+                            name=sym_name,
                             kind="function",
                             file_path=rel_test,
-                            line_start=1,
-                            line_end=1,
+                            line_start=lstart,
+                            line_end=lend,
                         )
                     )
-                    known_test_names.add(bare_fn)
+                    known_test_names.add(sym_name)
         store_code_symbols(conn, rel_test, ["tests"], test_symbols, imports=test_imports, is_test=True)
     _upsert_file_tokens_fts(conn, rel_test, "code/test", content)
     for test_name, fn_tokens in functions.items():
@@ -690,7 +702,7 @@ def _reconcile_invariant_coverage(
                         candidate_token_lists: list[list[str]] = []
                         if tb_func in funcs:
                             candidate_token_lists.append(funcs[tb_func])
-                        elif "::" not in tb_func:
+                        elif "::" not in tb_func and Path(norm_tb).suffix.lower() != ".php":
                             suffix = f"::{parts[-1]}"
                             candidate_token_lists.extend(
                                 toks for k, toks in funcs.items() if k == parts[-1] or k.endswith(suffix)

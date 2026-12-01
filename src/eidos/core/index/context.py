@@ -12,6 +12,7 @@ import orjson
 from eidos.core.index.code_graph import (
     _normalize_rel_path,
     build_module_to_file_map,
+    build_php_composer_context_from_db,
     discover_go_module_roots,
     discover_rust_crate_map,
     resolve_import_target_files,
@@ -1195,6 +1196,7 @@ def build_tiered_context_slice(
                         if kf.endswith(".go") and not kf.endswith("_test.go"):
                             go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
                     rs_crates = discover_rust_crate_map(idx_root, all_known_files)
+                    php_ctx = build_php_composer_context_from_db(conn, idx_root, all_known_files)
                     for tb_fp, imp_sym in test_imp_rows:
                         norm_tb = _normalize_rel_path(str(tb_fp or ""))
                         resolved_list = resolve_import_target_files(
@@ -1207,6 +1209,7 @@ def build_tiered_context_slice(
                             go_modules=go_mods,
                             go_files_by_dir=go_files_by_dir,
                             rust_crates=rs_crates,
+                            php_context=php_ctx,
                         )
                         for resolved in resolved_list:
                             if resolved in edited_file_set:

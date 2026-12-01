@@ -769,17 +769,27 @@ class PublicSurfaceValidator:
 
         def _maybe_add(raw_span: str, *, require_code_syntax: bool) -> None:
             s = raw_span.strip()
+            has_non_php_backslash = "\\" in s and (
+                bool(re.match(r"^[A-Za-z]:\\", s))
+                or not bool(
+                    re.match(
+                        r"^(?:(?:public|protected|private|static|final|abstract|readonly|const|function|class|interface|trait|enum)\s+)*"
+                        r"\\?[A-Za-z_\x80-\xff][\w\x80-\xff\\]*(?:::\$?[\w\x80-\xff]+)?(?:\s*(?:\(|:(?!:)|=|$))",
+                        s,
+                    )
+                )
+            )
             if (
                 not s
                 or "/" in s
-                or "\\" in s
+                or has_non_php_backslash
                 or s.startswith(("[", "-", '"', "'", "$", "@", "<"))
                 or s in cls._PUBLIC_SURFACE_NON_SYMBOL_KEYWORDS
             ):
                 return
             if "(" not in s and "::" not in s and s.lower().endswith(cls._PUBLIC_SURFACE_SKIP_EXTENSIONS):
                 return
-            if require_code_syntax and not cls._is_explicit_code_span(s):
+            if require_code_syntax and not cls._is_explicit_code_span(s) and "\\" not in s:
                 return
             candidates.append(s)
 
@@ -1010,7 +1020,7 @@ class PublicSurfaceValidator:
                     for idx in range(len(parts)):
                         keys.add(".".join(parts[idx:]))
                         keys.add("/".join(parts[idx:]))
-                if rf.suffix.lower() in (".cs", ".java", ".kt", ".kts"):
+                if rf.suffix.lower() in (".cs", ".java", ".kt", ".kts", ".php"):
                     with contextlib.suppress(OSError, RuntimeError, ValueError):
                         namespaces.update(indexer.extract_declared_namespaces(rf))
                 elif rf.suffix.lower() == ".go":
@@ -1085,7 +1095,21 @@ class PublicSurfaceValidator:
         methods_by_class: dict[str, set[str]] = {}
         base_classes_by_class: dict[str, set[str]] = {}
         file_symbol_map: dict[Path, tuple[set[str], set[str], dict[str, set[str]]]] = {}
+        php_symbols: dict[str, set[tuple[Path, int, str]]] = {}
         for cf in dict.fromkeys(code_files):
+            if cf.suffix.lower() == ".php":
+                for sym in get_ast_indexer().extract_symbols(cf):
+                    if not sym.is_public:
+                        continue
+                    canonical = f"{sym.parent_symbol}::{sym.name}" if sym.parent_symbol else sym.name
+                    identity = (cf, sym.line_start, canonical)
+                    aliases = {canonical}
+                    if sym.parent_symbol:
+                        aliases.add(f"{sym.parent_symbol.rsplit(chr(92), 1)[-1]}::{sym.name}")
+                    else:
+                        aliases.add(sym.name.rsplit("\\", 1)[-1])
+                    for alias in aliases:
+                        php_symbols.setdefault(alias, set()).add(identity)
             f_syms, f_clss, f_meths, f_cls_meths, f_cls_bases = self._extract_cached_public_surface_symbols(
                 cf,
                 include_component_internal=include_cmp_internal,
@@ -1189,7 +1213,7 @@ class PublicSurfaceValidator:
             else:
                 while True:
                     next_s = re.sub(
-                        r"^(?:pub(?:\s*\([^)]*\))?|export|default|async|unsafe|const|static|abstract|readonly|override|virtual|inline|public|internal|sealed|partial|record|event|extern(?:\s+\"[^\"]*\")?|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl)\s+",
+                        r"^(?:pub(?:\s*\([^)]*\))?|export|default|async|unsafe|const|static|abstract|readonly|final|override|virtual|inline|public|protected|private|internal|sealed|partial|record|event|extern(?:\s+\"[^\"]*\")?|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl)\s+",
                         "",
                         s,
                     )
@@ -1197,6 +1221,31 @@ class PublicSurfaceValidator:
                         break
                     s = next_s
             s = self._strip_public_surface_generics(s)
+            if php_symbols:
+                php_match = re.match(
+                    r"^(\\?[A-Za-z_\x80-\xff][\w\x80-\xff\\]*(?:::\$?[\w\x80-\xff]+)?)\s*(?:\(|:(?!:)|=|$)",
+                    s,
+                )
+                is_php_only = all(cf.suffix.lower() == ".php" for cf in code_files)
+                if php_match and (is_php_only or "\\" in s or php_match.group(1).lstrip("\\") in php_symbols):
+                    ident = php_match.group(1).lstrip("\\")
+                    hits = php_symbols.get(ident, set())
+                    if len(hits) != 1:
+                        if ident not in seen_missing:
+                            seen_missing.add(ident)
+                            report.broken_references.append(
+                                f"Public surface drift in {doc.file_path.name}: PHP symbol '{ident}' is missing or ambiguous; "
+                                "use its namespace-qualified declaration"
+                            )
+                    else:
+                        matched_surface_count += 1
+                        hit_cf = next(iter(hits))[0]
+                        for raw_sp, ef in entry_files:
+                            if hit_cf in ef:
+                                matched_entries.add(raw_sp)
+                    continue
+                if is_php_only:
+                    continue
             ms = re.match(
                 r"^([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)\s*(?:\(|:(?!:)|=|$)",
                 s,
