@@ -1866,22 +1866,44 @@ def test_real_onnx_runtime_end_to_end_sync_query_and_detached_worker(tmp_path: P
         # On POSIX the worker unlinks semantic_sync.log; on Windows a uv venv trampoline launcher
         # may still hold fd 2 open while the child runs, leaving a cleanly truncated 0-byte file.
         assert (not log_path.exists()) or log_path.stat().st_size == 0
-
-        # Verify _is_pid_alive and _is_lockfile_pid_alive reject pid <= 0 cleanly (never calling os.kill(0, 0))
-        from eidos.core.index.semantic import _is_lockfile_pid_alive, _is_pid_alive
-
-        assert _is_pid_alive(0) is False
-        assert _is_pid_alive(-42) is False
-        assert _is_pid_alive(os.getpid()) is True
-        assert _is_pid_alive(999_999_999) is False
-        probe_lock = eidos_dir / ".cache" / "pid_probe.lock"
-        probe_lock.write_text("0\n", encoding="utf-8")
-        assert _is_lockfile_pid_alive(probe_lock) is False
-        probe_lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        assert _is_lockfile_pid_alive(probe_lock) is False
-        probe_lock.write_text("999999999\n", encoding="utf-8")
-        assert _is_lockfile_pid_alive(probe_lock) is False
-        probe_lock.unlink(missing_ok=True)
     finally:
         _SESSION_CACHE.pop(cache_key, None)
         idx.close()
+
+
+def test_pid_alive_and_lockfile_pid_helpers(tmp_path: Path) -> None:
+    """Verify _is_pid_alive and _is_lockfile_pid_alive across all Python versions without optional ONNX deps."""
+    from eidos.core.index.semantic import (
+        _is_lockfile_pid_alive,
+        _is_pid_alive,
+        _is_semantic_sync_locked_by_other,
+    )
+
+    assert _is_pid_alive(0) is False
+    assert _is_pid_alive(-42) is False
+    assert _is_pid_alive(os.getpid()) is True
+    assert _is_pid_alive(999_999_999) is False
+
+    eidos_dir = tmp_path / "eidos"
+    cache_dir = eidos_dir / ".cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    probe_lock = cache_dir / "semantic_sync.lock"
+
+    probe_lock.write_text("0\n", encoding="utf-8")
+    assert _is_lockfile_pid_alive(probe_lock) is False
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    probe_lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    assert _is_lockfile_pid_alive(probe_lock) is False
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    probe_lock.write_text("999999999\n", encoding="utf-8")
+    assert _is_lockfile_pid_alive(probe_lock) is False
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    probe_lock.write_text("not-a-pid\n", encoding="utf-8")
+    assert _is_lockfile_pid_alive(probe_lock) is False
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    probe_lock.unlink(missing_ok=True)
+    assert _is_lockfile_pid_alive(probe_lock) is False
