@@ -108,9 +108,14 @@ def run_wheel_e2e(wheel_path: Path) -> None:
             env=clean_env,
             label="verify import path",
         )
-        imported_file = Path(import_check.stdout.strip())
-        if not imported_file.is_relative_to(venv_dir):
-            raise RuntimeError(f"Expected eidos to import from {venv_dir}, got {imported_file}")
+        imported_file = Path(import_check.stdout.strip()).resolve()
+        resolved_venv = venv_dir.resolve()
+        venv_prefix = os.path.normcase(str(resolved_venv)).rstrip("\\/") + os.sep
+        in_venv = imported_file.is_relative_to(resolved_venv) or (
+            os.name == "nt" and os.path.normcase(str(imported_file)).startswith(venv_prefix)
+        )
+        if not in_venv:
+            raise RuntimeError(f"Expected eidos to import from {resolved_venv}, got {imported_file}")
 
         run_env = {**clean_env, "PATH": f"{bin_dir}{os.pathsep}{clean_env.get('PATH', '')}"}
 

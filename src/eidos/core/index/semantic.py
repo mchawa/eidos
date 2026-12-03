@@ -519,6 +519,13 @@ def _clear_semantic_worker_log(eidos_dir: Path, *, truncate_stderr: bool = False
             if log_path.is_file() and os.path.samestat(os.fstat(stderr_fd), log_path.stat()):
                 os.ftruncate(stderr_fd, 0)
                 os.lseek(stderr_fd, 0, os.SEEK_SET)
+                if os.name == "nt":  # pragma: no cover
+                    # On Windows, redirect fd 2 to NUL before unlinking so WinError 32 does not retain a 0-byte log.
+                    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                    try:
+                        os.dup2(devnull_fd, stderr_fd)
+                    finally:
+                        os.close(devnull_fd)
     with contextlib.suppress(OSError):
         log_path.unlink(missing_ok=True)
 
@@ -750,14 +757,42 @@ def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
         return None
 
 
+def _is_pid_alive(pid: int) -> bool:
+    """Return True iff ``pid`` (> 0) refers to a currently running OS process (POSIX and Windows-safe)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":  # pragma: no cover
+        import ctypes
+
+        # Never call os.kill(pid, 0) on Windows: signal 0 is CTRL_C_EVENT and can broadcast Ctrl+C to the console!
+        process_query_limited = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(process_query_limited, False, int(pid))
+        if not handle:
+            return int(ctypes.get_last_error()) == error_access_denied
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return int(exit_code.value) == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def _is_lockfile_pid_alive(lock_path: Path) -> bool:
     """Return True if ``lock_path`` contains a live non-self PID."""
     try:
         pid_val = int(lock_path.read_text(encoding="utf-8").strip())
-        if pid_val == os.getpid():
+        if pid_val <= 0 or pid_val == os.getpid():
             return False
-        os.kill(pid_val, 0)
-        return True
+        return _is_pid_alive(pid_val)
     except (ValueError, OSError):
         return False
 
@@ -805,12 +840,14 @@ def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
                     os.close(probe_fd)
     try:
         pid_val = int(lock_path.read_text(encoding="utf-8").strip())
-        if pid_val == os.getpid():
+        if pid_val <= 0 or pid_val == os.getpid():
             return False
-        os.kill(pid_val, 0)
-        return True
+        return _is_pid_alive(pid_val)
     except (ValueError, OSError):
         return False
+
+
+_WIN_SEMANTIC_LOCK_OFFSET = 4096
 
 
 @contextlib.contextmanager
@@ -824,12 +861,12 @@ def _semantic_sync_lock(eidos_dir: Path) -> Iterator[None]:
         if os.name == "nt":  # pragma: no cover
             import msvcrt
 
-            os.lseek(fd, 0, os.SEEK_SET)
-            if os.fstat(fd).st_size == 0:
-                os.write(fd, b"0")
-                os.lseek(fd, 0, os.SEEK_SET)
+            # Lock a sentinel byte at offset 4096 so bytes 0..4095 remain readable without WinError 33.
+            os.lseek(fd, _WIN_SEMANTIC_LOCK_OFFSET, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
             locked = True
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, f"{os.getpid()}\n".encode())
         else:
             import fcntl
 
@@ -846,6 +883,8 @@ def _semantic_sync_lock(eidos_dir: Path) -> Iterator[None]:
                     import msvcrt
 
                     os.lseek(fd, 0, os.SEEK_SET)
+                    os.write(fd, b"\n")
+                    os.lseek(fd, _WIN_SEMANTIC_LOCK_OFFSET, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
                 else:
                     import fcntl
@@ -854,6 +893,9 @@ def _semantic_sync_lock(eidos_dir: Path) -> Iterator[None]:
                     fcntl.flock(fd, fcntl.LOCK_UN)
         with contextlib.suppress(OSError):
             os.close(fd)
+        if os.name == "nt":  # pragma: no cover
+            with contextlib.suppress(OSError):
+                lock_path.unlink(missing_ok=True)
 
 
 class _semantic_cli_progress:

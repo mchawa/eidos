@@ -255,15 +255,16 @@ def _format_lock_wait_message(lock_path: Path) -> str:
     return f"Waiting for Eidos index lock ({lock_path})..."
 
 
+_WIN_DB_LOCK_OFFSET = 4096
+
+
 def _try_os_lock(fd: int, *, blocking: bool) -> bool:
     """Acquire an OS advisory lock on ``fd``; return False if non-blocking and contended."""
     if os.name == "nt":  # pragma: no cover
         import msvcrt
 
-        os.lseek(fd, 0, os.SEEK_SET)
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b"0")
-            os.lseek(fd, 0, os.SEEK_SET)
+        # Lock byte at offset 4096 so bytes 0..4095 stay readable for _read_lock_holder without WinError 33.
+        os.lseek(fd, _WIN_DB_LOCK_OFFSET, os.SEEK_SET)
         mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
         try:
             msvcrt.locking(fd, mode, 1)
@@ -360,7 +361,7 @@ def _advisory_db_lock(
                 if os.name == "nt":  # pragma: no cover
                     import msvcrt
 
-                    os.lseek(fd, 0, os.SEEK_SET)
+                    os.lseek(fd, _WIN_DB_LOCK_OFFSET, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
                 else:
                     import fcntl

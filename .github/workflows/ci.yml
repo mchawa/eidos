@@ -208,7 +208,41 @@ jobs:
           fi
 
   wheel-e2e:
-    name: Installed Wheel E2E Smoke
+    name: Installed Wheel E2E Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Build wheel distribution
+        run: uv build --wheel --out-dir dist-smoke
+
+      - name: Run isolated installed-wheel E2E smoke suite
+        run: uv run --python 3.13 --no-project python tests/smoke_wheel_e2e.py --dist-dir dist-smoke
+
+      - name: Run targeted Windows lock, semantic worker, and real-ONNX tests
+        if: matrix.os == 'windows-latest'
+        run: |
+          uv sync --frozen --python 3.13 --all-extras --dev
+          uv run --python 3.13 pytest --no-cov tests/test_semantic_index.py tests/test_index_lock_contention.py -v
+
+  portal-e2e:
+    name: Portal Headless Browser E2E
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -223,13 +257,16 @@ jobs:
           version: "latest"
 
       - name: Set up Python
-        run: uv python install 3.15
+        run: uv python install 3.13
 
-      - name: Build wheel distribution
-        run: uv build --wheel --out-dir dist-smoke
+      - name: Install dependencies
+        run: uv sync --frozen --python 3.13 --dev
 
-      - name: Run isolated installed-wheel E2E smoke suite
-        run: uv run --python 3.15 --no-project python tests/smoke_wheel_e2e.py --dist-dir dist-smoke
+      - name: Install Playwright Chromium browser
+        run: uv run --frozen --python 3.13 --with "playwright==1.65.3" playwright install --with-deps chromium
+
+      - name: Run headless Chromium E2E smoke test on built portal bundle
+        run: uv run --frozen --python 3.13 --with "playwright==1.65.3" python tests/smoke_portal_browser.py --path eidos
 
   build-site:
     name: Build Documentation & Living Portal
@@ -277,7 +314,7 @@ jobs:
 
   deploy-pages:
     name: Deploy to GitHub Pages 🌐
-    needs: [validate, test, wheel-e2e, build-site]
+    needs: [validate, test, wheel-e2e, portal-e2e, build-site]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment:
@@ -296,7 +333,7 @@ jobs:
 
   build-package:
     name: Build package distributions 📦
-    needs: [validate, test, wheel-e2e, build-site]
+    needs: [validate, test, wheel-e2e, portal-e2e, build-site]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -393,13 +430,14 @@ jobs:
 
   publish-devcontainer-feature:
     name: Publish Dev Container Feature 🐳
-    needs: [validate, test, wheel-e2e, build-site, publish-to-pypi]
+    needs: [validate, test, wheel-e2e, portal-e2e, build-site, publish-to-pypi]
     runs-on: ubuntu-latest
     if: |
       always() &&
       needs.validate.result == 'success' &&
       needs.test.result == 'success' &&
       needs.wheel-e2e.result == 'success' &&
+      needs.portal-e2e.result == 'success' &&
       needs.build-site.result == 'success' &&
       (
         (startsWith(github.ref, 'refs/tags/v') && needs.publish-to-pypi.result == 'success') ||
