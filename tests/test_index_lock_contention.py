@@ -32,8 +32,12 @@ from eidos.core.spec.validator import SpecValidator
 runner = CliRunner()
 
 
-def _hold_os_lock_in_subprocess(lock_path: Path) -> subprocess.Popen[str]:
-    """Spawn a child process holding an exclusive OS advisory lock on ``lock_path`` until stdin closes."""
+def _hold_os_lock_in_subprocess(lock_path: Path) -> tuple[subprocess.Popen[str], int]:
+    """Spawn a child process holding an exclusive OS advisory lock on ``lock_path`` until stdin closes.
+
+    Returns ``(proc, child_pid)`` where ``child_pid`` is the actual Python interpreter PID reported via
+    ``LOCKED:<pid>`` (which differs from ``proc.pid`` under Windows ``uv`` venv trampoline launchers).
+    """
     helper_code = (
         "import os, sys, time\n"
         "from pathlib import Path\n"
@@ -72,7 +76,7 @@ def _hold_os_lock_in_subprocess(lock_path: Path) -> subprocess.Popen[str]:
     assert proc.stdout is not None
     ready = proc.stdout.readline().strip()
     assert ready.startswith("LOCKED:"), f"Child failed to acquire lock: {ready!r}"
-    return proc
+    return proc, int(ready.split(":", 1)[1])
 
 
 def _release_os_lock_subprocess(proc: subprocess.Popen[str]) -> None:
@@ -161,10 +165,10 @@ def test_nonblocking_caches_strict_freshness_and_lock_wait_diagnostics(
     idx.close()
 
     # Hold OS lock from a separate process
-    holder = _hold_os_lock_in_subprocess(lock_path)
+    holder, holder_pid = _hold_os_lock_in_subprocess(lock_path)
     try:
         holder_meta = _read_lock_holder(lock_path)
-        assert f"pid={holder.pid}" in holder_meta
+        assert f"pid={holder_pid}" in holder_meta
 
         # 2. Opportunistic cache writes skip immediately under contention (never stall)
         t0 = time.monotonic()
@@ -203,7 +207,7 @@ def test_nonblocking_caches_strict_freshness_and_lock_wait_diagnostics(
         wait_stderr = capsys.readouterr().err
         assert "Waiting for Eidos index lock" in wait_stderr
         assert "index.db.lock" in wait_stderr
-        assert f"pid={holder.pid}" in wait_stderr
+        assert f"pid={holder_pid}" in wait_stderr
         assert len(violations) == 1
         assert violations[0]["source"] == "CNT-ALPHA"
         assert violations[0]["target"] == "CNT-BETA"

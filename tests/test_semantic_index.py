@@ -1863,7 +1863,9 @@ def test_real_onnx_runtime_end_to_end_sync_query_and_detached_worker(tmp_path: P
         assert final_st["state"] == "ready", final_st
         assert final_st["stale_or_missing_entities"] == 0
         assert final_st["last_sync_error"] is None
-        assert not log_path.exists()
+        # On POSIX the worker unlinks semantic_sync.log; on Windows a uv venv trampoline launcher
+        # may still hold fd 2 open while the child runs, leaving a cleanly truncated 0-byte file.
+        assert (not log_path.exists()) or log_path.stat().st_size == 0
 
         # Verify _is_pid_alive and _is_lockfile_pid_alive reject pid <= 0 cleanly (never calling os.kill(0, 0))
         from eidos.core.index.semantic import _is_lockfile_pid_alive, _is_pid_alive
