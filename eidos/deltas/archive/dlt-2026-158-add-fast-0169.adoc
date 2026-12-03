@@ -1,0 +1,39 @@
+---
+type: delta/mutation
+id: DLT-2026-158-ADD-FAST-0169
+title: Add Fast In-Process QuickJS Mermaid Diagram Syntax Validation to SpecValidator
+status: applied
+intent:
+  kind: feature
+  motivation: "Invalid [mermaid] and [source,mermaid] blocks embedded in living .adoc specifications currently pass eidos validate and eidos drift undetected, silently breaking diagram rendering until manually opened. Validating Mermaid syntax directly inside SpecValidator using an in-process QuickJS (quickjs-ng) mermaid.parse() evaluator backed by a stateless SHA-256 SQLite cache delivers exact Mermaid grammar diagnostics with 0 ms warm-cache overhead, ~10-17 ms per changed diagram, and zero Node.js, Chromium, or portal runtime dependencies."
+vcs:
+  branch: main
+  base_commit: 3620afcb3688aa234bb3833371dc6368c47c6be3
+mutations:
+  - operation: add
+    target: CMP-MERMAID-VALIDATOR
+    title: MermaidValidator
+  - operation: modify
+    target: CMP-SPEC-VALIDATOR
+  - operation: modify
+    target: CMP-ASSET-LOCATOR
+  - operation: modify
+    target: CNT-EIDOS-CORE
+  - operation: modify
+    target: ARCH-EIDOS-001
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+  - operation: modify
+    target: CTR-EIDOS-CLI
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+  - operation: modify
+    target: CAP-PROD-001
+  - operation: add
+    target: INV-MERMAID-SPEC-VALIDATION
+---
+= SpecDelta: Add Fast In-Process QuickJS Mermaid Diagram Syntax Validation to SpecValidator

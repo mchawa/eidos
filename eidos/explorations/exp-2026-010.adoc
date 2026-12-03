@@ -2,7 +2,7 @@
 type: product/exploration
 id: EXP-2026-010
 title: "Controlled A/B Coding Agent Benchmark for End-to-End Eidos Usefulness"
-status: in_progress
+status: adopted
 ---
 = Exploration: Controlled A/B Coding Agent Benchmark for End-to-End Eidos Usefulness
 :toc: left
