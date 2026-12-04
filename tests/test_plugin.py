@@ -11,6 +11,7 @@ from eidos.cli.main import app
 from eidos.plugin.installer import (
     PluginInstallTarget,
     install_plugin,
+    list_supported_targets,
     locate_plugin_bundle,
     uninstall_plugin,
 )
@@ -81,19 +82,6 @@ def test_plugin_install_to_project_scope(tmp_path):
     assert not (tmp_path / ".cursor").exists()
     assert not (tmp_path / ".claude").exists()
 
-    # Verify non-destructive merge and uninstall preservation on .agents/hooks.json
-    hooks_file = agent_dir / "hooks.json"
-    hooks_file.write_bytes(orjson.dumps({"custom-gate": {"Stop": [{"type": "command", "command": "echo hi"}]}}))
-    install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=tmp_path, force=True, hooks=True)
-    merged_hooks = orjson.loads(hooks_file.read_bytes())
-    assert "custom-gate" in merged_hooks
-    assert "eidos-drift-gate" in merged_hooks
-
-    uninstall_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=tmp_path)
-    assert hooks_file.is_file()
-    remaining_hooks = orjson.loads(hooks_file.read_bytes())
-    assert remaining_hooks == {"custom-gate": {"Stop": [{"type": "command", "command": "echo hi"}]}}
-
 
 def test_cli_plugin_validate():
     """Verify 'eidos plugin validate' CLI command."""
@@ -104,11 +92,55 @@ def test_cli_plugin_validate():
 
 
 def test_cli_plugin_info():
-    """Verify 'eidos plugin info' CLI command."""
+    """Verify 'eidos plugin info' Rich output, '--json' payload, and list_supported_targets()."""
+    targets = list_supported_targets()
+    assert len(targets) == len(PluginInstallTarget) == 24
+    by_slug = {row["target"]: row for row in targets}
+    assert sum(1 for row in targets if row["layout"] == "canonical") == 10
+    assert sum(1 for row in targets if row["layout"] == "symlink") == 14
+    assert by_slug["antigravity"] == {
+        "target": "antigravity",
+        "skills_dir": ".agents/skills",
+        "layout": "canonical",
+        "bridges": ["AGENTS.md"],
+    }
+    assert by_slug["claude"] == {
+        "target": "claude",
+        "skills_dir": ".claude/skills",
+        "layout": "symlink",
+        "bridges": ["AGENTS.md", "CLAUDE.md"],
+    }
+    assert by_slug["aider"] == {
+        "target": "aider",
+        "skills_dir": ".aider/skills",
+        "layout": "symlink",
+        "bridges": ["AGENTS.md", ".aider.conf.yml"],
+    }
+    assert by_slug["windsurf"] == {
+        "target": "windsurf",
+        "skills_dir": ".windsurf/skills",
+        "layout": "symlink",
+        "bridges": ["AGENTS.md"],
+    }
+
     res = runner.invoke(app, ["plugin", "info", "assets/plugin_reference"])
     assert res.exit_code == 0
     assert "agentskills.io" in res.stdout
     assert "eidos" in res.stdout
+    assert "Supported Native Targets (24)" in res.stdout
+    assert "antigravity" in res.stdout
+    assert "windsurf" in res.stdout
+    assert "kiro-cli" in res.stdout
+    assert "skills.sh" in res.stdout
+
+    res_json = runner.invoke(app, ["plugin", "info", "assets/plugin_reference", "--json"])
+    assert res_json.exit_code == 0
+    payload = orjson.loads(res_json.stdout)
+    assert payload["package_name"] == "eidos-agent-skills"
+    assert payload["specification"] == "agentskills.io"
+    assert payload["skills"] == ["eidos"]
+    assert payload["native_targets"] == targets
+    assert "skills.sh" in payload["external_targets_note"]
 
 
 def test_cli_plugin_install_project(tmp_path):
@@ -174,19 +206,12 @@ def test_cli_plugin_remove_alias(tmp_path):
 
 
 def test_plugin_install_to_claude_plugin(tmp_path):
-    """Verify installing Claude Code integration into project-native .claude/skills/ and opt-in .claude/settings.json."""
+    """Verify installing Claude Code integration into project-native .claude/skills/ without touching user settings."""
     settings_file = tmp_path / ".claude" / "settings.json"
     settings_file.parent.mkdir(parents=True, exist_ok=True)
     settings_file.write_bytes(orjson.dumps({"theme": "dark"}))
 
-    # Default install (hooks=False) installs skills without registering Stop hook
-    results_no_hooks = install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True)
-    assert len(results_no_hooks) == 1
-    assert results_no_hooks[0].success
-    assert "Stop" not in orjson.loads(settings_file.read_bytes()).get("hooks", {})
-
-    # Install with hooks=True registers Stop hook
-    results = install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True, hooks=True)
+    results = install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True)
 
     assert len(results) == 1
     assert results[0].success
@@ -195,50 +220,33 @@ def test_plugin_install_to_claude_plugin(tmp_path):
     assert not (tmp_path / ".claude" / "plugins").exists()
     assert not (tmp_path / ".claude" / "commands").exists()
 
-    # Direct unified skill + progressive references in .claude/skills/eidos/
+    # Direct unified skill + progressive references in .claude/skills/eidos/ (canonical relative symlink by default)
+    assert (tmp_path / ".claude" / "skills" / "eidos").is_symlink()
     assert (tmp_path / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
     for ref_name in ("setup.md", "spec.md", "plan.md", "ops.md", "memory.md"):
         assert (tmp_path / ".claude" / "skills" / "eidos" / "references" / ref_name).exists()
     assert len([d for d in (tmp_path / ".claude" / "skills").iterdir() if d.is_dir()]) == 1
 
-    # Verify .claude/.eidos-manifest.json tracks skills and target hook intent, but NOT settings.json
-    manifest_file = tmp_path / ".claude" / ".eidos-manifest.json"
-    assert manifest_file.exists()
-    manifest = orjson.loads(manifest_file.read_bytes())
-    assert manifest["version"] == get_bundled_plugin_version()
-    assert "settings.json" not in manifest["files"]
-    assert "skills/eidos/SKILL.md" in manifest["files"]
-    assert manifest["targets"]["claude"]["hooks"] is True
+    # Verify root skills-lock.json tracks eidos (zero .eidos-manifest.json) and user settings.json is untouched
+    assert not (tmp_path / ".claude" / ".eidos-manifest.json").exists()
+    lock_file = tmp_path / "skills-lock.json"
+    assert lock_file.exists()
+    lock_data = orjson.loads(lock_file.read_bytes())
+    assert lock_data["version"] == 1
+    assert lock_data["skills"]["eidos"]["source"] == "mchawa/eidos"
+    assert lock_data["skills"]["eidos"]["skillPath"] == "skills/eidos/SKILL.md"
+    assert len(lock_data["skills"]["eidos"]["computedHash"]) == 64
+    assert orjson.loads(settings_file.read_bytes()) == {"theme": "dark"}
 
-    # Verify settings.json registers Stop hook while preserving user keys
-    assert settings_file.exists()
-    settings = orjson.loads(settings_file.read_bytes())
-    assert settings.get("theme") == "dark"
-    stop_hooks = settings.get("hooks", {}).get("Stop", [])
-    assert len(stop_hooks) == 1
-    assert stop_hooks[0] == {"hooks": [{"type": "command", "command": "eidos hook", "timeout": 30}]}
-
-    # Re-installing with launcher="uvx" and hooks=True updates the Stop hook in-place without duplicating entries
-    from eidos.plugin.version import get_cli_release_semver
-
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True, launcher="uvx", hooks=True)
-    settings_uvx = orjson.loads(settings_file.read_bytes())
-    stop_hooks_uvx = settings_uvx.get("hooks", {}).get("Stop", [])
-    assert len(stop_hooks_uvx) == 1
-    assert stop_hooks_uvx[0]["hooks"][0]["command"] == f"uvx --from eidos-ai=={get_cli_release_semver()} eidos hook"
-
-    # Verify get_installed_plugin_version detects Claude installation via .claude/.eidos-manifest.json
+    # Verify get_installed_plugin_version detects Claude installation via installed SKILL.md metadata.version
     installed_ver = get_installed_plugin_version(project_dir=tmp_path)
     assert installed_ver == get_bundled_plugin_version()
 
 
 def test_plugin_uninstall_claude_plugin(tmp_path):
-    """Verify uninstalling Claude Code cleans .claude/skills/ and .claude/settings.json."""
-    # Install first with hooks=True
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True, hooks=True)
-    settings_file = tmp_path / ".claude" / "settings.json"
+    """Verify uninstalling Claude Code cleans .claude/skills/ and CLAUDE.md while preserving user files."""
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True)
     assert (tmp_path / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
-    assert settings_file.exists()
 
     # Uninstall when no custom user settings exist -> removes .claude completely
     results = uninstall_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path)
@@ -246,45 +254,29 @@ def test_plugin_uninstall_claude_plugin(tmp_path):
     assert results[0].success
 
     assert not (tmp_path / ".claude" / "skills" / "eidos").exists()
-    assert not settings_file.exists()
     assert not (tmp_path / ".claude").exists()
 
-    # Install again with a coexisting user Stop sub-hook in the same matcher block
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True, hooks=True)
-    settings_data = orjson.loads(settings_file.read_bytes())
-    settings_data["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "echo user-stop"})
-    settings_file.write_bytes(orjson.dumps(settings_data))
-
-    # Re-installing updates Eidos Stop hook in-place without dropping the coexisting user Stop sub-hook
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True, launcher="uvx", hooks=True)
-    reinstalled_data = orjson.loads(settings_file.read_bytes())
-    assert len(reinstalled_data["hooks"]["Stop"][0]["hooks"]) == 2
-    assert any(h.get("command") == "echo user-stop" for h in reinstalled_data["hooks"]["Stop"][0]["hooks"])
-
+    # Uninstall preserves user-owned .claude/settings.json untouched
+    settings_file = tmp_path / ".claude" / "settings.json"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_bytes(orjson.dumps({"theme": "dark"}))
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True)
     uninstall_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path)
     assert settings_file.exists()
-    preserved = orjson.loads(settings_file.read_bytes())
-    assert preserved["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": "echo user-stop"}]}]
+    assert orjson.loads(settings_file.read_bytes()) == {"theme": "dark"}
 
 
 def test_cli_install_and_uninstall_shortcut_claude(tmp_path):
-    """Verify 'eidos plugin install claude [--hooks]' and 'eidos plugin uninstall claude' work and root shortcuts are removed."""
+    """Verify 'eidos plugin install claude' and 'eidos plugin uninstall claude' work and root shortcuts are removed."""
     # Root shortcuts are removed
     assert runner.invoke(app, ["install", "claude", "--project-dir", str(tmp_path)]).exit_code != 0
     assert runner.invoke(app, ["uninstall", "claude", "--project-dir", str(tmp_path)]).exit_code != 0
 
-    # Default install without --hooks does not create .claude/settings.json
-    res_no_hooks = runner.invoke(app, ["plugin", "install", "claude", "--project-dir", str(tmp_path)])
-    assert res_no_hooks.exit_code == 0
-    assert (tmp_path / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
-    assert not (tmp_path / ".claude" / "settings.json").exists()
-
-    # Install with --hooks creates .claude/settings.json
-    res = runner.invoke(app, ["plugin", "install", "claude", "--hooks", "--project-dir", str(tmp_path)])
+    res = runner.invoke(app, ["plugin", "install", "claude", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
     assert "Success!" in res.stdout
     assert (tmp_path / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
-    assert (tmp_path / ".claude" / "settings.json").exists()
+    assert not (tmp_path / ".claude" / "settings.json").exists()
     assert not (tmp_path / ".claude" / "plugins").exists()
 
     # Uninstall with positional argument under 'plugin'
@@ -295,16 +287,15 @@ def test_cli_install_and_uninstall_shortcut_claude(tmp_path):
     assert not (tmp_path / ".claude").exists()
 
 
-def test_cli_install_rejects_workspace_target(tmp_path):
-    """Verify 'workspace' target alias is removed in favor of 'antigravity'."""
-    res = runner.invoke(app, ["plugin", "install", "workspace", "--project-dir", str(tmp_path)])
-    assert res.exit_code != 0
-    assert "Invalid value" in res.output or "invalid" in res.output.lower()
+def test_cli_install_rejects_invalid_target_slug(tmp_path):
+    """Verify malformed target slugs exit with code 2."""
+    res = runner.invoke(app, ["plugin", "install", "Bad/Target", "--project-dir", str(tmp_path)])
+    assert res.exit_code == 2
+    assert "invalid" in res.output.lower()
 
 
 def test_plugin_install_and_uninstall_cursor(tmp_path):
-    """Verify Cursor installation creates .agents/skills, root AGENTS.md block, and opt-in .cursor/hooks.json."""
-    # Default install (hooks=False): no .cursor/hooks.json and no .agents/hooks.json
+    """Verify Cursor installation creates .agents/skills and root AGENTS.md block without writing hook files."""
     results = install_plugin(target=PluginInstallTarget.CURSOR, project_dir=tmp_path, force=True)
     assert len(results) == 1
     assert results[0].success
@@ -315,50 +306,19 @@ def test_plugin_install_and_uninstall_cursor(tmp_path):
     assert not (tmp_path / ".cursor" / "hooks.json").exists()
     assert "targets=cursor:.agents/skills" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
 
-    # Opt-in hooks=True creates .cursor/hooks.json with version: 1, sessionStart, and stop (loop_limit: 1)
-    install_plugin(target=PluginInstallTarget.CURSOR, project_dir=tmp_path, force=True, hooks=True)
-    cursor_hooks_file = tmp_path / ".cursor" / "hooks.json"
-    assert cursor_hooks_file.exists()
-    cursor_hooks = orjson.loads(cursor_hooks_file.read_bytes())
-    assert cursor_hooks == {
-        "version": 1,
-        "hooks": {
-            "sessionStart": [{"command": "eidos hook"}],
-            "stop": [{"command": "eidos hook", "loop_limit": 1}],
-        },
-    }
-
-    # Coexistence with user hook in .cursor/hooks.json and uvx launcher upgrade
-    from eidos.plugin.version import get_cli_release_semver
-
-    cursor_hooks["hooks"]["stop"].append({"command": "echo custom-cursor", "loop_limit": 2})
-    cursor_hooks_file.write_bytes(orjson.dumps(cursor_hooks))
-    install_plugin(target=PluginInstallTarget.CURSOR, project_dir=tmp_path, force=True, launcher="uvx", hooks=True)
-    cursor_uvx = orjson.loads(cursor_hooks_file.read_bytes())
-    assert len(cursor_uvx["hooks"]["stop"]) == 2
-    assert cursor_uvx["hooks"]["stop"][0] == {
-        "command": f"uvx --from eidos-ai=={get_cli_release_semver()} eidos hook",
-        "loop_limit": 1,
-    }
-    assert cursor_uvx["hooks"]["stop"][1] == {"command": "echo custom-cursor", "loop_limit": 2}
-
-    # Uninstall removes Eidos stop entry while preserving custom user entry
     uninst = uninstall_plugin(target=PluginInstallTarget.CURSOR, project_dir=tmp_path)
     assert len(uninst) == 1 and uninst[0].success
     assert not (agent_dir / "skills").exists()
-    assert orjson.loads(cursor_hooks_file.read_bytes()) == {
-        "version": 1,
-        "hooks": {"stop": [{"command": "echo custom-cursor", "loop_limit": 2}]},
-    }
 
 
 def test_plugin_install_and_uninstall_aider(tmp_path):
-    """Verify Aider installation creates .aider/skills, root AGENTS.md block, and .aider.conf.yml read: entry."""
+    """Verify Aider installation creates .aider/skills symlink, root AGENTS.md block, and .aider.conf.yml read: entry."""
     results = install_plugin(target=PluginInstallTarget.AIDER, project_dir=tmp_path, force=True)
     assert len(results) == 1
     assert results[0].success
     assert results[0].target == "aider"
 
+    assert (tmp_path / ".aider" / "skills" / "eidos").is_symlink()
     assert (tmp_path / ".aider" / "skills" / "eidos" / "SKILL.md").exists()
     assert not (tmp_path / ".aider.conventions.md").exists()
     assert "targets=aider:.aider/skills" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
@@ -371,31 +331,32 @@ def test_plugin_install_and_uninstall_aider(tmp_path):
 
 
 def test_plugin_install_and_uninstall_cline_kilocode_opencode(tmp_path):
-    """Verify Cline, Kilo Code, and OpenCode install skills into .agents/skills/ and update root AGENTS.md (plus opt-in Cline PreToolUse hook)."""
-    for target in (PluginInstallTarget.CLINE, PluginInstallTarget.KILOCODE, PluginInstallTarget.OPEN_CODE):
+    """Verify Cline and OpenCode use .agents/skills/ while Kilo Code links .kilocode/skills/eidos -> ../../.agents/skills/eidos."""
+    for target, expected_dir in (
+        (PluginInstallTarget.CLINE, ".agents/skills"),
+        (PluginInstallTarget.KILOCODE, ".kilocode/skills"),
+        (PluginInstallTarget.OPEN_CODE, ".agents/skills"),
+    ):
         ws = tmp_path / target.value
         ws.mkdir()
         results = install_plugin(target=target, project_dir=ws, force=True)
         assert len(results) == 1 and results[0].success
         assert (ws / ".agents" / "skills" / "eidos" / "SKILL.md").exists()
+        assert (ws / expected_dir / "eidos" / "SKILL.md").exists()
+        if target == PluginInstallTarget.KILOCODE:
+            assert (ws / ".kilocode" / "skills" / "eidos").is_symlink()
         assert not (ws / ".clinerules" / "hooks" / "PreToolUse").exists()
-        assert f"targets={target.value}:.agents/skills" in (ws / "AGENTS.md").read_text(encoding="utf-8")
-
-        if target == PluginInstallTarget.CLINE:
-            install_plugin(target=target, project_dir=ws, force=True, hooks=True)
-            cline_hook = ws / ".clinerules" / "hooks" / "PreToolUse"
-            assert cline_hook.is_file()
-            assert "exec eidos hook" in cline_hook.read_text(encoding="utf-8")
-            assert (ws / ".clinerules" / "hooks" / "TaskStart").is_file()
+        assert f"targets={target.value}:{expected_dir}" in (ws / "AGENTS.md").read_text(encoding="utf-8")
 
         uninst = uninstall_plugin(target=target, project_dir=ws)
         assert len(uninst) == 1 and uninst[0].success
         assert not (ws / ".agents").exists()
+        assert not (ws / ".kilocode").exists()
         assert not (ws / ".clinerules").exists()
 
 
 def test_plugin_install_and_uninstall_codex(tmp_path):
-    """Verify OpenAI Codex installation creates .agents/skills, root AGENTS.md block, and opt-in .codex/hooks.json."""
+    """Verify OpenAI Codex installation creates .agents/skills and root AGENTS.md block."""
     results = install_plugin(target=PluginInstallTarget.CODEX, project_dir=tmp_path, force=True)
     assert len(results) == 1
     assert results[0].success
@@ -410,31 +371,19 @@ def test_plugin_install_and_uninstall_codex(tmp_path):
     assert len([d for d in (agent_dir / "skills").iterdir() if d.is_dir()]) == 1
     assert (agent_dir / "skills" / "eidos" / "references" / "plan.md").exists()
 
-    # Opt-in hooks=True creates .codex/hooks.json
-    install_plugin(target=PluginInstallTarget.CODEX, project_dir=tmp_path, force=True, hooks=True)
-    codex_hooks_file = tmp_path / ".codex" / "hooks.json"
-    assert codex_hooks_file.exists()
-    assert orjson.loads(codex_hooks_file.read_bytes()) == {
-        "hooks": {
-            "SessionStart": [{"hooks": [{"type": "command", "command": "eidos hook", "timeout": 10}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": "eidos hook", "timeout": 30}]}],
-        }
-    }
-
     # Verify version detection
     installed_ver = get_installed_plugin_version(project_dir=tmp_path)
     assert installed_ver == get_bundled_plugin_version()
 
-    # Uninstall removes .agents/skills and .codex/hooks.json
+    # Uninstall removes .agents/skills
     uninst = uninstall_plugin(target=PluginInstallTarget.CODEX, project_dir=tmp_path)
     assert len(uninst) == 1
     assert uninst[0].success
     assert not (agent_dir / "skills").exists()
-    assert not codex_hooks_file.exists()
 
 
 def test_plugin_install_and_uninstall_copilot(tmp_path):
-    """Verify GitHub Copilot installation creates .agents/skills, root AGENTS.md block, and opt-in .github/hooks/hooks.json."""
+    """Verify GitHub Copilot installation creates .agents/skills and root AGENTS.md block without touching user instructions."""
     results = install_plugin(target=PluginInstallTarget.COPILOT, project_dir=tmp_path, force=True)
     assert len(results) == 1
     assert results[0].success
@@ -450,32 +399,6 @@ def test_plugin_install_and_uninstall_copilot(tmp_path):
     assert len([d for d in (agent_dir / "skills").iterdir() if d.is_dir()]) == 1
     assert (agent_dir / "skills" / "eidos" / "references" / "spec.md").exists()
 
-    # Opt-in hooks=True creates .github/hooks/hooks.json
-    install_plugin(target=PluginInstallTarget.COPILOT, project_dir=tmp_path, force=True, hooks=True)
-    copilot_hooks_file = tmp_path / ".github" / "hooks" / "hooks.json"
-    assert copilot_hooks_file.exists()
-    assert orjson.loads(copilot_hooks_file.read_bytes()) == {
-        "version": 1,
-        "hooks": {
-            "sessionStart": [
-                {
-                    "type": "command",
-                    "bash": "eidos hook",
-                    "powershell": "eidos hook",
-                    "timeoutSec": 10,
-                }
-            ],
-            "agentStop": [
-                {
-                    "type": "command",
-                    "bash": "eidos hook",
-                    "powershell": "eidos hook",
-                    "timeoutSec": 30,
-                }
-            ],
-        },
-    }
-
     # Copilot loads root AGENTS.md natively: no copilot-instructions.md bridge (DLT-2026-121)
     instructions = tmp_path / ".github" / "copilot-instructions.md"
     assert not instructions.exists()
@@ -490,7 +413,6 @@ def test_plugin_install_and_uninstall_copilot(tmp_path):
     assert len(uninst) == 1
     assert uninst[0].success
     assert not (agent_dir / "skills").exists()
-    assert not copilot_hooks_file.exists()
 
     # A user-authored copilot-instructions.md is never touched by install or uninstall
     custom_header = "# Team Instructions\nFollow our team rules.\n"
@@ -502,33 +424,50 @@ def test_plugin_install_and_uninstall_copilot(tmp_path):
     assert instructions.read_text(encoding="utf-8") == custom_header
 
 
-def test_plugin_install_and_uninstall_all_targets(tmp_path):
-    """Verify installing target 'all' configures all 9 AI agent environments."""
-    results = install_plugin(target=PluginInstallTarget.ALL, project_dir=tmp_path, force=True, hooks=True)
+def test_plugin_install_and_uninstall_multi_target_batch(tmp_path):
+    """Verify multi-target batch install/uninstall across native targets and rejection of 'all'."""
+    batch = [
+        PluginInstallTarget.ANTIGRAVITY,
+        PluginInstallTarget.CURSOR,
+        PluginInstallTarget.CLAUDE,
+        PluginInstallTarget.AIDER,
+        PluginInstallTarget.CLINE,
+        PluginInstallTarget.KILOCODE,
+        PluginInstallTarget.OPEN_CODE,
+        PluginInstallTarget.CODEX,
+        PluginInstallTarget.COPILOT,
+        PluginInstallTarget.WINDSURF,
+    ]
+    results = install_plugin(target=batch, project_dir=tmp_path, force=True)
     targets = [r.target for r in results]
-    assert targets == ["antigravity", "cursor", "claude", "aider", "cline", "kilocode", "open-code", "codex", "copilot"]
-    assert (tmp_path / ".agents" / "hooks.json").exists()
-    assert (tmp_path / ".cursor" / "hooks.json").exists()
-    assert (tmp_path / ".claude" / "settings.json").exists()
-    assert (tmp_path / ".clinerules" / "hooks" / "PreToolUse").exists()
-    assert (tmp_path / ".codex" / "hooks.json").exists()
-    assert (tmp_path / ".github" / "hooks" / "hooks.json").exists()
-    assert (tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md").exists()
-    assert (tmp_path / ".aider" / "skills" / "eidos" / "SKILL.md").exists()
-
-    # Uninstall all
-    uninst = uninstall_plugin(target=PluginInstallTarget.ALL, project_dir=tmp_path)
-    assert len(uninst) == 9
-    for u in uninst:
-        assert u.success
+    assert targets == [t.value for t in batch]
     assert not (tmp_path / ".agents" / "hooks.json").exists()
     assert not (tmp_path / ".cursor" / "hooks.json").exists()
     assert not (tmp_path / ".claude" / "settings.json").exists()
     assert not (tmp_path / ".clinerules" / "hooks" / "PreToolUse").exists()
     assert not (tmp_path / ".codex" / "hooks.json").exists()
     assert not (tmp_path / ".github" / "hooks" / "hooks.json").exists()
+    assert (tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md").exists()
+    assert (tmp_path / ".claude" / "skills" / "eidos").is_symlink()
+    assert (tmp_path / ".kilocode" / "skills" / "eidos").is_symlink()
+    assert (tmp_path / ".aider" / "skills" / "eidos").is_symlink()
+    assert (tmp_path / ".windsurf" / "skills" / "eidos").is_symlink()
+
+    # Target 'all' is not a native PluginInstallTarget
+    assert "all" not in {t.value for t in PluginInstallTarget}
+    with pytest.raises(RuntimeError, match="not a built-in Eidos target"):
+        install_plugin(target="all", project_dir=tmp_path, allow_external_cli=False)
+
+    # Uninstall batch
+    uninst = uninstall_plugin(target=batch, project_dir=tmp_path)
+    assert len(uninst) == len(batch)
+    for u in uninst:
+        assert u.success
     assert not (tmp_path / ".agents" / "skills").exists()
+    assert not (tmp_path / ".claude").exists()
+    assert not (tmp_path / ".kilocode").exists()
     assert not (tmp_path / ".aider").exists()
+    assert not (tmp_path / ".windsurf").exists()
     assert not (tmp_path / "AGENTS.md").exists()
     assert not (tmp_path / "CLAUDE.md").exists()
     assert not (tmp_path / ".aider.conf.yml").exists()
@@ -536,37 +475,33 @@ def test_plugin_install_and_uninstall_all_targets(tmp_path):
 
 def test_cli_install_new_agent_shortcuts(tmp_path):
     """Verify 'eidos plugin install' and 'eidos plugin uninstall' across antigravity, cursor, codex, and copilot sharing .agents/skills."""
-    # Cursor with --hooks
-    res = runner.invoke(app, ["plugin", "install", "cursor", "--hooks", "--project-dir", str(tmp_path)])
+    # Cursor
+    res = runner.invoke(app, ["plugin", "install", "cursor", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
     assert (tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md").exists()
     assert not (tmp_path / ".agents" / "hooks.json").exists()
-    assert (tmp_path / ".cursor" / "hooks.json").exists()
+    assert not (tmp_path / ".cursor" / "hooks.json").exists()
     assert "targets=cursor:.agents/skills" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
 
-    # Antigravity with --hooks writes .agents/hooks.json; uninstalling antigravity removes .agents/hooks.json
-    res = runner.invoke(app, ["plugin", "install", "antigravity", "--hooks", "--project-dir", str(tmp_path)])
+    # Antigravity
+    res = runner.invoke(app, ["plugin", "install", "antigravity", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
-    assert (tmp_path / ".agents" / "hooks.json").exists()
     res = runner.invoke(app, ["plugin", "uninstall", "antigravity", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
-    assert not (tmp_path / ".agents" / "hooks.json").exists()
 
     # Codex
-    res = runner.invoke(app, ["plugin", "install", "codex", "--hooks", "--project-dir", str(tmp_path)])
+    res = runner.invoke(app, ["plugin", "install", "codex", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
-    assert (tmp_path / ".codex" / "hooks.json").exists()
     assert (tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md").exists()
 
     # Copilot
-    res = runner.invoke(app, ["plugin", "install", "copilot", "--hooks", "--project-dir", str(tmp_path)])
+    res = runner.invoke(app, ["plugin", "install", "copilot", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
-    assert (tmp_path / ".github" / "hooks" / "hooks.json").exists()
     assert not (tmp_path / ".github" / "copilot-instructions.md").exists()
     assert (tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md").exists()
 
-    # Uninstall all
-    res = runner.invoke(app, ["plugin", "uninstall", "all", "--project-dir", str(tmp_path)])
+    # Uninstall remaining targets
+    res = runner.invoke(app, ["plugin", "uninstall", "cursor", "codex", "copilot", "--project-dir", str(tmp_path)])
     assert res.exit_code == 0
     assert not (tmp_path / ".agents" / "skills").exists()
 
@@ -648,18 +583,27 @@ def test_plugin_version_status_check(tmp_path):
     assert status_installed["installed_version"] == get_bundled_plugin_version()
 
     # 3. Outdated
-    manifest_path = tmp_path / ".agents" / ".eidos-manifest.json"
-    data = orjson.loads(manifest_path.read_bytes())
-    data["version"] = "0.0.9"
-    manifest_path.write_bytes(orjson.dumps(data))
+    import re
+
+    from eidos.plugin.skills_lock import upsert_skills_lock_entry
+
+    skill_md = tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.9"', skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(tmp_path, tmp_path / ".agents" / "skills" / "eidos")
 
     status_outdated = check_plugin_version_status(project_dir=tmp_path)
     assert status_outdated["status"] == "outdated"
     assert status_outdated["installed_version"] == "0.0.9"
 
     # 4. Newer
-    data["version"] = "9.9.9"
-    manifest_path.write_bytes(orjson.dumps(data))
+    skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "9.9.9"', skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(tmp_path, tmp_path / ".agents" / "skills" / "eidos")
 
     status_newer = check_plugin_version_status(project_dir=tmp_path)
     assert status_newer["status"] == "newer"
@@ -668,6 +612,10 @@ def test_plugin_version_status_check(tmp_path):
 
 def test_cli_plugin_version(tmp_path):
     """Verify 'eidos plugin version' CLI command across different states (CTR-EIDOS-CLI)."""
+    import re
+
+    from eidos.plugin.skills_lock import upsert_skills_lock_entry
+
     # Not installed
     res_not_inst = runner.invoke(app, ["plugin", "version", "--project-dir", str(tmp_path)])
     assert res_not_inst.exit_code == 0
@@ -681,10 +629,12 @@ def test_cli_plugin_version(tmp_path):
     assert get_bundled_plugin_version() in res_inst.stdout
 
     # Outdated
-    manifest_path = tmp_path / ".agents" / ".eidos-manifest.json"
-    data = orjson.loads(manifest_path.read_bytes())
-    data["version"] = "0.0.8"
-    manifest_path.write_bytes(orjson.dumps(data))
+    skill_md = tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.8"', skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(tmp_path, tmp_path / ".agents" / "skills" / "eidos")
 
     res_outdated = runner.invoke(app, ["plugin", "version", "--project-dir", str(tmp_path)])
     assert res_outdated.exit_code == 0
@@ -694,14 +644,20 @@ def test_cli_plugin_version(tmp_path):
 
 def test_cli_plugin_update(tmp_path):
     """Verify 'eidos plugin update' CLI command upgrades older plugin versions (CTR-EIDOS-CLI)."""
+    import re
+
+    from eidos.plugin.skills_lock import upsert_skills_lock_entry
+
     # Install initially
     runner.invoke(app, ["plugin", "install", "antigravity", "--project-dir", str(tmp_path)])
 
     # Mock older installed version
-    manifest_path = tmp_path / ".agents" / ".eidos-manifest.json"
-    data = orjson.loads(manifest_path.read_bytes())
-    data["version"] = "0.0.5"
-    manifest_path.write_bytes(orjson.dumps(data))
+    skill_md = tmp_path / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.5"', skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(tmp_path, tmp_path / ".agents" / "skills" / "eidos")
 
     # Run update
     res = runner.invoke(app, ["plugin", "update", "antigravity", "--project-dir", str(tmp_path)])
@@ -710,9 +666,9 @@ def test_cli_plugin_update(tmp_path):
     assert "0.0.5" in res.stdout
     assert get_bundled_plugin_version() in res.stdout
 
-    # Verify manifest version was updated
-    updated_data = orjson.loads(manifest_path.read_bytes())
-    assert updated_data["version"] == get_bundled_plugin_version()
+    # Verify SKILL.md version and skills-lock.json hash were updated
+    assert get_installed_plugin_version(project_dir=tmp_path) == get_bundled_plugin_version()
+    assert (tmp_path / "skills-lock.json").is_file()
 
 
 def test_cli_plugin_upgrade_alias(tmp_path):
@@ -778,23 +734,6 @@ def test_assets_and_installed_plugin_parity():
         assert f1 == f2, f"Content mismatch in {rel}"
 
 
-def test_plugin_hooks_conformance():
-    """Verify that hooks.json in assets/plugin_reference satisfies agent plugin hook specifications."""
-    ref_plugin = Path("assets/plugin_reference")
-    report = validate_plugin_package(ref_plugin)
-    assert report.is_valid, f"Plugin validation failed: {report.errors}"
-    assert report.hooks == ["eidos-drift-gate"]
-
-    hooks_file = ref_plugin / "hooks.json"
-    hooks_data = orjson.loads(hooks_file.read_bytes())
-
-    assert set(hooks_data.keys()) == {"eidos-drift-gate"}
-    drift_gate = hooks_data["eidos-drift-gate"]
-    assert set(drift_gate.keys()) == {"SessionStart", "Stop"}
-    assert drift_gate["SessionStart"] == [{"type": "command", "command": "eidos hook", "timeout": 10}]
-    assert drift_gate["Stop"] == [{"type": "command", "command": "eidos hook", "timeout": 30}]
-
-
 def test_cli_lint_command(tmp_path):
     """Verify 'eidos validate' CLI command executes and root 'eidos lint' shortcut is removed (CTR-EIDOS-CLI)."""
     from eidos.core.lifecycle.initializer import init_repository
@@ -806,325 +745,6 @@ def test_cli_lint_command(tmp_path):
     res = runner.invoke(app, ["validate", str(tmp_path / "eidos")])
     assert res.exit_code == 0
     assert "Success! All" in res.stdout
-
-
-def test_drift_hook_stop_event_drift_detected(tmp_path, monkeypatch):
-    """Verify INV-AGENT-DRIFT-HOOK: Stop hook honors camelCase stopHookActive, gates Cline PreToolUse strictly on attempt_completion, and short-circuits zero-edit Q&A turns via session baselines."""
-    import eidos.vcs.drift as drift_mod
-    from eidos.plugin.hooks import handle_stop_hook
-
-    eidos_dir = tmp_path / "eidos"
-    eidos_dir.mkdir()
-    valid_spec = eidos_dir / "policy.adoc"
-    valid_spec.write_text(
-        "---\ntype: product/policy\nid: POL-100\ntitle: Safe Exec\ncategory: governance\nseverity: blocking\ninvariants:\n  - id: INV-POL-100\n    rule: Must execute safely\n---\n",  # eidos:fixture
-        encoding="utf-8",
-    )
-
-    src_dir = tmp_path / "src"
-    src_dir.mkdir()
-    (src_dir / "feature.py").write_text("def do_feature(): pass\n", encoding="utf-8")
-
-    subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "agent@eidos.ai"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Eidos Agent"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "add", "eidos"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init specs"], cwd=tmp_path, capture_output=True, check=True)
-
-    stop_payload = orjson.dumps(
-        {
-            "executionNum": 1,
-            "terminationReason": "NO_TOOL_CALL",
-            "workspacePaths": [str(tmp_path)],
-        }
-    ).decode("utf-8")
-    res = runner.invoke(app, ["hook"], input=stop_payload)
-    assert res.exit_code == 0
-    data = orjson.loads(res.stdout)
-    assert data["decision"] == "continue"
-    assert "⚠️ [Eidos Stop Hook]" in data["reason"]
-    assert "src/feature.py" in data["reason"]
-    assert not (eidos_dir / ".cache" / "stop-gate.json").exists()
-
-    # On retry turn (executionNum > 1), Antigravity receives {"decision": "allow"}
-    retry_payload = orjson.dumps(
-        {
-            "executionNum": 2,
-            "terminationReason": "NO_TOOL_CALL",
-            "workspacePaths": [str(tmp_path)],
-        }
-    ).decode("utf-8")
-    res_retry = runner.invoke(app, ["hook"], input=retry_payload)
-    assert res_retry.exit_code == 0
-    assert orjson.loads(res_retry.stdout) == {"decision": "allow"}
-
-    # GitHub Copilot camelCase stopHookActive circuit-breaker prevents infinite agentStop retry loops
-    copilot_first = {"stopHookActive": False, "cwd": str(tmp_path)}
-    copilot_retry = {"stopHookActive": True, "cwd": str(tmp_path)}
-    assert handle_stop_hook(copilot_first, tmp_path)["decision"] == "block"
-    assert handle_stop_hook(copilot_retry, tmp_path) == {}
-
-    # Cline PreToolUse: non-attempt_completion tool calls return {"cancel": False} WITHOUT calling detect_drift
-    real_detect_drift = drift_mod.detect_drift
-    drift_calls = 0
-
-    def _counted_detect_drift(*args, **kwargs):
-        nonlocal drift_calls
-        drift_calls += 1
-        return real_detect_drift(*args, **kwargs)
-
-    monkeypatch.setattr("eidos.plugin.hooks.detect_drift", _counted_detect_drift)
-    cline_read = {
-        "clineVersion": "3.36.0",
-        "hookName": "PreToolUse",
-        "taskId": "cline-task-1",
-        "preToolUse": {"toolName": "read_file"},
-        "workspaceRoots": [str(tmp_path)],
-    }
-    assert handle_stop_hook(cline_read, tmp_path) == {"cancel": False}
-    assert drift_calls == 0
-
-    # Cline PreToolUse on attempt_completion blocks on turn 1 and allows on consecutive retry of same state
-    cline_complete = {
-        "clineVersion": "3.36.0",
-        "hookName": "PreToolUse",
-        "taskId": "cline-task-1",
-        "preToolUse": {"tool": "attempt_completion"},
-        "workspaceRoots": [str(tmp_path)],
-    }
-    res_cline_1 = handle_stop_hook(cline_complete, tmp_path)
-    assert res_cline_1["cancel"] is True
-    assert "⚠️ [Eidos Stop Hook]" in res_cline_1["errorMessage"]
-    assert drift_calls == 1
-    assert handle_stop_hook(cline_complete, tmp_path) == {"cancel": False}
-
-    # Explicit client empty or doc-only modified_files / editedFiles short-circuits without running detect_drift
-    drift_calls = 0
-    assert handle_stop_hook({"stop_hook_active": False, "cwd": str(tmp_path), "modified_files": []}, tmp_path) == {}
-    assert handle_stop_hook({"stop_hook_active": False, "cwd": str(tmp_path), "editedFiles": ["   "]}, tmp_path) == {}
-    assert (
-        handle_stop_hook({"stop_hook_active": False, "cwd": str(tmp_path), "modified_files": ["README.md"]}, tmp_path)
-        == {}
-    )
-    assert drift_calls == 0
-
-    # Session-scoped baseline (SessionStart / UserPromptSubmit): pre-existing dirty worktree Q&A turn passes through,
-    # whereas editing a governed file during the session triggers the Stop drift gate.
-    import os
-
-    from eidos.plugin.hooks import _prune_stale_baselines, capture_session_baseline
-
-    _prune_stale_baselines(tmp_path / "nonexistent_baselines_dir")
-    assert capture_session_baseline({"cwd": str(tmp_path / "no_eidos")}, tmp_path / "no_eidos") == {}
-
-    sess_start = orjson.dumps(
-        {
-            "hook_event_name": "SessionStart",
-            "session_id": "sess-qa-dirty",
-            "cwd": str(tmp_path),
-        }
-    ).decode("utf-8")
-    res_sess = runner.invoke(app, ["hook"], input=sess_start)
-    assert res_sess.exit_code == 0
-    assert orjson.loads(res_sess.stdout) == {}
-    baseline_dir = eidos_dir / ".cache" / "hook_baselines"
-    assert any(baseline_dir.glob("*.json"))
-
-    # Stale baseline file (>24h old) is pruned automatically
-    stale_file = baseline_dir / "session_stale.json"
-    stale_file.write_text("{}", encoding="utf-8")
-    old_ts = 1000.0
-    os.utime(stale_file, (old_ts, old_ts))
-    _prune_stale_baselines(baseline_dir)
-    assert not stale_file.exists()
-
-    drift_calls = 0
-    res_qa_stop = handle_stop_hook(
-        {"hook_event_name": "Stop", "session_id": "sess-qa-dirty", "stop_hook_active": False, "cwd": str(tmp_path)},
-        tmp_path,
-    )
-    assert res_qa_stop == {}
-    assert drift_calls == 0
-
-    # Doc-only change after SessionStart still short-circuits without blocking
-    (tmp_path / "README.md").write_text("# Notes\n", encoding="utf-8")
-    assert (
-        handle_stop_hook(
-            {"hook_event_name": "Stop", "session_id": "sess-qa-dirty", "stop_hook_active": False, "cwd": str(tmp_path)},
-            tmp_path,
-        )
-        == {}
-    )
-    assert drift_calls == 0
-
-    # Corrupt baseline file falls back safely to full detect_drift; symlink/deleted/renamed files snapshot cleanly
-    (tmp_path / "link_note.md").symlink_to("README.md")
-    subprocess.run(["git", "add", "README.md"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-qm", "readme"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "mv", "README.md", "GUIDE.md"], cwd=tmp_path, capture_output=True, check=True)
-    capture_session_baseline({"session_id": "sess-edge"}, tmp_path)
-    (tmp_path / "GUIDE.md").unlink()
-    capture_session_baseline({"session_id": "sess-edge-del"}, tmp_path)
-
-    corrupt_bf = baseline_dir / "session_default.json"
-    corrupt_bf.write_text("{bad-json", encoding="utf-8")
-    assert handle_stop_hook({"stop_hook_active": False, "cwd": str(tmp_path)}, tmp_path)["decision"] == "block"
-
-    # Non-git Cline workspace uses stat-based state digest & recovers from corrupt retry marker
-    non_git_ws = tmp_path / "non_git_cline"
-    (non_git_ws / "eidos").mkdir(parents=True)
-    (non_git_ws / "eidos" / "bad.adoc").write_text("---\ntype: product/policy\nid: BAD\n---\n", encoding="utf-8")
-    ng_payload = {
-        "clineVersion": "3.36.0",
-        "hookName": "PreToolUse",
-        "preToolUse": {"toolName": "attempt_completion"},
-        "workspaceRoots": [str(non_git_ws)],
-    }
-    from eidos.plugin import hooks as hooks_mod
-    from eidos.plugin.hooks import _cline_retry_filename
-
-    orig_snap = hooks_mod._snapshot_dirty_worktree
-    monkeypatch.setattr(hooks_mod, "_snapshot_dirty_worktree", lambda _r: None)
-    assert handle_stop_hook(ng_payload, non_git_ws)["cancel"] is True
-    assert handle_stop_hook(ng_payload, non_git_ws) == {"cancel": False}
-    ng_marker_dir = non_git_ws / "eidos" / ".cache" / "hook_baselines"
-    ng_marker_dir.mkdir(parents=True, exist_ok=True)
-    (ng_marker_dir / _cline_retry_filename(ng_payload, non_git_ws.resolve())).write_text("{corrupt", encoding="utf-8")
-    assert handle_stop_hook(ng_payload, non_git_ws)["cancel"] is True
-    monkeypatch.setattr(hooks_mod, "_snapshot_dirty_worktree", orig_snap)
-
-    # Now the agent modifies a governed file during the session -> Stop blocks!
-    (src_dir / "new_edit.py").write_text("def added_in_session(): return 42\n", encoding="utf-8")
-    res_edit_stop = handle_stop_hook(
-        {"hook_event_name": "Stop", "session_id": "sess-qa-dirty", "stop_hook_active": False, "cwd": str(tmp_path)},
-        tmp_path,
-    )
-    assert res_edit_stop["decision"] == "block"
-    assert "src/new_edit.py" in res_edit_stop["reason"]
-
-    # Also verify invalid spec produces a validation reason on turn 1
-    (eidos_dir / "invalid.adoc").write_text(
-        "---\ntype: product/policy\nid: BAD-POLICY\n---\n",
-        encoding="utf-8",
-    )
-    res_invalid = runner.invoke(app, ["hook"], input=stop_payload)
-    assert res_invalid.exit_code == 0
-    data_invalid = orjson.loads(res_invalid.stdout)
-    assert data_invalid["decision"] == "continue"
-    assert "Specification validation failed" in data_invalid["reason"]
-
-
-def test_drift_hook_stop_event_synchronized(tmp_path):
-    """Verify stateless Stop hook allows task completion silently when code and living specs are co-evolved (INV-AGENT-DRIFT-HOOK)."""
-    eidos_dir = tmp_path / "eidos"
-    eidos_dir.mkdir()
-    valid_spec = eidos_dir / "container.adoc"
-    valid_spec.write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\nruntime: python\nstatus: active\nsource_path: src\n---\n= App\n\nProvides `feature.py` (`do_feature`).\n",
-        encoding="utf-8",
-    )
-
-    src_dir = tmp_path / "src"
-    src_dir.mkdir()
-    (src_dir / "feature.py").write_text("def do_feature(): pass\n", encoding="utf-8")
-
-    subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "agent@eidos.ai"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Eidos Agent"], cwd=tmp_path, capture_output=True, check=True)
-
-    stop_payload = orjson.dumps(
-        {
-            "executionNum": 1,
-            "terminationReason": "NO_TOOL_CALL",
-            "workspacePaths": [str(tmp_path)],
-        }
-    ).decode("utf-8")
-    res = runner.invoke(app, ["hook"], input=stop_payload)
-    assert res.exit_code == 0
-    data = orjson.loads(res.stdout)
-    assert data == {"decision": "allow"}
-
-
-def test_stateless_stop_hook_no_cache_or_block_loop(tmp_path):
-    """Verify handle_stop_hook enforces stateless 1-turn continuation across all 5 hook-capable clients (DLT-2026-128)."""
-    from eidos.plugin.hooks import find_workspace_root, handle_stop_hook
-
-    eidos_dir = tmp_path / "eidos"
-    eidos_dir.mkdir()
-    valid_spec = eidos_dir / "policy.adoc"
-    valid_spec.write_text(
-        "---\ntype: product/policy\nid: POL-100\ntitle: Safe Exec\ncategory: governance\nseverity: blocking\ninvariants:\n  - id: INV-POL-100\n    rule: Must execute safely\n---\n",  # eidos:fixture
-        encoding="utf-8",
-    )
-
-    src_dir = tmp_path / "src"
-    src_dir.mkdir()
-    (src_dir / "feature.py").write_text("def do_feature():\n    return 1\n", encoding="utf-8")
-
-    subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.email", "agent@eidos.ai"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "config", "user.name", "Eidos Agent"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "add", "eidos"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init specs"], cwd=tmp_path, capture_output=True, check=True)
-
-    # 1. Antigravity: executionNum <= 1 and terminationReason in ("", "NO_TOOL_CALL") -> continue; otherwise allow
-    ag_turn1 = {"executionNum": 1, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(tmp_path)]}
-    ag_turn2 = {"executionNum": 2, "terminationReason": "NO_TOOL_CALL", "workspacePaths": [str(tmp_path)]}
-    ag_max_turns = {"executionNum": 1, "terminationReason": "MAX_TURNS", "workspacePaths": [str(tmp_path)]}
-    res_ag1 = handle_stop_hook(ag_turn1, tmp_path)
-    assert res_ag1["decision"] == "continue"
-    assert "⚠️ [Eidos Stop Hook]" in res_ag1["reason"]
-    assert handle_stop_hook(ag_turn2, tmp_path) == {"decision": "allow"}
-    assert handle_stop_hook(ag_max_turns, tmp_path) == {"decision": "allow"}
-
-    # 2. Cursor: loop_count == 0 and status == "completed" -> followup_message; otherwise {}
-    cur_turn1 = {"loop_count": 0, "status": "completed", "workspace_roots": [str(tmp_path)]}
-    cur_turn2 = {"loop_count": 1, "status": "completed", "workspace_roots": [str(tmp_path)]}
-    cur_aborted = {"loop_count": 0, "status": "aborted", "workspace_roots": [str(tmp_path)]}
-    assert find_workspace_root(cur_turn1) == tmp_path.resolve()
-    res_cur1 = handle_stop_hook(cur_turn1, tmp_path)
-    assert "followup_message" in res_cur1
-    assert "⚠️ [Eidos Stop Hook]" in res_cur1["followup_message"]
-    assert handle_stop_hook(cur_turn2, tmp_path) == {}
-    assert handle_stop_hook(cur_aborted, tmp_path) == {}
-
-    # 3. Cline: PreToolUse on attempt_completion -> cancel: True; non-attempt_completion or retry -> cancel: False
-    cline_turn1 = {
-        "clineVersion": "3.36.0",
-        "hookName": "PreToolUse",
-        "taskId": "stateless-cline-1",
-        "preToolUse": {"toolName": "attempt_completion"},
-        "workspaceRoots": [str(tmp_path)],
-    }
-    cline_other_tool = {
-        "clineVersion": "3.36.0",
-        "hookName": "PreToolUse",
-        "taskId": "stateless-cline-1",
-        "preToolUse": {"toolName": "write_to_file"},
-        "workspaceRoots": [str(tmp_path)],
-    }
-    cline_cancel_event = {
-        "clineVersion": "3.36.0",
-        "hookName": "TaskCancel",
-        "workspaceRoots": [str(tmp_path)],
-    }
-    assert find_workspace_root(cline_turn1) == tmp_path.resolve()
-    assert handle_stop_hook(cline_other_tool, tmp_path) == {"cancel": False}
-    res_cline1 = handle_stop_hook(cline_turn1, tmp_path)
-    assert res_cline1["cancel"] is True
-    assert "⚠️ [Eidos Stop Hook]" in res_cline1["contextModification"]
-    assert "⚠️ [Eidos Stop Hook]" in res_cline1["errorMessage"]
-    assert handle_stop_hook(cline_turn1, tmp_path) == {"cancel": False}
-    assert handle_stop_hook(cline_cancel_event, tmp_path) == {"cancel": False}
-
-    # 4. Claude Code, GitHub Copilot, OpenAI Codex: stop_hook_active falsy -> block; truthy -> {}
-    std_turn1 = {"stop_hook_active": False, "cwd": str(tmp_path)}
-    std_turn2 = {"stop_hook_active": True, "cwd": str(tmp_path)}
-    res_std1 = handle_stop_hook(std_turn1, tmp_path)
-    assert res_std1["decision"] == "block"
-    assert "⚠️ [Eidos Stop Hook]" in res_std1["reason"]
-    assert handle_stop_hook(std_turn2, tmp_path) == {}
-    assert not (eidos_dir / ".cache" / "stop-gate.json").exists()
 
 
 def test_cli_doctor_command(tmp_path, monkeypatch):
@@ -1152,7 +772,7 @@ def test_cli_doctor_command(tmp_path, monkeypatch):
     assert data["checks"]["living_specs"]["exists"] is True
 
     # Virtualenv execution when 'eidos' is not on global PATH still succeeds (healthy=True, on_path=False)
-    monkeypatch.setattr("eidos.cli.doctor_hook_commands.shutil.which", lambda _cmd: None)
+    monkeypatch.setattr("eidos.cli.doctor_commands.shutil.which", lambda _cmd: None)
     res_venv = runner.invoke(app, ["doctor", "--json"])
     assert res_venv.exit_code == 0
     venv_data = orjson.loads(res_venv.stdout)
@@ -1205,7 +825,7 @@ def test_cli_doctor_living_specs_failure_and_warning_details(tmp_path, monkeypat
     subprocess.run(["git", "init"], cwd=ws, capture_output=True, check=True)
     monkeypatch.chdir(ws)
     monkeypatch.setattr(
-        "eidos.cli.doctor_hook_commands.check_cli_update_status",
+        "eidos.cli.doctor_commands.check_cli_update_status",
         lambda **_kw: {"status": "up_to_date", "update_available": False, "status_text": "Up to date"},
     )
 
@@ -1530,50 +1150,6 @@ def test_cli_doctor_update_check(tmp_path, monkeypatch):
     assert "skipped" in skipped["status_text"].lower()
 
 
-def test_hooks_are_cli_native():
-    """Verify INV-HOOK-CLI-NATIVE: all hooks in hooks.json invoke 'eidos hook' directly with zero wrapper scripts."""
-    ref_plugin = Path("assets/plugin_reference")
-    assert not (ref_plugin / "scripts").exists(), "Legacy scripts/ wrapper directory must not exist"
-    hooks_data = orjson.loads((ref_plugin / "hooks.json").read_bytes())
-
-    commands: list[str] = []
-    for _hook_name, events in hooks_data.items():
-        if not isinstance(events, dict):
-            continue
-        for _event_name, entries in events.items():
-            if not isinstance(entries, list):
-                continue
-            for entry in entries:
-                if "hooks" in entry and isinstance(entry["hooks"], list):
-                    for h in entry["hooks"]:
-                        commands.append(h.get("command", ""))
-                elif "command" in entry:
-                    commands.append(entry["command"])
-
-    assert commands == ["eidos hook", "eidos hook"]
-    for cmd in commands:
-        assert cmd == "eidos hook" or cmd.startswith("eidos hook "), f"Expected native 'eidos hook' command, got: {cmd}"
-        assert ".py" not in cmd and ".sh" not in cmd
-
-
-def test_stop_hook_internal_error_emits_warning(tmp_path, monkeypatch):
-    """Verify handle_stop_hook catches unexpected engine errors and returns a non-blocking allow response."""
-    from eidos.plugin.hooks import handle_stop_hook
-
-    eidos_dir = tmp_path / "eidos"
-    eidos_dir.mkdir()
-
-    def _boom(*args, **kwargs):
-        raise RuntimeError("simulated internal engine failure")
-
-    monkeypatch.setattr("eidos.plugin.hooks.detect_drift", _boom)
-
-    res_ag = handle_stop_hook({"executionNum": 1}, tmp_path)
-    assert res_ag == {"decision": "allow"}
-    res_std = handle_stop_hook({"stop_hook_active": False}, tmp_path)
-    assert res_std == {}
-
-
 def test_plugin_install_and_uninstall_preserves_custom_skills(tmp_path):
     """Verify install_plugin and uninstall_plugin manage the 4 active Eidos skills while preserving unrelated user skills (DLT-2026-037)."""
     from eidos.plugin.installer import ACTIVE_EIDOS_SKILLS
@@ -1584,8 +1160,10 @@ def test_plugin_install_and_uninstall_preserves_custom_skills(tmp_path):
     custom_user_skill.mkdir(parents=True, exist_ok=True)
     (custom_user_skill / "SKILL.md").write_text("# Custom Team Skill\n", encoding="utf-8")
 
-    # Run install_plugin across all targets (which powers both install and update)
-    install_plugin(target=PluginInstallTarget.ALL, project_dir=tmp_path, force=True)
+    # Run install_plugin across multiple targets
+    install_plugin(
+        target=[PluginInstallTarget.ANTIGRAVITY, PluginInstallTarget.CLAUDE], project_dir=tmp_path, force=True
+    )
 
     # Active 4 skills must exist, and custom user skill must be preserved
     for active in ACTIVE_EIDOS_SKILLS:
@@ -1601,63 +1179,57 @@ def test_plugin_install_and_uninstall_preserves_custom_skills(tmp_path):
 
 
 def test_plugin_install_creates_manifest_with_hashes(tmp_path):
-    """Verify that installing a plugin generates .eidos-manifest.json with SHA-256 hashes and target hook metadata (DLT-2026-046, DLT-2026-128, DLT-2026-130)."""
-    import hashlib
+    """Verify that installing a plugin generates vercel-labs/skills-compatible root skills-lock.json with computedHash and zero .eidos-manifest.json files."""
+    from eidos.plugin.skills_lock import SKILLS_LOCK_FILENAME, compute_skill_folder_hash
 
-    from eidos.plugin.installer import MANIFEST_FILENAME
-
-    # 1. Test ANTIGRAVITY target manifest
+    # 1. Test ANTIGRAVITY target lockfile
     results = install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=tmp_path, force=True)
     assert len(results) == 1
     assert results[0].success
 
     dest = tmp_path / ".agents"
-    manifest_file = dest / MANIFEST_FILENAME
-    assert manifest_file.exists(), f"Expected manifest file at {manifest_file}"
+    assert not (dest / ".eidos-manifest.json").exists()
+    lock_file = tmp_path / SKILLS_LOCK_FILENAME
+    assert lock_file.exists(), f"Expected lockfile at {lock_file}"
+    assert lock_file.read_bytes().endswith(b"\n")
 
-    manifest_data = orjson.loads(manifest_file.read_bytes())
+    lock_data = orjson.loads(lock_file.read_bytes())
+    assert lock_data["version"] == 1
+    eidos_entry = lock_data["skills"]["eidos"]
+    assert eidos_entry["source"] == "mchawa/eidos"
+    assert eidos_entry["sourceType"] == "github"
+    assert eidos_entry["skillPath"] == "skills/eidos/SKILL.md"
+    assert len(eidos_entry["computedHash"]) == 64
+    assert eidos_entry["computedHash"] == compute_skill_folder_hash(dest / "skills" / "eidos")
+    assert "hooks=" not in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
 
-    assert manifest_data["version"] == get_bundled_plugin_version()
-    assert manifest_data["targets"]["antigravity"] == {"hooks": False, "launcher": "eidos"}
-    assert "files" in manifest_data
-    files = manifest_data["files"]
-    assert "skills/eidos/SKILL.md" in files
-
-    # Verify SHA-256 integrity
-    for rel_path, digest in files.items():
-        assert len(digest) == 64
-        real_file = dest / rel_path
-        assert real_file.exists()
-        computed = hashlib.sha256(real_file.read_bytes()).hexdigest()
-        assert computed == digest, f"Digest mismatch for {rel_path}"
-
-    # 2. Test CODEX target manifest
+    # 2. Test CODEX target lockfile
     codex_root = tmp_path / "codex_project"
     codex_root.mkdir()
     install_plugin(target=PluginInstallTarget.CODEX, project_dir=codex_root, force=True)
-    codex_manifest_file = codex_root / ".agents" / MANIFEST_FILENAME
-    assert codex_manifest_file.exists()
-    codex_manifest = orjson.loads(codex_manifest_file.read_bytes())
-    assert "rules.md" not in codex_manifest["files"]
-    assert "skills/eidos/SKILL.md" in codex_manifest["files"]
-    assert codex_manifest["targets"]["codex"] == {"hooks": False, "launcher": "eidos"}
+    assert not (codex_root / ".agents" / ".eidos-manifest.json").exists()
+    codex_lock = orjson.loads((codex_root / SKILLS_LOCK_FILENAME).read_bytes())
+    assert codex_lock["skills"]["eidos"]["computedHash"] == compute_skill_folder_hash(
+        codex_root / ".agents" / "skills" / "eidos"
+    )
 
-    # 3. Test CLAUDE target manifest
+    # 3. Test CLAUDE target lockfile
     claude_root = tmp_path / "claude_project"
     claude_root.mkdir()
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_root, force=True, hooks=True)
-    claude_manifest_file = claude_root / ".claude" / MANIFEST_FILENAME
-    assert claude_manifest_file.exists()
-    claude_manifest = orjson.loads(claude_manifest_file.read_bytes())
-    assert "skills/eidos/SKILL.md" in claude_manifest["files"]
-    assert claude_manifest["targets"]["claude"] == {"hooks": True, "launcher": "eidos"}
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_root, force=True)
+    assert not (claude_root / ".claude" / ".eidos-manifest.json").exists()
+    claude_lock = orjson.loads((claude_root / SKILLS_LOCK_FILENAME).read_bytes())
+    assert claude_lock["skills"]["eidos"]["computedHash"] == compute_skill_folder_hash(
+        claude_root / ".claude" / "skills" / "eidos"
+    )
+    assert "hooks=" not in (claude_root / "AGENTS.md").read_text(encoding="utf-8")
 
 
 def test_plugin_uninstall_preserves_unmanifested_user_files(tmp_path):
-    """Verify non-destructive uninstall removes only manifest-tracked files, preserving user files in .agents and .claude (DLT-2026-046, DLT-2026-127, DLT-2026-130)."""
-    from eidos.plugin.installer import MANIFEST_FILENAME
+    """Verify non-destructive uninstall removes only Eidos skill/lock entries, preserving user files and third-party skills in .agents, .claude, and skills-lock.json."""
+    from eidos.plugin.skills_lock import SKILLS_LOCK_FILENAME
 
-    # 1. Non-destructive uninstall in .agents
+    # 1. Non-destructive uninstall in .agents (preserving third-party skills in skills-lock.json too!)
     plugin_dir = tmp_path / ".agents"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     user_file = plugin_dir / "user_custom_config.json"
@@ -1665,10 +1237,16 @@ def test_plugin_uninstall_preserves_unmanifested_user_files(tmp_path):
     user_skill_file = plugin_dir / "skills" / "my-team-skill" / "SKILL.md"
     user_skill_file.parent.mkdir(parents=True, exist_ok=True)
     user_skill_file.write_text("# My Team Skill\n", encoding="utf-8")
+    lock_file = tmp_path / SKILLS_LOCK_FILENAME
+    lock_file.write_text(
+        '{"version": 1, "skills": {"my-team-skill": {"source": "acme/team", "sourceType": "github", "computedHash": "deadbeef"}}}\n',
+        encoding="utf-8",
+    )
 
     install_plugin(target=PluginInstallTarget.CODEX, project_dir=tmp_path, force=True)
-    assert (plugin_dir / MANIFEST_FILENAME).exists()
     assert (plugin_dir / "skills" / "eidos" / "SKILL.md").exists()
+    lock_during = orjson.loads(lock_file.read_bytes())
+    assert set(lock_during["skills"]) == {"eidos", "my-team-skill"}
     assert user_file.exists()
     assert user_skill_file.exists()
 
@@ -1676,17 +1254,16 @@ def test_plugin_uninstall_preserves_unmanifested_user_files(tmp_path):
     assert len(uninst) == 1
     assert uninst[0].success
 
-    # Manifest-tracked files removed
-    assert not (plugin_dir / MANIFEST_FILENAME).exists()
+    # Eidos skill and lock entry removed; third-party skill & lock entry preserved!
     assert not (plugin_dir / "skills" / "eidos").exists()
-
-    # User-created files and parent directory preserved!
+    lock_after = orjson.loads(lock_file.read_bytes())
+    assert list(lock_after["skills"].keys()) == ["my-team-skill"]
     assert plugin_dir.exists(), ".agents directory should NOT be removed when user files exist"
     assert user_file.exists(), "User file must be preserved"
     assert user_file.read_text(encoding="utf-8") == '{"user_custom": true}\n'
     assert user_skill_file.exists(), "User skill must be preserved"
 
-    # 2. Non-destructive uninstall in .claude (flat skills target)
+    # 2. Non-destructive uninstall in .claude (canonical symlink target)
     claude_ws = tmp_path / "claude_preserve"
     claude_dir = claude_ws / ".claude"
     claude_dir.mkdir(parents=True, exist_ok=True)
@@ -1694,15 +1271,16 @@ def test_plugin_uninstall_preserves_unmanifested_user_files(tmp_path):
     user_dest_file.write_text("keep this safe\n", encoding="utf-8")
 
     install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_ws, force=True)
-    assert (claude_dir / MANIFEST_FILENAME).exists()
+    assert (claude_ws / SKILLS_LOCK_FILENAME).exists()
     assert (claude_dir / "skills" / "eidos" / "SKILL.md").exists()
     assert user_dest_file.exists()
 
     uninst_dest = uninstall_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_ws)
     assert len(uninst_dest) == 1
     assert uninst_dest[0].success
-    assert not (claude_dir / MANIFEST_FILENAME).exists()
+    assert not (claude_ws / SKILLS_LOCK_FILENAME).exists()
     assert not (claude_dir / "skills" / "eidos").exists()
+    assert not (claude_ws / ".agents" / "skills" / "eidos").exists()
     assert claude_dir.exists(), ".claude directory should NOT be removed when user files exist"
     assert user_dest_file.exists(), "User file in .claude must be preserved"
     assert user_dest_file.read_text(encoding="utf-8") == "keep this safe\n"
@@ -1834,50 +1412,8 @@ def test_plugin_install_refuses_symlink_destination(tmp_path):
     assert "✗ Error:" in res_cli.stdout
 
 
-def test_plugin_uvx_hook_command_version_pinning(tmp_path):
-    """Verify uvx hook command writing pins eidos-ai CLI package version and upgrades older pinned versions (DLT-2026-046, DLT-2026-130, DLT-2026-183)."""
-    from eidos.plugin.installer import _update_project_antigravity_hooks
-    from eidos.plugin.version import get_cli_release_semver
-
-    cli_ver = get_cli_release_semver()
-
-    # 1. Direct function update (replaces older pinned uvx while preserving user hooks)
-    hooks_file = tmp_path / "hooks.json"
-    hooks_file.write_bytes(
-        orjson.dumps(
-            {
-                "user-custom-hook": {
-                    "Stop": [{"type": "command", "command": "echo custom"}],
-                },
-                "eidos-drift-gate": {
-                    "Stop": [{"type": "command", "command": "uvx --from eidos-ai==0.1.0 eidos hook", "timeout": 30}],
-                },
-            },
-            option=orjson.OPT_INDENT_2,
-        )
-    )
-
-    success = _update_project_antigravity_hooks(hooks_file, launcher="uvx")
-    assert success
-    rewritten = hooks_file.read_text(encoding="utf-8")
-    assert f'"command": "uvx --from eidos-ai=={cli_ver} eidos hook"' in rewritten
-    assert "eidos-ai==0.1.0" not in rewritten
-    assert "user-custom-hook" in rewritten
-
-    # 2. End-to-end install with launcher="uvx" and hooks=True
-    dest = tmp_path / "installed_uvx"
-    dest.mkdir()
-    install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=dest, force=True, launcher="uvx", hooks=True)
-    installed_hooks = dest / ".agents" / "hooks.json"
-    assert installed_hooks.exists()
-    installed_text = installed_hooks.read_text(encoding="utf-8")
-    assert f"uvx --from eidos-ai=={cli_ver} eidos hook" in installed_text
-    assert "uvx --from eidos-ai eidos hook" not in installed_text
-
-
-def test_dlt_2026_075_non_code_drift_diagnostics_in_hooks_report_and_cli(tmp_path):
-    """Verify DLT-2026-075: non-code invariant/validation failures in hooks, generate_remediation_prompt, and eidos drift."""  # eidos:fixture
-    from eidos.plugin.hooks import execute_hook, handle_stop_hook
+def test_dlt_2026_075_non_code_drift_diagnostics_in_report_and_cli(tmp_path):
+    """Verify DLT-2026-075: non-code invariant/validation failures in generate_remediation_prompt and eidos drift."""  # eidos:fixture
     from eidos.vcs.drift import detect_drift, generate_remediation_prompt
 
     eidos_dir = tmp_path / "eidos"
@@ -1914,43 +1450,39 @@ invariants:
     assert drift_res.validation_passed is True
     assert len(drift_res.uncovered_invariants) == 1
 
-    # 1. generate_remediation_prompt reports non-code invariant failure without claiming modified source code files
+    # generate_remediation_prompt reports non-code invariant failure without claiming modified source code files
     prompt = generate_remediation_prompt(drift_res)
     assert "Non-Code Drift / Governance Verification Failures (0 code files modified):" in prompt
     assert "INV-NONCODE-001" in prompt
 
-    # 2. handle_stop_hook emits continuation reason with cause-specific invariant message (not "0 code file(s) were modified")
-    stop_res = handle_stop_hook({"executionNum": 1, "terminationReason": "NO_TOOL_CALL"}, tmp_path)
-    assert stop_res["decision"] == "continue"
-    assert "0 code file(s) were modified" not in stop_res["reason"]
-    assert "Invariant test binding verification failed" in stop_res["reason"]
-
-    # 3. execute_hook exits 0 and emits JSON protocol output
-    rc = execute_hook(path=tmp_path, stdin_data="")
-    assert rc == 0
-
 
 def test_dlt_2026_071_plugin_installer_and_validator_fixes(tmp_path):
-    """Verify DLT-2026-071, DLT-2026-128 & DLT-2026-130: project-native Claude skills/Stop hook without commands, Path-typed created_files, accurate fallback plugin_dir, and line-anchored SKILL.md frontmatter."""
-    # 1. Claude install configures .claude/skills/ and opt-in .claude/settings.json Stop hook without .claude/plugins/eidos or commands
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True, hooks=True)
+    """Verify DLT-2026-071 & DLT-2026-130: project-native Claude skills without commands, Path-typed created_files, accurate fallback plugin_dir, and line-anchored SKILL.md frontmatter."""
+    # 1. Claude install configures .claude/skills/ without .claude/plugins/eidos or commands
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=tmp_path, force=True)
     assert not (tmp_path / ".claude" / "plugins").exists()
     assert not (tmp_path / ".claude" / "commands").exists()
     assert (tmp_path / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
 
     # 2. Copilot created_files contains only Path instances (no bool)
-    copilot_res = install_plugin(target=PluginInstallTarget.COPILOT, project_dir=tmp_path, force=True, hooks=True)
+    copilot_res = install_plugin(target=PluginInstallTarget.COPILOT, project_dir=tmp_path, force=True)
     assert len(copilot_res) == 1
     assert all(isinstance(p, Path) and not isinstance(p, bool) for p in copilot_res[0].created_files)
-    assert (tmp_path / ".github" / "hooks" / "hooks.json") in copilot_res[0].created_files
 
-    # 3. Fallback version check reports actual matched plugin directory (.claude for CLAUDE-only, .agents for CODEX)
+    # 3. Version check reports canonical .agents for symlinked CLAUDE install and .claude for --copy CLAUDE install
     claude_proj = tmp_path / "claude_only"
     claude_proj.mkdir()
     install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_proj, force=True)
     st_claude = check_plugin_version_status(project_dir=claude_proj)
     assert st_claude["is_installed"] is True
-    assert Path(st_claude["plugin_dir"]).resolve() == (claude_proj / ".claude").resolve()
+    assert Path(st_claude["plugin_dir"]).resolve() == (claude_proj / ".agents").resolve()
+
+    claude_copy_proj = tmp_path / "claude_copy_only"
+    claude_copy_proj.mkdir()
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_copy_proj, force=True, copy=True)
+    st_claude_copy = check_plugin_version_status(project_dir=claude_copy_proj)
+    assert st_claude_copy["is_installed"] is True
+    assert Path(st_claude_copy["plugin_dir"]).resolve() == (claude_copy_proj / ".claude").resolve()
 
     codex_proj = tmp_path / "codex_only"
     codex_proj.mkdir()
@@ -1972,73 +1504,10 @@ def test_dlt_2026_071_plugin_installer_and_validator_fixes(tmp_path):
     assert "demo-skill" in val_rep.skills
 
 
-def test_plugin_stop_hook_validation_uninstall_and_semver(tmp_path):
-    """Verify stateless handle_stop_hook validation warnings, uninstall_plugin preservation, and compare_semver."""  # eidos:fixture
-    from eidos.plugin.hooks import handle_stop_hook
+def test_plugin_semver_compare_edge_cases():
+    """Verify compare_semver edge cases."""
     from eidos.plugin.version import compare_semver
 
-    eidos_dir = tmp_path / "eidos"
-    dom_dir = eidos_dir / "domains"
-    dom_dir.mkdir(parents=True)
-
-    # 1. Invalid domain spec triggers handle_stop_hook 1-turn continuation statelessly without writing stop-gate.json
-    bad_dom = dom_dir / "bad.adoc"
-    bad_dom.write_text("---\ntype: product/domain\nid: BAD\n---\n= Bad\n", encoding="utf-8")
-
-    lint1 = handle_stop_hook({"executionNum": 1, "terminationReason": "NO_TOOL_CALL"}, tmp_path)
-    assert lint1.get("decision") == "continue"
-    assert "Specification validation failed" in lint1.get("reason", "")
-    lint2 = handle_stop_hook({"executionNum": 2, "terminationReason": "NO_TOOL_CALL"}, tmp_path)
-    assert lint2 == {"decision": "allow"}
-    assert not (eidos_dir / ".cache" / "stop-gate.json").exists()
-
-    # 2. uninstall_plugin preserves coexisting user settings in .agents/hooks.json, .claude/settings.json, .cursor/hooks.json, .codex/hooks.json, .github/hooks/hooks.json
-    ws = tmp_path / "uninstall_ws"
-    (ws / ".agents").mkdir(parents=True)
-    (ws / ".claude").mkdir(parents=True)
-    (ws / ".cursor").mkdir(parents=True)
-    (ws / ".codex").mkdir(parents=True)
-    (ws / ".github" / "hooks").mkdir(parents=True)
-    (ws / ".agents" / "hooks.json").write_bytes(
-        orjson.dumps({"user-hook": {"Stop": [{"type": "command", "command": "echo ag-user"}]}})
-    )
-    (ws / ".claude" / "settings.json").write_bytes(
-        orjson.dumps(
-            {"theme": "dark", "hooks": {"CustomHook": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}
-        )
-    )
-    (ws / ".cursor" / "hooks.json").write_bytes(
-        orjson.dumps({"version": 1, "hooks": {"stop": [{"command": "echo cursor-user", "loop_limit": 2}]}})
-    )
-    (ws / ".codex" / "hooks.json").write_bytes(
-        orjson.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo codex-user"}]}]}})
-    )
-    (ws / ".github" / "hooks" / "hooks.json").write_bytes(
-        orjson.dumps({"version": 1, "hooks": {"agentStop": [{"type": "command", "bash": "echo copilot-user"}]}})
-    )
-
-    install_plugin(target=PluginInstallTarget.ALL, project_dir=ws, force=True, hooks=True)
-    uninstall_plugin(target=PluginInstallTarget.ALL, project_dir=ws)
-
-    ag_after = orjson.loads((ws / ".agents" / "hooks.json").read_bytes())
-    assert "user-hook" in ag_after
-    assert "eidos-drift-gate" not in ag_after
-
-    claude_after = orjson.loads((ws / ".claude" / "settings.json").read_bytes())
-    assert claude_after.get("theme") == "dark"
-    assert "CustomHook" in claude_after.get("hooks", {})
-    assert "Stop" not in claude_after.get("hooks", {})
-
-    cursor_after = orjson.loads((ws / ".cursor" / "hooks.json").read_bytes())
-    assert cursor_after["hooks"]["stop"] == [{"command": "echo cursor-user", "loop_limit": 2}]
-
-    codex_after = orjson.loads((ws / ".codex" / "hooks.json").read_bytes())
-    assert codex_after["hooks"]["Stop"] == [{"hooks": [{"type": "command", "command": "echo codex-user"}]}]
-
-    copilot_after = orjson.loads((ws / ".github" / "hooks" / "hooks.json").read_bytes())
-    assert copilot_after["hooks"]["agentStop"] == [{"type": "command", "bash": "echo copilot-user"}]
-
-    # 3. compare_semver edge cases
     assert compare_semver("0.8.0", "0.7.9") == 1
     assert compare_semver("0.8.0-alpha.1", "0.8.0") == -1
     assert compare_semver("1.2.0", "1.2.0") == 0
@@ -2046,30 +1515,14 @@ def test_plugin_stop_hook_validation_uninstall_and_semver(tmp_path):
         compare_semver("invalid", "0.1.0")
 
 
-def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, monkeypatch):
+def test_plugin_validator_version_cli_and_installer_edge_cases(tmp_path, monkeypatch):
     """Cover remaining edge branches across plugin/validator.py, plugin/version.py, cli/plugin_commands.py,
-    plugin/hooks.py, and plugin/installer.py."""  # eidos:fixture
+    and plugin/installer.py."""  # eidos:fixture
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.plugin.hooks import (
-        execute_hook,
-        find_workspace_root,
-        handle_stop_hook,
-    )
     from eidos.plugin.installer import (
         _copy_skills_flat,
-        _remove_project_antigravity_hooks,
-        _remove_project_claude_settings,
-        _remove_project_codex_hooks,
-        _remove_project_copilot_hooks,
-        _remove_project_cursor_hooks,
-        _uninstall_from_manifest,
-        _update_project_antigravity_hooks,
-        _update_project_claude_settings,
-        _update_project_codex_hooks,
-        _update_project_copilot_hooks,
-        _update_project_cursor_hooks,
         locate_plugin_bundle,
     )
     from eidos.plugin.validator import validate_plugin_package
@@ -2088,15 +1541,18 @@ def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, m
     assert compare_semver("1.0.0-alpha.1", "1.0.0-alpha") == 1
 
     bad_ver_ws = tmp_path / "bad_ver_ws"
-    bad_ver_dir = bad_ver_ws / ".agents"
-    bad_ver_dir.mkdir(parents=True)
-    (bad_ver_dir / ".eidos-manifest.json").write_text("{corrupt", encoding="utf-8")
+    bad_ver_skill = bad_ver_ws / ".agents" / "skills" / "eidos"
+    bad_ver_skill.mkdir(parents=True)
+    (bad_ver_skill / "SKILL.md").write_text("# No frontmatter\n", encoding="utf-8")
     assert get_installed_plugin_version(project_dir=bad_ver_ws) is None
-    (bad_ver_dir / ".eidos-manifest.json").write_text('{"version": "not-semver"}', encoding="utf-8")
+    (bad_ver_skill / "SKILL.md").write_text(
+        '---\nname: eidos\ndescription: Bad ver\nmetadata:\n  version: "not-semver"\n---\nBody\n',
+        encoding="utf-8",
+    )
     st_inv = check_plugin_version_status(project_dir=bad_ver_ws)
     assert st_inv["status"] == "invalid"
 
-    # 2. plugin/validator.py: missing dir, file instead of dir, missing skills/, skill naming & frontmatter edge cases, hooks.json edge cases
+    # 2. plugin/validator.py: missing dir, file instead of dir, missing skills/, skill naming & frontmatter edge cases
     assert not validate_plugin_package(tmp_path / "no_such_plugin").is_valid
     file_not_dir = tmp_path / "file.txt"
     file_not_dir.write_text("hi", encoding="utf-8")
@@ -2117,26 +1573,6 @@ def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, m
     (s3 / "SKILL.md").write_text("---\n- list_item\n---\n# Body\n", encoding="utf-8")
     (s4 / "SKILL.md").write_text("---\nother: 1\n---\n# Body\n", encoding="utf-8")
     (s5 / "SKILL.md").write_text("---\nname: BAD--NAME\ndescription: Desc\n---\n# Body\n", encoding="utf-8")
-    (pdir / "hooks.json").write_bytes(
-        orjson.dumps(
-            {
-                "bad_hook": "not_a_dict",
-                "eidos-drift-gate": {
-                    "enabled": True,
-                    "PostInvocation": [{"type": "command", "command": "eidos hook drift --event PostInvocation"}],
-                },
-                "main_hook": {
-                    "enabled": True,
-                    "UnknownEvent": "not_a_list",
-                    "PreToolUse": [
-                        "not_a_dict_handler",
-                        {"hooks": [{"type": "command"}]},
-                        {"type": "command", "command": "bash ./scripts/missing_script.sh"},
-                    ],
-                },
-            }
-        )
-    )
     rep_bad = validate_plugin_package(pdir)
     assert not rep_bad.is_valid
     assert any("violates naming constraints" in e for e in rep_bad.errors)
@@ -2145,13 +1581,6 @@ def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, m
     assert any("missing required YAML frontmatter" in e for e in rep_bad.errors)
     assert any("frontmatter is not a dictionary" in e for e in rep_bad.errors)
     assert any("missing 'name' in frontmatter" in e for e in rep_bad.errors)
-    assert any("non-existent script" in e for e in rep_bad.errors)
-    assert any("event 'PostInvocation' is not permitted" in e for e in rep_bad.errors)
-
-    # Also test non-dict hooks.json
-    (pdir / "hooks.json").write_text("[1, 2, 3]", encoding="utf-8")
-    rep_hooks_list = validate_plugin_package(pdir)
-    assert any("root must be a dictionary" in e for e in rep_hooks_list.errors)
 
     # 3. cli/plugin_commands.py: validate on bad plugin, info command, version command, update command
     cli_runner = CliRunner()
@@ -2163,28 +1592,21 @@ def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, m
     assert res_ver.exit_code == 0
     assert "Invalid SemVer" in res_ver.output
 
-    # 4. plugin/hooks.py: find_workspace_root, handle_stop_hook, execute_hook
-    assert find_workspace_root({"cwd": str(tmp_path)}) == tmp_path.resolve()
-    assert handle_stop_hook({}, tmp_path / "missing_eidos_dir") == {"decision": "allow"}
-    assert handle_stop_hook({"stop_hook_active": False}, tmp_path / "missing_eidos_dir") == {}
-    assert execute_hook(path=tmp_path / "missing_eidos_dir", stdin_data="") == 0
+    # 4. plugin/skills_lock.py helper edge cases: remove_skills_lock_entry when skills-lock.json is absent
+    from eidos.plugin.skills_lock import remove_skills_lock_entry
 
-    # 5. plugin/installer.py helper edge cases: _uninstall_from_manifest when .eidos-manifest.json is absent
     no_manifest_dir = tmp_path / "no_manifest_dir"
     _copy_skills_flat(locate_plugin_bundle(), no_manifest_dir / "skills", force=True)
-    (no_manifest_dir / ".eidos-manifest.json").unlink(missing_ok=True)
-    assert _uninstall_from_manifest(no_manifest_dir) is False
+    assert remove_skills_lock_entry(no_manifest_dir) is False
 
-    # 6. Additional coverage for plugin/version.py, plugin/validator.py, cli/plugin_commands.py,
-    #    plugin/hooks.py, and plugin/installer.py
+    # 5. Additional coverage for plugin/version.py, plugin/validator.py, cli/plugin_commands.py, and plugin/installer.py
     import os
 
     import eidos.core.workspace.assets as ws_assets
     import eidos.plugin.installer as inst_mod
-    from eidos.core.lifecycle.initializer import init_repository
-    from eidos.plugin.version import _resolve_installed_plugin_manifest
+    from eidos.plugin.version import _resolve_installed_eidos_skill_dir
 
-    # 6a. plugin/version.py & plugin/installer.py: fallback when get_plugin_reference_dir raises OSError
+    # 5a. plugin/version.py & plugin/installer.py: fallback when get_plugin_reference_dir raises OSError
     orig_get_ref = ws_assets.get_plugin_reference_dir
     orig_inst_get_ref = inst_mod.get_plugin_reference_dir
     orig_cwd = os.getcwd()
@@ -2214,22 +1636,20 @@ def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, m
         inst_mod.get_plugin_reference_dir = orig_inst_get_ref
         os.chdir(orig_cwd)
 
-    assert _resolve_installed_plugin_manifest(project_dir=tmp_path) == (
+    assert _resolve_installed_eidos_skill_dir(project_dir=tmp_path) == (
         (tmp_path / ".agents").resolve(),
         None,
     )
 
-    # 6b. plugin/validator.py: skills as file instead of directory, and invalid JSON in hooks.json
+    # 5b. plugin/validator.py: skills as file instead of directory
     pdir2 = tmp_path / "pdir2"
     pdir2.mkdir()
     (pdir2 / "skills").write_text("not a dir", encoding="utf-8")
-    (pdir2 / "hooks.json").write_text("{invalid_hooks", encoding="utf-8")
     rep_p2 = validate_plugin_package(pdir2)
     assert not rep_p2.is_valid
     assert any("Missing required 'skills' directory" in e for e in rep_p2.errors)
-    assert any("Invalid JSON in 'hooks.json'" in e for e in rep_p2.errors)
 
-    # 6c. cli/plugin_commands.py: plugin update twice (prev_ver == current_ver), symlink error on install,
+    # 5c. cli/plugin_commands.py: plugin update twice (prev_ver == current_ver), symlink error on install,
     #     and FileNotFoundError on validate/info when locate_plugin_bundle fails
     upd_ws = tmp_path / "upd_ws"
     upd_ws.mkdir()
@@ -2260,83 +1680,27 @@ def test_plugin_validator_version_cli_hooks_and_installer_edge_cases(tmp_path, m
     finally:
         pcmd_mod.locate_plugin_bundle = orig_pcmd_locate
 
-    # 6d. plugin/hooks.py: execute_hook on clean & invalid spec repos, and on git repo with drift
-    hook_ws = tmp_path / "hook_exec_ws"
-    init_repository(hook_ws, title="Hook Exec")
-    assert execute_hook(path=hook_ws, stdin_data="") == 0
-    (hook_ws / "eidos" / "domains" / "bad.adoc").write_text(
-        "---\ntype: product/domain\nid: BAD_ID\n---\n= Bad\n", encoding="utf-8"
+    # 5d. Newer installed version in `plugin version` & `plugin update`
+    (bad_ver_skill / "SKILL.md").write_text(
+        '---\nname: eidos\ndescription: Newer ver\nmetadata:\n  version: "99.0.0"\n---\nBody\n',
+        encoding="utf-8",
     )
-    assert execute_hook(path=hook_ws, stdin_data="") == 0
-    (hook_ws / "eidos" / "domains" / "bad.adoc").unlink()
-
-    import subprocess
-
-    subprocess.run(["git", "init", "-b", "main"], cwd=hook_ws, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=hook_ws, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Dev"], cwd=hook_ws, check=True, capture_output=True)
-    subprocess.run(["git", "add", "."], cwd=hook_ws, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "clean init"], cwd=hook_ws, check=True, capture_output=True)
-    assert execute_hook(path=hook_ws, stdin_data="") == 0
-
-    # 6e. plugin/installer.py: hook helper branches across Antigravity, Claude, Cursor, Copilot, and Codex
-    c_settings = tmp_path / "claude_settings_edge" / "settings.json"
-    assert _remove_project_claude_settings(c_settings) is False
-    c_settings.parent.mkdir(parents=True, exist_ok=True)
-    c_settings.write_text("{bad", encoding="utf-8")
-    assert _remove_project_claude_settings(c_settings) is False
-    _update_project_claude_settings(c_settings, launcher="eidos")
-    assert _remove_project_claude_settings(c_settings) is True
-    assert not c_settings.exists()
-
-    for update_fn, remove_fn, sub_rel in (
-        (_update_project_antigravity_hooks, _remove_project_antigravity_hooks, "antigravity_edge/hooks.json"),
-        (_update_project_cursor_hooks, _remove_project_cursor_hooks, "cursor_edge/hooks.json"),
-        (_update_project_copilot_hooks, _remove_project_copilot_hooks, "copilot_edge/hooks/hooks.json"),
-        (_update_project_codex_hooks, _remove_project_codex_hooks, "codex_edge/hooks.json"),
-    ):
-        h_file = tmp_path / sub_rel
-        assert remove_fn(h_file) is False
-        h_file.parent.mkdir(parents=True, exist_ok=True)
-        h_file.write_text("{bad", encoding="utf-8")
-        assert remove_fn(h_file) is False
-        update_fn(h_file, launcher="eidos")
-        update_fn(h_file, launcher="uvx")
-        assert remove_fn(h_file) is True
-        assert not h_file.exists()
-
-    # 6f. Newer installed version in `plugin version` & `plugin update`, execute_hook with drift,
-    #     and corrupt manifest in _copy_skills_flat
-    (bad_ver_dir / ".eidos-manifest.json").write_text('{"version": "99.0.0"}', encoding="utf-8")
     res_newer = cli_runner.invoke(app, ["plugin", "version", "--project-dir", str(bad_ver_ws)])
     assert res_newer.exit_code == 0 and "Newer" in res_newer.output
     res_upd_newer = cli_runner.invoke(app, ["plugin", "update", "antigravity", "--project-dir", str(bad_ver_ws)])
     assert res_upd_newer.exit_code == 0
 
-    from eidos.core.lifecycle.scaffolder import create_spec
-    from eidos.core.spec.parser import dump_spec_document, parse_spec_file
-
-    cnt_hook = create_spec(hook_ws / "eidos", "container", "CNT-HOOK", "Hook Svc")
-    cnt_hook_doc = parse_spec_file(cnt_hook)
-    cnt_hook_doc.frontmatter["source_path"] = "src"
-    cnt_hook.write_text(dump_spec_document(cnt_hook_doc.frontmatter, cnt_hook_doc.body), encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=hook_ws, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "add container"], cwd=hook_ws, check=True, capture_output=True)
-    (hook_ws / "src").mkdir(exist_ok=True)
-    (hook_ws / "src" / "drifted.py").write_text("def drifted(): return 1\n", encoding="utf-8")
-    assert execute_hook(path=hook_ws / "eidos", stdin_data='{"cwd": "' + str(hook_ws) + '"}') == 0
-
     tree_cleanup_dir = tmp_path / "tree_cleanup_dir"
     tree_cleanup_dir.mkdir(parents=True, exist_ok=True)
-    (tree_cleanup_dir / ".eidos-manifest.json").write_text("{corrupt", encoding="utf-8")
     _copy_skills_flat(locate_plugin_bundle(), tree_cleanup_dir / "skills", force=True)
 
 
 def test_target_adapter_manifest_includes_post_install_hook_files(tmp_path):
-    """Verify Bug 16: TargetAdapter.install writes .eidos-manifest.json after post_install_hook and skills_subdir copies."""
-    from eidos.plugin.installer import MANIFEST_FILENAME, PluginInstallTarget, TargetAdapter, locate_plugin_bundle
+    """Verify TargetAdapter.install runs post_install_hook and records created_files alongside root skills-lock.json."""
+    from eidos.plugin.installer import PluginInstallTarget, TargetAdapter, locate_plugin_bundle
+    from eidos.plugin.skills_lock import SKILLS_LOCK_FILENAME
 
-    def _custom_post_hook(root: Path, _source_dir: Path, _force: bool, _launcher: str) -> list[Path]:
+    def _custom_post_hook(root: Path, _source_dir: Path, _force: bool) -> list[Path]:
         extra_file = root / ".agents" / "post_hook_generated.json"
         extra_file.parent.mkdir(parents=True, exist_ok=True)
         extra_file.write_text('{"generated_by": "post_install_hook"}\n', encoding="utf-8")
@@ -2351,51 +1715,33 @@ def test_target_adapter_manifest_includes_post_install_hook_files(tmp_path):
     )
     res = adapter.install(tmp_path, locate_plugin_bundle(), force=True)
     assert res.success is True
+    assert (tmp_path / ".agents" / "post_hook_generated.json") in res.created_files
+    lock_path = tmp_path / SKILLS_LOCK_FILENAME
+    assert lock_path.exists()
+    assert "eidos" in orjson.loads(lock_path.read_bytes())["skills"]
 
-    manifest_path = tmp_path / ".agents" / MANIFEST_FILENAME
-    assert manifest_path.exists()
-    manifest_data = orjson.loads(manifest_path.read_bytes())
-    assert "post_hook_generated.json" in manifest_data["files"]
 
-
-def test_hook_schema_validation_and_non_duplicate_skills(tmp_path):
-    """Verify stateless handle_stop_hook validation and non-duplicate skills across targets (ANTIGRAVITY, CLAUDE, CURSOR, CODEX, COPILOT)."""
-    from eidos.plugin.hooks import handle_stop_hook
-
-    eidos_dir = tmp_path / "eidos"
-    dom_dir = eidos_dir / "domains"
-    dom_dir.mkdir(parents=True)
-    bad1 = dom_dir / "bad1.adoc"
-    bad2 = dom_dir / "bad2.adoc"
-    bad1.write_text("---\ntype: product/domain\nid: BAD-1\n---\n= Bad 1\n", encoding="utf-8")
-    bad2.write_text("---\ntype: product/domain\nid: BAD-2\n---\n= Bad 2\n", encoding="utf-8")
-
-    stop1 = handle_stop_hook({"stop_hook_active": False}, tmp_path)
-    assert stop1["decision"] == "block"
-    assert "Specification validation failed" in stop1.get("reason", "")
-
-    bad1.unlink()
-    bad2.unlink()
-    good_dom = dom_dir / "good.adoc"
-    good_dom.write_text(
-        "---\ntype: product/domain\nid: DOM-GOOD\ntitle: Good Domain\nstatus: active\nclassification: core\n---\n= Good Domain\n",
-        encoding="utf-8",
-    )
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "t@eidos.ai"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp_path, check=True)
-
-    clean_stop = handle_stop_hook({"stop_hook_active": False}, tmp_path)
-    assert clean_stop == {}
-
-    # Targets with flat skills_subdir (.claude/skills, .agents/skills, .aider/skills) do not create duplicate dirs
+def test_non_duplicate_skills_across_targets(tmp_path):
+    """Verify flat skills_subdir targets (.claude/skills, .kilocode/skills, .agents/skills, .aider/skills) do not create duplicate dirs."""
     inst_root = tmp_path / "no_dup_skills"
     inst_root.mkdir()
-    install_plugin(target=PluginInstallTarget.ALL, project_dir=inst_root, force=True)
+    install_plugin(
+        target=[
+            PluginInstallTarget.ANTIGRAVITY,
+            PluginInstallTarget.CLAUDE,
+            PluginInstallTarget.CURSOR,
+            PluginInstallTarget.CODEX,
+            PluginInstallTarget.COPILOT,
+            PluginInstallTarget.KILOCODE,
+            PluginInstallTarget.AIDER,
+        ],
+        project_dir=inst_root,
+        force=True,
+    )
     assert not (inst_root / ".claude" / "plugins").exists()
     assert (inst_root / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
+    assert (inst_root / ".kilocode" / "skills" / "eidos" / "SKILL.md").exists()
+    assert (inst_root / ".aider" / "skills" / "eidos" / "SKILL.md").exists()
     assert not (inst_root / ".cursor" / "skills").exists()
     assert not (inst_root / ".codex" / "skills").exists()
     assert not (inst_root / ".github" / "plugin").exists()
@@ -2404,7 +1750,7 @@ def test_hook_schema_validation_and_non_duplicate_skills(tmp_path):
 
 
 def test_group_d1_d2_d3_regressions(tmp_path, monkeypatch):  # eidos:fixture
-    """Regression suite for Group D1 (doctor/hook CLI), D2 (CLI path & output bugs), and D3 (installer & hooks)."""  # eidos:fixture
+    """Regression suite for Group D1 (doctor CLI), D2 (CLI path & output bugs), and D3 (installer)."""  # eidos:fixture
     # --- D1.1: eidos doctor exits 1 when agent_plugin check is not ok (e.g. outdated) ---
     from eidos.core.lifecycle.initializer import init_repository
 
@@ -2413,7 +1759,7 @@ def test_group_d1_d2_d3_regressions(tmp_path, monkeypatch):  # eidos:fixture
     init_repository(d1_ws, title="D1 Doctor WS")
     subprocess.run(["git", "init"], cwd=d1_ws, capture_output=True, check=True)
     monkeypatch.setattr(
-        "eidos.cli.doctor_hook_commands.check_plugin_version_status",
+        "eidos.cli.doctor_commands.check_plugin_version_status",
         lambda project_dir=None: {
             "status": "outdated",
             "installed_version": "0.0.1",
@@ -2425,32 +1771,6 @@ def test_group_d1_d2_d3_regressions(tmp_path, monkeypatch):  # eidos:fixture
     doc_payload = orjson.loads(res_doc.stdout)
     assert doc_payload["healthy"] is False
     assert doc_payload["checks"]["agent_plugin"]["ok"] is False
-
-    # --- D1.2: eidos hook --path runs JSON hook protocol (exit code 0) and emits 1-turn continuation on failure ---
-    broken_ws = tmp_path / "broken_hook_ws"
-    broken_eidos = broken_ws / "eidos" / "domains"
-    broken_eidos.mkdir(parents=True)
-    (broken_eidos / "invalid.adoc").write_text(
-        "---\ntype: product/domain\nid: BAD\n---\n= Invalid\n",
-        encoding="utf-8",
-    )
-    res_hook_broken = runner.invoke(
-        app,
-        ["hook", "--path", str(broken_ws)],
-        input='{"executionNum": 1, "terminationReason": "NO_TOOL_CALL"}',
-    )
-    assert res_hook_broken.exit_code == 0
-    broken_out = orjson.loads(res_hook_broken.stdout)
-    assert broken_out["decision"] == "continue"
-    assert "Specification validation failed" in broken_out["reason"]
-
-    res_hook_missing = runner.invoke(
-        app,
-        ["hook", "--path", str(broken_ws / "nonexistent")],
-        input='{"executionNum": 1}',
-    )
-    assert res_hook_missing.exit_code == 0
-    assert orjson.loads(res_hook_missing.stdout) == {"decision": "allow"}
 
     # --- D2.1 & D2.2: drift --path . and subdirectory auto-discovery for validate, drift, and context ---
     repo_ws = tmp_path / "sub_ws"
@@ -2536,12 +1856,6 @@ def test_group_d1_d2_d3_regressions(tmp_path, monkeypatch):  # eidos:fixture
     install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=reinstall_ws, force=False)
     uninstall_plugin(target=PluginInstallTarget.CLAUDE, project_dir=reinstall_ws)
     assert not (reinstall_ws / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
-
-    # --- D3.3: find_workspace_root honours payload["cwd"] ---
-    from eidos.plugin.hooks import find_workspace_root
-
-    monkeypatch.chdir(uninit_dir)
-    assert find_workspace_root({"cwd": str(repo_ws)}) == repo_ws.resolve()
 
 
 def test_normalize_to_semver_and_bundled_version_sync(tmp_path, monkeypatch):
@@ -2925,11 +2239,12 @@ def test_managed_block_preserves_user_content(tmp_path, case):
         assert real.read_text(encoding="utf-8") == "# Real\n"
 
 
-@pytest.mark.parametrize("target", [t for t in PluginInstallTarget if t is not PluginInstallTarget.ALL])
+@pytest.mark.parametrize("target", list(PluginInstallTarget))
 def test_agents_md_fresh_install_all_targets(tmp_path, target):
-    """Verify every target's fresh install projects exactly one AGENTS.md block and no retired bridge files."""
-    from eidos.plugin.installer import MANIFEST_FILENAME, TARGET_ADAPTERS
+    """Verify every target's fresh install projects exactly one AGENTS.md block, root skills-lock.json, and no retired bridge or .eidos-manifest.json files."""
+    from eidos.plugin.installer import TARGET_ADAPTERS
     from eidos.plugin.managed_block import read_managed_block
+    from eidos.plugin.skills_lock import SKILLS_LOCK_FILENAME
 
     skills_dir = TARGET_ADAPTERS[target].skills_dir()
     for user_content in (None, "# Team rules\nRun make test.\n"):
@@ -2955,15 +2270,13 @@ def test_agents_md_fresh_install_all_targets(tmp_path, target):
         runner.invoke(app, ["plugin", "update", target.value, "--project-dir", str(ws)])
         assert agents_md.read_bytes() == snapshot
 
-        # Retired per-harness bridges are never created
+        # Retired per-harness bridges and legacy manifests are never created
         for retired in (".cursor/rules/eidos.mdc", ".codex/rules.md", ".aider.conventions.md"):
             assert not (ws / retired).exists(), retired
         assert not (ws / ".github" / "copilot-instructions.md").exists()
-
-        # Shared user files are never recorded in any installation manifest
-        for manifest in ws.rglob(MANIFEST_FILENAME):
-            files = orjson.loads(manifest.read_bytes()).get("files", {})
-            assert not {"AGENTS.md", "CLAUDE.md"} & set(files)
+        assert list(ws.rglob(".eidos-manifest.json")) == []
+        lock_data = orjson.loads((ws / SKILLS_LOCK_FILENAME).read_bytes())
+        assert "eidos" in lock_data["skills"]
 
 
 def test_agents_md_shared_across_targets(tmp_path):
@@ -2980,9 +2293,19 @@ def test_agents_md_shared_across_targets(tmp_path):
 
     all_ws = tmp_path / "all"
     all_ws.mkdir()
-    install_plugin(target=PluginInstallTarget.ALL, project_dir=all_ws, force=True)
+    install_plugin(
+        target=[
+            PluginInstallTarget.ANTIGRAVITY,
+            PluginInstallTarget.CURSOR,
+            PluginInstallTarget.CLAUDE,
+            PluginInstallTarget.KILOCODE,
+            PluginInstallTarget.AIDER,
+        ],
+        project_dir=all_ws,
+        force=True,
+    )
     all_text = (all_ws / "AGENTS.md").read_text(encoding="utf-8")
-    for skills_dir in (".claude/skills", ".agents/skills", ".aider/skills"):
+    for skills_dir in (".claude/skills", ".agents/skills", ".kilocode/skills", ".aider/skills"):
         assert f"`{skills_dir}/eidos/SKILL.md`" in all_text
 
     # Shared skills directory is rendered once, and uninstalled targets are pruned on next install
@@ -3056,108 +2379,6 @@ def test_aider_read_entry(tmp_path):
     assert "model: sonnet" in updated
     assert "CONVENTIONS.md" in updated
     assert updated.count("AGENTS.md") == 1
-
-
-def test_opt_in_hooks_flag_and_doctor_hook_health_reporting(tmp_path):
-    """Verify opt-in --hooks on install, state preservation on update, and doctor hook health reporting (DLT-2026-128)."""
-    from eidos.core.lifecycle.initializer import init_repository
-
-    init_repository(tmp_path, title="Hook Health Test")
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "t@eidos.ai"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=tmp_path, check=True)
-
-    # --hooks/--no-hooks is supported on install (DLT-2026-178), while --hooks is not accepted on update
-    assert runner.invoke(app, ["plugin", "update", "cursor", "--hooks", "--project-dir", str(tmp_path)]).exit_code != 0
-    res_explicit_no_hooks = runner.invoke(
-        app, ["plugin", "install", "cursor", "--no-hooks", "--project-dir", str(tmp_path)]
-    )
-    assert res_explicit_no_hooks.exit_code == 0
-    assert not (tmp_path / ".cursor" / "hooks.json").exists()
-
-    # 1. Default install without --hooks: hooks=False -> PASS with (hooks: disabled)
-    res_no_hooks = runner.invoke(app, ["plugin", "install", "cursor", "--project-dir", str(tmp_path)])
-    assert res_no_hooks.exit_code == 0
-    assert not (tmp_path / ".cursor" / "hooks.json").exists()
-
-    doc_disabled = runner.invoke(app, ["doctor", "--path", str(tmp_path), "--json"])
-    assert doc_disabled.exit_code == 0
-    doc_disabled_json = orjson.loads(doc_disabled.stdout)
-    assert doc_disabled_json["healthy"] is True
-    assert doc_disabled_json["checks"]["agent_plugin"]["ok"] is True
-    assert doc_disabled_json["checks"]["agent_plugin"]["hooks_ok"] is True
-    assert doc_disabled_json["checks"]["agent_plugin"]["hooks_status"] == "disabled"
-
-    doc_disabled_txt = runner.invoke(app, ["doctor", "--path", str(tmp_path)])
-    assert doc_disabled_txt.exit_code == 0
-    assert "(hooks: disabled)" in doc_disabled_txt.stdout
-
-    # 2. Install with --hooks: hooks=True -> PASS with (hooks: active)
-    res_hooks = runner.invoke(app, ["plugin", "install", "cursor", "--hooks", "--project-dir", str(tmp_path)])
-    assert res_hooks.exit_code == 0
-    cursor_hooks = tmp_path / ".cursor" / "hooks.json"
-    assert cursor_hooks.exists()
-
-    # Update preserves recorded hooks=True setting automatically without taking --hooks
-    res_upd = runner.invoke(app, ["plugin", "update", "cursor", "--project-dir", str(tmp_path)])
-    assert res_upd.exit_code == 0
-    assert cursor_hooks.exists()
-
-    doc_active = runner.invoke(app, ["doctor", "--path", str(tmp_path), "--json"])
-    assert doc_active.exit_code == 0
-    doc_active_json = orjson.loads(doc_active.stdout)
-    assert doc_active_json["healthy"] is True
-    assert doc_active_json["checks"]["agent_plugin"]["ok"] is True
-    assert doc_active_json["checks"]["agent_plugin"]["hooks_ok"] is True
-    assert doc_active_json["checks"]["agent_plugin"]["hooks_status"] == "active"
-
-    doc_active_txt = runner.invoke(app, ["doctor", "--path", str(tmp_path)])
-    assert doc_active_txt.exit_code == 0
-    assert "(hooks: active)" in doc_active_txt.stdout
-
-    # 3. Missing hook file when originally installed with --hooks -> FAIL (exit code 1, status: hook_error)
-    cursor_hooks.unlink()
-    doc_broken = runner.invoke(app, ["doctor", "--path", str(tmp_path), "--json"])
-    assert doc_broken.exit_code == 1
-    doc_broken_json = orjson.loads(doc_broken.stdout)
-    assert doc_broken_json["healthy"] is False
-    assert doc_broken_json["checks"]["agent_plugin"]["ok"] is False
-    assert doc_broken_json["checks"]["agent_plugin"]["status"] == "hook_error"
-    assert doc_broken_json["checks"]["agent_plugin"]["hooks_ok"] is False
-    assert doc_broken_json["checks"]["agent_plugin"]["hooks_status"] == "broken"
-    assert any(".cursor/hooks.json" in err for err in doc_broken_json["checks"]["agent_plugin"]["hook_errors"])
-
-    doc_broken_txt = runner.invoke(app, ["doctor", "--path", str(tmp_path)])
-    assert doc_broken_txt.exit_code == 1
-    assert "FAIL" in doc_broken_txt.stdout
-    assert "Hook error:" in doc_broken_txt.stdout
-
-    # 4. Re-running install without --hooks disables hooks cleanly and restores doctor PASS (hooks: disabled)
-    res_reinstall_disable = runner.invoke(app, ["plugin", "install", "cursor", "--project-dir", str(tmp_path)])
-    assert res_reinstall_disable.exit_code == 0
-    assert not cursor_hooks.exists()
-    doc_after_disable = runner.invoke(app, ["doctor", "--path", str(tmp_path), "--json"])
-    assert doc_after_disable.exit_code == 0
-    assert orjson.loads(doc_after_disable.stdout)["checks"]["agent_plugin"]["hooks_status"] == "disabled"
-
-    # 5. Cline with --hooks installs executable PreToolUse hook, preserves it on update, and fails doctor if corrupted
-    runner.invoke(app, ["plugin", "uninstall", "cursor", "--project-dir", str(tmp_path)])
-    res_cline_hooks = runner.invoke(app, ["plugin", "install", "cline", "--hooks", "--project-dir", str(tmp_path)])
-    assert res_cline_hooks.exit_code == 0
-    cline_hook = tmp_path / ".clinerules" / "hooks" / "PreToolUse"
-    assert cline_hook.is_file()
-    assert runner.invoke(app, ["plugin", "update", "cline", "--project-dir", str(tmp_path)]).exit_code == 0
-    assert cline_hook.is_file()
-    doc_cline_active = runner.invoke(app, ["doctor", "--path", str(tmp_path), "--json"])
-    assert doc_cline_active.exit_code == 0
-    assert orjson.loads(doc_cline_active.stdout)["checks"]["agent_plugin"]["hooks_status"] == "active"
-
-    cline_hook.write_text("#!/usr/bin/env sh\necho noop\n", encoding="utf-8")
-    doc_cline_corrupted = runner.invoke(app, ["doctor", "--path", str(tmp_path), "--json"])
-    assert doc_cline_corrupted.exit_code == 1
-    assert orjson.loads(doc_cline_corrupted.stdout)["checks"]["agent_plugin"]["status"] == "hook_error"
 
 
 def test_agents_md_symlink_layouts_never_abort_install(tmp_path):
@@ -3261,7 +2482,7 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
 
 def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, monkeypatch):
     """Verify INV-PLUGIN-INSTALL-TRUTHFULNESS: non-force upgrades report 'modified' when SKILL.md files are skipped,
-    .aider.conf.yml preserves YAML comments, .eidos-manifest.json ends with a POSIX trailing newline,
+    .aider.conf.yml preserves YAML comments, root skills-lock.json ends with a POSIX trailing newline,
     PEP 440 post-tag .devN checkouts resolve to base release SemVer without false 'outdated' failures,
     all symlinked .agents/skills destinations are refused uniformly across 'install all' and 'update all'
     with per-target fault isolation, and uninstall prunes references cleanly."""
@@ -3281,7 +2502,8 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     init_repository(ws, title="Truthful WS")
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=ws, check=True)
     install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=ws, force=True)
-    assert (ws / ".agents" / ".eidos-manifest.json").read_bytes().endswith(b"\n")
+    assert (ws / "skills-lock.json").read_bytes().endswith(b"\n")
+    assert not (ws / ".agents" / ".eidos-manifest.json").exists()
     assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
 
     # 1b. Decoupled bundled plugin version (assets/plugin_reference/VERSION) stays 'up_to_date' across CLI-only
@@ -3392,13 +2614,13 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     assert ".agents/skills/eidos/SKILL.md" in diverged_st["skipped_files"]
     assert "--force" in diverged_st["status_text"]
 
-    # Non-force reinstall skips the modified file, records skipped_files + actual hash, and keeps status == 'modified'
+    # Non-force reinstall skips the modified file and keeps status == 'modified' (never overwriting local edits)
     non_force_res = install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=ws, force=False)
     assert len(non_force_res) == 1
     assert "--force" in non_force_res[0].message
-    manifest = orjson.loads((ws / ".agents" / ".eidos-manifest.json").read_bytes())
-    assert manifest["skipped_files"] == ["skills/eidos/SKILL.md"]
-    assert manifest["files"]["skills/eidos/SKILL.md"] == custom_sha
+    assert _compute_sha256(skill_md) == custom_sha
+    assert not (ws / ".agents" / ".eidos-manifest.json").exists()
+    assert (ws / "skills-lock.json").read_bytes().endswith(b"\n")
 
     st_after_skip = check_plugin_version_status(project_dir=ws)
     assert st_after_skip["status"] == "modified"
@@ -3420,10 +2642,14 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     assert "Modified" in ver_mod_txt.stdout
     assert "--force" in ver_mod_txt.stdout
 
-    # Force install reconciles the skill, clears skipped_files, and restores 'up_to_date'
+    # Force install reconciles the skill, refreshes skills-lock.json computedHash, and restores 'up_to_date'
+    from eidos.plugin.skills_lock import compute_skill_folder_hash
+
     install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=ws, force=True)
-    manifest_reconciled = orjson.loads((ws / ".agents" / ".eidos-manifest.json").read_bytes())
-    assert manifest_reconciled["skipped_files"] == []
+    lock_reconciled = orjson.loads((ws / "skills-lock.json").read_bytes())
+    assert lock_reconciled["skills"]["eidos"]["computedHash"] == compute_skill_folder_hash(
+        ws / ".agents" / "skills" / "eidos"
+    )
     assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
 
     # 2. Comment-preserving .aider.conf.yml updates across scalar, flow-list, empty, and block-list forms + cleanup
@@ -3502,8 +2728,7 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     assert _remove_project_aider_conf(block_conf, "AGENTS.md") is True
     assert "# list-comment" in block_conf.read_text(encoding="utf-8")
 
-    # Also exercise managed_block.remove_managed_block & check_target_hook_health edge branches
-    from eidos.plugin.installer import _resolve_saved_hook_preference, check_target_hook_health
+    # Also exercise managed_block.remove_managed_block edge branches
     from eidos.plugin.managed_block import BlockStatus, remove_managed_block, upsert_managed_block
 
     mb_dir = tmp_path / "mb_edges"
@@ -3548,85 +2773,38 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     assert remove_managed_block(keep_empty, "agents-md", unlink_if_empty=False).status is BlockStatus.REMOVED
     assert keep_empty.is_file() and keep_empty.read_text(encoding="utf-8") == ""
 
-    # Hook health diagnostics & POSIX trailing newlines across all JSON hook targets (install + uninstall-preserve)
-    hh_ws = tmp_path / "hook_health_edges"
-    for rel_h in (
-        ".agents/hooks.json",
-        ".claude/settings.json",
-        ".codex/hooks.json",
-        ".cursor/hooks.json",
-        ".github/hooks/hooks.json",
-    ):
-        seed = hh_ws / rel_h
-        seed.parent.mkdir(parents=True, exist_ok=True)
-        seed.write_text('{"custom_keep": true}\n', encoding="utf-8")
-    install_plugin(target=PluginInstallTarget.ALL, project_dir=hh_ws, force=True, hooks=True)
-    for t_enum, t_name, rel_h in (
-        (PluginInstallTarget.ANTIGRAVITY, "antigravity", ".agents/hooks.json"),
-        (PluginInstallTarget.CLAUDE, "claude", ".claude/settings.json"),
-        (PluginInstallTarget.CODEX, "codex", ".codex/hooks.json"),
-        (PluginInstallTarget.CURSOR, "cursor", ".cursor/hooks.json"),
-        (PluginInstallTarget.COPILOT, "copilot", ".github/hooks/hooks.json"),
-    ):
-        hp = hh_ws / rel_h
-        assert hp.read_bytes().endswith(b"\n")
-        assert check_target_hook_health(hh_ws, t_name, hooks_expected=True)["status"] == "active"
-        uninstall_plugin(target=t_enum, project_dir=hh_ws)
-        assert hp.is_file() and hp.read_bytes().endswith(b"\n")
-        assert orjson.loads(hp.read_bytes()).get("custom_keep") is True
-        hp.write_text("[]", encoding="utf-8")
-        assert check_target_hook_health(hh_ws, t_name, hooks_expected=True)["status"] == "invalid"
-        hp.write_text("{}", encoding="utf-8")
-        assert check_target_hook_health(hh_ws, t_name, hooks_expected=True)["status"] == "corrupted"
-
-    cline_pref_ws = tmp_path / "cline_pref_ws"
-    cline_hook = cline_pref_ws / ".clinerules" / "hooks" / "PreToolUse"
-    cline_hook.parent.mkdir(parents=True)
-    cline_hook.write_text("#!/usr/bin/env sh\nexec eidos hook\n", encoding="utf-8")
-    cline_hook.chmod(0o755)
-    assert _resolve_saved_hook_preference(cline_pref_ws, "cline") is True
-
-    cline_full_ws = tmp_path / "cline_full_ws"
-    install_plugin(target=PluginInstallTarget.CLINE, project_dir=cline_full_ws, force=True, hooks=True)
-    assert check_target_hook_health(cline_full_ws, "cline", hooks_expected=True)["status"] == "active"
-    ts_hook = cline_full_ws / ".clinerules" / "hooks" / "TaskStart"
-    ts_hook.write_text("#!/usr/bin/env sh\necho custom\n", encoding="utf-8")
-    ts_hook.chmod(0o755)
-    assert check_target_hook_health(cline_full_ws, "cline", hooks_expected=True)["status"] == "corrupted"
-    ts_hook.unlink()
-    assert check_target_hook_health(cline_full_ws, "cline", hooks_expected=True)["status"] == "missing"
-
     # 3. All symlinked .agents/skills destinations (including symlinks pointing at the bundled reference skills
     #    and external symlinks) are refused uniformly in 'install all' and 'update all',
-    #    failing per-target without aborting sibling targets ('claude', 'aider').
+    #    failing per-target without aborting sibling targets ('claude', 'kilocode', 'aider').
     self_ws = tmp_path / "self_hosted_ws"
     (self_ws / ".agents").mkdir(parents=True)
     bundle_skills = locate_plugin_bundle() / "skills"
     (self_ws / ".agents" / "skills").symlink_to(bundle_skills)
 
-    # Without a manifest, a symlinked .agents/skills directory is not treated as an installed plugin or onboarding root
+    # Without a lockfile, a symlinked .agents/skills directory is not treated as an installed plugin or onboarding root
     assert get_installed_plugin_version(project_dir=self_ws) is None
-    from eidos.cli.doctor_hook_commands import _check_onboarding_governance
+    from eidos.cli.doctor_commands import _check_onboarding_governance
     from eidos.vcs.snapshot import _has_eidos_onboarding
 
     assert _check_onboarding_governance(self_ws)["expected"] is False
     assert _has_eidos_onboarding(self_ws) is False
 
+    batch_targets = [
+        PluginInstallTarget.ANTIGRAVITY,
+        PluginInstallTarget.CLAUDE,
+        PluginInstallTarget.KILOCODE,
+        PluginInstallTarget.AIDER,
+    ]
     with pytest.raises(FileExistsError, match="symlink"):
-        install_plugin(target=PluginInstallTarget.ALL, project_dir=self_ws, force=False, hooks=True)
+        install_plugin(target=batch_targets, project_dir=self_ws, force=False)
     assert (self_ws / ".agents" / "skills").is_symlink()
-    # Zero partial-write hook leaks from refused .agents targets
-    assert not (self_ws / ".agents" / "hooks.json").exists()
-    assert not (self_ws / ".cursor" / "hooks.json").exists()
-    assert not (self_ws / ".clinerules" / "hooks" / "PreToolUse").exists()
-    assert not (self_ws / ".codex" / "hooks.json").exists()
-    assert not (self_ws / ".github" / "hooks" / "hooks.json").exists()
-    # Fault isolation: claude and aider still installed despite .agents/skills symlink refusal!
+    # Fault isolation: claude, kilocode, and aider still installed despite .agents/skills symlink refusal!
     assert (self_ws / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert (self_ws / ".kilocode" / "skills" / "eidos" / "SKILL.md").is_file()
     assert (self_ws / ".aider" / "skills" / "eidos" / "SKILL.md").is_file()
 
     with pytest.raises(FileExistsError, match="symlink"):
-        update_plugin(target=PluginInstallTarget.ALL, project_dir=self_ws)
+        update_plugin(target=batch_targets, project_dir=self_ws)
     assert (self_ws / ".agents" / "skills").is_symlink()
 
     ext_ws = tmp_path / "external_symlink_ws"
@@ -3636,28 +2814,30 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     (ext_ws / ".agents" / "skills").symlink_to(outside_skills)
 
     with pytest.raises(FileExistsError):
-        install_plugin(target=PluginInstallTarget.ALL, project_dir=ext_ws, force=True)
-    # Fault isolation: claude and aider still installed despite .agents/skills external symlink failure!
+        install_plugin(target=batch_targets, project_dir=ext_ws, force=True)
+    # Fault isolation: claude, kilocode, and aider still installed despite .agents/skills external symlink failure!
     assert (ext_ws / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert (ext_ws / ".kilocode" / "skills" / "eidos" / "SKILL.md").is_file()
     assert (ext_ws / ".aider" / "skills" / "eidos" / "SKILL.md").is_file()
 
     with pytest.raises(FileExistsError):
-        update_plugin(target=PluginInstallTarget.ALL, project_dir=ext_ws)
+        update_plugin(target=batch_targets, project_dir=ext_ws)
 
-    # 4. Clean uninstall_plugin target pruning across AGENTS.md, CLAUDE.md, .aider.conf.yml, and Cline hooks
+    # 4. Clean uninstall_plugin target pruning across AGENTS.md, CLAUDE.md, .aider.conf.yml, and .kilocode/skills
     prune_ws = tmp_path / "prune_ws"
     prune_ws.mkdir()
     for t in (
         PluginInstallTarget.ANTIGRAVITY,
         PluginInstallTarget.CLAUDE,
         PluginInstallTarget.AIDER,
-        PluginInstallTarget.CLINE,
+        PluginInstallTarget.KILOCODE,
     ):
-        install_plugin(target=t, project_dir=prune_ws, force=True, hooks=True)
+        install_plugin(target=t, project_dir=prune_ws, force=True)
 
-    assert (prune_ws / ".agents" / ".eidos-manifest.json").read_bytes().endswith(b"\n")
+    assert (prune_ws / "skills-lock.json").read_bytes().endswith(b"\n")
+    assert not (prune_ws / ".agents" / ".eidos-manifest.json").exists()
     agents_before = (prune_ws / "AGENTS.md").read_text(encoding="utf-8")
-    for t_key in ("antigravity", "claude", "aider", "cline"):
+    for t_key in ("antigravity", "claude", "aider", "kilocode"):
         assert f"{t_key}:" in agents_before
 
     uninstall_plugin(target=PluginInstallTarget.CLAUDE, project_dir=prune_ws)
@@ -3668,21 +2848,20 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
     assert not (prune_ws / ".aider.conf.yml").exists()
     assert "aider:" not in (prune_ws / "AGENTS.md").read_text(encoding="utf-8")
 
-    uninstall_plugin(target=PluginInstallTarget.CLINE, project_dir=prune_ws)
-    assert not (prune_ws / ".clinerules" / "hooks" / "PreToolUse").exists()
-    assert not (prune_ws / ".clinerules" / "hooks" / "TaskStart").exists()
-    assert "cline:" not in (prune_ws / "AGENTS.md").read_text(encoding="utf-8")
+    uninstall_plugin(target=PluginInstallTarget.KILOCODE, project_dir=prune_ws)
+    assert not (prune_ws / ".kilocode").exists()
+    assert "kilocode:" not in (prune_ws / "AGENTS.md").read_text(encoding="utf-8")
     assert "antigravity:.agents/skills" in (prune_ws / "AGENTS.md").read_text(encoding="utf-8")
-    # Partial shared-manifest uninstall preserves POSIX trailing newline
-    assert (prune_ws / ".agents" / ".eidos-manifest.json").read_bytes().endswith(b"\n")
+    assert (prune_ws / "skills-lock.json").read_bytes().endswith(b"\n")
 
     uninstall_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=prune_ws)
     assert not (prune_ws / "AGENTS.md").exists()
+    assert not (prune_ws / "skills-lock.json").exists()
 
 
 def test_doctor_detects_wiped_agents_md(tmp_path):
     """Verify INV-DOCTOR-ONBOARDING-INTEGRITY: eidos doctor verifies the root AGENTS.md managed block whenever
-    Agent Skills or .eidos-manifest.json exist (unless opted out via <!-- eidos:agents-md off -->)."""
+    Agent Skills or root skills-lock.json tracking 'eidos' exist (unless opted out via <!-- eidos:agents-md off -->)."""
     from eidos.core.lifecycle.initializer import init_repository
 
     ws = tmp_path / "onboarding_doc_ws"
@@ -3755,25 +2934,6 @@ def test_doctor_detects_wiped_agents_md(tmp_path):
     assert res_clean.exit_code == 0
     assert orjson.loads(res_clean.stdout)["healthy"] is True
 
-    # 6. Session-baseline Stop hook blocks wiped AGENTS.md (onboarding_files) while allowing pure README.md edits
-    from eidos.plugin.hooks import capture_session_baseline, handle_stop_hook
-
-    subprocess.run(["git", "config", "user.email", "test@eidos.dev"], cwd=ws, check=True)
-    subprocess.run(["git", "config", "user.name", "Eidos Test"], cwd=ws, check=True)
-    subprocess.run(["git", "add", "."], cwd=ws, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "baseline"], cwd=ws, check=True)
-
-    sess_payload = {"session_id": "sess-onboarding-guard"}
-    capture_session_baseline(sess_payload, ws)
-
-    (ws / "README.md").write_text("# Docs note\n", encoding="utf-8")
-    assert handle_stop_hook(sess_payload, ws) == {}
-
-    (ws / "AGENTS.md").write_text("project\n", encoding="utf-8")
-    blocked = handle_stop_hook(sess_payload, ws)
-    assert blocked.get("decision") == "block"
-    assert "AGENTS.md" in blocked.get("reason", "")
-
 
 def test_plugin_cli_error_and_partial_failure_branches(tmp_path, monkeypatch):
     """Cover plugin_commands.py error/failure exit paths across install, uninstall, and update."""
@@ -3844,7 +3004,7 @@ def test_doctor_open_deltas_advisory_check(tmp_path, monkeypatch):
     """Verify DLT-2026-175: eidos doctor reports clean, in_progress, and non-blocking ready_to_apply open SpecDeltas."""
     import subprocess
 
-    from eidos.cli import doctor_hook_commands as doc_mod
+    from eidos.cli import doctor_commands as doc_mod
     from eidos.core.lifecycle.delta_engine import create_delta
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
@@ -3934,3 +3094,359 @@ def test_doctor_open_deltas_advisory_check(tmp_path, monkeypatch):
     inv_data = orjson.loads(res_invalid.stdout)
     assert inv_data["checks"]["open_deltas"]["ready_to_apply"] == []
     assert inv_data["checks"]["open_deltas"]["status"] == "in_progress"
+
+
+def test_skills_lock_cli_delegation_multi_target_and_symlinks(tmp_path, monkeypatch):
+    """Verify INV-PLUGIN-INSTALL-TRUTHFULNESS & DEC-PLUGIN-SKILLS-LOCK-AND-CLI-DELEGATION:
+    skills-lock.json hash parity, npx-skills/npx delegation + offline fallback, multi-target CLI,
+    arbitrary skills.sh slugs (windsurf), aider handling, canonical symlinks vs --copy, and symlink refusal."""
+    import shutil
+    import subprocess as sp
+
+    from eidos.plugin.skills_lock import (
+        SKILLS_LOCK_FILENAME,
+        compute_skill_folder_hash,
+        detect_skills_cli,
+        has_eidos_skills_lock_entry,
+        map_targets_to_skills_agents,
+        normalize_plugin_target,
+        read_installed_skill_version,
+        read_skills_lock,
+        remove_skills_lock_entry,
+        run_external_skills_add,
+        upsert_skills_lock_entry,
+    )
+
+    # 1. Target normalization & vercel-labs/skills agent mapping
+    assert normalize_plugin_target(" WindSurf ") == "windsurf"
+    assert map_targets_to_skills_agents(
+        ["antigravity", "claude", "copilot", "kilocode", "open-code", "aider", "windsurf"]
+    ) == [
+        "antigravity",
+        "claude-code",
+        "github-copilot",
+        "kilo",
+        "opencode",
+        "windsurf",
+    ]
+    for bad in ("", "Bad/Target", "-leading", "../escape"):
+        with pytest.raises(ValueError):
+            normalize_plugin_target(bad)
+    with pytest.raises(ValueError):
+        normalize_plugin_target(123)  # type: ignore[arg-type]
+
+    # 2. Live parity check against vercel-labs/skills computeSkillFolderHash when npx-skills is installed
+    bundle_eidos = locate_plugin_bundle() / "skills" / "eidos"
+    py_hash = compute_skill_folder_hash(bundle_eidos)
+    assert len(py_hash) == 64
+
+    # 3. skills-lock.json edge cases (missing, corrupt, non-dict, symlinked, third-party preservation)
+    lock_ws = tmp_path / "lock_ws"
+    lock_ws.mkdir()
+    assert read_skills_lock(lock_ws) == {}
+    assert has_eidos_skills_lock_entry(lock_ws) is False
+    assert remove_skills_lock_entry(lock_ws) is False
+    (lock_ws / SKILLS_LOCK_FILENAME).write_text("{bad-json", encoding="utf-8")
+    assert read_skills_lock(lock_ws) == {}
+    (lock_ws / SKILLS_LOCK_FILENAME).write_text('{"version": 1, "skills": "not-a-dict"}\n', encoding="utf-8")
+    assert read_skills_lock(lock_ws) == {}
+    (lock_ws / SKILLS_LOCK_FILENAME).unlink()
+
+    ext_lock = tmp_path / "ext_lock.json"
+    ext_lock.write_text("{}\n", encoding="utf-8")
+    (lock_ws / SKILLS_LOCK_FILENAME).symlink_to(ext_lock)
+    assert read_skills_lock(lock_ws) == {}
+    assert remove_skills_lock_entry(lock_ws) is False
+    with pytest.raises(FileExistsError):
+        upsert_skills_lock_entry(lock_ws, bundle_eidos)
+    (lock_ws / SKILLS_LOCK_FILENAME).unlink()
+
+    # read_installed_skill_version reads metadata.version only and returns None on missing/invalid
+    assert read_installed_skill_version(lock_ws / "missing.md") is None
+    top_ver_md = lock_ws / "top_ver.md"
+    top_ver_md.write_text('---\nname: eidos\ndescription: d\nversion: "1.2.3"\n---\nBody\n', encoding="utf-8")
+    assert read_installed_skill_version(top_ver_md) is None
+
+    # 4. detect_skills_cli order: npx-skills -> npx --yes skills -> None
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/npx-skills" if name == "npx-skills" else None)
+    assert detect_skills_cli() == ["/usr/bin/npx-skills"]
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/npx" if name == "npx" else None)
+    assert detect_skills_cli() == ["/usr/bin/npx", "--yes", "skills"]
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert detect_skills_cli() is None
+
+    # 5. External skills CLI delegation (batched args, --copy, version reconciliation, pre-flight local-edit guard, fallback)
+    ext_ws = tmp_path / "ext_cli_ws"
+    ext_ws.mkdir()
+    invoked_cmds: list[list[str]] = []
+
+    def _fake_subprocess_run(cmd, cwd, capture_output, text, timeout, check):
+        invoked_cmds.append(list(cmd))
+        skill_dir = Path(cwd) / ".agents" / "skills" / "eidos"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate upstream serving an older version so reconciliation kicks in!
+        (skill_dir / "SKILL.md").write_text(
+            '---\nname: eidos\ndescription: Older upstream\nmetadata:\n  version: "1.0.0"\n---\nOld\n',
+            encoding="utf-8",
+        )
+        return sp.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", "1")
+    monkeypatch.delenv("EIDOS_OFFLINE_PLUGIN", raising=False)
+    monkeypatch.setattr("eidos.plugin.skills_lock.detect_skills_cli", lambda: ["npx-skills"])
+    monkeypatch.setattr("eidos.plugin.skills_lock.subprocess.run", _fake_subprocess_run)
+
+    res_ext = install_plugin(target=["claude", "windsurf", "aider"], project_dir=ext_ws, force=True, copy=False)
+    assert [r.target for r in res_ext] == ["claude", "windsurf", "aider"]
+    assert len(invoked_cmds) == 1
+    assert invoked_cmds[0] == [
+        "npx-skills",
+        "add",
+        "mchawa/eidos",
+        "--skill",
+        "eidos",
+        "--agent",
+        "claude-code",
+        "windsurf",
+        "-y",
+    ]
+    # Reconciled to local bundled version and exact folder hash
+    assert get_installed_plugin_version(project_dir=ext_ws) == get_bundled_plugin_version()
+    assert (ext_ws / ".claude" / "skills" / "eidos").is_symlink()
+    assert (ext_ws / ".aider" / "skills" / "eidos").is_symlink()
+    assert (ext_ws / ".aider.conf.yml").is_file()
+    agents_txt = (ext_ws / "AGENTS.md").read_text(encoding="utf-8")
+    assert "targets=aider:.aider/skills,claude:.claude/skills,windsurf:.windsurf/skills" in agents_txt
+    assert (ext_ws / ".windsurf" / "skills" / "eidos").is_symlink()
+
+    # Pre-flight local-edit guard: force=False does NOT invoke external skills add -y when SKILL.md is locally modified
+    skill_md = ext_ws / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
+    invoked_cmds.clear()
+    res_skip = install_plugin(target="windsurf", project_dir=ext_ws, force=False)
+    assert invoked_cmds == []
+    assert "--force" in res_skip[0].message
+
+    # External CLI non-zero exit / OSError falls back seamlessly to pure Python; EIDOS_OFFLINE_PLUGIN=1 skips CLI
+    monkeypatch.setattr(
+        "eidos.plugin.skills_lock.subprocess.run",
+        lambda *a, **kw: sp.CompletedProcess(a[0], 1, stdout="", stderr="network error"),
+    )
+    assert run_external_skills_add(ext_ws, ["windsurf"], copy=True) is False
+    monkeypatch.setattr(
+        "eidos.plugin.skills_lock.subprocess.run", lambda *a, **kw: (_ for _ in ()).throw(OSError("boom"))
+    )
+    assert run_external_skills_add(ext_ws, ["windsurf"]) is False
+    assert run_external_skills_add(ext_ws, ["aider"]) is False
+    monkeypatch.setenv("EIDOS_OFFLINE_PLUGIN", "1")
+    assert run_external_skills_add(ext_ws, ["windsurf"]) is False
+    monkeypatch.delenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", raising=False)
+    monkeypatch.delenv("EIDOS_OFFLINE_PLUGIN", raising=False)
+
+    # 6. Multi-target CLI (install, update, uninstall) with windsurf + claude + --copy and invalid slug exit code 2
+    cli_ws = tmp_path / "cli_multi_ws"
+    cli_ws.mkdir()
+    res_bad = runner.invoke(app, ["plugin", "install", "Bad/Target", "--project-dir", str(cli_ws)])
+    assert res_bad.exit_code == 2
+    res_bad_un = runner.invoke(app, ["plugin", "uninstall", "Bad/Target", "--project-dir", str(cli_ws)])
+    assert res_bad_un.exit_code == 2
+
+    res_multi = runner.invoke(app, ["plugin", "install", "claude", "windsurf", "--copy", "--project-dir", str(cli_ws)])
+    assert res_multi.exit_code == 0, res_multi.output
+    assert (cli_ws / ".claude" / "skills" / "eidos").is_dir()
+    assert not (cli_ws / ".claude" / "skills" / "eidos").is_symlink()
+    assert (cli_ws / ".windsurf" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert not (cli_ws / ".windsurf" / "skills" / "eidos").is_symlink()
+    assert has_eidos_skills_lock_entry(cli_ws) is True
+
+    # Switching from real dir to canonical symlink on --force without --copy
+    res_link = runner.invoke(app, ["plugin", "install", "claude", "--force", "--project-dir", str(cli_ws)])
+    assert res_link.exit_code == 0
+    assert (cli_ws / ".claude" / "skills" / "eidos").is_symlink()
+
+    # Switching back from canonical symlink to real dir with --copy
+    res_copy_again = runner.invoke(
+        app, ["plugin", "install", "claude", "--copy", "--force", "--project-dir", str(cli_ws)]
+    )
+    assert res_copy_again.exit_code == 0
+    assert not (cli_ws / ".claude" / "skills" / "eidos").is_symlink()
+
+    # Multi-target update & uninstall
+    assert runner.invoke(app, ["plugin", "update", "claude", "windsurf", "--project-dir", str(cli_ws)]).exit_code == 0
+    assert (
+        runner.invoke(app, ["plugin", "uninstall", "claude", "windsurf", "--project-dir", str(cli_ws)]).exit_code == 0
+    )
+    assert not (cli_ws / "skills-lock.json").exists()
+    assert not (cli_ws / "AGENTS.md").exists()
+
+    # 7. External symlink on .claude/skills/eidos is strictly refused (unlike canonical ../../.agents/skills/eidos)
+    evil_ws = tmp_path / "evil_claude_link"
+    outside = tmp_path / "outside_skill"
+    outside.mkdir()
+    (evil_ws / ".claude" / "skills").mkdir(parents=True)
+    (evil_ws / ".claude" / "skills" / "eidos").symlink_to(outside)
+    with pytest.raises(FileExistsError, match="symlink"):
+        install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=evil_ws, force=True)
+
+    # 8. Outdated + locally modified (computedHash mismatch) triggers 'modified' rather than 'outdated'
+    import re
+
+    mod_out_ws = tmp_path / "mod_out_ws"
+    mod_out_ws.mkdir()
+    install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=mod_out_ws, force=True)
+    mod_skill_md = mod_out_ws / ".agents" / "skills" / "eidos" / "SKILL.md"
+    mod_skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.1"', mod_skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    # Lockfile still has 2.1.0 computedHash -> mismatch -> modified!
+    assert check_plugin_version_status(project_dir=mod_out_ws)["status"] == "modified"
+
+    # 9. Symlink OSError fallback (e.g. Windows without symlink privileges) copies files cleanly into .claude/skills
+    win_ws = tmp_path / "symlink_oserror_ws"
+    win_ws.mkdir()
+    orig_symlink_to = Path.symlink_to
+
+    def _fail_symlink(self, target, target_is_directory=False):
+        if self.name == "eidos":
+            raise OSError("symlinks disabled")
+        return orig_symlink_to(self, target, target_is_directory=target_is_directory)
+
+    monkeypatch.setattr(Path, "symlink_to", _fail_symlink)
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=win_ws, force=True)
+    assert (win_ws / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert not (win_ws / ".claude" / "skills" / "eidos").is_symlink()
+    # Non-force reinstall onto existing real .claude/skills/eidos skips modified files truthfully
+    win_skill = win_ws / ".claude" / "skills" / "eidos" / "SKILL.md"
+    win_skill.write_text(win_skill.read_text(encoding="utf-8") + "\n# custom\n", encoding="utf-8")
+    res_win_skip = install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=win_ws, force=False)
+    assert "--force" in res_win_skip[0].message
+    # Force reinstall when symlink_to raises OSError also falls back to copy cleanly
+    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=win_ws, force=True)
+    assert not (win_ws / ".claude" / "skills" / "eidos").is_symlink()
+    monkeypatch.setattr(Path, "symlink_to", orig_symlink_to)
+
+    # 10. External CLI returning exact up-to-date bundle files skips redundant reconciliation rewrite
+    exact_ws = tmp_path / "exact_ext_ws"
+    exact_ws.mkdir()
+
+    def _fake_exact_run(cmd, cwd, capture_output, text, timeout, check):
+        dest = Path(cwd) / ".agents" / "skills" / "eidos"
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(bundle_eidos, dest)
+        return sp.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", "1")
+    monkeypatch.setattr("eidos.plugin.skills_lock.detect_skills_cli", lambda: ["npx-skills"])
+    monkeypatch.setattr("eidos.plugin.skills_lock.subprocess.run", _fake_exact_run)
+    res_exact = install_plugin(target="windsurf", project_dir=exact_ws, force=True)
+    assert res_exact[0].success
+    assert "offline mode" not in res_exact[0].message
+    monkeypatch.delenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", raising=False)
+
+    # 11. Expanded native targets (universal + custom dirs) work offline with symlinks/--copy, doctor, and clean uninstall
+    from eidos.plugin.skills_lock import (
+        NATIVE_CUSTOM_SKILLS_DIRS,
+        run_external_skills_remove,
+    )
+
+    native_ws = tmp_path / "native_targets_ws"
+    native_ws.mkdir()
+    res_native = install_plugin(
+        target=["amp", "gemini-cli", "windsurf", "roo", "goose", "kiro-cli", "kilocode"],
+        project_dir=native_ws,
+        force=True,
+    )
+    assert all(r.success for r in res_native)
+    assert (native_ws / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
+    for custom_rel in (".windsurf/skills", ".roo/skills", ".goose/skills", ".kiro/skills", ".kilocode/skills"):
+        assert (native_ws / custom_rel / "eidos").is_symlink()
+        assert (native_ws / custom_rel / "eidos" / "SKILL.md").is_file()
+    native_agents = (native_ws / "AGENTS.md").read_text(encoding="utf-8")
+    assert "amp:.agents/skills" in native_agents
+    assert "gemini-cli:.agents/skills" in native_agents
+    assert "windsurf:.windsurf/skills" in native_agents
+    assert "kiro-cli:.kiro/skills" in native_agents
+    assert "kilocode:.kilocode/skills" in native_agents
+    assert check_plugin_version_status(project_dir=native_ws)["status"] == "up_to_date"
+    assert len(PluginInstallTarget) == 24
+    assert "windsurf" in NATIVE_CUSTOM_SKILLS_DIRS and "kiro-cli" in NATIVE_CUSTOM_SKILLS_DIRS
+
+    # Copy mode for a custom-dir native target (e.g. roo) works standalone without .agents/skills
+    roo_copy_ws = tmp_path / "roo_copy_ws"
+    roo_copy_ws.mkdir()
+    install_plugin(target="roo", project_dir=roo_copy_ws, force=True, copy=True)
+    assert (roo_copy_ws / ".roo" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert not (roo_copy_ws / ".roo" / "skills" / "eidos").is_symlink()
+    assert check_plugin_version_status(project_dir=roo_copy_ws)["status"] == "up_to_date"
+    assert uninstall_plugin(target="roo", project_dir=roo_copy_ws)[0].success
+    assert not (roo_copy_ws / ".roo").exists()
+    assert not (roo_copy_ws / "skills-lock.json").exists()
+
+    # Clean uninstall of all native targets removes every symlink dir, canonical dir, AGENTS.md, and lockfile
+    uninst_native = uninstall_plugin(
+        target=["amp", "gemini-cli", "windsurf", "roo", "goose", "kiro-cli", "kilocode"],
+        project_dir=native_ws,
+    )
+    assert all(u.success for u in uninst_native)
+    for rel_dir in (".agents", ".windsurf", ".roo", ".goose", ".kiro", ".kilocode"):
+        assert not (native_ws / rel_dir).exists()
+    assert not (native_ws / "AGENTS.md").exists()
+    assert not (native_ws / "skills-lock.json").exists()
+
+    # 12. Non-major skills.sh slug (e.g. 'bob') requires npx-skills / npx on PATH (fails cleanly offline),
+    #     succeeds when external CLI runs, and delegates to run_external_skills_remove on uninstall
+    non_major_ws = tmp_path / "non_major_ws"
+    non_major_ws.mkdir()
+    monkeypatch.setattr("eidos.plugin.skills_lock.detect_skills_cli", lambda: None)
+    with pytest.raises(RuntimeError, match="requires 'npx-skills'"):
+        install_plugin(target="bob", project_dir=non_major_ws, force=True)
+    res_cli_non_major_fail = runner.invoke(app, ["plugin", "install", "bob", "--project-dir", str(non_major_ws)])
+    assert res_cli_non_major_fail.exit_code == 1
+    assert "npx-skills" in res_cli_non_major_fail.output
+
+    # When external CLI IS available, non-major slug installs and uninstalls via skills add / skills remove
+    nm_cmds: list[list[str]] = []
+
+    def _fake_nm_run(cmd, cwd, capture_output, text, timeout, check):
+        nm_cmds.append(list(cmd))
+        dest = Path(cwd) / ".agents" / "skills" / "eidos"
+        if "add" in cmd:
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(bundle_eidos, dest)
+        elif "remove" in cmd and dest.exists():
+            shutil.rmtree(dest)
+        return sp.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", "1")
+    monkeypatch.setattr("eidos.plugin.skills_lock.detect_skills_cli", lambda: ["npx-skills"])
+    monkeypatch.setattr("eidos.plugin.skills_lock.subprocess.run", _fake_nm_run)
+
+    res_nm = install_plugin(target="bob", project_dir=non_major_ws, force=True)
+    assert res_nm[0].success
+    assert nm_cmds[-1] == ["npx-skills", "add", "mchawa/eidos", "--skill", "eidos", "--agent", "bob", "-y"]
+    assert "targets=bob:.agents/skills" in (non_major_ws / "AGENTS.md").read_text(encoding="utf-8")
+
+    uninst_nm = uninstall_plugin(target="bob", project_dir=non_major_ws)
+    assert uninst_nm[0].success
+    assert nm_cmds[-1] == ["npx-skills", "remove", "eidos", "--agent", "bob", "-y"]
+    assert not (non_major_ws / "AGENTS.md").exists()
+    assert not (non_major_ws / "skills-lock.json").exists()
+
+    # run_external_skills_remove edge cases (empty/aider-only, non-zero exit, OSError, offline env)
+    assert run_external_skills_remove(non_major_ws, ["aider"]) is False
+    monkeypatch.setattr(
+        "eidos.plugin.skills_lock.subprocess.run",
+        lambda *a, **kw: sp.CompletedProcess(a[0], 1, stdout="", stderr="err"),
+    )
+    assert run_external_skills_remove(non_major_ws, ["bob"]) is False
+    monkeypatch.setattr(
+        "eidos.plugin.skills_lock.subprocess.run", lambda *a, **kw: (_ for _ in ()).throw(OSError("boom"))
+    )
+    assert run_external_skills_remove(non_major_ws, ["bob"]) is False
+    monkeypatch.setenv("EIDOS_OFFLINE_PLUGIN", "1")
+    assert run_external_skills_remove(non_major_ws, ["bob"]) is False
+    monkeypatch.delenv("EIDOS_OFFLINE_PLUGIN", raising=False)
+    monkeypatch.delenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", raising=False)

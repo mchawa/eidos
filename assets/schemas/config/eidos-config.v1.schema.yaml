@@ -43,18 +43,36 @@ $defs:
     description: "Two-element non-negative integer pair [max_anchored, max_global] capping attached team memories per context tier."
 
   plugin_target:
-    type: string
-    enum:
-      - antigravity
-      - claude
-      - cursor
-      - aider
-      - cline
-      - kilocode
-      - open-code
-      - codex
-      - copilot
-    description: "Concrete canonical agent plugin installation target slug."
+    anyOf:
+      - type: string
+        enum:
+          - antigravity
+          - cursor
+          - claude
+          - aider
+          - cline
+          - kilocode
+          - open-code
+          - codex
+          - copilot
+          - amp
+          - gemini-cli
+          - zed
+          - warp
+          - windsurf
+          - roo
+          - goose
+          - continue
+          - kiro-cli
+          - junie
+          - trae
+          - augment
+          - devin
+          - openhands
+          - qwen-code
+      - type: string
+        pattern: "^[a-z0-9][a-z0-9-]*$"
+    description: "Agent plugin target slug (any of Eidos's 24 native targets or a lowercase skills.sh agent slug; run 'eidos plugin info' to list native targets)."
 
 properties:
   version:
@@ -258,7 +276,7 @@ properties:
   plugin:
     type: object
     additionalProperties: false
-    description: "Default Agent Skills targets, launcher, update checks, and Stop hook runtime settings."
+    description: "Default Agent Skills targets and PyPI update-check configuration."
     properties:
       targets:
         type: array
@@ -266,48 +284,11 @@ properties:
           $ref: "#/$defs/plugin_target"
         uniqueItems: true
         default: []
-        description: "Default concrete Agent Plugin targets used by plugin install/update when TARGET is omitted."
-      launcher:
-        type: string
-        enum:
-          - eidos
-          - uvx
-        default: eidos
-        description: "Default hook command launcher ('eidos' or 'uvx')."
+        description: "Default Agent Plugin targets used by 'eidos plugin install' and 'eidos plugin update' when TARGETS are omitted (run 'eidos plugin info' to list native targets)."
       updates_check:
         type: boolean
         default: true
         description: "Allow non-blocking PyPI CLI update checks in doctor diagnostics."
-      hooks:
-        type: object
-        additionalProperties: false
-        description: "Agent Stop hook installation default and runtime enforcement settings."
-        properties:
-          install:
-            type: boolean
-            default: false
-            description: "Default value for installing native Stop hooks during plugin install."
-          enabled:
-            type: boolean
-            default: true
-            description: "Runtime kill-switch enabling or disabling Stop hook drift evaluation."
-          strict:
-            type:
-              - boolean
-              - "null"
-            default: null
-            description: "Optional strict override for Stop hook drift checks (inherits drift.strict when null)."
-          fail_on_warnings:
-            type:
-              - boolean
-              - "null"
-            default: null
-            description: "Optional fail_on_warnings override for Stop hook checks (inherits drift.fail_on_warnings when null)."
-          baseline_ttl_seconds:
-            type: number
-            exclusiveMinimum: 0
-            default: 86400.0
-            description: "Expiration window in seconds for cached Stop hook session baselines."
 
   portal:
     type: object

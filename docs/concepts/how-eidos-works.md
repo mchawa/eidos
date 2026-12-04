@@ -40,7 +40,7 @@ sequenceDiagram
 2. **During Implementation (Dual Workflow Co-Evolution)**:
     * **Direct Mode**: For bug fixes and single-container refactors, engineers and agents update code, tests, and the owning `.adoc` specification in the same commit.
     * **Planned Mode**: For cross-container features, new containers, or breaking contract changes, changes are declared upfront in a **SpecDelta (`DLT-*`)** with verifiable `mutations:` and `expect:` post-conditions.
-3. **Before Completion (Deterministic Gate & Lifecycle Hooks)**: `eidos validate` and `eidos drift` verify that every schema is valid, every cross-reference resolves, every modified code package is backed by a substantive specification update, and every capability invariant (`INV-*`) is bound to a real test function.
+3. **Before Completion (Deterministic Drift Gate)**: `eidos validate` and `eidos drift` verify that every schema is valid, every cross-reference resolves, every modified code package is backed by a substantive specification update, and every capability invariant (`INV-*`) is bound to a real test function.
 
 ---
 
@@ -57,7 +57,7 @@ flowchart TD
     end
 
     subgraph Tier2["Tier 2: Extensibility & Agent Harness"]
-        PLUGIN["CNT-EIDOS-PLUGIN<br/>TargetAdapters & Lifecycle Hooks<br/>(src/eidos/plugin)"]
+        PLUGIN["CNT-EIDOS-PLUGIN<br/>TargetAdapters & Agent Skills<br/>(src/eidos/plugin)"]
     end
 
     subgraph Tier3["Tier 3: Core Domain & Verification Engines"]
@@ -131,7 +131,7 @@ The index engine is decomposed into 6 focused modules under `src/eidos/core/inde
 | :--- | :--- | :--- |
 | `storage.py` | `CMP-GRAPH-STORAGE` | Canonical authority for `SCHEMA_VERSION` (`2.24.0`), independent `EMBEDDING_SCHEMA_VERSION` (`"1"`), atomic `BEGIN IMMEDIATE` DDL initialization and migration (preserving compatible `spec_embeddings` and `semantic_sync_complete` across `sync --force` and unrelated `SCHEMA_VERSION` upgrades), WAL pragmas, corruption recovery, and unified `orjson`-backed `SpecDocument` / test-binding / public-surface / Mermaid / memory-freshness cache helpers. |
 | `sync.py` | `CMP-INCREMENTAL-SYNC-ENGINE` | Two-tier `mtime_ns` + `SHA-256` dirty detection across `_GOVERNED_TEXT_EXTS`, path-keyed entity eviction on ID rename, canonical unidirectional edge reconstruction (including C4 Level 1 `ARCH-*`/`SYS-*`, exploration `graduated_to`, team memory `anchors_entity`/`promoted_to`, and AST-derived `consumes_api`/`depends_on` edges), active-only `agent/memory` `specs_fts` projection, `file_tokens_fts` inverted token indexing, AST symbol FTS projection, and source ownership reconciliation. |
-| `query.py` | `CMP-FTS-QUERY-ENGINE` & `CMP-GRAPH-TRAVERSAL-ENGINE` | Two-tier (`AND` conjunction before `OR` fallback) positional column-weighted FTS5 BM25 search with deterministic architectural synonym expansion and opt-in Hybrid RRF fusion, identifier de-compounding, symbol lookup via unified `all_mappings` CTE, indexed catalog reconstruction (`query_spec_catalog_in_db`), and hub-scoped recursive CTE `k`-hop blast-radius (`resolve_blast_radius_targets`) and SpecDelta impact (`compute_delta_impact_in_db`) traversal. |
+| `fts_query.py` / `traversal.py` | `CMP-FTS-QUERY-ENGINE` & `CMP-GRAPH-TRAVERSAL-ENGINE` | Two-tier (`AND` conjunction before `OR` fallback) positional column-weighted FTS5 BM25 search with deterministic architectural synonym expansion and opt-in Hybrid RRF fusion, identifier de-compounding, symbol lookup via unified `all_mappings` CTE, indexed catalog reconstruction (`query_spec_catalog_in_db`), and hub-scoped recursive CTE `k`-hop blast-radius (`resolve_blast_radius_targets`) and SpecDelta impact (`compute_delta_impact_in_db`) traversal. |
 | `context.py` / `context_memories.py` | `CMP-TIERED-CONTEXT-COMPRESSOR` | Rank-ordered, token-budgeted context slicing across `anchor` (`<=300` tokens), `guardrails` (`<=1000` tokens), and `deep` (`<=2500` tokens) tiers, `{a,b}` brace-glob matching, secondary budgeted `agent/memory` (`MEM-*`) attachment backed by `HEAD`-keyed `memory_freshness_cache`, and Stage 0 memory-first pruning. |
 | `semantic.py` | `CMP-SEMANTIC-EMBEDDING-ENGINE` | Opt-in local CPU ONNX embedding engine (`microsoft/harrier-oss-v1-0.6b` INT8 quantized ONNX, 1024-dim L2-normalized Float32 vectors using the `sts_query` prompt prefix), content-addressed `spec_embeddings` caching, and Gated Weighted Reciprocal Rank Fusion (`fuse_hybrid_rrf`). |
 | `ast_indexer.py` | `CMP-AST-SYMBOL-INDEXER` | Unified polyglot AST symbol, import, and test-binding extraction via `AstGrepIndexer` (`ast-grep-py` `SgRoot`) across all 17 supported languages (Python, TS, TSX, JS, JSX, Go, Rust, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift, Vue, and Svelte). |
@@ -235,17 +235,13 @@ In **Planned Mode**, architectural changes are governed by **SpecDeltas (`eidos/
 
 ---
 
-### 3.5 Agent Harnesses, Agent Skills & Turn-Scoped Stop Hook (`CNT-EIDOS-PLUGIN`)
+### 3.5 Agent Harnesses & Agent Skills (`CNT-EIDOS-PLUGIN`)
 
-Eidos integrates with AI coding assistants through a declarative `TargetAdapter` pipeline (`src/eidos/plugin/installer.py`) and a turn-scoped CLI-native `Stop` / `PreToolUse` lifecycle hook (`src/eidos/plugin/hooks.py`):
+Eidos integrates with AI coding assistants through a declarative `TargetAdapter` pipeline (`src/eidos/plugin/installer.py`) harmonized with `npx-skills` / `npx skills` and root `skills-lock.json`:
 
-1. **Manifest-Tracked Multi-Harness Skill Projection (`eidos plugin install <target> [--hooks]`)**:
-    * Projects the **unified Discovery-First Agent Skill** (`eidos/SKILL.md` + `eidos/references/{setup,spec,plan,ops,memory}.md` from `assets/plugin_reference/skills/`) and the root `AGENTS.md` managed block across all 9 supported coding assistants: `.agents/skills/` for Antigravity, Cursor, GitHub Copilot, OpenAI Codex, Cline, Kilo Code, and OpenCode; `.claude/skills/` for Claude Code; and `.aider/skills/` (plus comment-preserving `.aider.conf.yml` `read:`) for Aider.
-    * When `--hooks` is passed on `eidos plugin install` (disabled by default, and preserved automatically on `eidos plugin update`), non-destructively wires each of the 6 hook-capable targets' native `Stop` / `PreToolUse` hook configuration (`.agents/hooks.json`, `.claude/settings.json`, `.cursor/hooks.json` with `loop_limit: 1`, `.clinerules/hooks/PreToolUse` gating `attempt_completion`, `.github/hooks/hooks.json`, and `.codex/hooks.json`).
-    * Records SHA-256 file digests, `skipped_files` (reporting `"modified"` when non-force installs skip locally edited skills), and per-target hook intent (`hooks: true/false`) in `.eidos-manifest.json` so `eidos doctor` verifies hook and `AGENTS.md` health against installation intent.
-2. **Turn-Scoped 1-Turn `Stop` / `PreToolUse` Hook (`eidos hook`)**:
-    * Captures a lightweight session baseline in `eidos/.cache/hook_baselines/` on session start so read-only Q&A turns on pre-existing dirty worktrees return allow immediately when zero governed files changed during the session.
-    * When governed files changed (`Stop` or Cline `PreToolUse` on `attempt_completion`), `eidos hook` runs `detect_drift(uncommitted=True)` and emits each client's native 1-turn continuation payload on the first stop when issues exist, or a clean allow response on retry honoring both `stop_hook_active` and `stopHookActive`.
+1. **`skills-lock.json`-Tracked Multi-Harness Skill Projection (`eidos plugin install [TARGETS]... [--copy]`)**:
+    * Projects the **unified Discovery-First Agent Skill** (`eidos/SKILL.md` + `eidos/references/{setup,spec,plan,ops,memory}.md` from `assets/plugin_reference/skills/`) into canonical `.agents/skills/eidos/` (delegating to `npx-skills` / `npx --yes skills` when available with an offline pure-Python fallback across all 24 natively supported coding assistants, and linking client-specific skill directories such as `.claude/skills/eidos`, `.kilocode/skills/eidos`, `.aider/skills/eidos`, `.windsurf/skills/eidos`, `.roo/skills/eidos`, `.goose/skills/eidos`, `.kiro/skills/eidos`, etc. via internal relative symlinks unless `--copy` is passed; other external `skills.sh` slugs delegate to `npx-skills`/`npx` for install and uninstall) alongside the canonical root `AGENTS.md` managed block (with `CLAUDE.md` `@AGENTS.md` import for Claude Code and comment-preserving `.aider.conf.yml` `read:` for Aider).
+    * Writes `vercel-labs/skills`-compatible SHA-256 `computedHash` entries into root `skills-lock.json` (preserving all third-party skills), reads installed versions from `eidos/SKILL.md` `metadata.version`, and detects on-disk skill divergence (`"modified"`) so `eidos doctor` verifies skill and `AGENTS.md` health without proprietary manifest files.
 
 ---
 

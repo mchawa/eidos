@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Annotated
 
+import orjson
 import typer
 from rich.panel import Panel
 from rich.table import Table
@@ -13,16 +14,16 @@ from eidos.cli._shared import (
     has_eidos_markers,
     load_cli_repo_config,
     resolve_cli_eidos_dir,
-    resolve_param_from_config,
 )
 from eidos.core.workspace.config import EidosConfig
 from eidos.plugin.installer import (
-    PluginInstallTarget,
     install_plugin,
+    list_supported_targets,
     locate_plugin_bundle,
     uninstall_plugin,
     update_plugin,
 )
+from eidos.plugin.skills_lock import normalize_plugin_target
 from eidos.plugin.validator import validate_plugin_package
 from eidos.plugin.version import (
     check_plugin_version_status,
@@ -31,7 +32,7 @@ from eidos.plugin.version import (
 
 plugin_app = typer.Typer(
     name="plugin",
-    help="Manage, install, and validate Eidos Agent Skills and lifecycle hooks (agentskills.io).",
+    help="Manage, install, and validate Eidos Agent Skills (agentskills.io).",
     add_completion=False,
 )
 
@@ -60,28 +61,34 @@ def _load_plugin_repo_config(project_dir: Path | None) -> EidosConfig:
 
 
 def _resolve_plugin_targets(
-    target: PluginInstallTarget | None,
+    targets: list[str] | None,
     repo_cfg: EidosConfig,
     command_label: str,
-) -> tuple[PluginInstallTarget | list[PluginInstallTarget], str]:
-    if target is not None:
-        return target, target.value
-    if repo_cfg.plugin.targets:
-        resolved = [PluginInstallTarget(t) for t in repo_cfg.plugin.targets]
-        return resolved, ", ".join(repo_cfg.plugin.targets)
-    console.print(
-        f"[bold red]Error:[/bold red] Missing argument 'TARGET' and no 'plugin.targets' configured in eidos/eidos.yaml. "
-        f"Pass a target (e.g. 'eidos plugin {command_label} cursor') or configure plugin.targets."
-    )
-    raise typer.Exit(code=2)
+) -> tuple[list[str], str]:
+    raw_list = list(targets) if targets else list(repo_cfg.plugin.targets)
+    if not raw_list:
+        console.print(
+            f"[bold red]Error:[/bold red] Missing argument 'TARGETS' and no 'plugin.targets' configured in eidos/eidos.yaml. "
+            f"Pass one or more targets (e.g. 'eidos plugin {command_label} cursor' or 'eidos plugin {command_label} claude windsurf') "
+            f"or configure plugin.targets."
+        )
+        raise typer.Exit(code=2)
+    normalized: list[str] = []
+    for raw_t in raw_list:
+        try:
+            normalized.append(normalize_plugin_target(raw_t))
+        except ValueError as exc:
+            console.print(f"[bold red]Error:[/bold red] {exc}")
+            raise typer.Exit(code=2) from exc
+    return normalized, ", ".join(normalized)
 
 
 @plugin_app.command("install")
 def plugin_install(
-    target: Annotated[
-        PluginInstallTarget | None,
+    targets: Annotated[
+        list[str] | None,
         typer.Argument(
-            help="Installation target in project scope: antigravity, claude, cursor, aider, cline, kilocode, open-code, codex, copilot, all (defaults to plugin.targets in eidos/eidos.yaml)."
+            help="One or more agent targets in project scope (run 'eidos plugin info' to list all 24 native targets; other skills.sh slugs require npx-skills/npx; defaults to plugin.targets in eidos/eidos.yaml)."
         ),
     ] = None,
     project_dir: Path | None = typer.Option(
@@ -95,36 +102,26 @@ def plugin_install(
         "--force/--no-force",
         help="Overwrite existing files at destination.",
     ),
-    launcher: str = typer.Option(
-        "eidos",
-        "--launcher",
-        help="Hook command launcher: 'eidos' (global CLI on PATH) or 'uvx' (ephemeral uvx runner).",
-    ),
-    hooks: bool = typer.Option(
+    copy: bool = typer.Option(
         False,
-        "--hooks/--no-hooks",
-        help="Install native Stop lifecycle hook for hook-capable targets (antigravity, claude, cursor, cline, codex, copilot).",
+        "--copy/--no-copy",
+        help="Copy skill files instead of creating internal symlinks for custom-directory clients (also forwarded to npx skills).",
     ),
 ):
-    """Install Eidos Agent Skills and optional Stop hooks in project scope."""
+    """Install Eidos Agent Skills and canonical root AGENTS.md in project scope."""
     eff_project_dir = _resolve_plugin_project_dir(project_dir)
     repo_cfg = _load_plugin_repo_config(eff_project_dir)
-    resolved_target, target_label = _resolve_plugin_targets(target, repo_cfg, "install")
-    cli_launcher = launcher if isinstance(launcher, str) else "eidos"
-    cli_hooks = hooks if isinstance(hooks, bool) else False
-    resolved_launcher = str(resolve_param_from_config("launcher", cli_launcher, repo_cfg.plugin.launcher))
-    resolved_hooks = bool(resolve_param_from_config("hooks", cli_hooks, repo_cfg.plugin.hooks.install))
+    resolved_targets, target_label = _resolve_plugin_targets(targets, repo_cfg, "install")
     console.print(
         f"[bold cyan]Installing Eidos Agent Plugin[/bold cyan] (scope: [bold green]project[/bold green], target: [bold green]{target_label}[/bold green])...\n"
     )
 
     try:
         results = install_plugin(
-            target=resolved_target,
+            target=resolved_targets,
             project_dir=eff_project_dir,
             force=force,
-            launcher=resolved_launcher,
-            hooks=resolved_hooks,
+            copy=copy,
         )
         for res in results:
             if res.success:
@@ -145,10 +142,10 @@ def plugin_install(
 
 @plugin_app.command("uninstall")
 def plugin_uninstall(
-    target: Annotated[
-        PluginInstallTarget,
+    targets: Annotated[
+        list[str],
         typer.Argument(
-            help="Target to remove in project scope: antigravity, claude, cursor, aider, cline, kilocode, open-code, codex, copilot, all."
+            help="One or more agent targets to remove in project scope (run 'eidos plugin info' to list all 24 native targets; external skills.sh slugs are also supported)."
         ),
     ],
     project_dir: Path | None = typer.Option(
@@ -160,13 +157,20 @@ def plugin_uninstall(
 ):
     """Uninstall / remove the Eidos agent plugin from project scope."""
     eff_project_dir = _resolve_plugin_project_dir(project_dir)
-    resolved_target = target
+    normalized: list[str] = []
+    for raw_t in targets:
+        try:
+            normalized.append(normalize_plugin_target(raw_t))
+        except ValueError as exc:
+            console.print(f"[bold red]Error:[/bold red] {exc}")
+            raise typer.Exit(code=2) from exc
+    target_label = ", ".join(normalized)
     console.print(
-        f"[bold cyan]Uninstalling Eidos Agent Plugin[/bold cyan] (scope: [bold green]project[/bold green], target: [bold green]{resolved_target.value}[/bold green])...\n"
+        f"[bold cyan]Uninstalling Eidos Agent Plugin[/bold cyan] (scope: [bold green]project[/bold green], target: [bold green]{target_label}[/bold green])...\n"
     )
 
     try:
-        results = uninstall_plugin(target=resolved_target, project_dir=eff_project_dir)
+        results = uninstall_plugin(target=normalized, project_dir=eff_project_dir)
         for res in results:
             if res.removed:
                 console.print(f"[bold green]✓[/bold green] [bold]{res.target.upper()}:[/bold] {res.message}")
@@ -240,10 +244,10 @@ def plugin_version(
 
 @plugin_app.command("update")
 def plugin_update(
-    target: Annotated[
-        PluginInstallTarget | None,
+    targets: Annotated[
+        list[str] | None,
         typer.Argument(
-            help="Target to update in project scope: antigravity, claude, cursor, aider, cline, kilocode, open-code, codex, copilot, all (defaults to plugin.targets in eidos/eidos.yaml)."
+            help="One or more agent targets to update in project scope (run 'eidos plugin info' to list all 24 native targets; other skills.sh slugs require npx-skills/npx; defaults to plugin.targets in eidos/eidos.yaml)."
         ),
     ] = None,
     project_dir: Path | None = typer.Option(
@@ -252,27 +256,19 @@ def plugin_update(
         "-p",
         help="Root directory of the project (defaults to current working directory).",
     ),
-    launcher: str = typer.Option(
-        "eidos",
-        "--launcher",
-        help="Hook command launcher: 'eidos' (global CLI on PATH) or 'uvx' (ephemeral uvx runner).",
-    ),
 ):
     """Update project-scoped Agent Plugin to the latest bundled version."""
     eff_project_dir = _resolve_plugin_project_dir(project_dir)
     repo_cfg = _load_plugin_repo_config(eff_project_dir)
-    resolved_target, target_label = _resolve_plugin_targets(target, repo_cfg, "update")
-    cli_launcher = launcher if isinstance(launcher, str) else "eidos"
-    resolved_launcher = str(resolve_param_from_config("launcher", cli_launcher, repo_cfg.plugin.launcher))
+    resolved_targets, target_label = _resolve_plugin_targets(targets, repo_cfg, "update")
     console.print(
         f"[bold cyan]Updating Eidos Agent Plugin[/bold cyan] (scope: [bold green]project[/bold green], target: [bold green]{target_label}[/bold green])...\n"
     )
 
     try:
         prev_ver, current_ver, results = update_plugin(
-            target=resolved_target,
+            target=resolved_targets,
             project_dir=eff_project_dir,
-            launcher=resolved_launcher,
         )
         for res in results:
             if res.success:
@@ -307,7 +303,7 @@ def plugin_validate(
         help="Path to plugin directory (defaults to assets/plugin_reference or bundled).",
     ),
 ):
-    """Validate bundled or project Agent Skills and lifecycle hooks (agentskills.io)."""
+    """Validate bundled or project Agent Skills package (agentskills.io)."""
     target_dir = plugin_path
     if target_dir is None:
         try:
@@ -329,7 +325,6 @@ def plugin_validate(
         "[bold green]CONFORMANT[/bold green]" if report.is_valid else "[bold red]NON-CONFORMANT[/bold red]",
     )
     table.add_row("Discovered Skills", ", ".join(report.skills) if report.skills else "None")
-    table.add_row("Lifecycle Hooks", ", ".join(report.hooks) if report.hooks else "None")
 
     console.print(table)
 
@@ -353,8 +348,13 @@ def plugin_info(
         None,
         help="Path to plugin directory (defaults to assets/plugin_reference or bundled).",
     ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Output package metadata and supported native targets as JSON.",
+    ),
 ):
-    """Display metadata and configuration for the Eidos Agent Skills package."""
+    """Display metadata, skills, and supported native targets for the Eidos Agent Skills package."""
     target_dir = plugin_path
     if target_dir is None:
         try:
@@ -363,6 +363,20 @@ def plugin_info(
             target_dir = Path("assets/plugin_reference")
 
     report = validate_plugin_package(target_dir)
+    native_targets = list_supported_targets()
+    ext_note = "Other lowercase skills.sh slugs are also supported when 'npx-skills' or 'npx' is on PATH."
+
+    if json_output:
+        payload = {
+            "package_name": report.plugin_name or "eidos",
+            "version": str(report.plugin_version or get_bundled_plugin_version()),
+            "specification": "agentskills.io",
+            "skills": list(report.skills),
+            "native_targets": native_targets,
+            "external_targets_note": ext_note,
+        }
+        typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        return
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold cyan", justify="right")
@@ -372,6 +386,21 @@ def plugin_info(
     grid.add_row("Version:", str(report.plugin_version or get_bundled_plugin_version()))
     grid.add_row("Specification:", "agentskills.io")
     grid.add_row("Skills:", ", ".join(report.skills) or "None")
-    grid.add_row("Lifecycle Hooks:", ", ".join(report.hooks) or "None")
 
     console.print(Panel(grid, title="[bold blue]Eidos Agent Skills Package[/bold blue]", expand=False))
+
+    targets_table = Table(title=f"Supported Native Targets ({len(native_targets)})", show_header=True)
+    targets_table.add_column("Target", style="bold green")
+    targets_table.add_column("Skills Directory", style="cyan")
+    targets_table.add_column("Layout", style="white")
+    targets_table.add_column("Bridges", style="dim")
+
+    for row in native_targets:
+        skills_dir = str(row["skills_dir"])
+        layout = "symlink -> .agents/skills/eidos" if row["layout"] == "symlink" else "canonical"
+        bridges = ", ".join(str(b) for b in row["bridges"]) if isinstance(row["bridges"], list) else ""
+        targets_table.add_row(str(row["target"]), skills_dir, layout, bridges)
+
+    console.print()
+    console.print(targets_table)
+    console.print(f"[dim]{ext_note}[/dim]")

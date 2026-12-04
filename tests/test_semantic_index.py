@@ -28,7 +28,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.query import build_fts_match_query, expand_architectural_synonyms
+    from eidos.core.index.fts_query import build_fts_match_query, expand_architectural_synonyms
     from eidos.core.index.semantic import (
         HARRIER_DOC_MAX_LENGTH,
         HARRIER_EMBEDDING_DIM,
@@ -1552,7 +1552,7 @@ def test_detached_semantic_worker_stderr_log_capture_and_cli_surfacing(tmp_path:
         assert get_semantic_index_status(conn, eidos_dir)["last_sync_error"] is None
 
         # Edge cases: empty log, whitespace-only log, >240-char truncation, truncate_stderr=True, and Popen OSError capture
-        from eidos.cli.doctor_hook_commands import _check_semantic_index
+        from eidos.cli.doctor_commands import _check_semantic_index
         from eidos.core.index.semantic import _clear_semantic_worker_log
 
         log_path.write_text("", encoding="utf-8")

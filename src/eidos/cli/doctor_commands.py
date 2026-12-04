@@ -1,4 +1,4 @@
-"""Installation health diagnostics (`eidos doctor`) and CLI-native agent lifecycle hooks (`eidos hook ...`)."""
+"""Installation and workspace health diagnostics (`eidos doctor`)."""
 
 import shutil
 import sqlite3
@@ -14,7 +14,6 @@ from rich.table import Table
 
 import eidos
 from eidos.cli._shared import (
-    PANEL_PLUGINS,
     PANEL_SETUP,
     console,
     get_global_cli_path,
@@ -27,8 +26,8 @@ from eidos.core.lifecycle.memory_engine import list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME, find_config_file, load_repo_config_with_errors
 from eidos.core.workspace.project import find_git_root, find_repo_root, resolve_spec_and_repo_roots
-from eidos.plugin.hooks import execute_hook
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
+from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
 from eidos.plugin.version import (
     check_cli_update_status,
     check_plugin_version_status,
@@ -36,15 +35,12 @@ from eidos.plugin.version import (
 
 
 def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
-    """Verify root AGENTS.md managed-block integrity when Agent Skills are installed."""
+    """Verify root AGENTS.md managed-block integrity when Agent Skills or skills-lock.json are present."""
     agents_path = plugin_root / "AGENTS.md"
-    onboarding_expected = any(
-        (plugin_root / sub / ".eidos-manifest.json").is_file()
-        or (
-            not (plugin_root / sub / "skills").is_symlink()
-            and (plugin_root / sub / "skills" / "eidos" / "SKILL.md").is_file()
-        )
-        for sub in (".agents", ".claude", ".aider")
+    skill_dirs = list(dict.fromkeys([".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values()]))
+    onboarding_expected = has_eidos_skills_lock_entry(plugin_root) or any(
+        not (plugin_root / skills_rel).is_symlink() and (plugin_root / skills_rel / "eidos" / "SKILL.md").is_file()
+        for skills_rel in skill_dirs
     )
 
     if not onboarding_expected:
@@ -418,17 +414,12 @@ def doctor_cmd(
     plugin_status = check_plugin_version_status(project_dir=plugin_root)
     plugin_installed = plugin_status.get("status") != "not_installed"
     plugin_up_to_date = plugin_status.get("status") == "up_to_date"
-    hooks_ok = bool(plugin_status.get("hooks_ok", True))
-    hooks_status = str(plugin_status.get("hooks_status", "not_installed" if not plugin_installed else "disabled"))
-    target_hooks = plugin_status.get("target_hooks", {})
-    hook_errors = list(plugin_status.get("hook_errors", []))
+    installed_targets = list(plugin_status.get("installed_targets", []))
     skipped_files = list(plugin_status.get("skipped_files", []))
     configured_targets = list(repo_cfg.plugin.targets)
-    missing_configured_targets = [t for t in configured_targets if t not in target_hooks]
-    agent_plugin_ok = not plugin_installed or (plugin_up_to_date and hooks_ok)
-    agent_plugin_status = (
-        "hook_error" if (plugin_installed and plugin_up_to_date and not hooks_ok) else plugin_status.get("status")
-    )
+    missing_configured_targets = [t for t in configured_targets if t not in installed_targets]
+    agent_plugin_ok = not plugin_installed or plugin_up_to_date
+    agent_plugin_status = plugin_status.get("status")
     agents_md_check = _check_onboarding_governance(plugin_root)
     open_deltas_check = _check_open_deltas(eidos_dir, specs_exist, schema_error_paths=schema_error_paths)
     team_memories_check = _check_team_memories(eidos_dir, specs_exist)
@@ -482,10 +473,7 @@ def doctor_cmd(
             "installed_version": plugin_status.get("installed_version"),
             "bundled_version": plugin_status.get("bundled_version"),
             "skipped_files": skipped_files,
-            "hooks_ok": hooks_ok,
-            "hooks_status": hooks_status,
-            "target_hooks": target_hooks,
-            "hook_errors": hook_errors,
+            "installed_targets": installed_targets,
             "configured_targets": configured_targets,
             "missing_configured_targets": missing_configured_targets,
             "agents_md_ok": agents_md_check["agents_md_ok"],
@@ -562,23 +550,19 @@ def doctor_cmd(
         base_plugin_detail = (
             f"Installed: v{plugin_status.get('installed_version')} / Bundled: v{plugin_status.get('bundled_version')}"
         )
-        if not hooks_ok and hook_errors:
-            plugin_details = f"{base_plugin_detail} — Hook error: {'; '.join(hook_errors)}"
-        elif plugin_status.get("status") == "modified":
+        if plugin_status.get("status") == "modified":
             plugin_details = f"{base_plugin_detail} — {plugin_status.get('status_text')}"
         else:
-            plugin_details = f"{base_plugin_detail} (hooks: {hooks_status})"
+            plugin_details = base_plugin_detail
     else:
-        plugin_details = "Optional: Run 'eidos plugin install <target>' to enable agent skills & hooks"
+        plugin_details = "Optional: Run 'eidos plugin install <target>' to enable agent skills"
     if missing_configured_targets:
         plugin_details += (
             f" — Advisory: configured target(s) not installed: {', '.join(missing_configured_targets)} "
             "(run 'eidos plugin install')"
         )
 
-    if plugin_installed and not hooks_ok:
-        plugin_badge = "[bold red]FAIL[/bold red]"
-    elif plugin_installed and not plugin_up_to_date:
+    if plugin_installed and not plugin_up_to_date:
         plugin_badge = f"[bold yellow]{plugin_status.get('status', '').upper()}[/bold yellow]"
     elif plugin_up_to_date and not missing_configured_targets:
         plugin_badge = "[bold green]PASS[/bold green]"
@@ -647,21 +631,6 @@ def doctor_cmd(
         raise typer.Exit(code=1)
 
 
-def hook_cmd(
-    path: Path | None = typer.Option(
-        None,
-        "--path",
-        "-p",
-        help="Repository root or eidos directory path.",
-    ),
-):
-    """Execute native Eidos stateless Stop lifecycle hook."""
-    code = execute_hook(repo_root=path if path is not None else get_global_cli_path())
-    if code != 0:
-        raise typer.Exit(code=code)
-
-
 def register(app: typer.Typer) -> None:
     """Attach the root-level commands owned by this module to the root Typer app."""
     app.command("doctor", rich_help_panel=PANEL_SETUP)(doctor_cmd)
-    app.command("hook", rich_help_panel=PANEL_PLUGINS)(hook_cmd)

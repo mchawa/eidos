@@ -1,11 +1,8 @@
-"""Validator for Eidos Agent Skills packages (agentskills.io) and lifecycle hooks."""
+"""Validator for Eidos Agent Skills packages (agentskills.io)."""
 
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-
-import orjson
 
 from eidos.core.spec.parser import safe_load_yaml
 from eidos.plugin.version import PLUGIN_VERSION_FILENAME, get_bundled_plugin_version, is_valid_semver
@@ -27,7 +24,6 @@ class PluginValidationReport:
     skills: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
     extensions: list[str] = field(default_factory=list)
-    hooks: list[str] = field(default_factory=list)
 
     def add_error(self, message: str) -> None:
         self.errors.append(message)
@@ -38,7 +34,7 @@ class PluginValidationReport:
 
 
 def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> PluginValidationReport:
-    """Validate an Agent Skills package directory (skills/*/SKILL.md and optional hooks.json)."""
+    """Validate an Agent Skills package directory (skills/*/SKILL.md, references/, and VERSION)."""
     report = PluginValidationReport(plugin_path=plugin_dir)
 
     if not plugin_dir.exists():
@@ -68,7 +64,6 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
             "Expected format: MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD] (e.g. 0.1.0, 1.0.0-beta.1)"
         )
 
-    # 1. Validate Skills: skills/*/SKILL.md (or direct <skill>/SKILL.md subdirectories)
     skills_dir: Path | None = plugin_dir / "skills"
     if not (skills_dir.exists() and skills_dir.is_dir()):
         has_direct_skills = any((d / "SKILL.md").is_file() for d in plugin_dir.iterdir() if d.is_dir())
@@ -130,65 +125,6 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
         if not report.skills:
             report.add_error("No valid skills found in 'skills' directory.")
 
-    # 2. Validate Lifecycle Hooks: hooks.json (optional)
-    hooks_path = plugin_dir / "hooks.json"
-    if hooks_path.exists():
-        try:
-            hooks_data = orjson.loads(hooks_path.read_bytes())
-
-            if not isinstance(hooks_data, dict):
-                report.add_error("Invalid 'hooks.json': root must be a dictionary of hook configurations.")
-            else:
-                valid_events = {
-                    "SessionStart",
-                    "UserPromptSubmit",
-                    "PreToolUse",
-                    "PostToolUse",
-                    "PreInvocation",
-                    "PostInvocation",
-                    "Stop",
-                    "enabled",
-                }
-                hook_allowed_events = {
-                    "eidos-drift-gate": {"SessionStart", "UserPromptSubmit", "Stop"},
-                }
-                for hook_name, hook_spec in hooks_data.items():
-                    if not isinstance(hook_spec, dict):
-                        report.add_error(f"Hook '{hook_name}' in 'hooks.json' must be an object.")
-                        continue
-                    report.hooks.append(hook_name)
-                    allowed_for_hook = hook_allowed_events.get(hook_name)
-                    for event_key, handlers in hook_spec.items():
-                        if event_key == "enabled":
-                            continue
-                        if event_key not in valid_events:
-                            report.add_warning(f"Hook '{hook_name}' defines unrecognized event '{event_key}'.")
-                        elif allowed_for_hook is not None and event_key not in allowed_for_hook:
-                            allowed_str = ", ".join(sorted(allowed_for_hook))
-                            report.add_error(
-                                f"Hook '{hook_name}' event '{event_key}' is not permitted; allowed events: {allowed_str}."
-                            )
-                        if not isinstance(handlers, list):
-                            report.add_error(
-                                f"Hook '{hook_name}' event '{event_key}' must be a list of handler configs."
-                            )
-                            continue
-
-                        for handler in handlers:
-                            if not isinstance(handler, dict):
-                                report.add_error(f"Hook '{hook_name}' in '{event_key}' contains invalid handler item.")
-                                continue
-                            if "hooks" in handler and isinstance(handler["hooks"], list):
-                                for sub_h in handler["hooks"]:
-                                    _verify_hook_command(sub_h, hook_name, event_key, plugin_dir, report)
-                            else:
-                                _verify_hook_command(handler, hook_name, event_key, plugin_dir, report)
-
-        except orjson.JSONDecodeError as e:
-            report.add_error(f"Invalid JSON in 'hooks.json': {e}")
-        except Exception as e:
-            report.add_error(f"Error reading 'hooks.json': {e}")
-
     return report
 
 
@@ -241,27 +177,3 @@ def _validate_skill_references(skill_dir: Path, body_text: str, report: PluginVa
                     report.add_error(
                         f"Error reading reference 'references/{entry.name}' in skill '{skill_dir.name}': {exc}"
                     )
-
-
-def _verify_hook_command(
-    handler: dict[str, Any],
-    hook_name: str,
-    event_key: str,
-    plugin_dir: Path,
-    report: PluginValidationReport,
-) -> None:
-    cmd = handler.get("command")
-    if not cmd or not isinstance(cmd, str):
-        report.add_error(f"Hook '{hook_name}' event '{event_key}' handler missing required 'command' field.")
-        return
-    if hook_name == "eidos-drift-gate" and not re.search(r"(?:^|\s)eidos\s+hook(?:\s|$)", cmd.strip()):
-        report.add_error(
-            f"Hook '{hook_name}' event '{event_key}' violates INV-HOOK-CLI-NATIVE: expected native 'eidos hook' command."
-        )
-    tokens = cmd.split()
-    for token in tokens:
-        cleaned = token.lstrip("./")
-        if cleaned.startswith("scripts/"):
-            script_path = plugin_dir / cleaned
-            if not script_path.exists():
-                report.add_error(f"Hook '{hook_name}' event '{event_key}' references non-existent script: '{token}'")

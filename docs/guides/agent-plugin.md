@@ -1,6 +1,6 @@
 # AI Agent Integration
 
-Eidos is **agent-agnostic** and **model-agnostic**. It provides a single unified **Agent Skill** (`eidos/` with on-demand `references/` guides) conforming to **[agentskills.io](https://agentskills.io)** across 9 supported AI coding assistants (**Google Antigravity**, **Claude Code**, **Cursor**, **Aider**, **Cline**, **Kilo Code**, **OpenCode**, **GitHub Copilot**, and **OpenAI Codex**) and an opt-in turn-scoped `Stop` / `PreToolUse` lifecycle hook (`--hooks`) for the 6 hook-capable clients (**Google Antigravity**, **Claude Code**, **Cursor**, **Cline**, **GitHub Copilot**, and **OpenAI Codex**)—so agents can understand, query, and mutate your living specifications safely.
+Eidos is **agent-agnostic** and **model-agnostic**. It provides a single unified **Agent Skill** (`eidos/` with on-demand `references/` guides) conforming to **[agentskills.io](https://agentskills.io)** across 24 natively supported AI coding assistants (**Google Antigravity**, **Claude Code**, **Cursor**, **Aider**, **Cline**, **Kilo Code**, **OpenCode**, **GitHub Copilot**, **OpenAI Codex**, **Amp**, **Gemini CLI**, **Zed**, **Warp**, **Windsurf**, **Roo Code**, **Goose**, **Continue**, **Kiro CLI**, **Junie**, **Trae**, **Augment**, **Devin**, **OpenHands**, and **Qwen Code**), plus any other lowercase `skills.sh` slug via `npx-skills` / `npx skills`—so agents can understand, query, and mutate your living specifications safely.
 
 ```
                     ┌─────────────────────────────────────────┐
@@ -47,89 +47,74 @@ Install the unified `eidos` Agent Skill directly via the open skills CLI (includ
 npx skills add mchawa/eidos
 ```
 
-Or use `eidos plugin install` to configure skills, the root `AGENTS.md` managed block, and optional native `Stop` hooks across all 9 supported AI coding assistants:
+Or use `eidos plugin install` to configure skills, `skills-lock.json`, and the root `AGENTS.md` managed block for your AI coding assistants:
 
 ```bash
-# Full installation across all 9 supported AI assistants (skills + AGENTS.md, no hooks by default):
-eidos plugin install all
+# Install for one or multiple assistants in a single command:
+eidos plugin install claude cursor windsurf
 
-# Opt in to native Stop / PreToolUse lifecycle hooks across hook-capable AI assistants:
-eidos plugin install all --hooks
+# Copy skill files instead of creating relative symlinks in custom skill directories:
+eidos plugin install claude kilocode windsurf --copy
 
-# Or omit [TARGET] when `plugin.targets` is configured in `eidos/eidos.yaml`:
+# Or omit [TARGETS] when `plugin.targets` is configured in `eidos/eidos.yaml`:
 eidos plugin install
-eidos plugin install --no-hooks
 eidos plugin update
 
 # Targeted installation for a specific assistant:
 eidos plugin install antigravity
-eidos plugin install antigravity --hooks
-eidos plugin install cursor --hooks
-eidos plugin install claude --hooks
-eidos plugin install cline --hooks
-eidos plugin install copilot --hooks
-eidos plugin install codex --hooks
+eidos plugin install cursor
+eidos plugin install claude
+eidos plugin install cline
+eidos plugin install copilot
+eidos plugin install codex
 eidos plugin install kilocode
 eidos plugin install open-code
 eidos plugin install aider
+eidos plugin install windsurf
+eidos plugin install roo
+eidos plugin install gemini-cli
 ```
 
-### Repository Plugin & Hook Defaults (`eidos/eidos.yaml`)
+### Repository Plugin Defaults (`eidos/eidos.yaml`)
 
-Teams can standardize agent harnesses, launcher mode, PyPI update checks, and hook behavior inside optional `eidos/eidos.yaml` (explicit CLI flags and `EIDOS_*` env vars always take precedence):
+Teams can standardize agent harnesses and PyPI update checks inside optional `eidos/eidos.yaml` (explicit CLI flags and `EIDOS_*` env vars always take precedence):
 
 ```yaml
 version: 1
 plugin:
-  targets: ["claude", "cursor"]    # concrete targets only (excludes "all"); enables `eidos plugin install` / `update` without [TARGET]
-  launcher: eidos                  # eidos | uvx
+  targets: ["claude", "cursor"]    # concrete targets (native Eidos targets or skills.sh slugs); enables `eidos plugin install` / `update` without [TARGETS]
   updates_check: true              # set false to disable network PyPI checks in `eidos doctor`
-  hooks:
-    install: false                 # default for `eidos plugin install --hooks/--no-hooks`
-    enabled: true                  # runtime kill-switch in `eidos hook` (also `EIDOS_HOOKS_ENABLED`)
-    strict: null                   # null inherits `drift.strict`
-    fail_on_warnings: null         # null inherits `drift.fail_on_warnings`
-    baseline_ttl_seconds: 86400    # stale session baseline expiry in seconds
 ```
 
 * Scaffold a commented starter config with `eidos config init`, and inspect effective settings with `eidos config show`.
-* `eidos plugin uninstall <TARGET>` always keeps `<TARGET>` required for safety.
+* `eidos plugin uninstall <TARGETS>...` always keeps at least one target required for safety.
 * `eidos doctor` validates `eidos/eidos.yaml` under `checks.repo_config` (failing closed on invalid files) and surfaces non-blocking advisories (`missing_configured_targets`) when concrete targets listed in `plugin.targets` are not installed yet.
 
 ### Version Control (`.gitignore`) Guidance
 
-Commit the installed skills directory and `.eidos-manifest.json` alongside root `AGENTS.md` so every teammate and CI runner gets the exact pinned skills and truthful `eidos doctor` checks without extra setup. If your repository ignores agent dot-directories by default, un-ignore the skills and manifest explicitly (and also un-ignore the hook config file whenever installed with `--hooks`, since `.eidos-manifest.json` records hook expectations checked by `eidos doctor`):
+Commit the installed skills directory and root `skills-lock.json` alongside root `AGENTS.md` so every teammate and CI runner gets the exact pinned skills and truthful `eidos doctor` checks without extra setup (and stays 100% compatible with `npx skills`). If your repository ignores agent dot-directories by default, un-ignore the skills explicitly:
 
 ```gitignore
-# Track Eidos Agent Skills and manifest; ignore unrelated local tool state
+# Track Eidos Agent Skills; ignore unrelated local tool state
 .agents/*
 !.agents/skills/
-!.agents/.eidos-manifest.json
-# Uncomment if installed with `eidos plugin install antigravity --hooks`:
-# !.agents/hooks.json
 
 # For Claude Code teams using .claude/:
 # .claude/*
 # !.claude/skills/
-# !.claude/.eidos-manifest.json
-# Uncomment if installed with `eidos plugin install claude --hooks`:
-# !.claude/settings.json
 ```
 
 ### Installation Targets
 
-| Target Argument | Target Path / Config | Opt-In `--hooks` Config | Description |
-| :--- | :--- | :--- | :--- |
-| `all` | All 9 environments below | All 6 hook files below | Installs Agent Skills and configs for all 9 assistants (plus native `Stop` / `PreToolUse` hooks for the 6 hook-capable assistants when `--hooks` is passed) |
-| `antigravity` | `.agents/skills/`, `AGENTS.md` | `.agents/hooks.json` (`SessionStart` + `Stop`) | Installs 5 Eidos Agent Skills into `.agents/skills/`, updates `AGENTS.md`, and wires `.agents/hooks.json` when `--hooks` is passed |
-| `claude` | `.claude/skills/`, `CLAUDE.md`, `AGENTS.md` | `.claude/settings.json` (`SessionStart` + `Stop`) | Installs 5 Claude Code skills, imports `AGENTS.md` from `CLAUDE.md`, and wires `SessionStart` + `Stop` when `--hooks` is passed |
-| `cursor` | `.agents/skills/`, `AGENTS.md` | `.cursor/hooks.json` (`sessionStart` + `stop`, `loop_limit: 1`) | Installs 5 Eidos Agent Skills into `.agents/skills/`, updates `AGENTS.md`, and wires `.cursor/hooks.json` when `--hooks` is passed |
-| `cline` | `.agents/skills/`, `AGENTS.md` | `.clinerules/hooks/PreToolUse` (`attempt_completion`) + `TaskStart` | Installs 5 Eidos Agent Skills into `.agents/skills/`, updates `AGENTS.md`, and wires executable `.clinerules/hooks/PreToolUse` + `TaskStart` when `--hooks` is passed |
-| `copilot` | `.agents/skills/`, `AGENTS.md` | `.github/hooks/hooks.json` (`sessionStart` + `agentStop`) | Installs 5 Eidos Agent Skills into `.agents/skills/`, updates `AGENTS.md`, and wires `.github/hooks/hooks.json` when `--hooks` is passed |
-| `codex` | `.agents/skills/`, `AGENTS.md` | `.codex/hooks.json` (`SessionStart` + `Stop`) | Installs 5 Eidos Agent Skills into `.agents/skills/`, updates `AGENTS.md`, and wires `.codex/hooks.json` when `--hooks` is passed |
-| `kilocode` | `.agents/skills/`, `AGENTS.md` | _N/A_ | Installs 5 Eidos Agent Skills into `.agents/skills/` and updates `AGENTS.md` |
-| `open-code` | `.agents/skills/`, `AGENTS.md` | _N/A_ | Installs 5 Eidos Agent Skills into `.agents/skills/` and updates `AGENTS.md` |
-| `aider` | `.aider/skills/`, `.aider.conf.yml`, `AGENTS.md` | _N/A_ | Installs 5 Eidos Agent Skills into `.aider/skills/`, updates `AGENTS.md`, and appends `AGENTS.md` to `read:` in `.aider.conf.yml` |
+Run `eidos plugin info` (or `eidos plugin info --json`) at any time to inspect all 24 natively supported targets, their skills directories, layout (`canonical` vs `symlink`), and bridges.
+
+| Target Argument | Target Path / Config | Description |
+| :--- | :--- | :--- |
+| `antigravity`, `cursor`, `cline`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp` | `.agents/skills/`, `AGENTS.md` | Installs the unified `eidos` Agent Skill into `.agents/skills/` and updates root `AGENTS.md` |
+| `claude` | `.claude/skills/` -> `.agents/skills/`, `CLAUDE.md`, `AGENTS.md` | Links `.claude/skills/eidos` to `.agents/skills/eidos` (or copies with `--copy`), imports `AGENTS.md` from `CLAUDE.md`, and updates `AGENTS.md` |
+| `aider` | `.aider/skills/` -> `.agents/skills/`, `.aider.conf.yml`, `AGENTS.md` | Links `.aider/skills/eidos` to `.agents/skills/eidos` (or copies with `--copy`), updates `AGENTS.md`, and appends `AGENTS.md` to `read:` in `.aider.conf.yml` |
+| `kilocode`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code` | `.<client>/skills/` -> `.agents/skills/`, `AGENTS.md` | Links `.<client>/skills/eidos` (`.kilocode/skills`, `.windsurf/skills`, `.roo/skills`, `.goose/skills`, `.continue/skills`, `.kiro/skills`, `.junie/skills`, `.trae/skills`, `.augment/skills`, `.devin/skills`, `.openhands/skills`, `.qwen/skills`) to `.agents/skills/eidos` (or copies with `--copy`) and updates `AGENTS.md` |
+| Other `skills.sh` slugs | Delegated via `npx-skills` / `npx skills` | Installs and removes via external `npx-skills` or `npx --yes skills` CLI (fails clearly if neither binary is on `PATH`) |
 
 ### The Root `AGENTS.md` Block
 
@@ -165,7 +150,7 @@ Select your AI coding assistant below for step-by-step setup instructions and co
 
 === "Google Antigravity"
 
-    Google Antigravity natively discovers Agent Skills adhering to **[agentskills.io](https://agentskills.io)** inside `.agents/skills/` and workspace lifecycle hooks inside `.agents/hooks.json`.
+    Google Antigravity natively discovers Agent Skills adhering to **[agentskills.io](https://agentskills.io)** inside `.agents/skills/`.
 
     ### 1. Installation
 
@@ -173,16 +158,14 @@ Select your AI coding assistant below for step-by-step setup instructions and co
 
     ```bash
     eidos plugin install antigravity
-    # Or with native .agents/hooks.json Stop hook enabled:
-    eidos plugin install antigravity --hooks
     ```
 
     This creates the following directory structure inside your project:
 
     ```text
+    skills-lock.json                  # vercel-labs/skills-compatible lockfile (preserves third-party skills)
+    AGENTS.md                         # Canonical root Eidos managed block
     .agents/
-    ├── .eidos-manifest.json          # Managed files & per-target hook state
-    ├── hooks.json                    # Stateless Stop drift gate hook (when --hooks is passed)
     └── skills/
         └── eidos/
             ├── SKILL.md              # Master orchestrator, context slicing & continuous drift detection
@@ -198,32 +181,26 @@ Select your AI coding assistant below for step-by-step setup instructions and co
 
     * **Unified Engineering Skill (`eidos`)**: Antigravity indexes `.agents/skills/eidos/SKILL.md` to guide agent decision-making, strictly enforcing the 8 Constitutional Guardrails (Single Source of Truth, Zero ADRs, Dual Workflow Mode Selection, Mandatory Invariant-Test Traceability, CLI-First Discovery & Determinism, Subagent Context Propagation, Zero Unreconciled Drift, and Mandatory Autonomous Pre-Completion Review) alongside `eidos context`, `eidos index`, `eidos memory`, and `eidos drift`.
     * **Progressive-Disclosure References (`references/`)**: Agents read `references/setup.md` for self-setup (installing `eidos-ai`, `eidos init`, `eidos config`, `eidos plugin`, `eidos doctor`); `references/spec.md` when authoring living specs, schemas (`eidos spec schema`), and invariants; `references/plan.md` for explorations, SpecDeltas, and Staff reviews; `references/ops.md` for repository initialization, brownfield extraction, and Web Portal operations; and `references/memory.md` for shared team operational memories (`eidos memory`).
-    * **Stateless Stop Hook**: When installed with `--hooks`, `eidos-drift-gate` (`eidos hook` in `.agents/hooks.json`) runs at task completion (`Stop`) to verify AsciiDoc schemas, invariant test bindings, and spec-to-code synchronization.
     * **Root `AGENTS.md`**: The shared Eidos block in the repository's root `AGENTS.md` is loaded as a project rule and lists `.agents/skills/` as the skill location.
 
 === "Claude Code"
 
-    Claude Code (Anthropic's agentic CLI) communicates with Eidos via project-native Agent Skills (`.claude/skills/`), the stateless `Stop` lifecycle hook in `.claude/settings.json`, and direct CLI execution.
+    Claude Code (Anthropic's agentic CLI) communicates with Eidos via project-native Agent Skills (`.claude/skills/`) and direct CLI execution.
 
     ### Claude Code (CLI)
 
-    Claude Code natively discovers project-scoped skills and lifecycle hooks inside `.claude/`:
+    Claude Code natively discovers project-scoped skills inside `.claude/`:
     1. **Skill (`.claude/skills/eidos/SKILL.md` + `references/`)**: Domain expertise and orchestration workflows automatically discovered via progressive disclosure and directly invokable as `/eidos`.
-    2. **Hooks (`.claude/settings.json`)**: Deterministic `Stop` lifecycle hook (`eidos hook`) that checks specification validity, invariant test bindings, and spec-to-code drift when Claude finishes a turn.
 
     #### 1. Automatic Installation
     Configure Eidos for Claude Code in your project:
 
     ```bash
     eidos plugin install claude
-    # Or with native .claude/settings.json Stop hook enabled:
-    eidos plugin install claude --hooks
     ```
 
     This automatically:
-    - Installs the unified Eidos skill (`eidos/SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`) into `.claude/skills/eidos/` so it is immediately discovered by Claude Code on startup.
-    - When `--hooks` is passed, non-destructively registers the Eidos `SessionStart` baseline and `Stop` drift hooks (`eidos hook`, or `uvx --from eidos-ai==<ver> eidos hook` when `--launcher uvx` is passed) under `hooks.SessionStart` and `hooks.Stop` in `.claude/settings.json` while preserving your existing settings and custom hooks.
-    - Tracks managed skill files in `.claude/.eidos-manifest.json` for clean updates and uninstallation (`eidos plugin uninstall claude`).
+    - Installs the unified Eidos skill (`eidos/SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`) into canonical `.agents/skills/eidos/`, links `.claude/skills/eidos` -> `../../.agents/skills/eidos` (or copies files with `--copy`), and tracks `"eidos"` in root `skills-lock.json` for clean updates and uninstallation (`eidos plugin uninstall claude`) without disturbing third-party skills.
     - Writes the shared Eidos block into the root `AGENTS.md` and a one-line import block into the root `CLAUDE.md` so Claude Code loads it as project memory (skipped if your `CLAUDE.md` already imports `@AGENTS.md`):
 
     ```markdown
@@ -241,14 +218,11 @@ Select your AI coding assistant below for step-by-step setup instructions and co
 
     ```bash
     eidos plugin install cursor
-    # Or with native .cursor/hooks.json Stop hook enabled:
-    eidos plugin install cursor --hooks
     ```
 
     This automatically:
-    - Installs all 5 Eidos Agent Skills into `.agents/skills/`.
+    - Installs the unified Eidos Agent Skill into `.agents/skills/eidos/`.
     - Writes the shared Eidos block into the root `AGENTS.md` (see [The Root `AGENTS.md` Block](#the-root-agentsmd-block)), which Cursor Composer and Chat agents load as project instructions.
-    - When `--hooks` is passed, non-destructively registers the Eidos `sessionStart` baseline and `stop` (`loop_limit: 1`) hooks in `.cursor/hooks.json`.
 
 === "GitHub Copilot"
 
@@ -257,14 +231,11 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     ### 1. Installation
     ```bash
     eidos plugin install copilot
-    # Or with native .github/hooks/hooks.json agentStop hook enabled:
-    eidos plugin install copilot --hooks
     ```
 
     This automatically:
-    - Installs all 5 Eidos Agent Skills into `.agents/skills/`.
+    - Installs the unified Eidos Agent Skill into `.agents/skills/eidos/`.
     - Writes the shared Eidos block into the root `AGENTS.md`, which GitHub Copilot loads natively. Your own Copilot instruction files are never touched.
-    - When `--hooks` is passed, non-destructively registers the Eidos `sessionStart` baseline and `agentStop` hooks in `.github/hooks/hooks.json`.
 
     ### 2. Using with Copilot
     GitHub Copilot automatically discovers the installed skills under `.agents/skills/` and loads the root `AGENTS.md` in Copilot Chat and Copilot Agent mode—enforcing the single source of truth under `eidos/`, zero spec-to-code drift, and bidirectional invariant-test traceability.
@@ -276,18 +247,25 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     ### 1. Installation
     ```bash
     eidos plugin install codex
-    # Or with native .codex/hooks.json Stop hook enabled:
-    eidos plugin install codex --hooks
     ```
 
     This automatically:
-    - Installs all 5 Eidos Agent Skills into `.agents/skills/`.
+    - Installs the unified Eidos Agent Skill into `.agents/skills/eidos/`.
     - Writes the shared Eidos block into the root `AGENTS.md`, which Codex loads as project instructions.
-    - When `--hooks` is passed, non-destructively registers the Eidos `SessionStart` baseline and `Stop` hooks in `.codex/hooks.json`.
 
-=== "Generic AI Agents (Windsurf, Roo Code, etc.)"
+=== "Other Native & skills.sh Clients (Windsurf, Roo Code, Goose, Gemini CLI, etc.)"
 
-    Any terminal-capable AI coding assistant or agent can operate against Eidos living specifications by reading the root `AGENTS.md` and invoking Eidos CLI commands directly:
+    All 24 native Eidos clients (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code`) work out-of-the-box with `eidos plugin install` (both online via `npx-skills` / `npx skills` and offline via canonical `.agents/skills/eidos` + relative symlinks):
+
+    ```bash
+    # Install directly for Windsurf, Roo Code, or Goose
+    eidos plugin install windsurf roo goose
+
+    # Or install any other skills.sh slug when npx-skills / npx is on PATH
+    eidos plugin install <skills-sh-slug>
+    ```
+
+    Any terminal-capable AI coding assistant can also operate directly against Eidos living specifications by reading the root `AGENTS.md` and running CLI commands:
 
     ```bash
     # Check specification validity
@@ -320,7 +298,7 @@ AI agents execute Eidos CLI commands directly from terminal / subshell tools. Al
 | `eidos memory audit` | `--json` | Runs a non-blocking audit across freshness, duplicates, and formal spec overlaps. |
 | `eidos drift` | `--uncommitted`, `--base <ref>`, `--json` | Inspects spec-to-code drift, boundary-aware spec anchoring, and polyglot `INV-*` test bindings. |
 | `eidos validate` | `[PATH]`, `--json` | Validates all living specifications against their bundled v1 JSON Schemas, `x-eidos-ref` links, and bidirectional contract parity. |
-| `eidos doctor` | `--path <path>`, `--json` | Runs workspace health diagnostics across optional `eidos/eidos.yaml` (`checks.repo_config`), CLI binary, root `AGENTS.md`, living specs, index, and agent plugin hooks (with non-blocking advisories for missing configured `plugin.targets`). |
+| `eidos doctor` | `--path <path>`, `--json` | Runs workspace health diagnostics across optional `eidos/eidos.yaml` (`checks.repo_config`), CLI binary, root `AGENTS.md`, living specs, index, and installed agent skills (with non-blocking advisories for missing configured `plugin.targets`). |
 | `eidos config init` | `--force`, `--path <path>`, `--json` | Scaffolds a commented, schema-validated starter `eidos/eidos.yaml` file. |
 | `eidos config show` | `--path <path>`, `--json` | Inspects effective repository configuration (`eidos/eidos.yaml` + `EIDOS_*` env vars) with per-key source attribution. |
 | `eidos config schema` | `--json` | Inspects all valid `eidos/eidos.yaml` v1 schema keys, defaults, and `EIDOS_*` env vars offline. |
@@ -457,28 +435,9 @@ Before presenting work or concluding a task, the agent executes an autonomous ad
 
 ---
 
-## Turn-Scoped Stop / PreToolUse Lifecycle Hook (`eidos hook`)
-
-When `--hooks` is passed to `eidos plugin install <target> --hooks` (preserved automatically by `eidos plugin update <target>`), Eidos registers its turn-scoped `Stop` / `PreToolUse` lifecycle hook across the 6 hook-capable coding clients:
-
-* **Google Antigravity**: `.agents/hooks.json` (`eidos-drift-gate.SessionStart` + `eidos-drift-gate.Stop`)
-* **Claude Code**: `.claude/settings.json` (`hooks.SessionStart` + `hooks.Stop`)
-* **Cursor**: `.cursor/hooks.json` (`hooks.sessionStart` + `hooks.stop` with `loop_limit: 1`)
-* **Cline**: `.clinerules/hooks/PreToolUse` (gating `attempt_completion` with a 1-turn retry guard) + `.clinerules/hooks/TaskStart`
-* **GitHub Copilot**: `.github/hooks/hooks.json` (`hooks.sessionStart` + `hooks.agentStop`)
-* **OpenAI Codex**: `.codex/hooks.json` (`hooks.SessionStart` + `hooks.Stop`)
-
-How `eidos hook` works:
-* **Session-Baseline Zero-Edit Short-Circuit**: On session start, `eidos hook` snapshots a lightweight working-tree digest baseline in gitignored `eidos/.cache/hook_baselines/`. If the agent finishes a conversational Q&A turn without modifying any governed files since session start, `eidos hook` returns an immediate allow decision even on pre-existing dirty worktrees.
-* **Unified Completion Check**: When governed files changed during the session (`Stop` or Cline `PreToolUse` on `attempt_completion`), `eidos hook` runs `detect_drift(uncommitted=True)`, verifying living specification schemas and cross-references (`SpecValidator`), invariant test bindings (`INV-*`), and spec-to-code synchronization in a single pass.
-* **Client-Aware 1-Turn Continuation**: On the first stop when drift or validation issues exist, `eidos hook` emits each client's native continuation payload (`{"decision": "continue", "reason": "..."}` in Antigravity, `{"followup_message": "..."}` in Cursor, `{"cancel": true, "contextModification": "...", "errorMessage": "..."}` on `attempt_completion` in Cline, and `{"decision": "block", "reason": "..."}` in Claude Code, GitHub Copilot, and OpenAI Codex). Honoring both snake_case `stop_hook_active` and camelCase `stopHookActive` alongside `executionNum` and `loop_count`, `eidos hook` automatically allows completion on the retry turn—never trapping agents in infinite loops.
-* **`eidos doctor` Hook & `AGENTS.md` Health Inspection**: `eidos doctor` inspects `.eidos-manifest.json` and root `AGENTS.md` to verify managed-block integrity, flag stale `modified` skills when non-force upgrades skipped local edits, and validate active hooks.
-
----
-
 ## Bundled Skills for AI Agents
 
-When using any of the 9 supported agent clients (Google Antigravity, Claude Code, Cursor, Aider, Cline, Kilo Code, OpenCode, OpenAI Codex, or GitHub Copilot), a single unified `eidos` skill is installed using the `agentskills.io` 3-stage progressive disclosure model:
+When using any natively supported agent client or external `skills.sh` client, a single unified `eidos` skill is installed using the `agentskills.io` 3-stage progressive disclosure model:
 
 * **`eidos` (`SKILL.md`)**: Master workflow orchestrator (Direct vs. Planned Mode), token-efficient architectural context slicing (`eidos context`), continuous spec-to-code drift detection (`eidos drift`), and conditional triggers to load on-demand references.
 * **`references/setup.md`**: End-to-end self-setup guide — installing/upgrading `eidos-ai` (`uv`/`pipx`/`uvx`), initializing repos (`eidos init`), configuring `eidos/eidos.yaml` (`eidos config`), installing agent skills (`eidos plugin`), and verifying workspace health (`eidos doctor`).
@@ -491,31 +450,31 @@ When using any of the 9 supported agent clients (Google Antigravity, Claude Code
 
 ## Plugin Lifecycle & Maintenance
 
-Eidos provides a complete suite of commands to manage, inspect, and update the installed Agent Skills and lifecycle hooks:
+Eidos provides a complete suite of commands to manage, inspect, and update the installed Agent Skills:
 
-### Inspect Bundled Skills & Hooks
+### Inspect Bundled Skills & Supported Targets
 
-Display full metadata and configuration for the Eidos Agent Skills bundle:
+Display full metadata, discovered skills, and all 24 natively supported targets (Rich table or `--json`):
 
 ```bash
 eidos plugin info
+eidos plugin info --json
 ```
 
-Output:
+Output includes the package summary panel and the `Supported Native Targets (24)` table (`Target`, `Skills Directory`, `Layout`, `Bridges`):
 
 ```text
 ╭──────────────────────── Eidos Agent Skills Package ─────────────────────────╮
 │ Package Identifier:  eidos-agent-skills                                     │
-│            Version:  2.0.0                                                  │
+│            Version:  3.0.0                                                  │
 │      Specification:  agentskills.io                                         │
 │             Skills:  eidos                                                  │
-│    Lifecycle Hooks:  eidos-drift-gate                                       │
 ╰─────────────────────────────────────────────────────────────────────────────╯
 ```
 
 ### Inspect Version Status
 
-Compare the currently installed skills against the decoupled Agent Skills bundle version (`assets/plugin_reference/VERSION`, which only increments when bundled skills, hooks, or the `AGENTS.md` template change — independent of CLI-only releases):
+Compare the currently installed skills against the decoupled Agent Skills bundle version (`assets/plugin_reference/VERSION`, which only increments when bundled skills or the `AGENTS.md` template change — independent of CLI-only releases):
 
 ```bash
 eidos plugin version
@@ -523,10 +482,12 @@ eidos plugin version
 
 ### Upgrade Installed Skills
 
-When the bundled plugin version advances, update the project's installed skills and hooks in-place:
+When the bundled plugin version advances, update the project's installed skills in-place:
 
 ```bash
-eidos plugin update all
+eidos plugin update claude cursor
+# Or omit targets when plugin.targets is set in eidos/eidos.yaml:
+eidos plugin update
 ```
 
 ### Verify Conformance
@@ -545,17 +506,16 @@ Output:
 ┃ Property          ┃ Value                                                  ┃
 ┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
 │ Package Name      │ eidos-agent-skills                                     │
-│ Package Version   │ 2.0.0                                                  │
+│ Package Version   │ 3.0.0                                                  │
 │ Overall Status    │ CONFORMANT                                             │
 │ Discovered Skills │ eidos                                                  │
-│ Lifecycle Hooks   │ eidos-drift-gate                                       │
 └───────────────────┴────────────────────────────────────────────────────────┘
 ```
 
 ### Uninstall / Clean Up
 
-To cleanly remove installed skill files and agent hook configurations:
+To cleanly remove installed skill files and managed block target entries:
 
 ```bash
-eidos plugin uninstall all
+eidos plugin uninstall claude cursor
 ```

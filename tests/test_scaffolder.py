@@ -1280,7 +1280,7 @@ def test_core_and_cli_modules_import_without_cycles():
         "eidos.cli.context_command",
         "eidos.cli.index_commands",
         "eidos.cli.portal_commands",
-        "eidos.cli.doctor_hook_commands",
+        "eidos.cli.doctor_commands",
     ):
         assert expected in modules, f"missing module {expected}"
 

@@ -70,18 +70,20 @@ Key sections in `eidos/eidos.yaml` (`eidos config schema` shows every key and `E
 
 ## 4. Install Agent Skills & `AGENTS.md` Block
 
-Install the unified `eidos` skill (`SKILL.md` + `references/`) and canonical root `AGENTS.md` managed block for your team's coding harnesses (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, or `all`):
+Install the unified `eidos` skill (`SKILL.md` + `references/`), root `skills-lock.json`, and canonical root `AGENTS.md` managed block for your team's coding harnesses (native targets: `antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code`; or any other `skills.sh` slug via `npx-skills`/`npx`):
 
 ```bash
-# Skills + root AGENTS.md managed block (lifecycle hooks stay disabled by default)
+# List all 24 natively supported targets and package metadata
+eidos plugin info
+
+# Install skills + root AGENTS.md managed block + skills-lock.json
 eidos plugin install antigravity
 
-# Multiple harnesses or all supported harnesses
-eidos plugin install claude cursor copilot
-eidos plugin install all
+# Install for multiple harnesses at once (or omit targets when plugin.targets is set in eidos/eidos.yaml)
+eidos plugin install claude cursor windsurf
 
 # Keep installed skills in sync after upgrading eidos-ai
-eidos plugin update all
+eidos plugin update claude cursor windsurf
 eidos plugin version
 eidos plugin validate
 
@@ -89,8 +91,7 @@ eidos plugin validate
 eidos plugin uninstall antigravity
 ```
 
-* **Lifecycle hooks**: Hooks are off by default; never register or modify agent lifecycle hooks unless explicitly requested by the user (see `eidos plugin install --help`).
-* **Version Control (`.gitignore`)**: Commit `eidos/` (note `eidos/.gitignore` auto-ignores `eidos/.cache/`), `AGENTS.md`, and installed `.agents/skills/` (or `.claude/skills/`, `.aider/skills/`) plus `.eidos-manifest.json` so teammates share the same skills and guardrails.
+* **Version Control (`.gitignore`)**: Commit `eidos/` (note `eidos/.gitignore` auto-ignores `eidos/.cache/`), `AGENTS.md`, `skills-lock.json`, and installed `.agents/skills/` (plus any symlinked client skills directories) so teammates share the same skills and guardrails.
 
 ---
 

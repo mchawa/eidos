@@ -10,17 +10,17 @@ source_path: src/eidos/cli/plugin_commands.py
 :toc: left
 
 == Responsibility
-Implements the `eidos plugin` subcommand group (`install`, `uninstall`, `update`, `validate`, `version`, `info`) for distributing and validating the Eidos Agent Plugin across supported AI coding harnesses.
+Implements the `eidos plugin` subcommand group (`install`, `uninstall`, `update`, `validate`, `version`, `info`) for distributing and validating Eidos Agent Skills across supported AI coding harnesses.
 
 == Key Responsibilities & Collaborators
-* **Plugin Lifecycle Dispatch & Truthful Sync Reporting**: Resolves effective `project_dir` from subcommand `--project-dir` or global root `-p`/`--path` via `_resolve_plugin_project_dir` (normalizing trailing `eidos/` spec paths to their parent project root so config loading and plugin installation never split-brain), delegates multi-harness skill and hook installation, manifest-tracked uninstallation, and version checks (including `status == "modified"` badges and `--force` reconciliation hints when non-force upgrades skipped edited `SKILL.md` files) to `CMP-PLUGIN-INSTALLER`, resolves optional `plugin.targets`, `plugin.launcher`, and `plugin.hooks.install` defaults from `eidos/eidos.yaml` via `resolve_param_from_config` (explicit CLI arguments and flags always take precedence), and delegates `agentskills.io` Agent Skills and `hooks.json` package validation to `CMP-HOOK-MANAGER`.
+* **Plugin Lifecycle Dispatch & Truthful Sync Reporting**: Resolves effective `project_dir` from subcommand `--project-dir` or global root `-p`/`--path` via `_resolve_plugin_project_dir` (normalizing trailing `eidos/` spec paths to their parent project root so config loading and plugin installation never split-brain), delegates multi-harness skill installation (with `--copy/--no-copy` symlink-vs-copy control and `npx-skills`/`npx skills` delegation), `skills-lock.json`-tracked uninstallation, target metadata listing (`list_supported_targets` in `eidos plugin info [--json]`), and version checks (including `status == "modified"` badges and `--force` reconciliation hints when non-force upgrades skipped edited `SKILL.md` files) to `CMP-PLUGIN-INSTALLER`, resolves optional `plugin.targets` defaults from `eidos/eidos.yaml`, and delegates `agentskills.io` Agent Skills package validation to `CMP-PLUGIN-VALIDATOR`.
 
 == Public Surface
 * `plugin_app: typer.Typer`
-* `plugin_install(target: PluginInstallTarget | None, project_dir: Path | None, force: bool, launcher: str, hooks: bool) -> None`
-* `plugin_uninstall(target: PluginInstallTarget, project_dir: Path | None) -> None`
-* `plugin_update(target: PluginInstallTarget | None, project_dir: Path | None, launcher: str) -> None`
-* `plugin_validate(...)`, `plugin_version(...)`, `plugin_info(...)`
+* `plugin_install(targets: list[str] | None, project_dir: Path | None, force: bool, copy: bool) -> None`
+* `plugin_uninstall(targets: list[str], project_dir: Path | None) -> None`
+* `plugin_update(targets: list[str] | None, project_dir: Path | None) -> None`
+* `plugin_validate(...)`, `plugin_version(...)`, `plugin_info(plugin_path: Path | None, json_output: bool) -> None`
 
 == Design Constraints & Operational Notes
-* **Optional `[TARGET]` on Install/Update, Required `<TARGET>` on Uninstall, & Dual `--hooks/--no-hooks`**: `eidos plugin install` and `eidos plugin update` accept an optional `[TARGET]` (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, or `all`), falling back to concrete `plugin.targets` configured in `eidos/eidos.yaml` when omitted and exiting with code `2` when neither `[TARGET]` nor `plugin.targets` is configured. `eidos plugin uninstall <TARGET>` keeps `<TARGET>` strictly required for safety. `eidos plugin install` exposes `--hooks/--no-hooks` backed by `plugin.hooks.install` (default `false`, preserving `force=False` overwrite guards), while `eidos plugin update` preserves each target's recorded hook setting in `.eidos-manifest.json`.
+* **Multi-Target `[TARGETS]...` on Install/Update, Required `<TARGETS>...` on Uninstall, & `--copy/--no-copy`**: `eidos plugin install` and `eidos plugin update` accept one or more optional concrete target slugs (any of Eidos's 24 native targets or an external lowercase `skills.sh` slug when `npx-skills`/`npx` is available), falling back to concrete `plugin.targets` configured in `eidos/eidos.yaml` when omitted and exiting with code `2` when neither `[TARGETS]...` nor `plugin.targets` is configured. `eidos plugin uninstall <TARGETS>...` keeps at least one target strictly required for safety.

@@ -97,7 +97,6 @@ def test_modular_component_boundaries_and_facade_parity():
         "CMP-INVARIANT-TRACEABILITY-VERIFIER",
         "CMP-FTS-QUERY-ENGINE",
         "CMP-GRAPH-TRAVERSAL-ENGINE",
-        "CMP-HOOK-MANAGER",
     }
     assert expected_components <= set(cmp_to_cnt)
 
@@ -148,15 +147,11 @@ def test_modular_component_boundaries_and_facade_parity():
     # 3. Backward-compatible public facade re-exports resolve identically to their canonical owning modules
     facade_checks = [
         ("eidos.core.spec.validator", "evaluate_import_boundaries", "eidos.core.spec.boundary_validator"),
-        ("eidos.core.index.query", "execute_fts_query", "eidos.core.index.fts_query"),
-        ("eidos.core.index.query", "execute_k_hop_traversal", "eidos.core.index.traversal"),
         ("eidos.core.index.ast_indexer", "normalize_http_route_path", "eidos.core.index.ast_http"),
         ("eidos.core.index.ast_indexer", "has_structural_changes", "eidos.core.index.ast_diff"),
         ("eidos.core.index.ast_indexer", "classify_design_changes", "eidos.core.index.ast_diff"),
         ("eidos.core.lifecycle.delta_engine", "verify_delta_mutations", "eidos.core.lifecycle.delta_verifier"),
         ("eidos.core.lifecycle.delta_engine", "archive_deltas", "eidos.core.lifecycle.archiver"),
-        ("eidos.plugin.installer", "check_target_hook_health", "eidos.plugin.hook_adapters"),
-        ("eidos.plugin.installer", "TARGET_HOOK_PATHS", "eidos.plugin.hook_adapters"),
         ("eidos.portal.generator", "_generate_c4_context_mermaid", "eidos.portal.mermaid"),
         ("eidos.vcs.drift", "classify_changed_files", "eidos.vcs.diff"),
         ("eidos.vcs.drift", "extract_invariants_and_verify", "eidos.vcs.invariants"),

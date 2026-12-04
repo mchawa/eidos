@@ -4943,10 +4943,13 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     )
     from eidos.core.spec.validator import ValidationReport
     from eidos.plugin.installer import (
-        MANIFEST_FILENAME,
         _copy_skills_flat,
-        _uninstall_from_manifest,
         locate_plugin_bundle,
+    )
+    from eidos.plugin.skills_lock import (
+        SKILLS_LOCK_FILENAME,
+        remove_skills_lock_entry,
+        upsert_skills_lock_entry,
     )
     from eidos.vcs.diff import (
         GitResolutionError,
@@ -5418,7 +5421,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     )
     assert scoped == ["src/a.py"]
 
-    # Plugin installer helper edge cases (_copy_skills_flat, _uninstall_from_manifest)
+    # Plugin installer helper edge cases (_copy_skills_flat, skills-lock.json upsert/remove)
     bundle_dir = locate_plugin_bundle()
     plug_dest = tmp_path / "plug_edge_dest"
     _copy_skills_flat(bundle_dir, plug_dest, force=False)
@@ -5426,11 +5429,11 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     copied_again = _copy_skills_flat(bundle_dir, plug_dest, force=True)
     assert (plug_dest / "eidos" / "SKILL.md") in copied_again
 
-    uninst_dir = tmp_path / "uninst_edge_dir"
-    (uninst_dir / "sub_empty").mkdir(parents=True)
-    (uninst_dir / "file_a.txt").write_text("a", encoding="utf-8")
-    (uninst_dir / MANIFEST_FILENAME).write_bytes(b'{"files": ["file_a.txt", "sub_empty", "AGENTS.md"]}')
-    assert _uninstall_from_manifest(uninst_dir) is True
+    lock_root = tmp_path / "lock_edge_dir"
+    lock_path = upsert_skills_lock_entry(lock_root, plug_dest / "eidos")
+    assert lock_path.name == SKILLS_LOCK_FILENAME and lock_path.is_file()
+    assert remove_skills_lock_entry(lock_root) is True
+    assert not lock_path.exists()
 
 
 def test_safe_dump_yaml_fast_yaml_08_compatibility():

@@ -4,7 +4,7 @@ id: MEM-RUN-EIDOS-PLUGIN-UPDATE-AFTER-6E84
 title: Sync installed Agent Skills via plugin update after template edits
 category: feedback
 status: active
-summary: "Bump assets/plugin_reference/VERSION, mirror assets/plugin_reference/skills/eidos/ to top-level skills/eidos/, and run 'eidos plugin update antigravity' whenever skill, hook, or block templates change."
+summary: "Bump assets/plugin_reference/VERSION, mirror assets/plugin_reference/skills/eidos/ to top-level skills/eidos/, and run 'eidos plugin update antigravity' whenever skill or block templates change."
 targets:
   entities:
     - CNT-EIDOS-PLUGIN
@@ -12,14 +12,14 @@ targets:
     - assets/plugin_reference/**
     - skills/eidos/**
 verified_at: "2026-12-04"
-verified_commit: a7c1c51d6b1d0078ec9a8f40f6a0e5fb9b42d8ce
+verified_commit: 2465e2d8750547810c402114d1c4e86cbd7ac495
 ---
 = Memory: Sync installed Agent Skills via plugin update after template edits
 :toc: left
 
 == Guidance
 
-After modifying assets/plugin_reference/skills/eidos/**, assets/plugin_reference/hooks.json, or assets/plugin_reference/agents-md/block.md, bump assets/plugin_reference/VERSION (SemVer 2.0.0), mirror assets/plugin_reference/skills/eidos/ to top-level skills/eidos/ (for skills.sh publisher discovery), and run uv run eidos plugin update antigravity to refresh .agents/skills/, .agents/.eidos-manifest.json, and root AGENTS.md, then run uv run pytest --no-cov tests/test_plugin.py -k 'test_bundled_skill_size_ceilings or test_assets_and_installed_plugin_parity'. CLI-only releases do not require bumping assets/plugin_reference/VERSION.
+After modifying assets/plugin_reference/skills/eidos/** or assets/plugin_reference/agents-md/block.md, bump both assets/plugin_reference/VERSION and assets/plugin_reference/skills/eidos/SKILL.md metadata.version (SemVer 2.0.0), mirror assets/plugin_reference/skills/eidos/ to top-level skills/eidos/ (for skills.sh publisher discovery), and run EIDOS_OFFLINE_PLUGIN=1 uv run eidos plugin update antigravity to refresh .agents/skills/eidos/, root skills-lock.json, and root AGENTS.md, then run uv run pytest --no-cov tests/test_plugin.py -k 'test_bundled_skill_size_ceilings or test_assets_and_installed_plugin_parity'. CLI-only releases do not require bumping assets/plugin_reference/VERSION.
 
 == Why
 

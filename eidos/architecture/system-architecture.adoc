@@ -151,7 +151,7 @@ Container manifests interactively explorable in the Living Web Portal's Hierarch
 * link:containers/core.adoc[`CNT-EIDOS-CORE` Container Specification (`CMP-SPEC-PARSER`, `CMP-SPEC-VALIDATOR`, `CMP-CONTRACT-PARITY-VALIDATOR`, `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, ...)]
 * link:containers/vcs.adoc[`CNT-EIDOS-VCS` Container Specification (`CMP-DRIFT-DETECTOR`, `CMP-GIT-DIFF-INSPECTOR`, `CMP-INVARIANT-TRACEABILITY-VERIFIER`)]
 * link:containers/cli.adoc[`CNT-EIDOS-CLI` Container Specification (`CMP-CLI-APP`, `CMP-CLI-SPEC-COMMANDS`, ...)]
-* link:containers/plugin.adoc[`CNT-EIDOS-PLUGIN` Container Specification (`CMP-PLUGIN-INSTALLER`, `CMP-HOOK-MANAGER`, `CMP-PLUGIN-VALIDATOR`, `CMP-HOOK-RUNNER`)]
+* link:containers/plugin.adoc[`CNT-EIDOS-PLUGIN` Container Specification (`CMP-PLUGIN-INSTALLER`, `CMP-PLUGIN-VALIDATOR`)]
 * link:containers/portal.adoc[`CNT-EIDOS-PORTAL` Container Specification (`CMP-PORTAL-SERVER`, `CMP-PORTAL-GENERATOR`, ...)]
 * link:containers/index.adoc[`CNT-EIDOS-INDEX` Container Specification (`CMP-GRAPH-STORAGE`, `CMP-FTS-QUERY-ENGINE`, `CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-HTTP-TOPOLOGY-LINKER`, `CMP-AST-DIFF-CLASSIFIER`, ...)]
 * link:containers/docs.adoc[`CNT-EIDOS-DOCS` Container Specification (CMP-DOCS-GETTING-STARTED, CMP-DOCS-USER-GUIDES, ...)]

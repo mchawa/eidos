@@ -601,12 +601,12 @@ def test_inv_context_token_compression():
 
     # 4. Direct task matches preserve BM25 rank order, promote owning capability/policy of matched invariants, and survive over 1-hop expansions under budget pressure
     ranked_sl = get_context_slice(
-        task="agent hooks invoke native eidos hook CLI command directly without wrapper scripts",
+        task="root AGENTS.md managed block intact whenever Agent Skills or skills-lock.json tracking eidos are present",
         tier="guardrails",
     )
     assert ranked_sl.token_estimate <= TIER_TOKEN_BUDGETS["guardrails"]
     assert ranked_sl.invariants, "Expected direct invariant matches to survive guardrails token budget"
-    assert ranked_sl.invariants[0]["id"] == "INV-HOOK-CLI-NATIVE"
+    assert ranked_sl.invariants[0]["id"] == "INV-DOCTOR-ONBOARDING-INTEGRITY"
     assert any(c["id"] == "CAP-AGENT-ADAPTER" for c in ranked_sl.capabilities)
 
     repo_map_sl = get_context_slice(

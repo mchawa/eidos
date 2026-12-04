@@ -205,12 +205,15 @@ def _remap_validation_report(report: ValidationReport, snap_root: Path | None) -
 
 
 def _has_eidos_onboarding(eval_root: Path) -> bool:
-    """Return True if Eidos Agent Skills or installation manifests exist in eval_root."""
-    skills_dir = eval_root / ".agents" / "skills"
-    if not skills_dir.is_symlink() and skills_dir.is_dir():
+    """Return True if Eidos Agent Skills or root `skills-lock.json` Eidos entry exist in eval_root."""
+    from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
+
+    if has_eidos_skills_lock_entry(eval_root):
         return True
-    for marker_dir in (".agents", ".claude", ".cursor", ".github", ".windsurf", ".aider", ".clinerules"):
-        if (eval_root / marker_dir / ".eidos-manifest.json").is_file():
+    known_dirs = (".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values())
+    for rel_dir in known_dirs:
+        skills_dir = eval_root / rel_dir
+        if not skills_dir.is_symlink() and (skills_dir / "eidos" / "SKILL.md").is_file():
             return True
     return False
 
@@ -296,32 +299,31 @@ def _validate_onboarding_governance(
                     )
                     onboarding_drift = True
             else:
-                ob_parts = Path(ob_rel).parts
-                top_dir = ob_parts[0] if ob_parts else ""
-                manifest_path = (eval_root / top_dir / ".eidos-manifest.json") if top_dir else None
-                if manifest_path is not None and manifest_path.is_file():
-                    rel_in_top = Path(*ob_parts[1:]).as_posix() if len(ob_parts) > 1 else ""
-                    tracked_in_manifest = True
-                    try:
-                        import orjson
+                from eidos.plugin.skills_lock import (
+                    EIDOS_SKILL_NAME,
+                    NATIVE_CUSTOM_SKILLS_DIRS,
+                    has_eidos_skills_lock_entry,
+                )
 
-                        m_data = orjson.loads(manifest_path.read_bytes())
-                        if isinstance(m_data, dict) and isinstance(m_data.get("files"), dict) and m_data["files"]:
-                            tracked_keys = {str(k).replace("\\", "/") for k in m_data["files"]}
-                            tracked_in_manifest = rel_in_top in tracked_keys
-                    except (OSError, ValueError):
-                        tracked_in_manifest = True
-                    if tracked_in_manifest:
-                        validation_report.schema_errors.setdefault(ob_rel, []).append(
-                            "Installed Agent Skill file was deleted while '.eidos-manifest.json' remains active."
-                        )
-                        onboarding_drift = True
+                known_roots = {".agents"} | {
+                    Path(skills_rel).parts[0] for skills_rel in NATIVE_CUSTOM_SKILLS_DIRS.values()
+                }
+                ob_parts = Path(ob_rel).parts
+                is_eidos_skill = (
+                    len(ob_parts) >= 4
+                    and ob_parts[0] in known_roots
+                    and ob_parts[1] == "skills"
+                    and ob_parts[2] == EIDOS_SKILL_NAME
+                )
+                if is_eidos_skill and has_eidos_skills_lock_entry(eval_root):
+                    validation_report.schema_errors.setdefault(ob_rel, []).append(
+                        "Installed Eidos Agent Skill file was deleted while 'skills-lock.json' still tracks 'eidos'."
+                    )
+                    onboarding_drift = True
 
         elif low_rel == "claude.md":
             had_claude = bool(old_ob and "<!-- eidos:begin claude-import" in old_ob)
-            claude_active = (eval_root / ".claude" / "skills").exists() or (
-                eval_root / ".claude" / ".eidos-manifest.json"
-            ).is_file()
+            claude_active = (eval_root / ".claude" / "skills" / "eidos").exists()
             if not (had_claude or claude_active):
                 continue
             eff_claude = new_ob if new_ob is not None else disk_text
@@ -349,9 +351,7 @@ def _validate_onboarding_governance(
 
         elif low_rel == ".aider.conf.yml":
             had_aider = bool(old_ob and "AGENTS.md" in old_ob)
-            aider_active = (eval_root / ".aider" / "skills").exists() or (
-                eval_root / ".aider" / ".eidos-manifest.json"
-            ).is_file()
+            aider_active = (eval_root / ".aider" / "skills" / "eidos").exists()
             eff_aider = new_ob if new_ob is not None else disk_text
             if had_aider and aider_active and (eff_aider is None or "AGENTS.md" not in eff_aider):
                 validation_report.schema_errors.setdefault(ob_rel, []).append(

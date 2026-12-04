@@ -7,6 +7,12 @@
       "skillPath": "plugins/differential-review/skills/differential-review/SKILL.md",
       "computedHash": "3c330b7d8e2a7a6bba9ff9c7f9971d3b6c17fef84b9382efdd325abdd481371c"
     },
+    "eidos": {
+      "source": "mchawa/eidos",
+      "sourceType": "github",
+      "skillPath": "skills/eidos/SKILL.md",
+      "computedHash": "70a5b9f0823c79983d30a972fa26b373c71d0367117e5b4b8da803deced043c3"
+    },
     "gh-fix-ci": {
       "source": "openai/skills",
       "sourceType": "github",

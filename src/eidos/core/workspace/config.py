@@ -89,12 +89,6 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
         "description": "Override context.semantic.model_mirror_url (strictly http:// or https://).",
     },
     {
-        "env_var": "EIDOS_HOOKS_ENABLED",
-        "config_key": "plugin.hooks.enabled",
-        "type": "boolean",
-        "description": "Override plugin.hooks.enabled runtime kill-switch (1/true/yes/on or 0/false/no/off).",
-    },
-    {
         "env_var": "EIDOS_NO_UPDATE_CHECK",
         "config_key": "plugin.updates_check",
         "type": "boolean",
@@ -164,15 +158,8 @@ version: 1
 #     include_explorations: true
 
 # plugin:
-#   targets: []                    # e.g. [claude, cursor]
-#   launcher: eidos                # eidos | uvx
+#   targets: []                    # e.g. [claude, cursor, windsurf]
 #   updates_check: true
-#   hooks:
-#     install: false
-#     enabled: true
-#     strict: null                 # inherits drift.strict when null
-#     fail_on_warnings: null       # inherits drift.fail_on_warnings when null
-#     baseline_ttl_seconds: 86400
 
 # portal:
 #   serve:
@@ -376,40 +363,16 @@ class LifecycleConfig:
 
 
 @dataclass(frozen=True)
-class PluginHooksConfig:
-    """Agent Stop hook installation default and runtime enforcement settings."""
-
-    install: bool = False
-    enabled: bool = True
-    strict: bool | None = None
-    fail_on_warnings: bool | None = None
-    baseline_ttl_seconds: float = 86400.0
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "install": self.install,
-            "enabled": self.enabled,
-            "strict": self.strict,
-            "fail_on_warnings": self.fail_on_warnings,
-            "baseline_ttl_seconds": self.baseline_ttl_seconds,
-        }
-
-
-@dataclass(frozen=True)
 class PluginConfig:
-    """Agent plugin targets, launcher, update checks, and hook configuration."""
+    """Agent plugin targets and update-check configuration."""
 
     targets: tuple[str, ...] = ()
-    launcher: str = "eidos"
     updates_check: bool = True
-    hooks: PluginHooksConfig = field(default_factory=PluginHooksConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "targets": list(self.targets),
-            "launcher": self.launcher,
             "updates_check": self.updates_check,
-            "hooks": self.hooks.to_dict(),
         }
 
 
@@ -482,18 +445,6 @@ class EidosConfig:
             "portal": self.portal.to_dict(),
         }
 
-    def effective_hook_strict(self) -> bool:
-        """Resolve effective Stop hook strict mode (plugin.hooks.strict if set, else drift.strict)."""
-        return self.plugin.hooks.strict if self.plugin.hooks.strict is not None else self.drift.strict
-
-    def effective_hook_fail_on_warnings(self) -> bool:
-        """Resolve effective Stop hook fail_on_warnings (plugin.hooks.fail_on_warnings if set, else drift.fail_on_warnings)."""
-        return (
-            self.plugin.hooks.fail_on_warnings
-            if self.plugin.hooks.fail_on_warnings is not None
-            else self.drift.fail_on_warnings
-        )
-
 
 DEFAULT_CONFIG = EidosConfig()
 
@@ -529,13 +480,7 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "lifecycle.archive.keep_recent",
     "lifecycle.archive.include_explorations",
     "plugin.targets",
-    "plugin.launcher",
     "plugin.updates_check",
-    "plugin.hooks.install",
-    "plugin.hooks.enabled",
-    "plugin.hooks.strict",
-    "plugin.hooks.fail_on_warnings",
-    "plugin.hooks.baseline_ttl_seconds",
     "portal.serve.host",
     "portal.serve.port",
     "portal.serve.open_browser",
@@ -976,15 +921,6 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["model_mirror_url"] = raw_mirror
             sources["context.semantic.model_mirror_url"] = "env"
 
-    raw_hooks_en = _raw("EIDOS_HOOKS_ENABLED")
-    if raw_hooks_en is not None:
-        parsed_b, b_err = _parse_env_bool("EIDOS_HOOKS_ENABLED", raw_hooks_en)
-        if b_err is not None:
-            errors.append(b_err)
-        else:
-            merged["plugin"]["hooks"]["enabled"] = parsed_b
-            sources["plugin.hooks.enabled"] = "env"
-
     no_update_val: bool | None = None
     raw_no_upd = _raw("EIDOS_NO_UPDATE_CHECK")
     if raw_no_upd is not None:
@@ -1022,7 +958,6 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
     mem_caps = mem["tier_caps"]
     lc_arch = merged["lifecycle"]["archive"]
     pl = merged["plugin"]
-    pl_hooks = pl["hooks"]
     pt_serve = merged["portal"]["serve"]
     pt_build = merged["portal"]["build"]
 
@@ -1086,17 +1021,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
         ),
         plugin=PluginConfig(
             targets=tuple(str(x) for x in pl["targets"]),
-            launcher=str(pl["launcher"]),
             updates_check=bool(pl["updates_check"]),
-            hooks=PluginHooksConfig(
-                install=bool(pl_hooks["install"]),
-                enabled=bool(pl_hooks["enabled"]),
-                strict=bool(pl_hooks["strict"]) if pl_hooks["strict"] is not None else None,
-                fail_on_warnings=(
-                    bool(pl_hooks["fail_on_warnings"]) if pl_hooks["fail_on_warnings"] is not None else None
-                ),
-                baseline_ttl_seconds=float(pl_hooks["baseline_ttl_seconds"]),
-            ),
         ),
         portal=PortalConfig(
             serve=PortalServeConfig(

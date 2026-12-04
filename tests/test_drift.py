@@ -161,7 +161,10 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
             "---\nname: eidos\ndescription: Core Eidos workflow.\n---\n# Eidos\n",
             encoding="utf-8",
         )
-    (repo / ".agents" / ".eidos-manifest.json").write_text('{"version": "0.1.0"}\n', encoding="utf-8")
+    (repo / "skills-lock.json").write_text(
+        '{"version": 1, "skills": {"eidos": {"source": "mchawa/eidos", "sourceType": "github", "skillPath": "skills/eidos/SKILL.md", "computedHash": "abc"}}}\n',
+        encoding="utf-8",
+    )
     sp.run(["git", "add", "."], cwd=repo, env=git_env, check=True, capture_output=True)
     sp.run(["git", "commit", "-m", "init"], cwd=repo, env=git_env, check=True, capture_output=True)
 
@@ -214,7 +217,7 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
     assert ".aider.conf.yml" in res_ob_wipe.validation_report.schema_errors
     assert any("AGENTS.md" in err for err in res_ob_wipe.validation_errors)
 
-    # Also test malformed managed block markers & deleted SKILL.md while .eidos-manifest.json is active
+    # Also test malformed managed block markers & deleted SKILL.md while skills-lock.json tracks eidos
     (repo / "AGENTS.md").write_text("<!-- eidos:begin agents-md -->\nunclosed block\n", encoding="utf-8")
     (repo / "CLAUDE.md").write_text("<!-- eidos:begin claude-import -->\nunclosed claude block\n", encoding="utf-8")
     (repo / ".agents" / "skills" / "eidos" / "SKILL.md").unlink()
@@ -226,25 +229,15 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
 
     # Explicit opt-out marker `<!-- eidos:agents-md off -->` allows custom AGENTS.md without drift
     sp.run(["git", "checkout", "--", ".agents", "CLAUDE.md", ".aider.conf.yml"], cwd=repo, env=git_env, check=True)
-    # Removing a retired or untracked skill directory when .eidos-manifest.json only tracks active skills must not false-positive
+    # Removing a third-party or retired skill directory when skills-lock.json tracks eidos must not false-positive
     legacy_skill = repo / ".agents" / "skills" / "legacy-skill" / "SKILL.md"
     legacy_skill.parent.mkdir(parents=True, exist_ok=True)
     legacy_skill.write_text("---\nname: legacy-skill\ndescription: Old skill.\n---\n# Old\n", encoding="utf-8")
-    (repo / ".agents" / ".eidos-manifest.json").write_text(
-        '{"version": "2.0.0", "files": {"skills/eidos/SKILL.md": "abc"}}\n',
-        encoding="utf-8",
-    )
     sp.run(["git", "add", ".agents"], cwd=repo, env=git_env, check=True, capture_output=True)
-    sp.run(["git", "commit", "-m", "track active manifest"], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "track third-party skill"], cwd=repo, env=git_env, check=True, capture_output=True)
     legacy_skill.unlink()
     res_legacy_removed = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
     assert ".agents/skills/legacy-skill/SKILL.md" not in res_legacy_removed.validation_report.schema_errors
-
-    # Malformed manifest falls back to flagging deleted skill files defensively
-    (repo / ".agents" / ".eidos-manifest.json").write_text("{not-json", encoding="utf-8")
-    res_bad_manifest = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
-    assert ".agents/skills/legacy-skill/SKILL.md" in res_bad_manifest.validation_report.schema_errors
-    sp.run(["git", "checkout", "--", ".agents/.eidos-manifest.json"], cwd=repo, env=git_env, check=True)
 
     (repo / "AGENTS.md").write_text("<!-- eidos:agents-md off -->\nCustom manual instructions.\n", encoding="utf-8")
     res_ob_optout = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
@@ -2491,12 +2484,12 @@ def test_nested_spec_subpackage_treated_as_code(tmp_path):
 
 def test_deep_review_subsystem_4_shallow_clone_deleted_spec_and_json_cli(tmp_path):
     """Verify shallow clone auto-discovery fails closed, deleted specs are not substantive updates,
-    and plugin hooks reject frontmatter-less .adoc files."""
+    and SpecValidator rejects frontmatter-less .adoc files."""
     import subprocess
 
     import pytest
 
-    from eidos.plugin.hooks import handle_stop_hook
+    from eidos.core.spec.validator import SpecValidator
     from eidos.vcs.diff import GitResolutionError, _resolve_base_and_merge_base
     from eidos.vcs.structural import _SpecDiffInspector
 
@@ -2521,13 +2514,13 @@ def test_deep_review_subsystem_4_shallow_clone_deleted_spec_and_json_cli(tmp_pat
     with pytest.raises(GitResolutionError, match="shallow"):
         _resolve_base_and_merge_base(repo, base_ref=None, head_ref="HEAD")
 
-    # 3. Stateless Stop hook surfaces non-exempt .adoc missing YAML frontmatter via 1-turn continuation payload
+    # 3. SpecValidator surfaces non-exempt .adoc missing YAML frontmatter
     dom_dir = tmp_path / "eidos" / "domains"
     dom_dir.mkdir(parents=True, exist_ok=True)
     (dom_dir / "dom-test.adoc").write_text("= Missing Frontmatter\nBody only.\n", encoding="utf-8")
-    res_doc = handle_stop_hook({}, workspace_root=tmp_path)
-    assert res_doc["decision"] == "continue"
-    assert "frontmatter delimiter ('---')" in res_doc["reason"]
+    val_rep = SpecValidator().validate_directory(tmp_path / "eidos")
+    assert not val_rep.is_clean
+    assert any("frontmatter delimiter ('---')" in msg for msgs in val_rep.schema_errors.values() for msg in msgs)
 
 
 def test_real_git_structural_and_design_drift_and_cache_mtime_hit(tmp_path):
@@ -5146,8 +5139,9 @@ def test_uic_invariants_planned_delta_verify_and_skipped_test_rejection(tmp_path
     empty_probe = tmp_path / "empty_probe"
     empty_probe.mkdir()
     assert _has_eidos_onboarding(empty_probe) is False
-    (empty_probe / ".cursor").mkdir()
-    (empty_probe / ".cursor" / ".eidos-manifest.json").write_text("{}\n", encoding="utf-8")
+    (empty_probe / "skills-lock.json").write_text(
+        '{"version": 1, "skills": {"eidos": {"source": "mchawa/eidos"}}}\n', encoding="utf-8"
+    )
     assert _has_eidos_onboarding(empty_probe) is True
     assert _materialize_head_snapshot(repo, tmp_path, repo / "eidos", "eidos", "HEAD") is None
     assert _materialize_head_snapshot(repo, repo, repo / "eidos", "eidos", "INVALID_REF_DOES_NOT_EXIST") is None
@@ -5510,10 +5504,9 @@ def test_ts_and_js_exported_variable_public_surface_drift(tmp_path: Path, monkey
 
 def test_agent_memory_classification_drift_and_stop_hook_isolation(tmp_path):
     """Verify INV-DRIFT-MEMORY-FILE-ISOLATION: eidos/memory/** isolates into memory_files without
-    misclassifying domains/memory/, preserves Stop hook zero-edit Q&A short-circuit, and never masks code drift."""
+    misclassifying domains/memory/, remains clean on memory-only edits, and never masks code drift."""
     import subprocess
 
-    from eidos.plugin.hooks import capture_session_baseline, handle_stop_hook
     from eidos.vcs.diff import classify_changed_files
     from eidos.vcs.drift import detect_drift
 
@@ -5561,10 +5554,7 @@ def test_agent_memory_classification_drift_and_stop_hook_isolation(tmp_path):
     assert cls.spec_files == ["eidos/domains/memory/domain.adoc"]
     assert cls.delta_files == []
 
-    # 2. Memory-only edit during a Q&A session preserves Stop hook short-circuit and clean drift
-    session_payload = {"session_id": "qa-mem-turn", "hook_event_name": "SessionStart", "cwd": str(repo)}
-    capture_session_baseline(session_payload, repo)
-
+    # 2. Memory-only edit produces clean drift
     (repo / "eidos" / "memory").mkdir(parents=True)
     (repo / "eidos" / "memory" / "mem-real-sqlite-a3f9.adoc").write_text(
         "---\n"
@@ -5581,9 +5571,6 @@ def test_agent_memory_classification_drift_and_stop_hook_isolation(tmp_path):
         "---\n= Memory: Never mock SQLite\n\n== Guidance\nUse tmp_path.\n",
         encoding="utf-8",
     )
-
-    stop_payload = {"session_id": "qa-mem-turn", "hook_event_name": "Stop", "cwd": str(repo), "stop_hook_active": False}
-    assert handle_stop_hook(stop_payload, repo) == {}
 
     drift_mem_only = detect_drift(repo, repo / "eidos", uncommitted=True)
     assert drift_mem_only.is_clean is True

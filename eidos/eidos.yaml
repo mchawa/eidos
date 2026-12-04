@@ -46,14 +46,7 @@ lifecycle:
 plugin:
   targets:
     - antigravity
-  launcher: eidos
   updates_check: true
-  hooks:
-    install: false
-    enabled: true
-    strict: null
-    fail_on_warnings: null
-    baseline_ttl_seconds: 86400
 
 portal:
   serve:

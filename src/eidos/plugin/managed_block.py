@@ -201,7 +201,11 @@ def is_managed_block_opted_out(path: Path, name: str) -> bool:
     return bool(_opt_out_re(name).search(_mask_fenced_code_blocks(text)))
 
 
-def render_managed_block(name: str, inner: str, targets: Mapping[str, str] | None = None) -> str:
+def render_managed_block(
+    name: str,
+    inner: str,
+    targets: Mapping[str, str] | None = None,
+) -> str:
     """Render a complete managed block (begin marker, inner content, end marker) without a trailing newline."""
     if not inner.endswith("\n"):
         inner += "\n"

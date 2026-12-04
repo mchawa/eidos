@@ -15,9 +15,9 @@ Commands are semantically organized into six functional panels in CLI help outpu
 3. **Knowledge Graph & AI Context**: Subgraph context extraction and SQLite/FTS5 knowledge graph maintenance.
 4. **Living Catalog & Mutations**: Specifications (`eidos spec`) and SpecDeltas (`eidos delta`).
 5. **Living Web Portal**: Local interactive web portal preview server and static site compilation.
-6. **Agent Ecosystem & Plugins**: Multi-agent skills installation, verification, updates, and lifecycle hooks conforming to `agentskills.io`.
+6. **Agent Ecosystem & Plugins**: Multi-agent skills installation, verification, and updates conforming to `agentskills.io`.
 
-> **Monorepo Multi-`eidos/` Auto-Routing**: When invoked from a Git monorepo root containing nested sub-project `eidos/` directories (both sub-project-only layouts and root + sub-project layouts), path-taking commands (`eidos context -f <path>`, `eidos index blast-radius <path>`, `eidos memory add -f <path>`, and path-shaped `spec`/`delta`/`memory` targets) auto-route to the owning sub-project, `eidos drift` and `eidos validate` automatically evaluate dirty or discovered sub-projects (preventing false-green root checks), `eidos hook` evaluates all modified sub-projects, and rootless monorepo commands without `--path` fail closed with `discovered_subprojects` hints instructing `-p <subproject>/eidos`.
+> **Monorepo Multi-`eidos/` Auto-Routing**: When invoked from a Git monorepo root containing nested sub-project `eidos/` directories (both sub-project-only layouts and root + sub-project layouts), path-taking commands (`eidos context -f <path>`, `eidos index blast-radius <path>`, `eidos memory add -f <path>`, and path-shaped `spec`/`delta`/`memory` targets) auto-route to the owning sub-project, `eidos drift` and `eidos validate` automatically evaluate dirty or discovered sub-projects (preventing false-green root checks), and rootless monorepo commands without `--path` fail closed with `discovered_subprojects` hints instructing `-p <subproject>/eidos`.
 
 ---
 
@@ -44,7 +44,7 @@ eidos info
 ---
 
 ### `eidos doctor`
-Verify optional repository configuration (`checks.repo_config`), Eidos tool installation, non-blocking PyPI release update availability (`checks.cli_update`, honoring `plugin.updates_check`), root `AGENTS.md` managed-block integrity (`checks.agents_md`), non-blocking open SpecDelta verification readiness (`checks.open_deltas`), non-blocking team operational memory health (`checks.team_memories`), Git repository status, specification directory health, knowledge graph index freshness, and installed agent plugin currency, `Stop` / `PreToolUse` hook health (`hooks_ok`, `hooks_status`, `target_hooks`, `hook_errors`), and non-blocking advisories for missing concrete `plugin.targets`:
+Verify optional repository configuration (`checks.repo_config`), Eidos tool installation, non-blocking PyPI release update availability (`checks.cli_update`, honoring `plugin.updates_check`), root `AGENTS.md` managed-block integrity (`checks.agents_md`), non-blocking open SpecDelta verification readiness (`checks.open_deltas`), non-blocking team operational memory health (`checks.team_memories`), Git repository status, specification directory health, knowledge graph index freshness, and installed agent plugin currency with non-blocking advisories for missing concrete `plugin.targets`:
 
 ```bash
 eidos doctor
@@ -54,7 +54,7 @@ eidos doctor --json
 
 Options:
 * `--path, -p PATH`: Path to the project or specifications directory (default: current directory).
-* `--json`: Output diagnostic report in JSON format (including `checks.repo_config`, `checks.cli_update`, `checks.agents_md`, `checks.open_deltas`, `checks.team_memories`, and `checks.agent_plugin` with `hooks_ok`, `hooks_status`, `target_hooks`, `hook_errors`, `configured_targets`, and `missing_configured_targets`).
+* `--json`: Output diagnostic report in JSON format (including `checks.repo_config`, `checks.cli_update`, `checks.agents_md`, `checks.open_deltas`, `checks.team_memories`, and `checks.agent_plugin` with `installed_targets`, `configured_targets`, and `missing_configured_targets`).
 
 ---
 
@@ -163,14 +163,7 @@ lifecycle:
 
 plugin:
   targets: ["claude", "cursor"]      # concrete targets only (excludes "all")
-  launcher: eidos                    # eidos | uvx
   updates_check: true
-  hooks:
-    install: false                   # default for `eidos plugin install --hooks/--no-hooks`
-    enabled: true                    # runtime kill-switch in `eidos hook`
-    strict: null                     # null inherits drift.strict
-    fail_on_warnings: null           # null inherits drift.fail_on_warnings
-    baseline_ttl_seconds: 86400
 
 portal:
   serve:
@@ -201,7 +194,6 @@ Environment variables override `eidos/eidos.yaml` and are themselves overridden 
 | `EIDOS_SEMANTIC_ENABLED` | `context.semantic.enabled` | `boolean` |
 | `EIDOS_SEMANTIC_VARIANT` | `context.semantic.variant` | `quantized \| fp32 \| fp16` |
 | `EIDOS_SEMANTIC_MIRROR_URL` | `context.semantic.model_mirror_url` | `http(s) URL` |
-| `EIDOS_HOOKS_ENABLED` | `plugin.hooks.enabled` | `boolean` |
 | `EIDOS_NO_UPDATE_CHECK` | `plugin.updates_check` (`false`) | `boolean` |
 | `EIDOS_FORCE_UPDATE_CHECK` | `plugin.updates_check` (`true`, when `EIDOS_NO_UPDATE_CHECK` is unset) | `boolean` |
 
@@ -666,34 +658,32 @@ Options:
 ## 6. Agent Ecosystem & Skills
 
 ### `eidos plugin`
-Manage and validate Eidos Agent Skills complying with the `agentskills.io` specification across all 9 supported AI coding assistants (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, and `all`):
+Manage and validate Eidos Agent Skills complying with the `agentskills.io` specification across Eidos's 24 natively supported AI coding assistants (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code`) plus any other lowercase `skills.sh` agent slug when `npx-skills` or `npx` is installed on `PATH`, harmonized with `npx-skills` / `npx skills` and root `skills-lock.json`:
 
 ```bash
-# Install Agent Skills for all 9 supported AI agents (skills + AGENTS.md, no hooks by default)
-eidos plugin install all
+# Install Agent Skills for multiple harnesses (skills + AGENTS.md + skills-lock.json)
+eidos plugin install claude cursor windsurf
 
-# Install Agent Skills with native Stop / PreToolUse lifecycle hooks enabled
-eidos plugin install all --hooks
+# Copy files into custom skill directories instead of creating relative symlinks
+eidos plugin install claude kilocode windsurf --copy
 
-# Omit [TARGET] when plugin.targets is configured in eidos/eidos.yaml:
+# Omit [TARGETS] when plugin.targets is configured in eidos/eidos.yaml:
 eidos plugin install
-eidos plugin install --no-hooks
 eidos plugin update
 
 # Or install for a specific target:
 eidos plugin install antigravity
-eidos plugin install antigravity --hooks
-eidos plugin install claude --hooks
-eidos plugin install cursor --hooks
-eidos plugin install codex --hooks
-eidos plugin install copilot --hooks
-eidos plugin install cline --hooks
+eidos plugin install claude
+eidos plugin install cursor
+eidos plugin install codex
+eidos plugin install copilot
+eidos plugin install cline
 eidos plugin install kilocode
 eidos plugin install open-code
 eidos plugin install aider
-
-# Configure hooks to use ephemeral uvx runner instead of global eidos binary:
-eidos plugin install all --hooks --launcher uvx
+eidos plugin install windsurf
+eidos plugin install roo
+eidos plugin install gemini-cli
 
 # Inspect installed vs bundled skills version
 eidos plugin version
@@ -701,32 +691,21 @@ eidos plugin version
 # Validate Agent Skills bundle conformance against agentskills.io standard
 eidos plugin validate
 
-# Display detailed Agent Skills metadata and lifecycle hooks
+# Display Agent Skills metadata and all 24 natively supported targets (or JSON)
 eidos plugin info
+eidos plugin info --json
 
-# Update installed skills to latest bundled engine version (preserves installed hook setting)
-eidos plugin update all
+# Update installed skills to latest bundled engine version
+eidos plugin update claude cursor windsurf
 
-# Uninstall skill files and agent hook configurations (<TARGET> is always required)
-eidos plugin uninstall all
+# Uninstall skill files and managed block references (at least one target is always required)
+eidos plugin uninstall claude cursor windsurf
 ```
 
 Sub-commands:
-* `install [TARGET]`: Installs Agent Skills into `.agents/skills/`, `.claude/skills/`, or `.aider/skills/` and client harness locations via manifest-tracked `TargetAdapter` projections (`[TARGET]` falls back to `plugin.targets` in `eidos/eidos.yaml`, exiting with code `2` if neither is provided; options: `--project-dir, -p`, `--force/--no-force`, `--launcher [eidos|uvx]`, `--hooks/--no-hooks` backed by `plugin.hooks.install`).
-* `uninstall <TARGET>`: Safely cleans up Eidos skill files and client hook configurations while preserving user-owned files (`<TARGET>` is strictly required for safety; `--project-dir, -p`).
+* `install [TARGETS]...`: Installs the unified `eidos` Agent Skill into canonical `.agents/skills/eidos/` (delegating to `npx-skills` / `npx --yes skills` when available with an offline pure-Python fallback for all 24 native targets, symlinking custom skill directories such as `.claude/skills/eidos`, `.kilocode/skills/eidos`, `.aider/skills/eidos`, `.windsurf/skills/eidos`, `.roo/skills/eidos`, etc. unless `--copy` is passed; other external `skills.sh` slugs require `npx-skills` or `npx` on `PATH`), updates root `skills-lock.json` while preserving third-party skills, and projects the canonical root `AGENTS.md` managed block (`[TARGETS]...` falls back to `plugin.targets` in `eidos/eidos.yaml`, exiting with code `2` if neither is provided; options: `--project-dir, -p`, `--force/--no-force`, `--copy/--no-copy`).
+* `uninstall <TARGETS>...`: Safely cleans up Eidos skill files (delegating `skills remove` for external `skills.sh` slugs when `npx-skills`/`npx` is available), `"eidos"` in `skills-lock.json`, and managed block target references while preserving user-owned files and third-party skills (`<TARGETS>...` is strictly required for safety; `--project-dir, -p`).
 * `version`: Displays and compares bundled vs installed skills version (`--project-dir, -p`).
-* `update [TARGET]`: Updates project-scoped skills to the latest bundled version and preserves the current hook state (`[TARGET]` falls back to `plugin.targets` in `eidos/eidos.yaml`, exiting with code `2` if neither is provided; `--project-dir, -p`, `--launcher [eidos|uvx]`).
+* `update [TARGETS]...`: Updates project-scoped skills to the latest bundled version (`[TARGETS]...` falls back to `plugin.targets` in `eidos/eidos.yaml`, exiting with code `2` if neither is provided; `--project-dir, -p`).
 * `validate`: Validates an Agent Skills bundle against `agentskills.io` frontmatter rules and SemVer 2.0.0 versioning.
-* `info`: Displays Agent Skills package metadata, skills, and lifecycle hooks.
-
----
-
-### `eidos hook`
-Stateless session-baseline-aware CLI-native `Stop` / `PreToolUse` (`attempt_completion`) / `SessionStart` lifecycle hook handler invoked by AI coding agent harnesses to verify specification schemas, invariant test bindings, and spec-to-code synchronization (honors `plugin.hooks.{enabled,strict,fail_on_warnings,baseline_ttl_seconds}` from `eidos/eidos.yaml` and `EIDOS_HOOKS_ENABLED`):
-
-```bash
-eidos hook
-```
-
-Options:
-* `--path, -p PATH`: Repository root or `eidos` directory path.
+* `info [PATH] [--json]`: Displays Agent Skills package metadata, bundled skills, and all 24 natively supported targets (directory, canonical/symlink layout, and `AGENTS.md` bridges) in Rich tabular or `--json` format.

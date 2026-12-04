@@ -961,7 +961,7 @@ def test_memory_cli_subcommands_and_nonblocking_audit(tmp_path: Path) -> None:
 
 def test_doctor_team_memories_advisory_nonblocking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify INV-DOCTOR-TEAM-MEMORY-ADVISORY: eidos doctor surfaces strictly non-blocking checks.team_memories in Rich and --json outputs without failing healthy or exit code 0."""
-    import eidos.cli.doctor_hook_commands as doc_cmd_mod
+    import eidos.cli.doctor_commands as doc_cmd_mod
 
     monkeypatch.setattr(
         doc_cmd_mod,
@@ -1129,7 +1129,6 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     from eidos.core.spec.models import infer_entity_type_from_path
     from eidos.core.spec.parser import parse_spec_file
     from eidos.core.spec.validator import SpecValidator
-    from eidos.plugin.hooks import handle_stop_hook
     from eidos.portal.generator import get_portal_data
     from eidos.vcs.diff import classify_changed_files
 
@@ -1440,8 +1439,4 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     pdata = get_portal_data(eidos_dir)
     assert any(m["id"] == "MEM-MALFORMED-9999" for m in pdata["memories"])
     assert pdata["validation"]["is_clean"] is False  # schema error reported cleanly without HTTP 500
-
-    # Stop hook does not short-circuit on schema-invalid memory edit
-    stop_res = handle_stop_hook({"modified_files": [str(malformed.relative_to(repo))]}, repo)
-    assert stop_res != {"decision": "allow"}
     malformed.unlink()

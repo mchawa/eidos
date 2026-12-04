@@ -1,71 +1,35 @@
-"""Project-scoped installer and uninstaller for Eidos Agent Plugins across AI agent environments."""
+"""Project-scoped installer and uninstaller for Eidos Agent Skills across AI coding harnesses."""
+
+from __future__ import annotations
 
 import contextlib
 import enum
 import hashlib
-import os
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-
-import orjson
 
 from eidos.core.workspace.assets import get_plugin_reference_dir
-from eidos.plugin.hook_adapters import (
-    MANIFEST_FILENAME,
-    _antigravity_configure_hooks,
-    _check_not_symlink,
-    _claude_configure_hooks,
-    _claude_extra_uninstall,
-    _cline_configure_hooks,
-    _cline_extra_uninstall,
-    _codex_configure_hooks,
-    _copilot_configure_hooks,
-    _cursor_configure_hooks,
-    _remove_project_antigravity_hooks,
-    _remove_project_codex_hooks,
-    _remove_project_copilot_hooks,
-    _remove_project_cursor_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    TARGET_HOOK_PATHS as TARGET_HOOK_PATHS,
-)
-from eidos.plugin.hook_adapters import (
-    _remove_project_claude_settings as _remove_project_claude_settings,
-)
-from eidos.plugin.hook_adapters import (
-    _remove_project_cline_hooks as _remove_project_cline_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    _update_project_antigravity_hooks as _update_project_antigravity_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    _update_project_claude_settings as _update_project_claude_settings,
-)
-from eidos.plugin.hook_adapters import (
-    _update_project_cline_hooks as _update_project_cline_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    _update_project_codex_hooks as _update_project_codex_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    _update_project_copilot_hooks as _update_project_copilot_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    _update_project_cursor_hooks as _update_project_cursor_hooks,
-)
-from eidos.plugin.hook_adapters import (
-    check_target_hook_health as check_target_hook_health,
-)
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
     read_managed_block,
     remove_managed_block,
     upsert_managed_block,
+)
+from eidos.plugin.skills_lock import (
+    EIDOS_SKILL_NAME,
+    NATIVE_CUSTOM_SKILLS_DIRS,
+    SKILLS_LOCK_FILENAME,
+    _check_not_symlink,
+    normalize_plugin_target,
+    read_installed_skill_version,
+    remove_skills_lock_entry,
+    run_external_skills_add,
+    run_external_skills_remove,
+    upsert_skills_lock_entry,
 )
 from eidos.plugin.version import (
     get_bundled_plugin_version,
@@ -74,19 +38,33 @@ from eidos.plugin.version import (
 
 
 class PluginInstallTarget(enum.StrEnum):
-    # Every target also projects the shared Eidos block into the root AGENTS.md (DEC-PLUGIN-AGENTS-MD-MANAGED-BLOCK).
-    ANTIGRAVITY = "antigravity"  # Configures .agents/skills + opt-in .agents/hooks.json
-    CLAUDE = (
-        "claude"  # Claude Code skills (.claude/skills), opt-in Stop hook (.claude/settings.json), CLAUDE.md @AGENTS.md
-    )
-    CURSOR = "cursor"  # Configures .agents/skills + opt-in .cursor/hooks.json (loop_limit: 1)
-    AIDER = "aider"  # Configures .aider/skills and adds AGENTS.md to .aider.conf.yml read:
-    CLINE = "cline"  # Configures .agents/skills + opt-in .clinerules/hooks/PreToolUse (attempt_completion)
-    KILOCODE = "kilocode"  # Configures .agents/skills; reads root AGENTS.md natively
-    OPEN_CODE = "open-code"  # Configures .agents/skills; reads root AGENTS.md natively
-    CODEX = "codex"  # Configures .agents/skills + opt-in .codex/hooks.json
-    COPILOT = "copilot"  # Configures .agents/skills + opt-in .github/hooks/hooks.json
-    ALL = "all"  # Installs all agent skills and configurations
+    # Every target projects the shared Eidos block into the root AGENTS.md (DEC-PLUGIN-AGENTS-MD-MANAGED-BLOCK).
+    # Universal `.agents/skills` targets:
+    ANTIGRAVITY = "antigravity"
+    CURSOR = "cursor"
+    CLINE = "cline"
+    OPEN_CODE = "open-code"
+    CODEX = "codex"
+    COPILOT = "copilot"
+    AMP = "amp"
+    GEMINI_CLI = "gemini-cli"
+    ZED = "zed"
+    WARP = "warp"
+    # Custom skill directory targets (symlinked to `.agents/skills/eidos` by default, or copied with `--copy`):
+    CLAUDE = "claude"
+    AIDER = "aider"
+    KILOCODE = "kilocode"
+    WINDSURF = "windsurf"
+    ROO = "roo"
+    GOOSE = "goose"
+    CONTINUE = "continue"
+    KIRO_CLI = "kiro-cli"
+    JUNIE = "junie"
+    TRAE = "trae"
+    AUGMENT = "augment"
+    DEVIN = "devin"
+    OPENHANDS = "openhands"
+    QWEN_CODE = "qwen-code"
 
 
 @dataclass
@@ -109,7 +87,6 @@ class UninstallResult:
 
 def locate_plugin_bundle() -> Path:
     """Find the canonical Eidos Agent Skills reference package."""
-    # 1. Check assets/plugin_reference via asset locator
     try:
         ref_dir = get_plugin_reference_dir()
         if ref_dir.exists() and (ref_dir / "skills").is_dir():
@@ -117,7 +94,6 @@ def locate_plugin_bundle() -> Path:
     except OSError:
         pass
 
-    # 2. Check repo root assets/plugin_reference
     local_assets = Path.cwd() / "assets" / "plugin_reference"
     if local_assets.exists() and (local_assets / "skills").is_dir():
         return local_assets
@@ -125,14 +101,9 @@ def locate_plugin_bundle() -> Path:
     raise FileNotFoundError("Could not locate Eidos plugin reference in assets or repository.")
 
 
-ACTIVE_EIDOS_SKILLS: frozenset[str] = frozenset({"eidos"})
+ACTIVE_EIDOS_SKILLS: frozenset[str] = frozenset({EIDOS_SKILL_NAME})
 
-
-# Shared, user-owned files that Eidos edits only through managed blocks or merges; they are never recorded in
-# (or unlinked from) an installation manifest.
-SHARED_USER_FILES: frozenset[str] = frozenset(
-    {"AGENTS.md", "CLAUDE.md", ".aider.conf.yml", "settings.json", "hooks.json"}
-)
+SHARED_USER_FILES: frozenset[str] = frozenset({"AGENTS.md", "CLAUDE.md", ".aider.conf.yml", SKILLS_LOCK_FILENAME})
 
 AGENTS_MD_FILENAME = "AGENTS.md"
 AGENTS_MD_BLOCK = "agents-md"
@@ -140,6 +111,7 @@ CLAUDE_MD_FILENAME = "CLAUDE.md"
 CLAUDE_IMPORT_BLOCK = "claude-import"
 AGENTS_MD_TEMPLATE_REL = Path("agents-md") / "block.md"
 _CLAUDE_AGENTS_IMPORT_RE = re.compile(r"^[ \t]*@(?:\./)?AGENTS\.md[ \t]*\r?$", re.M)
+_CANONICAL_SKILL_REL_TARGET = Path("..") / ".." / ".agents" / "skills" / EIDOS_SKILL_NAME
 
 
 def _compute_sha256(file_path: Path) -> str:
@@ -151,151 +123,61 @@ def _compute_sha256(file_path: Path) -> str:
     return h.hexdigest()
 
 
-def _has_symlink_between(child: Path, ancestor: Path) -> bool:
-    """Return True if `child` or any directory between `child` and `ancestor` is a symlink."""
-    if child.is_symlink():
-        return True
-    for parent in child.parents:
-        if parent == ancestor:
-            break
-        if parent.is_symlink():
+def _can_use_canonical_agents_dir(root: Path) -> bool:
+    """Return True when `.agents`, `.agents/skills`, and `.agents/skills/eidos` have no symlinked segments."""
+    agents_dir = root / ".agents"
+    skills_dir = agents_dir / "skills"
+    eidos_dir = skills_dir / EIDOS_SKILL_NAME
+    return not (agents_dir.is_symlink() or skills_dir.is_symlink() or eidos_dir.is_symlink())
+
+
+def _is_canonical_skill_symlink(skill_dir: Path, root: Path) -> bool:
+    """Return True strictly when `skill_dir` is a symlink resolving to non-symlink `<root>/.agents/skills/eidos`."""
+    if not skill_dir.is_symlink() or not _can_use_canonical_agents_dir(root):
+        return False
+    canonical = root / ".agents" / "skills" / EIDOS_SKILL_NAME
+    try:
+        return skill_dir.resolve() == canonical.resolve()
+    except OSError:
+        return False
+
+
+def _has_local_skill_modifications(installed_skill_dir: Path, bundled_skill_dir: Path) -> bool:
+    """Return True if any existing file in `installed_skill_dir` differs from `bundled_skill_dir`."""
+    if not installed_skill_dir.is_dir() or not bundled_skill_dir.is_dir():
+        return False
+    for bundled_file in sorted(bundled_skill_dir.rglob("*")):
+        if not bundled_file.is_file() or bundled_file.name.startswith("."):
+            continue
+        rel = bundled_file.relative_to(bundled_skill_dir)
+        dest_file = installed_skill_dir / rel
+        if (
+            dest_file.is_file()
+            and not dest_file.is_symlink()
+            and _compute_sha256(dest_file) != _compute_sha256(bundled_file)
+        ):
             return True
     return False
 
 
-def _read_manifest_targets(target_dir: Path) -> dict[str, dict[str, Any]]:
-    """Read per-target installation metadata ('targets') from target_dir/.eidos-manifest.json."""
-    manifest_file = target_dir / MANIFEST_FILENAME
-    if not manifest_file.is_file():
-        return {}
-    try:
-        data = orjson.loads(manifest_file.read_bytes())
-        targets = data.get("targets") if isinstance(data, dict) else None
-        if isinstance(targets, dict):
-            return {str(k): dict(v) for k, v in targets.items() if isinstance(k, str) and isinstance(v, dict)}
-    except (OSError, orjson.JSONDecodeError, ValueError):
-        pass
-    return {}
-
-
-def _read_manifest_skipped_files(target_dir: Path) -> list[str]:
-    """Read 'skipped_files' recorded during non-force upgrades from target_dir/.eidos-manifest.json."""
-    manifest_file = target_dir / MANIFEST_FILENAME
-    if not manifest_file.is_file():
-        return []
-    try:
-        data = orjson.loads(manifest_file.read_bytes())
-        skipped = data.get("skipped_files") if isinstance(data, dict) else None
-        if isinstance(skipped, list):
-            return sorted({str(item) for item in skipped if isinstance(item, str) and item.strip()})
-    except (OSError, orjson.JSONDecodeError, ValueError):
-        pass
-    return []
-
-
-def _write_installation_manifest(
-    target_dir: Path,
-    created_files: list[Path] | None = None,
-    target_name: str | None = None,
-    hooks: bool = False,
-    launcher: str = "eidos",
-    skipped_files: list[Path] | None = None,
-    force: bool = False,
-) -> Path:
-    """Generate .eidos-manifest.json in target_dir storing relative file paths, SHA-256 digests, and target metadata."""
-    _check_not_symlink(target_dir)
-    manifest_file = target_dir / MANIFEST_FILENAME
-    _check_not_symlink(manifest_file, root=target_dir)
-
-    existing_files: dict[str, str] = {}
-    existing_targets: dict[str, dict[str, Any]] = {}
-    existing_skipped: set[str] = set()
-    if manifest_file.exists():
-        try:
-            old_data = orjson.loads(manifest_file.read_bytes())
-            if isinstance(old_data, dict):
-                old_targets = old_data.get("targets")
-                if isinstance(old_targets, dict):
-                    for k, v in old_targets.items():
-                        if isinstance(k, str) and isinstance(v, dict):
-                            existing_targets[k] = dict(v)
-                old_skipped = old_data.get("skipped_files")
-                if isinstance(old_skipped, list) and not force and skipped_files is None:
-                    for item in old_skipped:
-                        if isinstance(item, str) and item.strip():
-                            existing_skipped.add(item)
-                if created_files is not None:
-                    old_files = old_data.get("files", {})
-                    if isinstance(old_files, dict):
-                        for rel_path, digest in old_files.items():
-                            candidate = target_dir / rel_path
-                            if candidate.is_file() and not _has_symlink_between(candidate, target_dir):
-                                existing_files[rel_path] = str(digest)
-        except (OSError, orjson.JSONDecodeError, ValueError):
-            existing_files = {}
-            existing_targets = {}
-            existing_skipped = set()
-
-    if target_name is not None:
-        existing_targets[target_name] = {
-            "hooks": bool(hooks),
-            "launcher": launcher,
-        }
-
-    rel_skipped: set[str] = set() if force else set(existing_skipped)
-    if skipped_files is not None and not force:
-        for sf in sorted(skipped_files):
-            try:
-                rel_s = str(sf.relative_to(target_dir))
-            except ValueError:
-                continue
-            if rel_s in SHARED_USER_FILES or _has_symlink_between(sf, target_dir):
-                continue
-            if sf.is_file():
-                existing_files[rel_s] = _compute_sha256(sf)
-                rel_skipped.add(rel_s)
-
-    manifest_data: dict[str, Any] = {
-        "version": get_bundled_plugin_version(),
-        "files": existing_files,
-        "skipped_files": sorted(rel_skipped),
-        "targets": dict(sorted(existing_targets.items())),
-    }
-    if created_files is not None:
-        file_list = [f for f in created_files if f.is_file() and f.resolve() != manifest_file.resolve()]
-    else:
-        file_list = [
-            f
-            for f in target_dir.rglob("*")
-            if f.is_file() and f.name != MANIFEST_FILENAME and not _has_symlink_between(f, target_dir)
-        ]
-
-    for f in sorted(file_list):
-        try:
-            rel = str(f.relative_to(target_dir))
-        except ValueError:
+def _canonical_matches_bundle(canonical_skill_dir: Path, bundled_skill_dir: Path, bundled_version: str) -> bool:
+    """Return True if `canonical_skill_dir` matches every file and version in `bundled_skill_dir`."""
+    if not canonical_skill_dir.is_dir() or not bundled_skill_dir.is_dir():
+        return False
+    if read_installed_skill_version(canonical_skill_dir / "SKILL.md") != bundled_version:
+        return False
+    for bundled_file in sorted(bundled_skill_dir.rglob("*")):
+        if not bundled_file.is_file() or bundled_file.name.startswith("."):
             continue
-        if rel in SHARED_USER_FILES or _has_symlink_between(f, target_dir):
-            continue
-        manifest_data["files"][rel] = _compute_sha256(f)
-
-    manifest_file.write_bytes(orjson.dumps(manifest_data, option=orjson.OPT_INDENT_2) + b"\n")
-
-    return manifest_file
-
-
-def _prune_empty_dirs(root_dir: Path) -> None:
-    """Recursively remove empty subdirectories inside root_dir (bottom-up)."""
-    if not root_dir.exists() or not root_dir.is_dir():
-        return
-    for dirpath, _dirnames, _filenames in os.walk(root_dir, topdown=False):
-        d = Path(dirpath)
-        if d != root_dir and not d.is_symlink():
-            try:
-                if not any(d.iterdir()):
-                    d.rmdir()
-            except OSError:
-                pass
+        rel = bundled_file.relative_to(bundled_skill_dir)
+        dest_file = canonical_skill_dir / rel
+        if (
+            not dest_file.is_file()
+            or dest_file.is_symlink()
+            or _compute_sha256(dest_file) != _compute_sha256(bundled_file)
+        ):
+            return False
+    return True
 
 
 def _copy_skills_flat(
@@ -321,7 +203,7 @@ def _copy_skills_flat(
             dest_skill_dir = target_skills_dir / item.name
             _check_not_symlink(dest_skill_dir, root=target_skills_dir)
             dest_skill_dir.mkdir(parents=True, exist_ok=True)
-            for file_path in item.rglob("*"):
+            for file_path in sorted(item.rglob("*")):
                 if file_path.is_file():
                     rel = file_path.relative_to(item)
                     dest_file = dest_skill_dir / rel
@@ -336,6 +218,68 @@ def _copy_skills_flat(
                     shutil.copy2(file_path, dest_file)
                     created.append(dest_file)
     return created
+
+
+def _install_linked_or_copied_skill(
+    root: Path,
+    source_dir: Path,
+    target_skills_dir: Path,
+    *,
+    force: bool = False,
+    copy: bool = False,
+    skipped_out: list[Path] | None = None,
+) -> tuple[list[Path], Path]:
+    """Install Eidos skill into a custom client skills dir via canonical relative symlink or copy fallback.
+
+    Returns ``(created_files, lock_source_skill_dir)``.
+    """
+    _check_not_symlink(target_skills_dir, root=root)
+    dest_skill_dir = target_skills_dir / EIDOS_SKILL_NAME
+    canonical_skills_dir = root / ".agents" / "skills"
+    canonical_skill_dir = canonical_skills_dir / EIDOS_SKILL_NAME
+    use_canonical_link = (not copy) and _can_use_canonical_agents_dir(root)
+
+    if dest_skill_dir.is_symlink():
+        if not _is_canonical_skill_symlink(dest_skill_dir, root):
+            raise FileExistsError(
+                f"Destination path '{dest_skill_dir}' is a symlink; refusing to write through symlink."
+            )
+        if copy:
+            dest_skill_dir.unlink()
+            created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
+            return created, dest_skill_dir
+        canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=force, skipped_out=skipped_out)
+        return [dest_skill_dir, *canonical_created], canonical_skill_dir
+
+    if dest_skill_dir.exists():
+        if not force:
+            created = _copy_skills_flat(source_dir, target_skills_dir, force=False, skipped_out=skipped_out)
+            lock_dir = canonical_skill_dir if (canonical_skill_dir / "SKILL.md").is_file() else dest_skill_dir
+            return created, lock_dir
+        if use_canonical_link:
+            canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=True, skipped_out=skipped_out)
+            shutil.rmtree(dest_skill_dir)
+            try:
+                dest_skill_dir.symlink_to(_CANONICAL_SKILL_REL_TARGET, target_is_directory=True)
+                return [dest_skill_dir, *canonical_created], canonical_skill_dir
+            except OSError:
+                created = _copy_skills_flat(source_dir, target_skills_dir, force=True, skipped_out=skipped_out)
+                return created, dest_skill_dir
+        created = _copy_skills_flat(source_dir, target_skills_dir, force=True, skipped_out=skipped_out)
+        return created, dest_skill_dir
+
+    if use_canonical_link:
+        canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=force, skipped_out=skipped_out)
+        target_skills_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            dest_skill_dir.symlink_to(_CANONICAL_SKILL_REL_TARGET, target_is_directory=True)
+            return [dest_skill_dir, *canonical_created], canonical_skill_dir
+        except OSError:
+            created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
+            return created, dest_skill_dir
+
+    created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
+    return created, dest_skill_dir
 
 
 _TOP_READ_KEY_RE = re.compile(r"^read[ \t]*:(?P<rest>.*)$")
@@ -540,75 +484,6 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
     return True
 
 
-def _uninstall_from_manifest(target_dir: Path, target_name: str | None = None) -> bool:
-    """Remove manifest-tracked files without wiping shared parent (or remove one target from a shared multi-target manifest)."""
-    if not target_dir.exists():
-        return False
-
-    manifest_file = target_dir / MANIFEST_FILENAME
-    if not manifest_file.exists():
-        return False
-
-    removed_any = False
-    try:
-        data = orjson.loads(manifest_file.read_bytes())
-        files_entry = data.get("files", {}) if isinstance(data, dict) else {}
-        targets_entry = data.get("targets", {}) if isinstance(data, dict) else {}
-    except (OSError, orjson.JSONDecodeError, ValueError):
-        data = {}
-        files_entry = {}
-        targets_entry = {}
-
-    if target_name and isinstance(targets_entry, dict) and target_name in targets_entry:
-        targets_entry.pop(target_name, None)
-        removed_any = True
-        if targets_entry:
-            data["targets"] = dict(sorted(targets_entry.items()))
-            if isinstance(files_entry, dict):
-                data["files"] = files_entry
-            with contextlib.suppress(OSError):
-                manifest_file.write_bytes(orjson.dumps(data, option=orjson.OPT_INDENT_2) + b"\n")
-            return True
-
-    rel_paths = (
-        list(files_entry.keys())
-        if isinstance(files_entry, dict)
-        else ([str(p) for p in files_entry] if isinstance(files_entry, list) else [])
-    )
-    for rel_path in sorted(rel_paths, reverse=True):
-        if rel_path in SHARED_USER_FILES:
-            continue
-        f_path = target_dir / rel_path
-        if f_path.parent != target_dir and _has_symlink_between(f_path.parent, target_dir):
-            continue
-        if f_path.is_symlink() or f_path.is_file():
-            with contextlib.suppress(OSError):
-                f_path.unlink()
-                removed_any = True
-        elif f_path.is_dir():
-            with contextlib.suppress(OSError):
-                f_path.rmdir()
-                removed_any = True
-
-    if manifest_file.exists():
-        with contextlib.suppress(OSError):
-            manifest_file.unlink()
-            removed_any = True
-
-    _prune_empty_dirs(target_dir)
-
-    if target_dir.exists() and not target_dir.is_symlink() and not any(target_dir.iterdir()):
-        with contextlib.suppress(OSError):
-            target_dir.rmdir()
-
-    return removed_any
-
-
-# ---------------------------------------------------------------------------
-# Table-Driven Target Adapter Registry (CMP-PLUGIN-INSTALLER)
-# ---------------------------------------------------------------------------
-
-
 def _prune_empty_dirs_list(root: Path, rel_dirs: tuple[str, ...]) -> None:
     """Prune empty directories in order if they exist and contain no entries."""
     for rel in rel_dirs:
@@ -616,6 +491,47 @@ def _prune_empty_dirs_list(root: Path, rel_dirs: tuple[str, ...]) -> None:
         if d.exists() and not d.is_symlink() and d.is_dir() and not any(d.iterdir()):
             with contextlib.suppress(OSError):
                 d.rmdir()
+
+
+def _read_agents_md_targets(root: Path) -> dict[str, str]:
+    """Return the recorded `{target: skills_dir}` map from root `AGENTS.md` (empty if absent/malformed)."""
+    agents_md = root / AGENTS_MD_FILENAME
+    if not agents_md.is_file() or agents_md.is_symlink():
+        return {}
+    try:
+        block = read_managed_block(agents_md, AGENTS_MD_BLOCK)
+    except (ValueError, OSError, UnicodeDecodeError):
+        return {}
+    return dict(block.targets) if block is not None else {}
+
+
+def _all_known_custom_skill_dirs() -> tuple[str, ...]:
+    """Return all native custom client skills directories (e.g. `.claude/skills`, `.windsurf/skills`)."""
+    return tuple(dict.fromkeys(NATIVE_CUSTOM_SKILLS_DIRS.values()))
+
+
+def _canonical_agents_skill_still_referenced(root: Path, remaining_targets: dict[str, str]) -> bool:
+    """Return True if any remaining Eidos target or active internal symlink still relies on `.agents/skills/eidos`."""
+    if any(skills_dir == ".agents/skills" for skills_dir in remaining_targets.values()):
+        return True
+    for skills_rel in _all_known_custom_skill_dirs():
+        link_cand = root / skills_rel / EIDOS_SKILL_NAME
+        if _is_canonical_skill_symlink(link_cand, root):
+            return True
+    return False
+
+
+def _any_eidos_skill_installed(root: Path, remaining_targets: dict[str, str]) -> bool:
+    """Return True if any Eidos skill installation remains on disk or in root `AGENTS.md`."""
+    if remaining_targets:
+        return True
+    for skills_rel in (".agents/skills", *_all_known_custom_skill_dirs()):
+        skills_dir = root / skills_rel
+        if skills_dir.is_symlink():
+            continue
+        if (skills_dir / EIDOS_SKILL_NAME / "SKILL.md").is_file():
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -659,26 +575,27 @@ def render_agents_md_block(
     """Render the AGENTS.md block body, listing each unique recorded skill location and any monorepo sub-projects."""
     if targets:
         unique_dirs = dict.fromkeys(skills_dir for _t, skills_dir in sorted(targets.items()))
-        locations = "\n".join(f"- `{skills_dir}/eidos/SKILL.md`" for skills_dir in unique_dirs)
+        locations = "\n".join(f"- `{skills_dir}/{EIDOS_SKILL_NAME}/SKILL.md`" for skills_dir in unique_dirs)
     else:
         locations = "- (no skill locations recorded)"
     sub_note = f" Sub-projects: {', '.join(f'`{p}`' for p in subprojects)}." if subprojects else ""
     return template.replace("{{skill_locations}}", locations).replace("{{subprojects_note}}", sub_note)
 
 
-def _is_target_still_installed(root: Path, target_name: str, skills_dir: str) -> bool:
-    """Return True if target_name still has its installed skills on disk and in any shared manifest."""
-    if not (root / skills_dir / "eidos" / "SKILL.md").is_file():
+def _is_target_still_installed(root: Path, _target_name: str, skills_dir: str) -> bool:
+    """Return True if the recorded skills directory still holds an installed `eidos/SKILL.md`."""
+    skills_path = root / skills_dir
+    if skills_path.is_symlink():
         return False
-    if skills_dir == ".agents/skills":
-        manifest_targets = _read_manifest_targets(root / ".agents")
-        if manifest_targets:
-            return target_name in manifest_targets
-    return True
+    return (skills_path / EIDOS_SKILL_NAME / "SKILL.md").is_file()
 
 
 def project_agents_md_block(
-    root: Path, source_dir: Path, target_name: str, skills_dir: str, force: bool = False
+    root: Path,
+    source_dir: Path,
+    target_name: str,
+    skills_dir: str,
+    force: bool = False,
 ) -> BlockResult | None:
     """Upsert the shared 'agents-md' block into the root AGENTS.md for one install target."""
     template = _load_agents_md_template(source_dir)
@@ -770,7 +687,6 @@ def project_claude_import_block(root: Path, force: bool = False) -> BlockResult 
     """Upsert a one-line '@AGENTS.md' import block into the root CLAUDE.md (skipped if the user already imports it)."""
     claude_md = root / CLAUDE_MD_FILENAME
     if claude_md.is_symlink():
-        # A common layout symlinks CLAUDE.md to AGENTS.md: Claude Code then already loads the AGENTS.md block.
         with contextlib.suppress(OSError):
             if claude_md.resolve() == (root / AGENTS_MD_FILENAME).resolve():
                 return None
@@ -804,11 +720,16 @@ def _block_warning(label: str, result: BlockResult | None) -> str:
     return f" Warning: {label} block not updated ({result.status.value}: {result.detail})."
 
 
+# ---------------------------------------------------------------------------
+# Table-Driven Target Adapter Registry (CMP-PLUGIN-INSTALLER)
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class TargetAdapter:
     """Declarative table-driven adapter encapsulating target-specific skills installation and uninstallation."""
 
-    target: PluginInstallTarget
+    target: PluginInstallTarget | str
     name: str
     plugin_subdir: str | None = None
     skills_subdir: str | None = None
@@ -818,10 +739,11 @@ class TargetAdapter:
     uninstall_removed_message: str = ""
     uninstall_clean_message: str = ""
     prune_dirs: tuple[str, ...] = ()
-    post_install_hook: Callable[[Path, Path, bool, str], list[Path]] | None = None
-    configure_hooks: Callable[[Path, str, bool], list[Path]] | None = None
+    post_install_hook: Callable[[Path, Path, bool], list[Path]] | None = None
     extra_uninstall_hook: Callable[[Path], bool] | None = None
     claude_import: bool = False
+    use_canonical_link: bool = False
+    requires_external_cli: bool = False
 
     def skills_dir(self) -> str | None:
         """Return the repository-relative directory where this target installs the Eidos skills."""
@@ -836,19 +758,19 @@ class TargetAdapter:
         root: Path,
         source_dir: Path,
         force: bool = False,
-        launcher: str = "eidos",
         force_blocks: bool | None = None,
-        hooks: bool = False,
+        *,
+        copy: bool = False,
+        external_used: bool = False,
     ) -> InstallResult:
-        """Execute declarative installation pipeline for this target.
+        """Execute declarative installation pipeline for this target."""
+        if self.requires_external_cli and not external_used:
+            raise RuntimeError(
+                f"Target '{self.name}' is not a built-in Eidos target and requires 'npx-skills' "
+                "(uv tool install npx-skills) or Node 'npx' on PATH."
+            )
 
-        ``force_blocks`` controls whether hand-edited managed blocks (AGENTS.md / CLAUDE.md) may be overwritten;
-        it defaults to ``force`` but ``update_plugin`` always passes False.
-        ``hooks`` (default False) controls whether the target's native Stop hook is installed.
-        """
         overwrite_blocks = force if force_blocks is None else force_blocks
-        supports_hooks = self.configure_hooks is not None
-        effective_hooks = bool(hooks and supports_hooks)
         created: list[Path] = []
         skipped: list[Path] = []
         plugin_dir = (root / self.plugin_subdir) if self.plugin_subdir else None
@@ -859,25 +781,28 @@ class TargetAdapter:
             _check_not_symlink(root / self.skills_subdir, root=root)
 
         if self.post_install_hook is not None:
-            created.extend(self.post_install_hook(root, source_dir, force, launcher))
+            created.extend(self.post_install_hook(root, source_dir, force))
 
-        if self.configure_hooks is not None:
-            created.extend(self.configure_hooks(root, launcher, effective_hooks))
-
+        lock_skill_dir: Path | None = None
         if self.skills_subdir is not None:
-            created.extend(_copy_skills_flat(source_dir, root / self.skills_subdir, force=force, skipped_out=skipped))
+            target_skills_path = root / self.skills_subdir
+            if self.use_canonical_link:
+                skill_files, lock_skill_dir = _install_linked_or_copied_skill(
+                    root,
+                    source_dir,
+                    target_skills_path,
+                    force=force,
+                    copy=copy,
+                    skipped_out=skipped,
+                )
+                created.extend(skill_files)
+            else:
+                created.extend(_copy_skills_flat(source_dir, target_skills_path, force=force, skipped_out=skipped))
+                lock_skill_dir = target_skills_path / EIDOS_SKILL_NAME
 
-        if plugin_dir is not None:
-            manifest = _write_installation_manifest(
-                plugin_dir,
-                created,
-                target_name=self.name,
-                hooks=effective_hooks,
-                launcher=launcher,
-                skipped_files=skipped,
-                force=force,
-            )
-            created.append(manifest)
+        if lock_skill_dir is not None and (lock_skill_dir / "SKILL.md").is_file():
+            lock_path = upsert_skills_lock_entry(root, lock_skill_dir)
+            created.append(lock_path)
 
         message = self.install_message
         if skipped:
@@ -907,22 +832,17 @@ class TargetAdapter:
             created_files=created,
         )
 
-    def uninstall(self, root: Path) -> UninstallResult:
+    def uninstall(self, root: Path, *, allow_external_cli: bool = True) -> UninstallResult:
         """Execute declarative uninstallation pipeline for this target."""
         was_removed = False
-        plugin_dir = (root / self.plugin_subdir) if self.plugin_subdir else None
 
-        if (
-            plugin_dir is not None
-            and plugin_dir.exists()
-            and _uninstall_from_manifest(plugin_dir, target_name=self.name)
+        if self.requires_external_cli and run_external_skills_remove(
+            root, [self.name], allow_external_cli=allow_external_cli
         ):
             was_removed = True
 
         if self.extra_uninstall_hook is not None and self.extra_uninstall_hook(root):
             was_removed = True
-
-        _prune_empty_dirs_list(root, self.prune_dirs)
 
         agents_res = prune_agents_md_block(root, self.name)
         if agents_res is not None and agents_res.status in (BlockStatus.REMOVED, BlockStatus.UPDATED):
@@ -932,6 +852,36 @@ class TargetAdapter:
             claude_res = remove_claude_import_block(root)
             if claude_res is not None and claude_res.status is BlockStatus.REMOVED:
                 was_removed = True
+
+        remaining_targets = _read_agents_md_targets(root)
+
+        if self.use_canonical_link and self.skills_subdir is not None:
+            dest_skill_dir = root / self.skills_subdir / EIDOS_SKILL_NAME
+            if not (root / self.skills_subdir).is_symlink():
+                if dest_skill_dir.is_symlink():
+                    with contextlib.suppress(OSError):
+                        dest_skill_dir.unlink()
+                        was_removed = True
+                elif dest_skill_dir.is_dir():
+                    with contextlib.suppress(OSError):
+                        shutil.rmtree(dest_skill_dir)
+                        was_removed = True
+            _prune_empty_dirs_list(root, self.prune_dirs)
+
+        canonical_skill_dir = root / ".agents" / "skills" / EIDOS_SKILL_NAME
+        if (
+            not _canonical_agents_skill_still_referenced(root, remaining_targets)
+            and _can_use_canonical_agents_dir(root)
+            and canonical_skill_dir.is_dir()
+        ):
+            with contextlib.suppress(OSError):
+                shutil.rmtree(canonical_skill_dir)
+                was_removed = True
+        if not _canonical_agents_skill_still_referenced(root, remaining_targets):
+            _prune_empty_dirs_list(root, (".agents/skills", ".agents"))
+
+        if not _any_eidos_skill_installed(root, remaining_targets) and remove_skills_lock_entry(root):
+            was_removed = True
 
         dest_rel = self.uninstall_destination_subdir or self.plugin_subdir or self.install_destination_subdir or ""
         destination = (root / dest_rel) if dest_rel else root
@@ -947,13 +897,12 @@ class TargetAdapter:
 
 
 def _make_agents_skills_adapter(
-    target: PluginInstallTarget,
+    target: PluginInstallTarget | str,
     name: str,
     label: str,
-    configure_hooks: Callable[[Path, str, bool], list[Path]] | None = None,
-    extra_uninstall_hook: Callable[[Path], bool] | None = None,
+    *,
+    requires_external_cli: bool = False,
 ) -> TargetAdapter:
-    skill_label = "the Eidos skill" if len(ACTIVE_EIDOS_SKILLS) == 1 else f"{len(ACTIVE_EIDOS_SKILLS)} skills"
     return TargetAdapter(
         target=target,
         name=name,
@@ -961,46 +910,52 @@ def _make_agents_skills_adapter(
         skills_subdir=".agents/skills",
         install_destination_subdir=".agents/skills",
         uninstall_destination_subdir=".agents/skills",
-        install_message=f"Installed {skill_label} in .agents/skills/ and the root AGENTS.md block (read natively by {label}).",
-        uninstall_removed_message="Removed .agents/skills/.",
+        install_message=f"Installed the Eidos skill in .agents/skills/, synced skills-lock.json, and updated the root AGENTS.md block (read natively by {label}).",
+        uninstall_removed_message="Removed Eidos skill configuration for {rel}.",
         uninstall_clean_message=f"No {label} configuration found (already removed).",
         prune_dirs=(".agents/skills", ".agents"),
-        configure_hooks=configure_hooks,
-        extra_uninstall_hook=extra_uninstall_hook,
+        requires_external_cli=requires_external_cli,
+    )
+
+
+def _make_custom_skills_adapter(
+    target: PluginInstallTarget | str,
+    name: str,
+    label: str,
+    skills_rel: str,
+) -> TargetAdapter:
+    parent_dir = str(Path(skills_rel).parent)
+    return TargetAdapter(
+        target=target,
+        name=name,
+        plugin_subdir=parent_dir,
+        skills_subdir=skills_rel,
+        install_destination_subdir=skills_rel,
+        uninstall_destination_subdir=skills_rel,
+        install_message=f"Installed the Eidos skill in {skills_rel}/, synced skills-lock.json, and updated the root AGENTS.md block (for {label}).",
+        uninstall_removed_message=f"Removed {label} skills from {skills_rel}/.",
+        uninstall_clean_message=f"No {label} configuration found (already removed).",
+        prune_dirs=(skills_rel, parent_dir),
+        use_canonical_link=True,
     )
 
 
 TARGET_ADAPTERS: dict[PluginInstallTarget, TargetAdapter] = {
     PluginInstallTarget.ANTIGRAVITY: _make_agents_skills_adapter(
-        PluginInstallTarget.ANTIGRAVITY,
-        "antigravity",
-        "Antigravity",
-        configure_hooks=_antigravity_configure_hooks,
-        extra_uninstall_hook=lambda root: _remove_project_antigravity_hooks(root / ".agents" / "hooks.json"),
+        PluginInstallTarget.ANTIGRAVITY, "antigravity", "Antigravity"
     ),
-    PluginInstallTarget.CURSOR: _make_agents_skills_adapter(
-        PluginInstallTarget.CURSOR,
-        "cursor",
-        "Cursor",
-        configure_hooks=_cursor_configure_hooks,
-        extra_uninstall_hook=lambda root: _remove_project_cursor_hooks(root / ".cursor" / "hooks.json"),
-    ),
+    PluginInstallTarget.CURSOR: _make_agents_skills_adapter(PluginInstallTarget.CURSOR, "cursor", "Cursor"),
     PluginInstallTarget.CLAUDE: TargetAdapter(
         target=PluginInstallTarget.CLAUDE,
         name="claude",
         plugin_subdir=".claude",
         skills_subdir=".claude/skills",
-        install_message=(
-            "Installed the Eidos Claude Code skill in .claude/skills/ and imported the root AGENTS.md block from CLAUDE.md."
-            if len(ACTIVE_EIDOS_SKILLS) == 1
-            else f"Installed {len(ACTIVE_EIDOS_SKILLS)} Claude Code skills in .claude/skills/ and imported the root AGENTS.md block from CLAUDE.md."
-        ),
-        uninstall_removed_message="Removed Claude Code skills from .claude/skills/ and cleaned up .claude/settings.json.",
+        install_message="Installed the Eidos Claude Code skill in .claude/skills/, synced skills-lock.json, and imported the root AGENTS.md block from CLAUDE.md.",
+        uninstall_removed_message="Removed Claude Code skills from .claude/skills/.",
         uninstall_clean_message="No Claude Code configuration found (already removed).",
         prune_dirs=(".claude/skills", ".claude"),
-        configure_hooks=_claude_configure_hooks,
-        extra_uninstall_hook=_claude_extra_uninstall,
         claude_import=True,
+        use_canonical_link=True,
     ),
     PluginInstallTarget.AIDER: TargetAdapter(
         target=PluginInstallTarget.AIDER,
@@ -1009,43 +964,90 @@ TARGET_ADAPTERS: dict[PluginInstallTarget, TargetAdapter] = {
         skills_subdir=".aider/skills",
         install_destination_subdir=".aider.conf.yml",
         uninstall_destination_subdir=".aider.conf.yml",
-        install_message=(
-            "Installed the Eidos skill into .aider/skills/, the root AGENTS.md block, and AGENTS.md under read: in .aider.conf.yml."
-            if len(ACTIVE_EIDOS_SKILLS) == 1
-            else f"Installed {len(ACTIVE_EIDOS_SKILLS)} skills into .aider/skills/, the root AGENTS.md block, and AGENTS.md under read: in .aider.conf.yml."
-        ),
+        install_message="Installed the Eidos skill into .aider/skills/, synced skills-lock.json, updated the root AGENTS.md block, and added AGENTS.md under read: in .aider.conf.yml.",
         uninstall_removed_message="Removed .aider/skills/.",
         uninstall_clean_message="No Aider configuration found (already removed).",
         prune_dirs=(".aider/skills", ".aider"),
-        post_install_hook=lambda root, _src, _force, _l: [
+        post_install_hook=lambda root, _src, _force: [
             _update_project_aider_conf(root / ".aider.conf.yml", AGENTS_MD_FILENAME),
         ],
         extra_uninstall_hook=lambda root: _remove_project_aider_conf(root / ".aider.conf.yml", AGENTS_MD_FILENAME),
+        use_canonical_link=True,
     ),
-    PluginInstallTarget.CLINE: _make_agents_skills_adapter(
-        PluginInstallTarget.CLINE,
-        "cline",
-        "Cline",
-        configure_hooks=_cline_configure_hooks,
-        extra_uninstall_hook=_cline_extra_uninstall,
+    PluginInstallTarget.CLINE: _make_agents_skills_adapter(PluginInstallTarget.CLINE, "cline", "Cline"),
+    PluginInstallTarget.KILOCODE: _make_custom_skills_adapter(
+        PluginInstallTarget.KILOCODE, "kilocode", "Kilo Code", ".kilocode/skills"
     ),
-    PluginInstallTarget.KILOCODE: _make_agents_skills_adapter(PluginInstallTarget.KILOCODE, "kilocode", "Kilo Code"),
     PluginInstallTarget.OPEN_CODE: _make_agents_skills_adapter(PluginInstallTarget.OPEN_CODE, "open-code", "OpenCode"),
-    PluginInstallTarget.CODEX: _make_agents_skills_adapter(
-        PluginInstallTarget.CODEX,
-        "codex",
-        "OpenAI Codex",
-        configure_hooks=_codex_configure_hooks,
-        extra_uninstall_hook=lambda root: _remove_project_codex_hooks(root / ".codex" / "hooks.json"),
+    PluginInstallTarget.CODEX: _make_agents_skills_adapter(PluginInstallTarget.CODEX, "codex", "OpenAI Codex"),
+    PluginInstallTarget.COPILOT: _make_agents_skills_adapter(PluginInstallTarget.COPILOT, "copilot", "GitHub Copilot"),
+    PluginInstallTarget.AMP: _make_agents_skills_adapter(PluginInstallTarget.AMP, "amp", "Amp"),
+    PluginInstallTarget.GEMINI_CLI: _make_agents_skills_adapter(
+        PluginInstallTarget.GEMINI_CLI, "gemini-cli", "Gemini CLI"
     ),
-    PluginInstallTarget.COPILOT: _make_agents_skills_adapter(
-        PluginInstallTarget.COPILOT,
-        "copilot",
-        "GitHub Copilot",
-        configure_hooks=_copilot_configure_hooks,
-        extra_uninstall_hook=lambda root: _remove_project_copilot_hooks(root / ".github" / "hooks" / "hooks.json"),
+    PluginInstallTarget.ZED: _make_agents_skills_adapter(PluginInstallTarget.ZED, "zed", "Zed"),
+    PluginInstallTarget.WARP: _make_agents_skills_adapter(PluginInstallTarget.WARP, "warp", "Warp"),
+    PluginInstallTarget.WINDSURF: _make_custom_skills_adapter(
+        PluginInstallTarget.WINDSURF, "windsurf", "Windsurf", ".windsurf/skills"
+    ),
+    PluginInstallTarget.ROO: _make_custom_skills_adapter(PluginInstallTarget.ROO, "roo", "Roo Code", ".roo/skills"),
+    PluginInstallTarget.GOOSE: _make_custom_skills_adapter(
+        PluginInstallTarget.GOOSE, "goose", "Goose", ".goose/skills"
+    ),
+    PluginInstallTarget.CONTINUE: _make_custom_skills_adapter(
+        PluginInstallTarget.CONTINUE, "continue", "Continue", ".continue/skills"
+    ),
+    PluginInstallTarget.KIRO_CLI: _make_custom_skills_adapter(
+        PluginInstallTarget.KIRO_CLI, "kiro-cli", "Kiro CLI", ".kiro/skills"
+    ),
+    PluginInstallTarget.JUNIE: _make_custom_skills_adapter(
+        PluginInstallTarget.JUNIE, "junie", "Junie", ".junie/skills"
+    ),
+    PluginInstallTarget.TRAE: _make_custom_skills_adapter(PluginInstallTarget.TRAE, "trae", "Trae", ".trae/skills"),
+    PluginInstallTarget.AUGMENT: _make_custom_skills_adapter(
+        PluginInstallTarget.AUGMENT, "augment", "Augment", ".augment/skills"
+    ),
+    PluginInstallTarget.DEVIN: _make_custom_skills_adapter(
+        PluginInstallTarget.DEVIN, "devin", "Devin", ".devin/skills"
+    ),
+    PluginInstallTarget.OPENHANDS: _make_custom_skills_adapter(
+        PluginInstallTarget.OPENHANDS, "openhands", "OpenHands", ".openhands/skills"
+    ),
+    PluginInstallTarget.QWEN_CODE: _make_custom_skills_adapter(
+        PluginInstallTarget.QWEN_CODE, "qwen-code", "Qwen Code", ".qwen/skills"
     ),
 }
+
+_BUILTIN_ADAPTERS_BY_NAME: dict[str, TargetAdapter] = {adapter.name: adapter for adapter in TARGET_ADAPTERS.values()}
+
+
+def list_supported_targets() -> list[dict[str, object]]:
+    """Return metadata for all natively supported Eidos plugin targets."""
+    rows: list[dict[str, object]] = []
+    for adapter in TARGET_ADAPTERS.values():
+        bridges = [AGENTS_MD_FILENAME]
+        if adapter.claude_import:
+            bridges.append(CLAUDE_MD_FILENAME)
+        if adapter.name == PluginInstallTarget.AIDER.value:
+            bridges.append(".aider.conf.yml")
+        rows.append(
+            {
+                "target": adapter.name,
+                "skills_dir": adapter.skills_dir(),
+                "layout": "symlink" if adapter.use_canonical_link else "canonical",
+                "bridges": bridges,
+            }
+        )
+    return rows
+
+
+def _get_adapter_for_target(target_slug: str) -> TargetAdapter:
+    """Resolve a native Eidos TargetAdapter or an external skills.sh adapter (requiring npx-skills/npx)."""
+    slug = normalize_plugin_target(target_slug)
+    builtin = _BUILTIN_ADAPTERS_BY_NAME.get(slug)
+    if builtin is not None:
+        return builtin
+    return _make_agents_skills_adapter(slug, slug, slug, requires_external_cli=True)
 
 
 def _resolve_plugin_project_root(project_dir: Path | None) -> Path:
@@ -1063,20 +1065,6 @@ def _resolve_plugin_project_root(project_dir: Path | None) -> Path:
     return base_dir
 
 
-def _all_concrete_targets() -> list[PluginInstallTarget]:
-    return [
-        PluginInstallTarget.ANTIGRAVITY,
-        PluginInstallTarget.CURSOR,
-        PluginInstallTarget.CLAUDE,
-        PluginInstallTarget.AIDER,
-        PluginInstallTarget.CLINE,
-        PluginInstallTarget.KILOCODE,
-        PluginInstallTarget.OPEN_CODE,
-        PluginInstallTarget.CODEX,
-        PluginInstallTarget.COPILOT,
-    ]
-
-
 def _raise_batch_errors(errors: list[tuple[str, Exception]]) -> None:
     """Raise a consolidated error summary after processing all batch targets."""
     if not errors:
@@ -1088,39 +1076,67 @@ def _raise_batch_errors(errors: list[tuple[str, Exception]]) -> None:
 
 
 def _normalize_install_targets(
-    target: PluginInstallTarget | Any,
-) -> tuple[list[PluginInstallTarget], bool]:
-    """Expand a single target or target sequence into deduplicated concrete targets and batch_mode flag."""
-    if isinstance(target, PluginInstallTarget):
-        if target == PluginInstallTarget.ALL:
-            return _all_concrete_targets(), True
-        return [target], False
-    expanded: list[PluginInstallTarget] = []
-    has_all = False
-    for raw_t in target:
-        t = raw_t if isinstance(raw_t, PluginInstallTarget) else PluginInstallTarget(str(raw_t).strip().lower())
-        if t == PluginInstallTarget.ALL:
-            has_all = True
-            expanded.extend(_all_concrete_targets())
-        else:
-            expanded.append(t)
+    target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
+) -> tuple[list[str], bool]:
+    """Normalize a single target or target sequence into deduplicated concrete target slugs and batch_mode flag."""
+    if isinstance(target, (PluginInstallTarget, str)):
+        slug = normalize_plugin_target(target.value if isinstance(target, PluginInstallTarget) else target)
+        return [slug], False
+
+    expanded = [
+        normalize_plugin_target(raw_t.value if isinstance(raw_t, PluginInstallTarget) else str(raw_t))
+        for raw_t in target
+    ]
     deduped = list(dict.fromkeys(expanded))
-    return deduped, (has_all or len(deduped) > 1)
+    return deduped, (len(deduped) > 1)
+
+
+def _maybe_run_external_skills_install(
+    root: Path,
+    source_dir: Path,
+    targets_to_run: Sequence[str],
+    *,
+    force: bool,
+    copy: bool,
+    allow_external_cli: bool,
+) -> bool:
+    """Delegate skill fetching to `npx-skills`/`npx skills` once per batch when safe, reconciling version parity."""
+    if not allow_external_cli:
+        return False
+    if not _can_use_canonical_agents_dir(root) or (root / SKILLS_LOCK_FILENAME).is_symlink():
+        return False
+
+    canonical_skill_dir = root / ".agents" / "skills" / EIDOS_SKILL_NAME
+    bundled_skill_dir = source_dir / "skills" / EIDOS_SKILL_NAME
+    if not force and _has_local_skill_modifications(canonical_skill_dir, bundled_skill_dir):
+        return False
+
+    used = run_external_skills_add(
+        root,
+        targets_to_run,
+        copy=copy,
+        allow_external_cli=allow_external_cli,
+    )
+    if not used:
+        return False
+
+    bundled_ver = get_bundled_plugin_version(bundle_dir=source_dir)
+    if not _canonical_matches_bundle(canonical_skill_dir, bundled_skill_dir, bundled_ver):
+        _copy_skills_flat(source_dir, root / ".agents" / "skills", force=True)
+        upsert_skills_lock_entry(root, canonical_skill_dir)
+    return True
 
 
 def install_plugin(
-    target: PluginInstallTarget | list[PluginInstallTarget] | tuple[PluginInstallTarget, ...],
+    target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
     project_dir: Path | None = None,
     force: bool = False,
-    launcher: str = "eidos",
     force_blocks: bool | None = None,
-    hooks: bool = False,
+    *,
+    copy: bool = False,
+    allow_external_cli: bool = True,
 ) -> list[InstallResult]:
-    """Install the Eidos agent plugin strictly inside project scope (at the enclosing Git root).
-
-    ``force_blocks`` (default: ``force``) controls overwriting hand-edited AGENTS.md / CLAUDE.md managed blocks.
-    ``hooks`` (default: ``False``) controls whether the target's native Stop hook is installed.
-    """
+    """Install Eidos Agent Skills and root AGENTS.md strictly inside project scope (at the enclosing Git root)."""
     source_dir = locate_plugin_bundle()
     root = _resolve_plugin_project_root(project_dir)
     overwrite_blocks = force if force_blocks is None else force_blocks
@@ -1128,18 +1144,39 @@ def install_plugin(
     targets_to_run, batch_mode = _normalize_install_targets(target)
     errors: list[tuple[str, Exception]] = []
 
-    for t in targets_to_run:
-        adapter = TARGET_ADAPTERS.get(t)
-        if adapter is None:
-            continue
+    external_used = _maybe_run_external_skills_install(
+        root,
+        source_dir,
+        targets_to_run,
+        force=force,
+        copy=copy,
+        allow_external_cli=allow_external_cli,
+    )
+
+    for slug in targets_to_run:
+        adapter = _get_adapter_for_target(slug)
         if not batch_mode:
             results.append(
-                adapter.install(root, source_dir, force, launcher, force_blocks=overwrite_blocks, hooks=hooks)
+                adapter.install(
+                    root,
+                    source_dir,
+                    force,
+                    force_blocks=overwrite_blocks,
+                    copy=copy,
+                    external_used=external_used,
+                )
             )
             continue
         try:
             results.append(
-                adapter.install(root, source_dir, force, launcher, force_blocks=overwrite_blocks, hooks=hooks)
+                adapter.install(
+                    root,
+                    source_dir,
+                    force,
+                    force_blocks=overwrite_blocks,
+                    copy=copy,
+                    external_used=external_used,
+                )
             )
         except Exception as exc:
             errors.append((adapter.name, exc))
@@ -1149,26 +1186,24 @@ def install_plugin(
 
 
 def uninstall_plugin(
-    target: PluginInstallTarget,
+    target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
     project_dir: Path | None = None,
+    *,
+    allow_external_cli: bool = True,
 ) -> list[UninstallResult]:
-    """Uninstall / remove the Eidos agent plugin strictly from project scope (at the enclosing Git root)."""
+    """Uninstall / remove Eidos Agent Skills strictly from project scope (at the enclosing Git root)."""
     root = _resolve_plugin_project_root(project_dir)
     results: list[UninstallResult] = []
-    batch_mode = target == PluginInstallTarget.ALL
+    targets_to_run, batch_mode = _normalize_install_targets(target)
     errors: list[tuple[str, Exception]] = []
 
-    targets_to_run = _all_concrete_targets() if batch_mode else [target]
-
-    for t in targets_to_run:
-        adapter = TARGET_ADAPTERS.get(t)
-        if adapter is None:
-            continue
+    for slug in targets_to_run:
+        adapter = _get_adapter_for_target(slug)
         if not batch_mode:
-            results.append(adapter.uninstall(root))
+            results.append(adapter.uninstall(root, allow_external_cli=allow_external_cli))
             continue
         try:
-            results.append(adapter.uninstall(root))
+            results.append(adapter.uninstall(root, allow_external_cli=allow_external_cli))
         except Exception as exc:
             errors.append((adapter.name, exc))
 
@@ -1176,27 +1211,14 @@ def uninstall_plugin(
     return results
 
 
-def _resolve_saved_hook_preference(root: Path, target_name: str) -> bool:
-    """Resolve whether a target was previously installed with hooks=True in .eidos-manifest.json."""
-    if target_name not in TARGET_HOOK_PATHS:
-        return False
-    manifest_dir = (root / ".claude") if target_name == "claude" else (root / ".agents")
-    targets_meta = _read_manifest_targets(manifest_dir)
-    if target_name in targets_meta and "hooks" in targets_meta[target_name]:
-        return bool(targets_meta[target_name]["hooks"])
-    return bool(check_target_hook_health(root, target_name, hooks_expected=True)["ok"])
-
-
 def update_plugin(
-    target: PluginInstallTarget | list[PluginInstallTarget] | tuple[PluginInstallTarget, ...],
+    target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
     project_dir: Path | None = None,
-    launcher: str = "eidos",
+    *,
+    copy: bool = False,
+    allow_external_cli: bool = True,
 ) -> tuple[str | None, str, list[InstallResult]]:
-    """Update the installed Eidos agent plugin to the latest bundled version, preserving each target's hook state.
-
-    Returns:
-        (previous_version, current_version, install_results)
-    """
+    """Update installed Eidos Agent Skills to the latest bundled version without clobbering hand-edited AGENTS.md blocks."""
     prev_version = get_installed_plugin_version(project_dir=project_dir)
     bundled_version = get_bundled_plugin_version()
     root = _resolve_plugin_project_root(project_dir)
@@ -1205,20 +1227,26 @@ def update_plugin(
     results: list[InstallResult] = []
     errors: list[tuple[str, Exception]] = []
 
-    for t in targets_to_run:
-        adapter = TARGET_ADAPTERS.get(t)
-        if adapter is None:
-            continue
-        effective_hooks = _resolve_saved_hook_preference(root, adapter.name)
+    external_used = _maybe_run_external_skills_install(
+        root,
+        source_dir,
+        targets_to_run,
+        force=True,
+        copy=copy,
+        allow_external_cli=allow_external_cli,
+    )
+
+    for slug in targets_to_run:
+        adapter = _get_adapter_for_target(slug)
         if not batch_mode:
             results.append(
                 adapter.install(
                     root,
                     source_dir,
                     force=True,
-                    launcher=launcher,
                     force_blocks=False,
-                    hooks=effective_hooks,
+                    copy=copy,
+                    external_used=external_used,
                 )
             )
             continue
@@ -1228,9 +1256,9 @@ def update_plugin(
                     root,
                     source_dir,
                     force=True,
-                    launcher=launcher,
                     force_blocks=False,
-                    hooks=effective_hooks,
+                    copy=copy,
+                    external_used=external_used,
                 )
             )
         except Exception as exc:

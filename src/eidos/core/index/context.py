@@ -1017,11 +1017,12 @@ def build_tiered_context_slice(
 
     slice_tech_ids = set(matched_components.keys()) | set(matched_contracts.keys())
 
-    def _cap_relevance_tuple(cap_entry: dict[str, Any]) -> tuple[int, int, int, int, int, str]:
+    def _cap_relevance_tuple(cap_entry: dict[str, Any]) -> tuple[int, int, int, int, int, int, str]:
         raw_tech = cap_entry.get("technical")
         tech = raw_tech if isinstance(raw_tech, dict) else {}
         cnt_refs = [str(t).strip() for t in (tech.get("containers") or []) if isinstance(t, str) and str(t).strip()]
         primary_cnt_match = bool(cnt_refs and cnt_refs[0] in primary_set)
+        binds_primary_cnt = bool(set(cnt_refs) & primary_set)
         binds_comp = _cap_binds_matched_comp(cap_entry)
         in_domain = cap_entry.get("domain", "") in domains
         overlap = 0
@@ -1047,6 +1048,7 @@ def build_tiered_context_slice(
             -overlap,
             0 if in_domain else 1,
             -shared_links,
+            0 if (binds_comp or binds_primary_cnt) else 1,
             -inv_count,
             str(cap_entry.get("id", "")),
         )

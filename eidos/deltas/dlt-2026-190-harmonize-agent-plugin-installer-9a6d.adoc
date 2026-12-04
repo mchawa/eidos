@@ -1,0 +1,231 @@
+---
+type: delta/mutation
+id: DLT-2026-190-HARMONIZE-AGENT-PLUGIN-INSTALLER-9A6D
+title: Harmonize Agent Plugin Installer with npx skills, Promote 24 Native Clients, Drop Target all and Lifecycle Hooks
+status: applied
+intent:
+  kind: feature
+  motivation: "Harmonize `eidos plugin install/update/uninstall` with the open `npx skills` (`vercel-labs/skills`) ecosystem by replacing `.eidos-manifest.json` with root `skills-lock.json`, promoting all 24 coding assistants to first-class native `PluginInstallTarget` entries (10 universal `.agents/skills` + 14 custom-dir symlinks including `.claude/skills`, `.aider/skills`, `.kilocode/skills`, `.windsurf/skills`, `.roo/skills`, `.goose/skills`, `.continue/skills`, `.kiro/skills`, `.junie/skills`, `.trae/skills`, `.augment/skills`, `.devin/skills`, `.openhands/skills`, `.qwen/skills`), removing target `all`, requiring `npx-skills`/`npx` (`add` + `remove`) for other external `skills.sh` slugs, and completely dropping the agent lifecycle hooks subsystem (`eidos hook`, `hooks.py`, `hook_adapters.py`, `hooks.json`, `--hooks/--no-hooks`, `--launcher`, `plugin.hooks.*`, `plugin.launcher`, `EIDOS_HOOKS_ENABLED`)."
+mutations:
+  - operation: remove
+    target: CMP-HOOK-RUNNER
+    details: "Delete src/eidos/plugin/hooks.py and eidos/architecture/components/hook-runner.adoc."
+  - operation: remove
+    target: CMP-HOOK-MANAGER
+    details: "Delete src/eidos/plugin/hook_adapters.py and eidos/architecture/components/hook-manager.adoc."
+  - operation: remove
+    target: INV-AGENT-DRIFT-HOOK
+    details: "Remove INV-AGENT-DRIFT-HOOK from CAP-AGENT-ADAPTER."
+  - operation: remove
+    target: INV-HOOK-CLI-NATIVE
+    details: "Remove INV-HOOK-CLI-NATIVE from CAP-AGENT-ADAPTER."
+  - operation: modify
+    target: ARCH-EIDOS-001
+    details: "Remove CMP-HOOK-MANAGER and CMP-HOOK-RUNNER from CNT-EIDOS-PLUGIN component link list."
+    expect:
+      body:
+        not_contains:
+          - "CMP-HOOK-MANAGER"
+          - "CMP-HOOK-RUNNER"
+  - operation: modify
+    target: CNT-EIDOS-PLUGIN
+    details: "Record DEC-PLUGIN-SKILLS-LOCK-AND-CLI-DELEGATION and DEC-PLUGIN-REMOVE-LIFECYCLE-HOOKS-AND-EXPAND-SKILLS-CLIENTS, replace .eidos-manifest.json with skills-lock.json, remove assets/plugin_reference/hooks.json and hook descriptions, bump bundled plugin VERSION to 3.0.0, mirror skills/eidos/, and document major npx skills clients + non-major CLI delegation."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-PLUGIN-SKILLS-LOCK-AND-CLI-DELEGATION"
+          - "DEC-PLUGIN-REMOVE-LIFECYCLE-HOOKS-AND-EXPAND-SKILLS-CLIENTS"
+      body:
+        contains:
+          - "DEC-PLUGIN-SKILLS-LOCK-AND-CLI-DELEGATION"
+          - "DEC-PLUGIN-REMOVE-LIFECYCLE-HOOKS-AND-EXPAND-SKILLS-CLIENTS"
+          - "skills-lock.json"
+          - ".kilocode/skills"
+        not_contains:
+          - ".eidos-manifest.json"
+          - "CMP-HOOK-MANAGER"
+          - "INV-HOOK-CLI-NATIVE"
+  - operation: modify
+    target: CMP-PLUGIN-INSTALLER
+    details: "Add src/eidos/plugin/skills_lock.py to source_path and Public Surface; replace .eidos-manifest.json with root skills-lock.json, remove hook/launcher wiring and AGENTS.md hooks= attribute, promote all 24 native targets (10 universal .agents/skills + 14 custom-dir symlinks with --copy fallback), expose list_supported_targets(), drop target 'all', and require npx-skills/npx (add + remove) for external skills.sh slugs."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/plugin/skills_lock.py"
+      body:
+        contains:
+          - "skills-lock.json"
+          - "compute_skill_folder_hash"
+          - "upsert_skills_lock_entry"
+          - "detect_skills_cli"
+          - "NATIVE_CUSTOM_SKILLS_DIRS"
+          - "run_external_skills_remove"
+        not_contains:
+          - "CMP-HOOK-MANAGER"
+          - "hooks_enabled"
+  - operation: modify
+    target: CMP-PLUGIN-VALIDATOR
+    details: "Validate Agent Skills packages (skills/*/SKILL.md, references/, VERSION) without hooks.json."
+    expect:
+      body:
+        not_contains:
+          - "hooks.json"
+  - operation: modify
+    target: CNT-EIDOS-CLI
+    details: "Remove `eidos hook` from CLI container boundary."
+    expect:
+      body:
+        not_contains:
+          - "eidos hook"
+  - operation: modify
+    target: CMP-CLI-PLUGIN-COMMANDS
+    details: "Accept one or more native or external skills.sh targets on install/update/uninstall, expose --copy/--no-copy on install, surface all 24 native targets plus --json in eidos plugin info, and remove --hooks/--no-hooks, --launcher, and hook sections from info/validate."
+    expect:
+      body:
+        contains:
+          - "--copy/--no-copy"
+          - "skills.sh"
+        not_contains:
+          - ".eidos-manifest.json"
+          - "--hooks"
+          - "--launcher"
+          - "CMP-HOOK-MANAGER"
+  - operation: remove
+    target: CMP-CLI-DOCTOR-HOOKS
+    details: "Rename src/eidos/cli/doctor_hook_commands.py -> src/eidos/cli/doctor_commands.py and replace CMP-CLI-DOCTOR-HOOKS with CMP-CLI-DOCTOR-COMMANDS."
+  - operation: add
+    target: CMP-CLI-DOCTOR-COMMANDS
+    details: "Add DoctorCommands (src/eidos/cli/doctor_commands.py) scoped strictly to eidos doctor diagnostics (detecting onboarding governance from root skills-lock.json and installed Agent Skills without .eidos-manifest.json, with hook_cmd / eidos hook and hook health fields removed)."
+    expect:
+      frontmatter:
+        source_path: "src/eidos/cli/doctor_commands.py"
+      body:
+        contains:
+          - "skills-lock.json"
+        not_contains:
+          - "CMP-HOOK-RUNNER"
+          - "hook_cmd"
+  - operation: modify
+    target: CMP-DELTA-ENGINE
+    details: "Update collaborator reference from CMP-CLI-DOCTOR-HOOKS to CMP-CLI-DOCTOR-COMMANDS."
+    expect:
+      body:
+        contains:
+          - "CMP-CLI-DOCTOR-COMMANDS"
+        not_contains:
+          - "CMP-CLI-DOCTOR-HOOKS"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Update onboarding governance checks in src/eidos/vcs/snapshot.py to inspect root skills-lock.json and installed eidos/SKILL.md across built-in and major custom skill directories instead of .eidos-manifest.json."
+    expect:
+      body:
+        contains:
+          - "skills-lock.json"
+  - operation: modify
+    target: CMP-REPO-CONFIG
+    details: "Remove PluginHooksConfig, plugin.hooks, plugin.launcher, effective_hook_strict, effective_hook_fail_on_warnings, and EIDOS_HOOKS_ENABLED from src/eidos/core/workspace/config.py."
+    expect:
+      body:
+        not_contains:
+          - "PluginHooksConfig"
+          - "EIDOS_HOOKS_ENABLED"
+  - operation: modify
+    target: CNT-EIDOS-CORE
+    details: "Define $defs.plugin_target in assets/schemas/config/eidos-config.v1.schema.yaml via anyOf (24 native targets enum + lowercase skills.sh agent slug pattern) and remove plugin.hooks and plugin.launcher."
+    expect:
+      body:
+        contains:
+          - "skills.sh"
+          - "eidos-config.v1.schema.yaml"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: "Major bump CTR-EIDOS-CLI to 3.0.0 documenting multi-target [TARGETS]... on install/update/uninstall, --copy/--no-copy, eidos plugin info [PATH] [--json] supported targets listing, skills-lock.json tracking, 24 native targets + external skills.sh CLI delegation, and removing eidos hook, --hooks/--no-hooks, --launcher, and hook diagnostics."
+    expect:
+      frontmatter:
+        version: "3.0.0"
+      body:
+        contains:
+          - "--copy/--no-copy"
+          - "skills-lock.json"
+          - "windsurf"
+        not_contains:
+          - ".eidos-manifest.json"
+          - "=== `eidos hook"
+          - "--hooks/--no-hooks"
+          - "--launcher"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: "Major bump CAP-AGENT-ADAPTER to 2.0.0 replacing .eidos-manifest.json with skills-lock.json, adding major npx skills clients + non-major CLI delegation, and removing CMP-HOOK-MANAGER, INV-AGENT-DRIFT-HOOK, and INV-HOOK-CLI-NATIVE."
+    expect:
+      frontmatter:
+        version: "2.0.0"
+      body:
+        contains:
+          - "skills-lock.json"
+          - "npx skills"
+        not_contains:
+          - ".eidos-manifest.json"
+          - "CMP-HOOK-MANAGER"
+          - "INV-AGENT-DRIFT-HOOK"
+          - "INV-HOOK-CLI-NATIVE"
+  - operation: modify
+    target: INV-PLUGIN-INSTALL-TRUTHFULNESS
+    details: "Replace .eidos-manifest.json requirement with skills-lock.json (compatible with npx skills SHA-256 folder hashing), external skills CLI delegation with offline fallback for built-in and major clients, canonical symlink / --copy fallback, and non-major skills.sh CLI requirement."
+    expect:
+      frontmatter:
+        rule: "skills-lock.json"
+        test_binding: "tests/test_plugin.py::test_installer_truthful_version_comments_symlinks_and_uninstall"
+  - operation: modify
+    target: INV-DOCTOR-ONBOARDING-INTEGRITY
+    details: "Check root AGENTS.md integrity whenever Agent Skills or skills-lock.json are present."
+    expect:
+      frontmatter:
+        rule: "skills-lock.json"
+        test_binding: "tests/test_plugin.py::test_doctor_detects_wiped_agents_md"
+  - operation: modify
+    target: CAP-DRIFT-DETECTION
+    details: "Remove CMP-HOOK-RUNNER reference from INV-MEMORY-GIT-DIFF-ISOLATION rule."
+    expect:
+      body:
+        not_contains:
+          - "CMP-HOOK-RUNNER"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: "Update docs/guides/agent-plugin.md and docs/guides/cli.md for skills-lock.json, npx skills harmonization, major skills.sh clients, --copy/--no-copy, and removal of lifecycle hooks."
+    expect:
+      body:
+        contains:
+          - "skills-lock.json"
+        not_contains:
+          - ".clinerules/hooks/PreToolUse"
+          - ".agents/hooks.json"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: "Update docs/concepts/how-eidos-works.md for skills-lock.json, major skills.sh clients, and removal of lifecycle hooks."
+    expect:
+      body:
+        contains:
+          - "skills-lock.json"
+        not_contains:
+          - "opt-in native completion hooks"
+vcs:
+  branch: main
+  base_commit: 2465e2d8750547810c402114d1c4e86cbd7ac495
+---
+= SpecDelta: Harmonize Agent Plugin Installer with npx skills, Promote 24 Native Clients, Drop Target all and Lifecycle Hooks
+:toc: left
+
+== Problem Statement
+Eidos previously tracked installed Agent Skills via proprietary `.agents/.eidos-manifest.json` / `.claude/.eidos-manifest.json` / `.aider/.eidos-manifest.json` files (duplicating files across custom directories instead of symlinking canonical `.agents/skills/eidos/`), restricted native targets to 9 hardcoded harnesses plus a noisy `all` target, and maintained ~1,500 lines of brittle client-specific lifecycle hook infrastructure (`eidos hook`, `hooks.py`, `hook_adapters.py`, `hooks.json`, `--hooks`, `--launcher`, `plugin.hooks.*`, `EIDOS_HOOKS_ENABLED`) that triggered `W013` security audit warnings in Agent Skills marketplaces.
+
+== Proposed Specification Changes
+* **Harmonize with `npx skills` & Root `skills-lock.json`**: Replace `.eidos-manifest.json` completely with `vercel-labs/skills`-compatible root `skills-lock.json` (`compute_skill_folder_hash`, preserving third-party skills), detect `npx-skills` then `npx --yes skills` on `PATH` with an offline pure-Python fallback, and read installed versions from `eidos/SKILL.md` `metadata.version`.
+* **Promote 24 Native Clients & Drop Target `all`**: Promote all 24 coding assistants into `PluginInstallTarget` (10 universal `.agents/skills` + 14 custom-dir symlinks `NATIVE_CUSTOM_SKILLS_DIRS` with `--copy` / `OSError` fallback), drop `PluginInstallTarget.ALL` with zero legacy target special-cases, and require `npx-skills`/`npx` (`skills add` + `skills remove`) for other external `skills.sh` slugs.
+* **Drop Agent Lifecycle Hooks Completely & Clean Naming**: Delete `CMP-HOOK-RUNNER` (`src/eidos/plugin/hooks.py`), `CMP-HOOK-MANAGER` (`src/eidos/plugin/hook_adapters.py`), `assets/plugin_reference/hooks.json`, `INV-AGENT-DRIFT-HOOK`, `INV-HOOK-CLI-NATIVE`, `eidos hook`, `--hooks/--no-hooks`, `--launcher`, `plugin.hooks.*`, `plugin.launcher`, `EIDOS_HOOKS_ENABLED`, and `hooks=` from `managed_block.py` / `doctor`; rename `src/eidos/cli/doctor_hook_commands.py` (`CMP-CLI-DOCTOR-HOOKS`) -> `src/eidos/cli/doctor_commands.py` (`CMP-CLI-DOCTOR-COMMANDS`).
+* **Major Contract & Bundle Bumps**: Bump `CTR-EIDOS-CLI` to `3.0.0`, `CAP-AGENT-ADAPTER` to `2.0.0`, and bundled plugin `VERSION` + `SKILL.md` to `3.0.0`.
+
+== Implementation Plan
+1. **Lockfile Bridge & Client Registry (`CMP-PLUGIN-INSTALLER`)**: Create `src/eidos/plugin/skills_lock.py` (`compute_skill_folder_hash`, `upsert_skills_lock_entry`, `remove_skills_lock_entry`, `detect_skills_cli`, `run_external_skills_add`, `run_external_skills_remove`, `NATIVE_CUSTOM_SKILLS_DIRS`), update `src/eidos/plugin/installer.py`, `src/eidos/plugin/version.py`, `src/eidos/plugin/managed_block.py`, `src/eidos/plugin/validator.py`, and `src/eidos/vcs/snapshot.py`.
+2. **Delete Hooks Subsystem & Clean CLI/Config (`CMP-HOOK-RUNNER`, `CMP-HOOK-MANAGER`, `CMP-CLI-PLUGIN-COMMANDS`, `CMP-CLI-DOCTOR-HOOKS` -> `CMP-CLI-DOCTOR-COMMANDS`, `CMP-REPO-CONFIG`, `CNT-EIDOS-CORE`)**: Delete `hooks.py`, `hook_adapters.py`, `hooks.json`, and their component specs; rename `doctor_hook_commands.py` -> `doctor_commands.py`; remove `eidos hook`, `--hooks/--no-hooks`, `--launcher`, `plugin.hooks.*`, `plugin.launcher`, and `EIDOS_HOOKS_ENABLED`; update `assets/schemas/config/eidos-config.v1.schema.yaml` and `eidos/eidos.yaml`.
+3. **Update Living Specs, Contracts, Bundled Skill & Docs**: Bump plugin `VERSION` and `SKILL.md` to `3.0.0`, mirror to `skills/eidos/`, update all owning specs, user docs, `README.md`, and regenerate `tests/fixtures/cli_command_tree.json`.
+4. **Update Tests & Verify**: Update test suites, re-install local Antigravity plugin, and verify `ruff`, `ty`, `pytest`, per-file coverage `>90%`, `eidos delta verify/apply/audit --strict`, `eidos validate --fail-on-warnings`, `eidos doctor`, and `eidos drift --uncommitted --fail-on-warnings`.

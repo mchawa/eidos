@@ -13,7 +13,7 @@ from rich.table import Table
 import eidos
 from eidos.cli import (
     context_command,
-    doctor_hook_commands,
+    doctor_commands,
     drift_commands,
     init_command,
     spec_commands,
@@ -113,7 +113,7 @@ def info():
 app.command(rich_help_panel=PANEL_SETUP)(info)
 
 # Mount the root-level commands owned by each command module.
-doctor_hook_commands.register(app)
+doctor_commands.register(app)
 init_command.register(app)
 spec_commands.register(app)
 drift_commands.register(app)
@@ -129,7 +129,6 @@ ROOT_COMMAND_ORDER = (
     "validate",
     "drift",
     "context",
-    "hook",
 )
 
 

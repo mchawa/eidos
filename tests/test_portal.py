@@ -603,9 +603,8 @@ def test_portal_promoted_components_invariants_decisions_and_explorations(tmp_pa
     assert syn_exp["decision"]["resulting_deltas"] == ["DLT-2026-030", "DLT-2026-031", "DLT-2026-032"]
 
 
-def test_dlt_2026_063_hook_digest_short_circuit_and_portal_mtime_cache(tmp_path, monkeypatch, capsys):
-    """Verify stateless Stop hook execution (DLT-2026-094) and EidosPortalHandler mtime response caching (DLT-2026-063)."""
-    from eidos.plugin.hooks import execute_hook
+def test_dlt_2026_063_portal_mtime_cache(tmp_path, monkeypatch):
+    """Verify EidosPortalHandler mtime response caching (DLT-2026-063)."""
     from eidos.portal.server import EidosPortalHandler
 
     eidos_dir = tmp_path / "eidos"
@@ -617,12 +616,7 @@ def test_dlt_2026_063_hook_digest_short_circuit_and_portal_mtime_cache(tmp_path,
         encoding="utf-8",
     )
 
-    # 1. Clean workspace returns {"decision": "allow"}
-    rc = execute_hook(repo_root=tmp_path, stdin_data="{}")
-    assert rc == 0
-    assert orjson.loads(capsys.readouterr().out) == {"decision": "allow"}
-
-    # 2. EidosPortalHandler caches _get_cached_portal_data until a spec file changes
+    # EidosPortalHandler caches _get_cached_portal_data until a spec file changes
     calls = {"count": 0}
     orig_get_portal_data = get_portal_data
 
@@ -1556,7 +1550,6 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
 
     from eidos.cli.main import app
     from eidos.core.lifecycle.initializer import init_repository
-    from eidos.plugin.hooks import handle_stop_hook
     from eidos.plugin.installer import (
         PluginInstallTarget,
         install_plugin,
@@ -1666,23 +1659,31 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
     install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=proj_dir, force=False)
     assert foreign_skill.read_text(encoding="utf-8") == "# Custom user skill\n"
 
+    import re
+
+    from eidos.plugin.skills_lock import upsert_skills_lock_entry
+
     claude_proj = tmp_path / "claude_proj"
     claude_proj.mkdir()
     install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_proj, force=True)
-    claude_manifest = claude_proj / ".claude" / ".eidos-manifest.json"
-    claude_data = orjson.loads(claude_manifest.read_bytes())
-    claude_data["version"] = "0.0.8"
-    claude_manifest.write_bytes(orjson.dumps(claude_data))
+    claude_skill_md = claude_proj / ".claude" / "skills" / "eidos" / "SKILL.md"
+    claude_skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.8"', claude_skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(claude_proj, claude_proj / ".agents" / "skills" / "eidos")
     prev_claude_ver, _, _ = update_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_proj)
     assert prev_claude_ver == "0.0.8"
 
     codex_proj = tmp_path / "codex_proj"
     codex_proj.mkdir()
     install_plugin(target=PluginInstallTarget.CODEX, project_dir=codex_proj, force=True)
-    codex_manifest = codex_proj / ".agents" / ".eidos-manifest.json"
-    codex_data = orjson.loads(codex_manifest.read_bytes())
-    codex_data["version"] = "0.0.9"
-    codex_manifest.write_bytes(orjson.dumps(codex_data))
+    codex_skill_md = codex_proj / ".agents" / "skills" / "eidos" / "SKILL.md"
+    codex_skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.9"', codex_skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(codex_proj, codex_proj / ".agents" / "skills" / "eidos")
     prev_ver, curr_ver, _ = update_plugin(target=PluginInstallTarget.CODEX, project_dir=codex_proj)
     assert prev_ver == "0.0.9"
     assert curr_ver != "0.0.9"
@@ -1694,12 +1695,6 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
     ).read_text(encoding="utf-8")
     assert '"info"' not in exp_tsx
     assert '"destructive"' not in exp_tsx
-
-    # D4: handle_stop_hook runs statelessly without creating stop-gate.json
-    stop_res = handle_stop_hook({}, tmp_path)
-    assert stop_res["decision"] == "continue"
-    assert handle_stop_hook({"executionNum": 2}, tmp_path) == {"decision": "allow"}
-    assert not (eidos_dir / ".cache" / "stop-gate.json").exists()
 
     # D5: EidosPortalHandler MIME types and Content-Length validation
     static_dir = tmp_path / "static_d5"

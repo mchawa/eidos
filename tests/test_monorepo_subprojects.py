@@ -26,7 +26,6 @@ from eidos.core.workspace.project import (
     is_generated_or_vendored,
     resolve_spec_and_repo_roots,
 )
-from eidos.plugin.hooks import execute_hook, handle_stop_hook
 from eidos.plugin.installer import PluginInstallTarget, install_plugin, uninstall_plugin
 from eidos.plugin.version import check_plugin_version_status
 from eidos.vcs.diff import batch_read_git_blobs, get_git_diff_files
@@ -281,7 +280,8 @@ def test_monorepo_subproject_eidos_isolation(tmp_path: Path, monkeypatch) -> Non
 
     uninstall_results = uninstall_plugin(PluginInstallTarget.ANTIGRAVITY, project_dir=billing_root)
     assert all(r.success for r in uninstall_results)
-    assert not (git_root / ".agents" / ".eidos-manifest.json").exists()
+    assert not (git_root / "skills-lock.json").exists()
+    assert not (git_root / ".agents" / "skills" / "eidos").exists()
 
     # 9. Initializing a root eidos/ project at <git_root> later succeeds without --force despite .cache & .gitignore
     root_init_ok, root_init_msg, _ = init_repository(git_root, title="Monorepo Root Architecture")
@@ -322,12 +322,6 @@ def test_cli_and_hook_discovery_in_monorepo_subproject(tmp_path: Path, monkeypat
     assert res_drift.exit_code == 0, res_drift.stdout
     assert '"is_clean":true' in res_drift.stdout.replace(" ", "")
 
-    # Hook execution from inside sub-project
-    assert execute_hook(api_root / "src" / "api") == 0
-    hook_res = handle_stop_hook({}, api_root / "src" / "api")
-    assert hook_res["decision"] == "allow"
-    assert "systemMessage" not in hook_res
-
     # From monorepo root, running `eidos context -f packages/api/src/api/service.py` auto-discovers packages/api/eidos
     monkeypatch.chdir(git_root)
     assert resolve_cli_eidos_dir(None, hint_files=["packages/api/src/api/service.py"]) == api_eidos.resolve()
@@ -339,8 +333,6 @@ def test_cli_and_hook_discovery_in_monorepo_subproject(tmp_path: Path, monkeypat
 def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monkeypatch) -> None:
     """Verifies INV-MONOREPO-ROOT-CLI-AND-HOOK-ROUTING across both subproject-only and root+subproject monorepos."""
     import orjson
-
-    from eidos.plugin.hooks import capture_session_baseline
 
     git_root = tmp_path / "monorepo_routing"
     _init_git_monorepo(git_root)
@@ -426,9 +418,6 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert res_global_disc.exit_code == 0, res_global_disc.stdout
     assert str(api_root.resolve()) in res_global_disc.stdout
 
-    res_global_hook = runner.invoke(app, ["-p", "packages/api/eidos", "hook"])
-    assert res_global_hook.exit_code == 0, res_global_hook.stdout
-
     res_global_plug_inst = runner.invoke(app, ["-p", "packages/api/eidos", "plugin", "install", "antigravity"])
     assert res_global_plug_inst.exit_code == 0, res_global_plug_inst.stdout
     assert (git_root / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
@@ -439,7 +428,8 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert res_global_plug_upd.exit_code == 0, res_global_plug_upd.stdout
     res_global_plug_uninst = runner.invoke(app, ["-p", "packages/api/eidos", "plugin", "uninstall", "antigravity"])
     assert res_global_plug_uninst.exit_code == 0, res_global_plug_uninst.stdout
-    assert not (git_root / ".agents" / ".eidos-manifest.json").exists()
+    assert not (git_root / "skills-lock.json").exists()
+    assert not (git_root / ".agents" / "skills" / "eidos").exists()
 
     res_global_init = runner.invoke(
         app, ["-p", str(git_root / "packages" / "global_init"), "init", "--title", "Global"]
@@ -496,10 +486,7 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert clean_drift_data["is_clean"] is True
     assert len(clean_drift_data["monorepo_projects"]) == 2
 
-    # 4. Stop hook baseline + single dirty sub-project auto-routing (context, drift, memory, hook)
-    capture_session_baseline({"session_id": "mono-s1", "hook_event_name": "SessionStart"}, git_root)
-    assert handle_stop_hook({"session_id": "mono-s1"}, git_root) == {}
-
+    # 4. Single dirty sub-project auto-routing (context, drift, memory)
     (billing_root / "src" / "billing" / "service.py").write_text(
         'def run_billing(value: int) -> int:\n    """Run billing logic."""\n    return value + 1\n\n\n'
         "def charge_billing(amount: int) -> int:\n    return amount\n",
@@ -521,11 +508,6 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     res_drift_one_rich = runner.invoke(app, ["drift", "--uncommitted"])
     assert res_drift_one_rich.exit_code == 1
     assert "packages/billing/eidos" in res_drift_one_rich.stdout
-
-    # Stop hook detects sub-project drift even from monorepo root with cache-only <git_root>/eidos/
-    stop_l1 = handle_stop_hook({"session_id": "mono-s1"}, git_root)
-    assert stop_l1["decision"] == "block"
-    assert "packages/billing/eidos" in stop_l1["reason"]
 
     # Memory add with --file and --from-diff auto-routes to billing and normalizes paths relative to billing_root
     res_mem = runner.invoke(
@@ -695,10 +677,6 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert res_val_l2_rich.exit_code == 0
     assert "3 monorepo projects" in res_val_l2_rich.stdout
 
-    # Capture session baseline for Layout 2 (Antigravity client payload)
-    capture_session_baseline({"conversation_id": "mono-s2", "event": "SessionStart"}, git_root)
-    assert handle_stop_hook({"conversation_id": "mono-s2"}, git_root) == {"decision": "allow"}
-
     # Modify ONLY packages/api/src/api/service.py -> NO false-green from root eidos/!
     (api_root / "src" / "api" / "service.py").write_text(
         'def run_api(value: int) -> int:\n    """Run api logic."""\n    return value + 1\n\n\n'
@@ -713,12 +691,7 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert drift_l2["drift_detected"] is True
     assert drift_l2["eidos_dir"] == "packages/api/eidos"
 
-    stop_l2 = handle_stop_hook({"conversation_id": "mono-s2"}, git_root)
-    assert stop_l2["decision"] == "continue"
-    assert "packages/api/eidos" in stop_l2["reason"]
-    assert "Sub-project `eidos`:" not in stop_l2["reason"]
-
-    # Co-evolve packages/api component spec -> both drift and Stop hook become clean!
+    # Co-evolve packages/api component spec -> drift becomes clean!
     (api_eidos / "architecture" / "components" / "api-service.adoc").write_text(
         "---\ntype: tech/component\nid: CMP-API-SERVICE\ntitle: ApiService\n"
         "container: CNT-API\nstatus: active\nsource_path: src/api/service.py\n---\n"
@@ -729,7 +702,6 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     res_drift_l2_clean = runner.invoke(app, ["drift", "--uncommitted", "--json"])
     assert res_drift_l2_clean.exit_code == 0, res_drift_l2_clean.stdout
     assert orjson.loads(res_drift_l2_clean.stdout)["is_clean"] is True
-    assert handle_stop_hook({"conversation_id": "mono-s2"}, git_root) == {"decision": "allow"}
 
     # Verify bundled AGENTS.md block and master eidos skill carry monorepo sub-project scoping guidance
     repo_root = Path(__file__).resolve().parent.parent
@@ -760,45 +732,9 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert res_spec_no_ext.exit_code == 0, res_spec_no_ext.stdout
     assert "CMP-API-SERVICE" in res_spec_no_ext.stdout
 
-    # 3. Cline 1-turn retry guard with 2 dirty sub-projects does NOT ping-pong
+    # 3. Zero-config AGENTS.md sub-project auto-listing on plugin install + auto-refresh on `eidos init <subproject>`
     _git(git_root, "add", ".")
-    _git(git_root, "commit", "-m", "Commit reconciled api changes before Cline retry check")
-    cline_start = {"clineVersion": "3.0", "hookName": "TaskStart", "taskId": "cline-t1"}
-    capture_session_baseline(cline_start, git_root)
-    (api_root / "src" / "api" / "service.py").write_text(
-        (api_root / "src" / "api" / "service.py").read_text(encoding="utf-8")
-        + "\ndef extra_api() -> int:\n    return 1\n",
-        encoding="utf-8",
-    )
-    (billing_root / "src" / "billing" / "service.py").write_text(
-        (billing_root / "src" / "billing" / "service.py").read_text(encoding="utf-8")
-        + "\ndef extra_billing() -> int:\n    return 2\n",
-        encoding="utf-8",
-    )
-    cline_stop = {
-        "clineVersion": "3.0",
-        "hookName": "PreToolUse",
-        "taskId": "cline-t1",
-        "preToolUse": {"toolName": "attempt_completion"},
-    }
-    first_cline = handle_stop_hook(cline_stop, git_root)
-    assert first_cline["cancel"] is True
-    assert "packages/api/eidos" in first_cline["errorMessage"]
-    assert "packages/billing/eidos" in first_cline["errorMessage"]
-    # Immediate unchanged retry MUST allow (never ping-pong between api and billing)
-    second_cline = handle_stop_hook(cline_stop, git_root)
-    assert second_cline == {"cancel": False}
-
-    # 4. Root-file edit (eidos/system.adoc) does NOT defeat nested sub-project session baseline
-    #    (packages/api has pre-existing dirty drift captured in baseline; editing root eidos/system.adoc must not trigger packages/api)
-    capture_session_baseline({"conversation_id": "mono-s3", "event": "SessionStart"}, git_root)
-    root_sys = git_root / "eidos" / "system.adoc"
-    root_sys.write_text(root_sys.read_text(encoding="utf-8") + "\nUpdated root note.\n", encoding="utf-8")
-    stop_root_only = handle_stop_hook({"conversation_id": "mono-s3"}, git_root)
-    assert stop_root_only == {"decision": "allow"}
-
-    # 5. Zero-config AGENTS.md sub-project auto-listing on plugin install + auto-refresh on `eidos init <subproject>`
-    _git(git_root, "checkout", "--", ".")
+    _git(git_root, "commit", "-m", "Commit reconciled api changes")
     install_plugin(PluginInstallTarget.ANTIGRAVITY, project_dir=git_root, force=True)
     agents_md_text = (git_root / "AGENTS.md").read_text(encoding="utf-8")
     assert "Sub-projects:" in agents_md_text

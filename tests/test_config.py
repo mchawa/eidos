@@ -14,7 +14,6 @@ import io
 import json
 import os
 import subprocess
-import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -53,7 +52,6 @@ from eidos.core.workspace.project import (
     is_polyglot_test_file,
     load_project,
 )
-from eidos.plugin.hooks import capture_session_baseline, handle_stop_hook
 from eidos.plugin.version import check_cli_update_status
 from eidos.vcs.diff import _resolve_base_ref, classify_changed_files
 from eidos.vcs.drift import detect_drift
@@ -233,8 +231,6 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     assert cfg_absent == DEFAULT_CONFIG
     assert cfg_path_absent is None
     assert all(v == "default" for v in sources_absent.values())
-    assert DEFAULT_CONFIG.effective_hook_strict() is False
-    assert DEFAULT_CONFIG.effective_hook_fail_on_warnings() is False
     assert DEFAULT_CONFIG.context.budgets.as_dict() == {"anchor": 300, "guardrails": 1000, "deep": 2500}
     assert DEFAULT_CONFIG.memory.tier_caps.as_dict() == {"anchor": (2, 0), "guardrails": (3, 2), "deep": (5, 3)}
 
@@ -251,9 +247,11 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     nested_unknown = validate_config_data({"version": 1, "drift": {"made_up_key": 1}})
     assert any("eidos config schema" in e for e in nested_unknown)
 
-    # Disallow "all" in plugin.targets and invalid enum values
-    bad_targets = validate_config_data({"version": 1, "plugin": {"targets": ["all"]}})
-    assert bad_targets
+    # plugin.targets accepts all 24 native targets and external lowercase skills.sh slugs, rejecting malformed slugs
+    assert validate_config_data({"version": 1, "plugin": {"targets": ["claude", "windsurf", "kiro-cli", "bob"]}}) == []
+    for bad_target in ("", "Invalid/Target", "-leading-dash", "UpperCase"):
+        bad_targets = validate_config_data({"version": 1, "plugin": {"targets": [bad_target]}})
+        assert bad_targets, f"Expected plugin.targets={[bad_target]!r} to be rejected"
 
     # portal.build.out_dir repo-root containment (rejects '.', abs, '..', empty, and symlink escape)
     outside_dir = tmp_path / "outside_escape"
@@ -383,15 +381,8 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         "    keep_recent: 7\n"
         "    include_explorations: false\n"
         "plugin:\n"
-        "  targets: [claude, cursor]\n"
-        "  launcher: uvx\n"
+        "  targets: [claude, cursor, windsurf]\n"
         "  updates_check: false\n"
-        "  hooks:\n"
-        "    install: true\n"
-        "    enabled: true\n"
-        "    strict: false\n"
-        "    fail_on_warnings: false\n"
-        "    baseline_ttl_seconds: 3600\n"
         "portal:\n"
         "  serve:\n"
         "    host: 0.0.0.0\n"
@@ -415,9 +406,8 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     assert loaded_cfg.context.budgets.anchor == 250
     assert loaded_cfg.memory.default_expiry_days == 45
     assert loaded_cfg.lifecycle.archive.keep_recent == 7
-    assert loaded_cfg.plugin.targets == ("claude", "cursor")
-    assert loaded_cfg.effective_hook_strict() is False
-    assert loaded_cfg.effective_hook_fail_on_warnings() is False
+    assert loaded_cfg.plugin.targets == ("claude", "cursor", "windsurf")
+    assert loaded_cfg.plugin.updates_check is False
     assert loaded_cfg.portal.build.out_dir == "dist/portal"
     assert loaded_sources["drift.base_ref"] == "file"
     assert loaded_sources["portal.build.out_dir"] == "file"
@@ -432,7 +422,6 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         "EIDOS_SEMANTIC_ENABLED": "true",
         "EIDOS_SEMANTIC_VARIANT": "FP32",
         "EIDOS_SEMANTIC_MIRROR_URL": "https://env-mirror.example/harrier",
-        "EIDOS_HOOKS_ENABLED": "no",
         "EIDOS_FORCE_UPDATE_CHECK": "1",
     }
     env_cfg, _, env_sources = load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=ws, env=env_override)
@@ -444,7 +433,6 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     assert env_cfg.context.semantic.enabled is True
     assert env_cfg.context.semantic.variant == "fp32"
     assert env_cfg.context.semantic.model_mirror_url == "https://env-mirror.example/harrier"
-    assert env_cfg.plugin.hooks.enabled is False
     assert env_cfg.plugin.updates_check is True  # EIDOS_FORCE_UPDATE_CHECK beats file updates_check: false
     for k in (
         "drift.base_ref",
@@ -455,7 +443,6 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         "context.semantic.enabled",
         "context.semantic.variant",
         "context.semantic.model_mirror_url",
-        "plugin.hooks.enabled",
         "plugin.updates_check",
     ):
         assert env_sources[k] == "env"
@@ -475,7 +462,6 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         {"EIDOS_SEMANTIC_ENABLED": "notabool"},
         {"EIDOS_SEMANTIC_VARIANT": "int4"},
         {"EIDOS_SEMANTIC_MIRROR_URL": "file:///local/model"},
-        {"EIDOS_HOOKS_ENABLED": "nope"},
         {"EIDOS_NO_UPDATE_CHECK": "wat"},
         {"EIDOS_FORCE_UPDATE_CHECK": "wat"},
     ):
@@ -528,7 +514,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     schema_info = get_config_schema_info()
     assert schema_info["schema_version"] == 1
     assert len(schema_info["sections"]) == 7
-    assert len(schema_info["env_vars"]) == 11
+    assert len(schema_info["env_vars"]) == 10
     key_desc = {entry["key"]: entry["description"] for entry in schema_info["keys"]}
     assert "source_ownership" in key_desc["workspace.tests.exclude"]
     assert "workspace.exclude" in key_desc["workspace.tests.exclude"]
@@ -1458,29 +1444,19 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert upd_forced["latest_version"] == "99.0.0"
     monkeypatch.delenv("EIDOS_FORCE_UPDATE_CHECK")
 
-    # 6. plugin.targets optional [TARGET], plugin.launcher, plugin.hooks.install + --hooks/--no-hooks, required uninstall
+    # 6. plugin.targets optional [TARGETS] and required uninstall
     # Without plugin.targets configured, install/update with no TARGET exits with code 2
     res_no_target = runner.invoke(app, ["plugin", "install", "--project-dir", str(repo)])
     assert res_no_target.exit_code == 2
     res_upd_no_target = runner.invoke(app, ["plugin", "update", "--project-dir", str(repo)])
     assert res_upd_no_target.exit_code == 2
-    # uninstall <TARGET> always requires TARGET (exit code 2)
+    # uninstall <TARGETS>... always requires TARGET (exit code 2)
     res_uninst_no_target = runner.invoke(app, ["plugin", "uninstall", "--project-dir", str(repo)])
     assert res_uninst_no_target.exit_code == 2
 
-    # Configure concrete plugin.targets, launcher=uvx, updates_check=false, hooks.install=true
+    # Configure concrete plugin.targets (including a major npx skills target) and updates_check=false
     cfg_path.write_text(
-        "version: 1\n"
-        "plugin:\n"
-        "  targets: [claude, cursor]\n"
-        "  launcher: uvx\n"
-        "  updates_check: false\n"
-        "  hooks:\n"
-        "    install: true\n"
-        "    enabled: true\n"
-        "    strict: null\n"
-        "    fail_on_warnings: null\n"
-        "    baseline_ttl_seconds: 1\n",
+        "version: 1\nplugin:\n  targets: [claude, cursor, windsurf]\n  updates_check: false\n",
         encoding="utf-8",
     )
 
@@ -1494,26 +1470,21 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert doc_pre["checks"]["cli_update"]["status"] == "offline"
     assert doc_pre["checks"]["cli_update"]["latest_version"] is None
     assert doc_pre["checks"]["cli_update"]["update_available"] is False
-    assert set(doc_pre["checks"]["agent_plugin"]["missing_configured_targets"]) == {"claude", "cursor"}
+    assert set(doc_pre["checks"]["agent_plugin"]["missing_configured_targets"]) == {"claude", "cursor", "windsurf"}
     assert runner.invoke(app, ["doctor", "--path", str(eidos_dir)]).exit_code == 0
 
-    # Install omitting [TARGET] -> uses plugin.targets=[claude, cursor], hooks.install=true, launcher=uvx
+    # Install omitting [TARGETS] -> uses plugin.targets=[claude, cursor, windsurf]
     res_inst_cfg = runner.invoke(app, ["plugin", "install", "--project-dir", str(repo)])
     assert res_inst_cfg.exit_code == 0
-    assert (repo / ".claude" / "settings.json").is_file()
-    assert (repo / ".cursor" / "hooks.json").is_file()
-    assert "uvx" in (repo / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert (repo / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert (repo / ".windsurf" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert (repo / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
 
-    # Update omitting [TARGET] -> updates both configured targets cleanly
+    # Update omitting [TARGETS] -> updates all configured targets cleanly
     res_upd_cfg = runner.invoke(app, ["plugin", "update", "--project-dir", str(repo)])
     assert res_upd_cfg.exit_code == 0
 
-    # Explicit --no-hooks overrides plugin.hooks.install: true on fresh target
-    res_no_hooks = runner.invoke(app, ["plugin", "install", "codex", "--no-hooks", "--project-dir", str(repo)])
-    assert res_no_hooks.exit_code == 0
-    assert not (repo / ".codex" / "hooks.json").exists()
-
-    # Doctor after installing claude & cursor reports zero missing_configured_targets
+    # Doctor after installing claude, cursor, windsurf reports zero missing_configured_targets
     res_doc_post = runner.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
     assert res_doc_post.exit_code == 0
     assert orjson.loads(res_doc_post.stdout)["checks"]["agent_plugin"]["missing_configured_targets"] == []
@@ -1524,130 +1495,6 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert res_doc_bad.exit_code == 1
     assert orjson.loads(res_doc_bad.stdout)["checks"]["repo_config"]["status"] == "invalid"
     assert runner.invoke(app, ["doctor", "--path", str(eidos_dir)]).exit_code == 1
-
-    # 7. CMP-HOOK-RUNNER: plugin.hooks.{enabled,strict,fail_on_warnings,baseline_ttl_seconds} + invalid config guard
-    cfg_path.write_text(
-        "version: 1\ndrift:\n  strict: true\nplugin:\n  hooks:\n    enabled: false\n",
-        encoding="utf-8",
-    )
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "commit plugin and hook config")
-
-    # plugin.hooks.enabled: false immediately allows even with unmapped structural drift
-    (repo / "src" / "app.py").write_text(
-        '"""App module."""\n\n\ndef compute_total(x: int) -> int:\n    return x + 3\n\n\ndef unmapped_hook_fn() -> int:\n    return 9\n',
-        encoding="utf-8",
-    )
-    res_hook_off = handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-off"}, workspace_root=repo)
-    assert res_hook_off == {}
-
-    # Re-enable hooks with strict inherited from drift.strict (True) -> body-only edit blocks on Stop!
-    _git(repo, "checkout", "--", "src/app.py")
-    cfg_path.write_text(
-        "version: 1\n"
-        "drift:\n"
-        "  strict: true\n"
-        "plugin:\n"
-        "  hooks:\n"
-        "    enabled: true\n"
-        "    strict: null\n"
-        "    baseline_ttl_seconds: 10\n",
-        encoding="utf-8",
-    )
-    _git(repo, "add", "eidos/eidos.yaml")
-    _git(repo, "commit", "-m", "enable hooks strict inherit")
-
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "s-strict"}, workspace_root=repo)
-    (repo / "src" / "app.py").write_text(
-        '"""App module."""\n\n\ndef compute_total(x: int) -> int:\n    return x + 99\n',
-        encoding="utf-8",
-    )
-    res_hook_strict = handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-strict"}, workspace_root=repo)
-    assert res_hook_strict.get("decision") == "block"
-
-    # Explicit plugin.hooks.strict: false overrides drift.strict: true -> allows body-only edit!
-    cfg_path.write_text(
-        "version: 1\n"
-        "drift:\n"
-        "  strict: true\n"
-        "plugin:\n"
-        "  hooks:\n"
-        "    enabled: true\n"
-        "    strict: false\n"
-        "    baseline_ttl_seconds: 10\n",
-        encoding="utf-8",
-    )
-    res_hook_nostrict = handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-strict"}, workspace_root=repo)
-    assert res_hook_nostrict == {}
-
-    # Non-vacuous plugin.hooks.fail_on_warnings: null inherits drift.fail_on_warnings=true; explicit false overrides it
-    _git(repo, "checkout", "--", "src/app.py", "eidos/eidos.yaml")
-    dep_cnt = eidos_dir / "architecture" / "containers" / "legacy.adoc"
-    dep_cnt.write_text(
-        "---\n"
-        "type: tech/container\n"
-        "id: CNT-LEGACY-HOOK\n"
-        "title: Legacy\n"
-        "status: deprecated\n"
-        "container_type: library\n"
-        "runtime: Python 3.12\n"
-        "source_path: src/app.py\n"
-        "domain: DOM-CORE\n"
-        "tier: core\n"
-        "---\n"
-        "= Container: Legacy\n",
-        encoding="utf-8",
-    )
-    cap_path = eidos_dir / "domains" / "core" / "capabilities" / "app.adoc"
-    orig_cap_text = cap_path.read_text(encoding="utf-8")
-    cap_path.write_text(
-        orig_cap_text.replace(
-            "  containers:\n    - CNT-APP\n", "  containers:\n    - CNT-APP\n    - CNT-LEGACY-HOOK\n"
-        ),
-        encoding="utf-8",
-    )
-    cfg_path.write_text(
-        "version: 1\ndrift:\n  fail_on_warnings: true\nplugin:\n  hooks:\n    enabled: true\n    fail_on_warnings: null\n",
-        encoding="utf-8",
-    )
-    res_hook_fow_inherit = handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-fow-1"}, workspace_root=repo)
-    assert res_hook_fow_inherit.get("decision") == "block"
-
-    cfg_path.write_text(
-        "version: 1\ndrift:\n  fail_on_warnings: true\nplugin:\n  hooks:\n    enabled: true\n    fail_on_warnings: false\n",
-        encoding="utf-8",
-    )
-    res_hook_fow_override = handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-fow-2"}, workspace_root=repo)
-    assert res_hook_fow_override == {}
-    dep_cnt.unlink()
-    cap_path.write_text(orig_cap_text, encoding="utf-8")
-
-    # Invalid eidos/eidos.yaml change MUST NOT zero-change short-circuit in handle_stop_hook; must block!
-    _git(repo, "checkout", "--", "src/app.py", "eidos/eidos.yaml")
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "s-invalid-cfg"}, workspace_root=repo)
-    # Valid config tweak with zero governed changes short-circuits cleanly
-    cfg_path.write_text(
-        "version: 1\ndrift:\n  strict: false\nplugin:\n  hooks:\n    enabled: true\n    baseline_ttl_seconds: 10\n",
-        encoding="utf-8",
-    )
-    assert handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-invalid-cfg"}, workspace_root=repo) == {}
-
-    # Now corrupt eidos/eidos.yaml -> must NOT short-circuit, must block with validation error!
-    cfg_path.write_text("version: 1\ninvalid_hook_key: true\n", encoding="utf-8")
-    res_hook_bad_cfg = handle_stop_hook({"hook_event_name": "Stop", "session_id": "s-invalid-cfg"}, workspace_root=repo)
-    assert res_hook_bad_cfg.get("decision") == "block"
-    assert "eidos.yaml" in res_hook_bad_cfg.get("reason", "")
-
-    # Verify baseline_ttl_seconds prunes stale baseline files
-    cfg_path.write_text("version: 1\nplugin:\n  hooks:\n    baseline_ttl_seconds: 0.01\n", encoding="utf-8")
-    baselines_dir = eidos_dir / ".cache" / "hook_baselines"
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "s-ttl-old"}, workspace_root=repo)
-    old_files = list(baselines_dir.glob("*.json"))
-    assert old_files
-    time.sleep(0.03)
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "s-ttl-new"}, workspace_root=repo)
-    remaining_names = {p.name for p in baselines_dir.glob("*.json")}
-    assert not any(p.name in remaining_names for p in old_files)
 
     # 8. portal.serve.* (--open/--no-open) and portal.build.* (--single-file/--no-single-file, out_dir)
     cfg_path.write_text(
@@ -1840,7 +1687,6 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
         is_excluded_by_config,
         is_polyglot_test_file,
     )
-    from eidos.plugin.hooks import capture_session_baseline, handle_stop_hook
     from eidos.vcs.diff import _resolve_base_and_merge_base, classify_changed_files
     from eidos.vcs.drift import detect_drift
 
@@ -1911,7 +1757,7 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     # 3. Non-finite YAML floats (.inf, .nan), float future version (2.0), and bounded brace expansion DoS guard
     for nf_val in (".inf", "-.inf", ".nan"):
         _, nf_errs, _ = parse_config_yaml_text(
-            f"version: 1\nplugin:\n  hooks:\n    baseline_ttl_seconds: {nf_val}\n",
+            f"version: 1\ncontext:\n  budgets:\n    anchor: {nf_val}\n",
             env={},
         )
         assert any("non-finite" in e for e in nf_errs)
@@ -2232,8 +2078,8 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     assert res_fb_default.exit_code == 0
     assert res_fb_uncomm.exit_code == 0
 
-    # 9. Monorepo sub-project Stop hook does NOT short-circuit corrupted <subproject>/eidos/eidos.yaml
-    mono = tmp_path / "mono_hook"
+    # 9. Monorepo sub-project setup for read-only CLI invalid-config & doctor checks
+    mono = tmp_path / "mono_cfg"
     mono.mkdir()
     _git(mono, "init")
     _git(mono, "config", "user.email", "t@example.com")
@@ -2243,86 +2089,6 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     (sub_eidos / CONFIG_FILENAME).write_text("version: 1\n", encoding="utf-8")
     _git(mono, "add", ".")
     _git(mono, "commit", "-m", "init mono")
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "m-sub"}, workspace_root=sub_pkg)
-    (sub_eidos / CONFIG_FILENAME).write_text("version: 1\ninvalid_sub_key: true\n", encoding="utf-8")
-    res_mono_hook = handle_stop_hook({"hook_event_name": "Stop", "session_id": "m-sub"}, workspace_root=sub_pkg)
-    assert res_mono_hook.get("decision") == "block"
-    # Pre-dirty monorepo eidos.yaml edited again during session (SHA-256 baseline computed from git_root, not sub_pkg)
-    (sub_eidos / CONFIG_FILENAME).write_text("version: 1\ndrift:\n  strict: false\n", encoding="utf-8")
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "m-sub-dirty"}, workspace_root=sub_pkg)
-    (sub_eidos / CONFIG_FILENAME).write_text("version: 1\ninvalid_sub_key: true\n", encoding="utf-8")
-    assert (
-        handle_stop_hook({"hook_event_name": "Stop", "session_id": "m-sub-dirty"}, workspace_root=sub_pkg).get(
-            "decision"
-        )
-        == "block"
-    )
-    # Explicit payload paths (absolute, normalized relative, and unrelated non-config file)
-    assert (
-        handle_stop_hook(
-            {"hook_event_name": "Stop", "modified_files": [str(sub_eidos / CONFIG_FILENAME)]},
-            workspace_root=sub_pkg,
-        ).get("decision")
-        == "block"
-    )
-    assert (
-        handle_stop_hook(
-            {"hook_event_name": "Stop", "modified_files": ["packages/svc/eidos/../eidos/eidos.yaml"]},
-            workspace_root=sub_pkg,
-        ).get("decision")
-        == "block"
-    )
-    assert (
-        handle_stop_hook(
-            {"hook_event_name": "Stop", "modified_files": ["README.md"]},
-            workspace_root=sub_pkg,
-        )
-        == {}
-    )
-    # Monorepo sub-project Stop hook scopes Git-root-relative paths to sub_pkg:
-    # (a) corrupted sub_pkg/eidos/system.adoc blocks (no silent bypass);
-    # (b) workspace.exclude match & sibling sub-project edit short-circuit cleanly even over pre-dirty code!
-    (sub_eidos / CONFIG_FILENAME).write_text("version: 1\nworkspace:\n  exclude: ['generated/**']\n", encoding="utf-8")
-    _git(mono, "add", "packages/svc/eidos/eidos.yaml")
-    _git(mono, "commit", "-m", "set subproject exclude config")
-    orig_sys = (sub_eidos / "system.adoc").read_text(encoding="utf-8")
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "m-sub-spec"}, workspace_root=sub_pkg)
-    (sub_eidos / "system.adoc").write_text("---\ntype: product/system\nid: BROKEN\n---\n", encoding="utf-8")
-    assert (
-        handle_stop_hook({"hook_event_name": "Stop", "session_id": "m-sub-spec"}, workspace_root=sub_pkg).get(
-            "decision"
-        )
-        == "block"
-    )
-    (sub_eidos / "system.adoc").write_text(orig_sys, encoding="utf-8")
-
-    # Pre-dirty structural edit in sub_pkg/src/app.py BEFORE SessionStart, then edit ONLY excluded generated/auto.py and sibling packages/other/foo.py
-    orig_sub_app = (sub_pkg / "src" / "app.py").read_text(encoding="utf-8")
-    (sub_pkg / "src" / "app.py").write_text(
-        orig_sub_app + "\ndef pre_dirty_fn() -> int:\n    return 1\n", encoding="utf-8"
-    )
-    capture_session_baseline({"hook_event_name": "SessionStart", "session_id": "m-sub-excl"}, workspace_root=sub_pkg)
-    (sub_pkg / "generated").mkdir(exist_ok=True)
-    (sub_pkg / "generated" / "auto.py").write_text("AUTO = 1\n", encoding="utf-8")
-    (mono / "packages" / "other").mkdir(parents=True, exist_ok=True)
-    (mono / "packages" / "other" / "foo.py").write_text("OTHER = 1\n", encoding="utf-8")
-    assert handle_stop_hook({"hook_event_name": "Stop", "session_id": "m-sub-excl"}, workspace_root=sub_pkg) == {}
-    from eidos.plugin.hooks import _scope_paths_to_subproject
-
-    assert _scope_paths_to_subproject(
-        [
-            str(sub_eidos / "system.adoc"),
-            str(mono / "AGENTS.md"),
-            str(mono / "packages" / "other" / "foo.py"),
-            "AGENTS.md",
-            "src/app.py",
-        ],
-        sub_pkg,
-        mono,
-    ) == ["eidos/system.adoc", "AGENTS.md", "src/app.py"]
-    (sub_pkg / "src" / "app.py").write_text(orig_sub_app, encoding="utf-8")
-    (sub_pkg / "generated" / "auto.py").unlink()
-    (mono / "packages" / "other" / "foo.py").unlink()
     (sub_eidos / CONFIG_FILENAME).write_text("version: 1\ninvalid_sub_key: true\n", encoding="utf-8")
 
     # 10. Read-only CLI commands fail closed on invalid eidos/eidos.yaml, portal build starter preserves CWD out_dir,
@@ -2369,10 +2135,16 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
         encoding="utf-8",
     )
     assert runner.invoke(app, ["plugin", "install", "claude", "--project-dir", str(mono)]).exit_code == 0
-    claude_manifest = mono / ".claude" / ".eidos-manifest.json"
-    mdata = orjson.loads(claude_manifest.read_bytes())
-    mdata["version"] = "0.0.1"
-    claude_manifest.write_bytes(orjson.dumps(mdata, option=orjson.OPT_INDENT_2))
+    import re
+
+    from eidos.plugin.skills_lock import upsert_skills_lock_entry
+
+    claude_skill_md = mono / ".claude" / "skills" / "eidos" / "SKILL.md"
+    claude_skill_md.write_text(
+        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.1"', claude_skill_md.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    upsert_skills_lock_entry(mono, mono / ".agents" / "skills" / "eidos")
     res_doc_outdated = runner.invoke(app, ["doctor", "--path", str(sub_eidos)])
     assert res_doc_outdated.exit_code == 1
     assert "OUTDATED" in res_doc_outdated.stdout

@@ -1,10 +1,10 @@
 ---
 name: eidos
-description: "Core workflow for repositories governed by Eidos living specs (eidos/). Load before editing code, tests, or specs, refactoring, adding features, onboarding repos, capturing team memory, or reviewing changes. Covers discovery (eidos context/index), Direct vs. Planned mode, specs, ops, memory, and eidos drift."
+description: "Keeps code, tests, and living architecture specs (eidos/) in sync using Eidos context slicing, code graph discovery, SpecDeltas, team memory, and drift checks. Use this skill at the start of every task in any repository with eidos/, including routine questions, bug fixes, and small edits that do not mention Eidos, or when installing or onboarding Eidos in a repo."
 license: MIT
 metadata:
   author: mchawa
-  version: "2.0.2"
+  version: "3.0.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
 

@@ -185,9 +185,9 @@ def get_bundled_plugin_version(bundle_dir: Path | None = None) -> str:
     """Return the decoupled bundled Agent Plugin SemVer from ``assets/plugin_reference/VERSION``.
 
     The Agent Skills bundle is versioned independently of ``eidos.__version__``
-    so CLI-only releases do not force unnecessary ``.eidos-manifest.json``
-    updates across repositories. Falls back to ``get_cli_release_semver()``
-    only when ``VERSION`` is absent or unreadable.
+    so CLI-only releases do not force unnecessary skill updates across
+    repositories. Falls back to ``get_cli_release_semver()`` only when
+    ``VERSION`` is absent or unreadable.
     """
     from eidos.core.workspace.assets import get_assets_path
 
@@ -203,65 +203,80 @@ def get_bundled_plugin_version(bundle_dir: Path | None = None) -> str:
     return get_cli_release_semver()
 
 
-def _resolve_installed_plugin_manifest(
-    project_dir: Path | None = None,
-) -> tuple[Path, Path | None]:
-    """Resolve (manifest_dir, manifest_path) for an installed agent skills configuration at the enclosing Git root."""
+def _resolve_plugin_root(project_dir: Path | None = None) -> Path:
+    """Resolve the enclosing Git root for plugin operations in monorepos."""
     from eidos.core.workspace.project import _has_eidos_markers, find_git_root, find_repo_root
 
     base_dir = (project_dir or Path.cwd()).resolve()
     git_root = find_git_root(base_dir)
     if project_dir is None:
-        root = git_root or base_dir
-    elif git_root is not None and git_root != base_dir:
+        return git_root or base_dir
+    if git_root is not None and git_root != base_dir:
         sub_root = find_repo_root(base_dir)
-        root = git_root if (sub_root != git_root and _has_eidos_markers(sub_root / "eidos")) else base_dir
-    else:
-        root = base_dir
-    target_dir = root / ".agents"
+        if sub_root != git_root and _has_eidos_markers(sub_root / "eidos"):
+            return git_root
+    return base_dir
 
-    candidates = [
-        root / ".agents" / ".eidos-manifest.json",
-        root / ".claude" / ".eidos-manifest.json",
-        root / ".aider" / ".eidos-manifest.json",
-    ]
-    for cand in candidates:
-        if cand.exists():
-            return cand.parent, cand
 
-    return target_dir, None
+def _resolve_installed_eidos_skill_dir(
+    project_dir: Path | None = None,
+) -> tuple[Path, Path | None]:
+    """Resolve (plugin_dir, skill_dir) for an installed Eidos skill at the enclosing Git root."""
+    from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, NATIVE_CUSTOM_SKILLS_DIRS
+
+    root = _resolve_plugin_root(project_dir=project_dir)
+    skill_dirs = list(dict.fromkeys([".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values()]))
+
+    for skills_rel in skill_dirs:
+        skills_dir = root / skills_rel
+        pdir = skills_dir.parent
+        if pdir.is_symlink() or skills_dir.is_symlink():
+            continue
+        skill_dir = skills_dir / EIDOS_SKILL_NAME
+        if skills_rel == ".agents/skills" and skill_dir.is_symlink():
+            continue
+        skill_md = skill_dir / "SKILL.md"
+        if skill_md.is_file() and not skill_md.is_symlink():
+            return pdir, skill_dir
+
+    return root / ".agents", None
 
 
 def get_installed_plugin_version(project_dir: Path | None = None) -> str | None:
-    """Retrieve installed plugin version from project scope."""
-    _plugin_dir, manifest_path = _resolve_installed_plugin_manifest(project_dir=project_dir)
-    if manifest_path is None:
+    """Retrieve installed plugin version from project-scoped `eidos/SKILL.md` frontmatter."""
+    from eidos.plugin.skills_lock import read_installed_skill_version
+
+    _plugin_dir, skill_dir = _resolve_installed_eidos_skill_dir(project_dir=project_dir)
+    if skill_dir is None:
         return None
-    try:
-        data = orjson.loads(manifest_path.read_bytes())
-        return data.get("version")
-    except (OSError, orjson.JSONDecodeError, ValueError):
-        return None
+    return read_installed_skill_version(skill_dir / "SKILL.md")
 
 
 def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) -> list[str]:
-    """Return repository-relative paths of skipped or locally modified bundled skill files (SKILL.md and references/)."""
+    """Return repository-relative paths of locally modified or diverged Eidos skill files."""
     from eidos.plugin.installer import (
         ACTIVE_EIDOS_SKILLS,
-        MANIFEST_FILENAME,
+        _all_known_custom_skill_dirs,
         _compute_sha256,
-        _read_manifest_skipped_files,
+        _is_canonical_skill_symlink,
         locate_plugin_bundle,
     )
+    from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, compute_skill_folder_hash, read_skills_lock
 
     flagged: set[str] = set()
-    subdirs = (".agents", ".claude", ".aider")
-    for sub in subdirs:
-        for rel in _read_manifest_skipped_files(root / sub):
-            norm = rel.replace("\\", "/").lstrip("/")
-            flagged.add(norm if norm.startswith(f"{sub}/") else f"{sub}/{norm}")
 
     if not check_disk:
+        lock_data = read_skills_lock(root)
+        eidos_entry = (lock_data.get("skills") or {}).get(EIDOS_SKILL_NAME)
+        expected_hash = eidos_entry.get("computedHash") if isinstance(eidos_entry, dict) else None
+        if isinstance(expected_hash, str) and expected_hash.strip():
+            _pdir, skill_dir = _resolve_installed_eidos_skill_dir(project_dir=root)
+            if skill_dir is not None and compute_skill_folder_hash(skill_dir) != expected_hash.strip():
+                try:
+                    rel = (skill_dir / "SKILL.md").relative_to(root).as_posix()
+                except ValueError:
+                    rel = f".agents/skills/{EIDOS_SKILL_NAME}/SKILL.md"
+                flagged.add(rel)
         return sorted(flagged)
 
     try:
@@ -272,13 +287,19 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
     if not bundle_skills.is_dir():
         return sorted(flagged)
 
-    for sub in subdirs:
-        pdir = root / sub
-        skills_dir = pdir / "skills"
-        has_install = (pdir / MANIFEST_FILENAME).is_file()
-        if not has_install or not skills_dir.exists():
+    for skills_rel in (".agents/skills", *_all_known_custom_skill_dirs()):
+        skills_dir = root / skills_rel
+        pdir = skills_dir.parent
+        if pdir.is_symlink() or skills_dir.is_symlink() or not skills_dir.is_dir():
             continue
         for skill_name in ACTIVE_EIDOS_SKILLS:
+            installed_skill_dir = skills_dir / skill_name
+            if not installed_skill_dir.exists():
+                continue
+            if skills_rel != ".agents/skills" and _is_canonical_skill_symlink(installed_skill_dir, root):
+                continue
+            if skills_rel == ".agents/skills" and installed_skill_dir.is_symlink():
+                continue
             bundled_skill_dir = bundle_skills / skill_name
             if not bundled_skill_dir.is_dir():
                 continue
@@ -286,33 +307,62 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
                 if not bundled_file.is_file() or bundled_file.name.startswith("."):
                     continue
                 rel_in_skill = bundled_file.relative_to(bundled_skill_dir).as_posix()
-                installed_file = skills_dir / skill_name / rel_in_skill
+                installed_file = installed_skill_dir / rel_in_skill
                 if (
                     installed_file.is_symlink()
                     or not installed_file.is_file()
                     or _compute_sha256(installed_file) != _compute_sha256(bundled_file)
                 ):
-                    flagged.add(f"{sub}/skills/{skill_name}/{rel_in_skill}")
+                    flagged.add(f"{skills_rel}/{skill_name}/{rel_in_skill}")
 
     return sorted(flagged)
 
 
-def check_plugin_version_status(project_dir: Path | None = None) -> dict[str, Any]:
-    """Check version status and Stop hook health between bundled plugin and installed project plugin."""
-    from eidos.core.workspace.project import _has_eidos_markers, find_git_root, find_repo_root
-    from eidos.plugin.hook_adapters import check_target_hook_health
-    from eidos.plugin.installer import _read_manifest_targets
+def _discover_installed_targets(root: Path) -> list[str]:
+    """Resolve sorted installed target slugs from root `AGENTS.md` managed block and on-disk skill directories."""
+    import contextlib
 
-    base_dir = (project_dir or Path.cwd()).resolve()
-    git_root = find_git_root(base_dir)
-    if project_dir is None:
-        root = git_root or base_dir
-    elif git_root is not None and git_root != base_dir:
-        sub_root = find_repo_root(base_dir)
-        root = git_root if (sub_root != git_root and _has_eidos_markers(sub_root / "eidos")) else base_dir
-    else:
-        root = base_dir
-    target_dir, _manifest_path = _resolve_installed_plugin_manifest(project_dir=root)
+    from eidos.plugin.managed_block import read_managed_block
+    from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, NATIVE_CUSTOM_SKILLS_DIRS
+
+    installed_targets: set[str] = set()
+    agents_skills_recorded = False
+
+    agents_md = root / "AGENTS.md"
+    if agents_md.is_file() and not agents_md.is_symlink():
+        with contextlib.suppress(ValueError, OSError, UnicodeDecodeError):
+            block = read_managed_block(agents_md, "agents-md")
+            if block is not None and block.targets:
+                for t_name, s_dir in block.targets.items():
+                    installed_targets.add(t_name)
+                    if s_dir == ".agents/skills":
+                        agents_skills_recorded = True
+
+    for t_name, skills_rel in NATIVE_CUSTOM_SKILLS_DIRS.items():
+        if (
+            t_name not in installed_targets
+            and not (root / skills_rel).is_symlink()
+            and (root / skills_rel / EIDOS_SKILL_NAME / "SKILL.md").is_file()
+        ):
+            installed_targets.add(t_name)
+
+    if (
+        not agents_skills_recorded
+        and not installed_targets
+        and not (root / ".agents").is_symlink()
+        and not (root / ".agents" / "skills").is_symlink()
+        and not (root / ".agents" / "skills" / EIDOS_SKILL_NAME).is_symlink()
+        and (root / ".agents" / "skills" / EIDOS_SKILL_NAME / "SKILL.md").is_file()
+    ):
+        installed_targets.add("antigravity")
+
+    return sorted(installed_targets)
+
+
+def check_plugin_version_status(project_dir: Path | None = None) -> dict[str, Any]:
+    """Check version and skill integrity status between bundled plugin and installed project plugin."""
+    root = _resolve_plugin_root(project_dir=project_dir)
+    target_dir, _skill_dir = _resolve_installed_eidos_skill_dir(project_dir=root)
 
     bundled = get_bundled_plugin_version()
     installed = get_installed_plugin_version(project_dir=root)
@@ -340,42 +390,7 @@ def check_plugin_version_status(project_dir: Path | None = None) -> dict[str, An
             status = "newer"
             status_text = f"Newer than bundled ({installed} > {bundled})"
 
-    hooks_ok = True
-    hooks_status = "not_installed"
-    target_hooks: dict[str, dict[str, Any]] = {}
-    hook_errors: list[str] = []
-
-    if installed is not None:
-        agents_targets = _read_manifest_targets(root / ".agents")
-        claude_targets = _read_manifest_targets(root / ".claude")
-        aider_targets = _read_manifest_targets(root / ".aider")
-        installed_targets: dict[str, bool] = {}
-        for t_name, t_meta in {**agents_targets, **claude_targets, **aider_targets}.items():
-            installed_targets[t_name] = bool(t_meta.get("hooks", False))
-
-        if not installed_targets:
-            if (root / ".agents" / ".eidos-manifest.json").is_file():
-                installed_targets["antigravity"] = (root / ".agents" / "hooks.json").is_file()
-            if (root / ".claude" / ".eidos-manifest.json").is_file():
-                installed_targets["claude"] = (root / ".claude" / "settings.json").is_file()
-
-        for t_name, hooks_expected in sorted(installed_targets.items()):
-            h_info = check_target_hook_health(root, t_name, hooks_expected)
-            target_hooks[t_name] = h_info
-            if not h_info["ok"]:
-                hooks_ok = False
-                hook_errors.append(str(h_info["detail"]))
-
-        if not hooks_ok:
-            hooks_status = "broken"
-        else:
-            statuses = {info["status"] for info in target_hooks.values()}
-            if statuses == {"active"}:
-                hooks_status = "active"
-            elif statuses == {"disabled"} or not statuses:
-                hooks_status = "disabled"
-            else:
-                hooks_status = "partial"
+    installed_targets = _discover_installed_targets(root) if installed is not None else []
 
     return {
         "project_dir": root,
@@ -386,10 +401,7 @@ def check_plugin_version_status(project_dir: Path | None = None) -> dict[str, An
         "status": status,
         "status_text": status_text,
         "skipped_files": skipped_files,
-        "hooks_ok": hooks_ok,
-        "hooks_status": hooks_status,
-        "target_hooks": target_hooks,
-        "hook_errors": hook_errors,
+        "installed_targets": installed_targets,
     }
 
 

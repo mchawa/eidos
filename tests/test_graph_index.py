@@ -2211,8 +2211,8 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
 def test_dlt_2026_083_fts_and_boost_hub_suppression_and_token_calibration(tmp_path):
     """Verify DLT-2026-083: two-tier FTS5 AND coordination boost, hop >= 2 organizational hub suppression, and structural token estimation."""
     from eidos.core.index.context import TieredContextSlice
+    from eidos.core.index.fts_query import build_fts_match_query
     from eidos.core.index.graph_index import ArchitecturalIndex
-    from eidos.core.index.query import build_fts_match_query
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
 
@@ -2641,9 +2641,10 @@ def test_incremental_spec_sync_skips_unchanged_test_reparse_and_scopes_fts(tmp_p
 def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: Path) -> None:
     """Verify DLT-2026-097 FTS query alignment, inline CMP-*/DEC-* exact-ID boost, traversal overrides, and ArchitecturalIndex facade."""
     from eidos.core.index.ast_indexer import AstGrepIndexer
+    from eidos.core.index.fts_query import _ENTITY_ID_TOKEN_RE
     from eidos.core.index.graph_index import _resolve_index_paths
-    from eidos.core.index.query import _ENTITY_ID_TOKEN_RE, _FILE_QUERY_EXTS
     from eidos.core.index.storage import SCHEMA_VERSION
+    from eidos.core.index.traversal import _FILE_QUERY_EXTS
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -3209,7 +3210,7 @@ def test_dlt_2026_114_blast_radius_symbol_and_path_resolution() -> None:
     # Disjoint query engine files resolve cleanly to their single owning CMP-* seeds (DLT-2026-139)
     assert idx.resolve_blast_radius_targets("src/eidos/core/index/fts_query.py") == ["CMP-FTS-QUERY-ENGINE"]
     assert idx.resolve_blast_radius_targets("src/eidos/core/index/traversal.py") == ["CMP-GRAPH-TRAVERSAL-ENGINE"]
-    assert idx.resolve_blast_radius_targets("src/eidos/core/index/query.py") == ["CNT-EIDOS-INDEX"]
+    assert idx.resolve_blast_radius_targets("src/eidos/core/index/__init__.py") == ["CNT-EIDOS-INDEX"]
 
     # 4. AST code symbol resolution
     assert idx.resolve_blast_radius_targets("detect_drift") == ["CMP-DRIFT-DETECTOR"]

@@ -49,7 +49,7 @@ Modern software development often suffers from two major problems:
 * **Bidirectional Polyglot Invariant-Test Traceability (`POL-INVARIANT-TEST-ENFORCEMENT`)**: Every capability and policy enforces invariants (`INV-*`, `POL-*`) statically verified against automated tests across Python, TypeScript/JS, Go, Rust, Java, and Kotlin via `eidos drift`.
 * **Multi-Design Systems & W3C Tokens**: White-label and multi-brand design systems (`DS-*`), official W3C DTCG tokens, UI component contracts (`UIC-*`), client manifests (`CLT-*`), screen state machines (`SCR-*`), and interaction flows (`FLOW-*`).
 * **Git-Native Team Operational Memory (`MEM-*`)**: Captures shared repository gotchas, workflow conventions, and environment notes in Git (`eidos/memory/`, `type: agent/memory`) via `eidos memory`, automatically attaches anchored notes to `eidos context` slices with Git-verified freshness (`fresh`/`stale`/`expired`), runs non-blocking duplicate/spec-overlap audits, and promotes durable rules into `DEC-*`/`INV-*`/`POL-*` specs.
-* **Agent-Agnostic Plugin, Unified `eidos` Skill & Stateless Stop Hook**: Equips AI agents (Google Antigravity, Claude Code, Cursor, GitHub Copilot, Aider, Cline, Kilo Code, OpenCode, Codex) with a unified Discovery-First Agent Skill (`eidos/SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`), dynamic schema introspection (`eidos spec schema`), and an opt-in stateless 1-turn `Stop` drift gate (`eidos hook`).
+* **Agent-Agnostic Plugin & Unified `eidos` Skill**: Equips 24 natively supported AI coding agents (Google Antigravity, Claude Code, Cursor, GitHub Copilot, Aider, Cline, Kilo Code, OpenCode, Codex, Windsurf, Roo Code, Goose, Gemini CLI, Amp, Zed, Warp, Kiro CLI, Continue, Junie, Trae, Augment, Devin, OpenHands, Qwen Code, plus other `skills.sh` harnesses via `npx skills`) with a unified Discovery-First Agent Skill (`eidos/SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`) and dynamic schema introspection (`eidos spec schema`).
 * **Interactive Air-Gapped Living Portal**: Generates a self-contained static visual C4 architecture explorer with URL hash deep-linking (`#/...`), a full-page zoomed C4 diagram stage, interactive component-and-connection SVG highlighting, client-side Blast Radius simulation, uncramped container/component Full Specification reading, a Governance Health Scorecard, first-class Contract (`CTR-*`) inspection, a dedicated **Team Memory** view (`#/memory`) with freshness filters and inline entity cross-links, and SpecDelta Kanban/Timeline views directly from your specs with zero Node.js runtime dependencies.
 
 ---
@@ -97,7 +97,7 @@ eidos doctor
 
 ## Next Steps
 
-* **[How Eidos Works](concepts/how-eidos-works.md)**: Deep dive into the Eidos execution loop, SQLite knowledge graph, AST drift engine, and lifecycle hooks.
+* **[How Eidos Works](concepts/how-eidos-works.md)**: Deep dive into the Eidos execution loop, SQLite knowledge graph, AST drift engine, and Agent Skills plugin.
 * **[Installation Guide](getting-started/installation.md)**: System requirements, optional extras, and workspace diagnostics.
 * **[5-Minute Quickstart](getting-started/quickstart.md)**: Bootstrap your repository (`eidos init`) and inspect your first living specifications.
 * **[Core Concepts](concepts/living-specs.md)**: Learn about Living Specs, Embedded Decisions (`DEC-*`), SpecDeltas, Invariants, and Dual Workflows.

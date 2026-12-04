@@ -3,7 +3,7 @@
 Implements EXP-2026-002 and DLT-2026-050:
 - Standard library `sqlite3` backed graph store (eidos/.cache/index.db) via `storage.py`.
 - Incremental dirty-checking, spec edge rebuilding, and code ownership resolution via `sync.py`.
-- Column-weighted FTS5 BM25 search, recursive CTE graph traversal, and symbol lookup via `query.py`.
+- Column-weighted FTS5 BM25 search, recursive CTE graph traversal, and symbol lookup via `fts_query.py` and `traversal.py`.
 - Tiered context output (Anchor, Guardrails, Deep) for optimal token compression via `context.py`.
 """
 

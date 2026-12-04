@@ -4,7 +4,8 @@ This directory contains the official **Eidos Agent Skills** reference bundle, st
 
 ## Contents
 
-- `hooks.json` — Reference session-baseline (`SessionStart`) and turn-scoped `Stop` lifecycle hook (`eidos-drift-gate` invoking `eidos hook`) verifying specification validity, invariant test bindings, and spec-to-code synchronization.
+- `VERSION` — SemVer 2.0.0 version of the Agent Skills bundle.
+- `agents-md/block.md` — Canonical managed-block template projected into root `AGENTS.md`.
 - `skills/eidos/` — Unified Discovery-First Agent Skill conforming to [agentskills.io](https://agentskills.io):
   - `SKILL.md` — **Master Orchestrator, Context & Drift**: Workflow routing (Direct vs. Planned Mode), tiered context slicing (`eidos context`), continuous drift detection (`eidos drift`), and progressive-disclosure pointers to `references/`.
   - `references/setup.md` — **Self-Setup & Workspace Configuration**: Installing/upgrading `eidos-ai` (`uv`/`pipx`/`uvx`), initializing repos (`eidos init`), configuring `eidos/eidos.yaml` (`eidos config`), installing agent skills (`eidos plugin`), and verifying workspace health (`eidos doctor`).
@@ -26,9 +27,9 @@ eidos plugin validate
 # View Agent Skills metadata
 eidos plugin info
 
-# Install Agent Skills into project workspace (.agents/skills, .claude/skills, .aider/skills) and IDE configs
-eidos plugin install all
+# Install Agent Skills into project workspace (.agents/skills, .claude/skills, .kilocode/skills, .aider/skills, etc.) and root AGENTS.md
+eidos plugin install claude cursor windsurf
 
 # Upgrade installed skills to the latest bundled version
-eidos plugin update all
+eidos plugin update claude cursor windsurf
 ```

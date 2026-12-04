@@ -10,7 +10,7 @@ source_path: src/eidos/plugin/validator.py
 :toc: left
 
 == Responsibility
-Validates Eidos Agent Skills packages (`skills/*/SKILL.md`, 1-level-deep `references/` progressive-disclosure guides, and `hooks.json`) against the `agentskills.io` specification and SemVer 2.0.0 versioning rules (`INV-PLUGIN-SCHEMA-CONFORMANCE`).
+Validates Eidos Agent Skills packages (`skills/*/SKILL.md`, 1-level-deep `references/` progressive-disclosure guides, and `VERSION`) against the `agentskills.io` specification and SemVer 2.0.0 versioning rules (`INV-PLUGIN-SCHEMA-CONFORMANCE`).
 
 == Key Responsibilities & Collaborators
 * **Skill Frontmatter, Progressive `references/`, Bundle `VERSION`, & Naming Parity Validation**: Extracts line-anchored YAML frontmatter from `SKILL.md` files (`safe_load_yaml`), verifies required `name` and `description` attributes, validates identifier format (`PLUGIN_NAME_PATTERN`), enforces skill directory naming parity, verifies that relative `references/` links in `SKILL.md` resolve one level deep inside the skill directory without `..` traversal or symlinks and that bundled `references/` files are non-empty UTF-8 without nested subdirectories, and validates `<plugin_dir>/VERSION` directly in `validate_plugin_package` when present (falling back to `get_bundled_plugin_version()` when absent).
