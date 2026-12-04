@@ -41,7 +41,13 @@ Modern AI coding agents (Claude Code, Cursor Composer, Google Antigravity, GitHu
 
 ## One-Command Setup
 
-Eidos automatically configures your project for all supported AI coding assistants in a single step:
+Install the unified `eidos` Agent Skill directly via the open skills CLI (includes `references/setup.md` so your agent can self-install `eidos-ai` and initialize the repo):
+
+```bash
+npx skills add mchawa/eidos
+```
+
+Or use `eidos plugin install` to configure skills, the root `AGENTS.md` managed block, and optional native `Stop` hooks across all 9 supported AI coding assistants:
 
 ```bash
 # Full installation across all 9 supported AI assistants (skills + AGENTS.md, no hooks by default):

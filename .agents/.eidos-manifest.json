@@ -1,7 +1,7 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "files": {
-    "skills/eidos/SKILL.md": "15a7e7aff7508f891fef85fb4f708cd2f98d81d6a0849e2f8a61340021fd6226",
+    "skills/eidos/SKILL.md": "58aa66c9b3ab2db98c2256f42266756966c0fb976ccaa9ef3abefd03aa30c41b",
     "skills/eidos/references/memory.md": "28a78d896c2716eb4e029f849f94a8c81b52a2ecb8d6b5dd69e530484f457517",
     "skills/eidos/references/ops.md": "d6d648c077c7e6849dc056cb1bdae63915bae0ceb615cb764101fb3c50b56d7e",
     "skills/eidos/references/plan.md": "f7592852f1e7a75b7e50cb3190f6843da0ac2a6e36b3451300c3a227f73dbf39",

@@ -5,6 +5,7 @@
 [![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue.svg)](https://pypi.org/project/eidos-ai/)
 [![Documentation](https://img.shields.io/badge/docs-zensical-blue.svg)](https://mchawa.github.io/eidos/)
 [![Living Portal](https://img.shields.io/badge/portal-c4--explorer-green.svg)](https://mchawa.github.io/eidos/portal/)
+[![skills.sh](https://skills.sh/b/mchawa/eidos)](https://skills.sh/mchawa/eidos)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Eidos is an open, Git-native, agent-agnostic development framework designed to unify product definition, architectural invariants, and autonomous coding agents under executable living specifications.
@@ -96,6 +97,9 @@ eidos portal serve --path eidos --port 8080
 
 # Install AI agent plugin (unified eidos skill for Antigravity, Claude, Cursor, Copilot, Aider, Cline, Kilo Code, OpenCode, Codex)
 eidos plugin install all
+
+# Or install the Agent Skill directly via the open skills CLI (includes self-setup instructions in references/setup.md)
+npx skills add mchawa/eidos
 ```
 
 ### Dev Container Feature (VS Code Dev Containers & GitHub Codespaces)

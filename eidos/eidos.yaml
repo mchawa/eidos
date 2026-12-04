@@ -11,6 +11,8 @@ drift:
   strict: false
   warn_only: false
   fail_on_warnings: true
+  ignore_paths:
+    - ".agents/skills/**"
   checks:
     mermaid: error
     import_boundaries: error

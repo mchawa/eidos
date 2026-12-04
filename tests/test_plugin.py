@@ -740,16 +740,22 @@ def test_assets_plugin_reference_conformance():
 
 
 def test_assets_and_installed_plugin_parity():
-    """Verify assets/plugin_reference/skills and .agents/skills have identical structure and content."""
+    """Verify assets/plugin_reference/skills and Eidos-owned .agents/skills/<skill> dirs have identical structure and content."""
     ref_skills = Path("assets/plugin_reference/skills")
     installed_skills = Path(".agents/skills")
     assert ref_skills.exists()
     if not installed_skills.exists():
         pytest.skip(".agents/skills not installed in this environment")
 
+    ref_skill_names = {d.name for d in ref_skills.iterdir() if d.is_dir() and not d.name.startswith(".")}
     ref_files = {p.relative_to(ref_skills) for p in ref_skills.rglob("*") if p.is_file() and ".eidos" not in p.parts}
     inst_files = {
-        p.relative_to(installed_skills) for p in installed_skills.rglob("*") if p.is_file() and ".eidos" not in p.parts
+        p.relative_to(installed_skills)
+        for p in installed_skills.rglob("*")
+        if p.is_file()
+        and ".eidos" not in p.parts
+        and p.relative_to(installed_skills).parts
+        and p.relative_to(installed_skills).parts[0] in ref_skill_names
     }
     assert ref_files == inst_files, f"File mismatch: {ref_files ^ inst_files}"
 
