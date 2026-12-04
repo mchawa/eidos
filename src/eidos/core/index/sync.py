@@ -1319,7 +1319,8 @@ def _sync_index_locked(
                 mem_cat = str(fm.get("category") or "").strip()
                 if mem_cat:
                     mem_keyword_parts.append(mem_cat)
-                mem_targets = fm.get("targets") if isinstance(fm.get("targets"), dict) else {}
+                raw_mem_targets = fm.get("targets")
+                mem_targets = raw_mem_targets if isinstance(raw_mem_targets, dict) else {}
                 raw_ent_t = mem_targets.get("entities")
                 for ent_t in raw_ent_t if isinstance(raw_ent_t, list) else []:
                     if isinstance(ent_t, str) and ent_t.strip():

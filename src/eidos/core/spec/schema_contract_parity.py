@@ -11,7 +11,7 @@ from pathlib import Path
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS
 
-PROTOCOL_SKIP_DIRS: frozenset[str] = STANDARD_EXCLUDED_DIRS | {"bin", "obj"}
+PROTOCOL_SKIP_DIRS: frozenset[str] = frozenset(STANDARD_EXCLUDED_DIRS | {"bin", "obj"})
 _TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__", "spec", "specs"})
 _TEST_FILE_RE = re.compile(r"(?:^test_.*|_test\.[^.]+|\.(?:test|spec)\.[^.]+|Tests\.cs)$", re.IGNORECASE)
 

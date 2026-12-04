@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import jsonschema
+from jsonschema.protocols import Validator as JsonSchemaValidator
 
 from eidos.core.spec.parser import YamlError, safe_load_yaml
 from eidos.core.workspace.assets import get_config_schema_path
@@ -554,7 +555,7 @@ def _load_config_schema() -> dict[str, Any]:
 
 
 @functools.lru_cache(maxsize=1)
-def _get_config_validator() -> jsonschema.Draft202012Validator:
+def _get_config_validator() -> JsonSchemaValidator:
     """Return a cached Draft 2020-12 jsonschema validator for eidos/eidos.yaml."""
     schema = _load_config_schema()
     return jsonschema.Draft202012Validator(
@@ -1379,8 +1380,10 @@ def _flatten_schema_properties(
 def get_config_schema_info() -> dict[str, Any]:
     """Return offline schema metadata, section/key constraints, defaults, and EIDOS_* env var mappings."""
     schema = _load_config_schema()
-    defs = schema.get("$defs") if isinstance(schema.get("$defs"), dict) else {}
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    raw_defs = schema.get("$defs")
+    defs = raw_defs if isinstance(raw_defs, dict) else {}
+    raw_props = schema.get("properties")
+    props = raw_props if isinstance(raw_props, dict) else {}
 
     env_by_key: dict[str, list[str]] = {}
     for item in CONFIG_ENV_VARS:

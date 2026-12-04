@@ -287,7 +287,7 @@ def upsert_managed_block(
     if target is not None and skills_dir is not None:
         targets[target] = skills_dir
     targets = dict(sorted(targets.items()))
-    inner = content(targets) if callable(content) else content
+    inner = content if isinstance(content, str) else content(targets)
     rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets).replace("\n", newline)
 
     if block is None:
@@ -369,7 +369,7 @@ def remove_managed_block(
                     targets=dict(block.targets),
                     detail="block content was edited by hand; re-run 'eidos plugin install <target> --force' to overwrite",
                 )
-            inner = content(targets) if callable(content) else content
+            inner = content if isinstance(content, str) else content(targets)
             rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets).replace("\n", newline)
             if text[block.start : block.end] == rendered:
                 return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)

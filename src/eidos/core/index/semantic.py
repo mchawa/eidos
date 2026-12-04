@@ -23,7 +23,7 @@ import struct
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -851,7 +851,7 @@ _WIN_SEMANTIC_LOCK_OFFSET = 4096
 
 
 @contextlib.contextmanager
-def _semantic_sync_lock(eidos_dir: Path) -> Iterator[None]:
+def _semantic_sync_lock(eidos_dir: Path) -> Generator[None, None, None]:
     """Serialize foreground and background Harrier ONNX encoding on ``eidos/.cache/semantic_sync.lock``."""
     lock_path = Path(eidos_dir).resolve() / ".cache" / "semantic_sync.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)

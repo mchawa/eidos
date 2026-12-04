@@ -208,7 +208,8 @@ def _is_unsafe_rel_path(norm: str) -> bool:
 
 
 def _extract_target_lists(frontmatter: dict[str, Any]) -> tuple[list[str], list[str]]:
-    targets = frontmatter.get("targets") if isinstance(frontmatter.get("targets"), dict) else {}
+    raw_targets = frontmatter.get("targets")
+    targets = raw_targets if isinstance(raw_targets, dict) else {}
     raw_entities = targets.get("entities")
     raw_paths = targets.get("paths")
     entities = (

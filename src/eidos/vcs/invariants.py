@@ -954,7 +954,8 @@ def recommend_invariants_for_unbound_tests(
         )
         scored: list[tuple[float, dict[str, Any]]] = []
         for rank_idx, hit in enumerate(hits):
-            inv_data = hit.get("data") if isinstance(hit.get("data"), dict) else {}
+            raw_inv_data = hit.get("data")
+            inv_data = raw_inv_data if isinstance(raw_inv_data, dict) else {}
             tb_str = str(inv_data.get("test_binding") or "")
             tb_file = tb_str.split("::", 1)[0] if tb_str else ""
             rrf_val = hit.get("rrf_score")

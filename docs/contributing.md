@@ -18,7 +18,7 @@ cd eidos
 Using `uv`:
 
 ```bash
-uv sync --all-extras --dev
+uv sync --all-extras --all-groups
 uv tool install --force --editable .
 ```
 
@@ -65,13 +65,14 @@ To run serially (for example, when stepping through a single test with `--pdb` o
 uv run pytest -n 0 -k test_name
 ```
 
-### 4. Code Formatting & Linting
+### 4. Code Formatting, Linting & Type Checking
 
-We use [Ruff](https://github.com/astral-sh/ruff) for linting and formatting:
+We use [Ruff](https://github.com/astral-sh/ruff) for linting/formatting and [ty](https://github.com/astral-sh/ty) for static type checking:
 
 ```bash
 uv run ruff check src/ tests/
-uv run ruff format --check .
+uv run ruff format --check src/ tests/
+uv run ty check src/
 ```
 
 ---

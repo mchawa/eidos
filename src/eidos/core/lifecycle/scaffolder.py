@@ -689,7 +689,8 @@ def get_spec_schema_info(doc_type_key: str | None = None) -> dict[str, Any] | li
     def _build_single_schema_info(canonical_type: str) -> dict[str, Any]:
         schema_rel = TYPE_TO_SCHEMA_NAME[canonical_type]
         raw_schema = validator._schema_cache.get(schema_rel) or {}
-        defs = raw_schema.get("$defs") if isinstance(raw_schema.get("$defs"), dict) else {}
+        raw_defs = raw_schema.get("$defs")
+        defs = raw_defs if isinstance(raw_defs, dict) else {}
 
         merged_required: list[str] = []
         merged_props: dict[str, Any] = {}
@@ -915,12 +916,11 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
             parsed_toml: dict[str, Any] = {}
             with contextlib.suppress(tomllib.TOMLDecodeError, ValueError):
                 parsed_toml = tomllib.loads(text)
-            proj_tbl = parsed_toml.get("project") if isinstance(parsed_toml.get("project"), dict) else {}
-            poetry_tbl = (
-                parsed_toml.get("tool", {}).get("poetry")
-                if isinstance(parsed_toml.get("tool"), dict) and isinstance(parsed_toml["tool"].get("poetry"), dict)
-                else {}
-            )
+            raw_proj = parsed_toml.get("project")
+            proj_tbl = raw_proj if isinstance(raw_proj, dict) else {}
+            raw_tool = parsed_toml.get("tool")
+            raw_poetry = raw_tool.get("poetry") if isinstance(raw_tool, dict) else None
+            poetry_tbl = raw_poetry if isinstance(raw_poetry, dict) else {}
             raw_title = proj_tbl.get("name") or poetry_tbl.get("name")
             if isinstance(raw_title, str) and raw_title.strip():
                 title = raw_title.strip()
@@ -934,12 +934,15 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
                     dep_pkg = re.split(r"[\s\[<>=!~;]", raw_dep.strip(), maxsplit=1)[0].lower().replace("_", "-")
                     if dep_pkg:
                         py_dep_names.add(dep_pkg)
-            if isinstance(poetry_tbl.get("dependencies"), dict):
-                py_dep_names.update(str(k).lower().replace("_", "-") for k in poetry_tbl["dependencies"])
+            poetry_deps = poetry_tbl.get("dependencies")
+            if isinstance(poetry_deps, dict):
+                py_dep_names.update(str(k).lower().replace("_", "-") for k in poetry_deps)
 
+            proj_scripts = proj_tbl.get("scripts")
+            poetry_scripts = poetry_tbl.get("scripts")
             has_scripts = bool(
-                (isinstance(proj_tbl.get("scripts"), dict) and proj_tbl["scripts"])
-                or (isinstance(poetry_tbl.get("scripts"), dict) and poetry_tbl["scripts"])
+                (isinstance(proj_scripts, dict) and proj_scripts)
+                or (isinstance(poetry_scripts, dict) and poetry_scripts)
             )
             if py_dep_names & py_web_deps:
                 ctype = "service"

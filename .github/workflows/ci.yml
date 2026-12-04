@@ -74,10 +74,11 @@ jobs:
           pnpm build
           python3 scripts/build_assets.py --check
 
-      - name: Lint and check formatting with Ruff
+      - name: Lint, format, and type-check with Ruff & ty
         run: |
           uv run ruff check src/ tests/
           uv run ruff format --check src/ tests/
+          uv run ty check src/
 
       - name: Validate Eidos living specifications
         run: uv run eidos validate eidos --fail-on-warnings
@@ -287,7 +288,7 @@ jobs:
         run: uv python install 3.15
 
       - name: Install dependencies
-        run: uv sync --frozen --all-extras --dev
+        run: uv sync --frozen --all-extras --all-groups
 
       - name: Generate living architecture changelog
         run: uv run eidos delta changelog

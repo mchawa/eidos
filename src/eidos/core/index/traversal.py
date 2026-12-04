@@ -888,8 +888,10 @@ def compute_governance_health(
 
         elif etype == "product/capability":
             caps_total += 1
-            tech = data.get("technical") if isinstance(data.get("technical"), dict) else {}
-            invs = tech.get("invariants") if isinstance(tech.get("invariants"), list) else []
+            raw_tech = data.get("technical")
+            tech = raw_tech if isinstance(raw_tech, dict) else {}
+            raw_invs = tech.get("invariants")
+            invs = raw_invs if isinstance(raw_invs, list) else []
             has_bound = False
             for inv in invs:
                 if not isinstance(inv, dict):
@@ -903,8 +905,10 @@ def compute_governance_health(
                 caps_with_bound += 1
 
         elif etype == "tech/architecture":
-            ib = data.get("import_boundaries") if isinstance(data.get("import_boundaries"), dict) else {}
-            ratchet = ib.get("ratchet_baseline") if isinstance(ib.get("ratchet_baseline"), list) else []
+            raw_ib = data.get("import_boundaries")
+            ib = raw_ib if isinstance(raw_ib, dict) else {}
+            raw_ratchet = ib.get("ratchet_baseline")
+            ratchet = raw_ratchet if isinstance(raw_ratchet, list) else []
             for entry in ratchet:
                 if isinstance(entry, dict):
                     ratchet_entries += 1

@@ -243,7 +243,7 @@ def context_cmd(
                 raise typer.Exit(code=1)
             elif not has_root_eidos and not component and not task:
                 if json_output:
-                    empty_slice = TieredContextSlice(tier=tier, query=diff_label)
+                    empty_slice = TieredContextSlice(tier=tier, query={"diff": diff_label})
                     typer.echo(empty_slice.to_json())
                 else:
                     typer.echo(f"No changed files detected ({diff_label}).")
@@ -284,7 +284,7 @@ def context_cmd(
         combined = list(dict.fromkeys([*(normalized_files or []), *diff_files]))
         if not combined and not component and not task:
             if json_output:
-                empty_slice = TieredContextSlice(tier=eff_tier, query=diff_label)
+                empty_slice = TieredContextSlice(tier=eff_tier, query={"diff": diff_label})
                 typer.echo(empty_slice.to_json())
             else:
                 typer.echo(f"No changed files detected ({diff_label}).")

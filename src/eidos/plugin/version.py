@@ -67,16 +67,17 @@ def compare_semver(v1: str, v2: str) -> int:
 
     # 2. Compare pre-release
     # 1.0.0 has higher precedence than 1.0.0-alpha
-    if p1[3] is None and p2[3] is not None:
+    pre1, pre2 = p1[3], p2[3]
+    if pre1 is None and pre2 is not None:
         return 1
-    if p1[3] is not None and p2[3] is None:
+    if pre1 is not None and pre2 is None:
         return -1
-    if p1[3] is None and p2[3] is None:
+    if pre1 is None or pre2 is None:
         return 0
 
     # Both have pre-release strings
-    parts1 = p1[3].split(".")
-    parts2 = p2[3].split(".")
+    parts1 = pre1.split(".")
+    parts2 = pre2.split(".")
     for part1, part2 in zip(parts1, parts2, strict=False):
         if part1 == part2:
             continue

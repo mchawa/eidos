@@ -13,7 +13,7 @@ uv python install --default 3.14
 
 # 2. Set up Python virtual environment and install Eidos CLI tool (with [semantic] extra)
 echo "==> Setting up Eidos environment with Python 3.14..."
-uv sync --all-extras --dev
+uv sync --all-extras --all-groups
 uv tool install --force --editable ".[semantic]"
 
 # 3. Install Living Portal frontend dependencies

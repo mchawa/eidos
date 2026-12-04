@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import fast_yaml
 
@@ -18,7 +18,8 @@ class YamlError(ValueError):
 
 def safe_load_yaml(stream_or_str: str | bytes | Any) -> Any:
     """Parse a YAML string, bytes buffer, or file-like stream into native Python types via fast_yaml."""
-    raw = stream_or_str.read() if hasattr(stream_or_str, "read") else stream_or_str
+    read_fn = getattr(stream_or_str, "read", None)
+    raw = read_fn() if callable(read_fn) else stream_or_str
     if raw is None:
         return None
     if isinstance(raw, (bytes, bytearray, memoryview)):
@@ -48,7 +49,7 @@ def safe_dump_yaml(data: Any, stream: Any = None, **kwargs: Any) -> str:
     """Serialize Python data into clean block-style YAML via fast_yaml."""
     dump_kwargs = {"sort_keys": False, "default_flow_style": False, **kwargs}
     try:
-        out: str = fast_yaml.safe_dump(data, **dump_kwargs) or ""
+        out: str = cast(Any, fast_yaml).safe_dump(data, **dump_kwargs) or ""
     except (fast_yaml.YAMLError, ValueError, TypeError) as exc:
         raise YamlError(str(exc) or "Failed to emit YAML") from exc
 

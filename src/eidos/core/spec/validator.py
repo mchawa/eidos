@@ -1671,10 +1671,6 @@ class SpecValidator:
     ) -> None:
         ContractParityValidator()._verify_contract_protocol(protocol, doc, spec_file, report)
 
-    @classmethod
-    def _extract_cached_public_surface_symbols(cls, file_path: Path, *, is_component: bool = False):
-        return PublicSurfaceValidator._extract_cached_public_surface_symbols(file_path, is_component=is_component)
-
     def _verify_entity_public_surface(
         self,
         doc: SpecDocument,

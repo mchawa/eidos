@@ -1010,14 +1010,16 @@ def build_tiered_context_slice(
     def _cap_binds_matched_comp(cap_entry: dict[str, Any]) -> bool:
         if not primary_set:
             return False
-        tech = cap_entry.get("technical") if isinstance(cap_entry.get("technical"), dict) else {}
+        raw_tech = cap_entry.get("technical")
+        tech = raw_tech if isinstance(raw_tech, dict) else {}
         comp_refs = {str(t).strip() for t in (tech.get("components") or []) if isinstance(t, str)}
         return bool(comp_refs & primary_set)
 
     slice_tech_ids = set(matched_components.keys()) | set(matched_contracts.keys())
 
     def _cap_relevance_tuple(cap_entry: dict[str, Any]) -> tuple[int, int, int, int, int, str]:
-        tech = cap_entry.get("technical") if isinstance(cap_entry.get("technical"), dict) else {}
+        raw_tech = cap_entry.get("technical")
+        tech = raw_tech if isinstance(raw_tech, dict) else {}
         cnt_refs = [str(t).strip() for t in (tech.get("containers") or []) if isinstance(t, str) and str(t).strip()]
         primary_cnt_match = bool(cnt_refs and cnt_refs[0] in primary_set)
         binds_comp = _cap_binds_matched_comp(cap_entry)
@@ -1032,14 +1034,14 @@ def build_tiered_context_slice(
             tier_score = 1
         else:
             tier_score = 2
-        bound_tech_refs = {
-            str(t).strip()
-            for key in ("containers", "components", "contracts")
-            for t in (tech.get(key) if isinstance(tech.get(key), list) else ())
-            if isinstance(t, str) and str(t).strip()
-        }
+        bound_tech_refs: set[str] = set()
+        for key in ("containers", "components", "contracts"):
+            raw_refs = tech.get(key)
+            if isinstance(raw_refs, list):
+                bound_tech_refs.update(str(t).strip() for t in raw_refs if isinstance(t, str) and str(t).strip())
         shared_links = len(bound_tech_refs & slice_tech_ids)
-        inv_count = len(tech.get("invariants") or []) if isinstance(tech.get("invariants"), list) else 0
+        raw_invs = tech.get("invariants")
+        inv_count = len(raw_invs) if isinstance(raw_invs, list) else 0
         return (
             tier_score,
             -overlap,

@@ -14,7 +14,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -291,7 +291,7 @@ def _advisory_db_lock(
     *,
     non_blocking: bool = False,
     notify_wait: bool = False,
-) -> Iterator[bool]:
+) -> Generator[bool, None, None]:
     """Acquire an OS advisory file lock on ``<db_path>.lock`` (re-entrant per thread; ``fcntl.flock`` on POSIX, ``msvcrt`` on Windows).
 
     Records holder PID metadata in ``index.db.lock`` and emits optional ``sys.stderr`` lock-wait diagnostics before blocking.
@@ -393,7 +393,7 @@ def _resolve_conn_db_path(conn: sqlite3.Connection, fallback_db_path: Path | Non
 
 
 @contextlib.contextmanager
-def _immediate_write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+def _immediate_write_transaction(conn: sqlite3.Connection) -> Generator[None, None, None]:
     """Run SQLite writes inside an explicit ``BEGIN IMMEDIATE`` transaction to avoid deferred-lock deadlocks."""
     if conn.in_transaction:
         with conn:

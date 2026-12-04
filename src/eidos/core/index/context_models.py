@@ -349,11 +349,13 @@ class ArchitecturalContextSlice:
                 if self.tier == "deep" and not compact_metadata:
                     if cap.get("file_path"):
                         lines.append(f"- **Specification:** `{cap['file_path']}`")
-                    biz = cap.get("business") if isinstance(cap.get("business"), dict) else {}
+                    raw_biz = cap.get("business")
+                    biz = raw_biz if isinstance(raw_biz, dict) else {}
                     personas = [str(p) for p in (biz.get("personas") or []) if p]
                     if personas:
                         lines.append(f"- **Personas:** {', '.join(f'`{p}`' for p in personas)}")
-                    exp = cap.get("experience") if isinstance(cap.get("experience"), dict) else {}
+                    raw_exp = cap.get("experience")
+                    exp = raw_exp if isinstance(raw_exp, dict) else {}
                     exp_items = [
                         str(x)
                         for k in ("clients", "design_systems", "screens", "flows", "ui_components")
@@ -692,7 +694,8 @@ class TieredContextSlice(ArchitecturalContextSlice):
             if cap.get("file_path") and not (self._compact_metadata and index_in_slice > 0):
                 out["file_path"] = cap["file_path"]
             if not self._compact_metadata and (self.tier == "deep" or not self._compact_prose or index_in_slice == 0):
-                biz = cap.get("business") if isinstance(cap.get("business"), dict) else {}
+                raw_biz = cap.get("business")
+                biz = raw_biz if isinstance(raw_biz, dict) else {}
                 max_refs = 1 if (self.tier == "guardrails" and self._compact_prose) else 10
                 personas = [str(p) for p in (biz.get("personas") or []) if p][:max_refs]
                 if personas:
@@ -703,7 +706,8 @@ class TieredContextSlice(ArchitecturalContextSlice):
                         out["policies"] = policies
                 has_design_comp = any(c.get("design") for c in self.components[:2])
                 if self.tier == "deep" or has_design_comp or not self._compact_prose:
-                    exp = cap.get("experience") if isinstance(cap.get("experience"), dict) else {}
+                    raw_exp = cap.get("experience")
+                    exp = raw_exp if isinstance(raw_exp, dict) else {}
                     skip_exp_keys = (
                         {"clients", "design_systems"}
                         if (self.tier == "guardrails" and self._compact_prose and has_design_comp)

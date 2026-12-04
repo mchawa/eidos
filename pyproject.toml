@@ -34,19 +34,22 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+semantic = [
+    "onnxruntime>=1.20.0; python_version < '3.15'",
+    "tokenizers>=0.20.0",
+    "numpy>=1.26.0",
+]
+
+[dependency-groups]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
     "pytest-xdist>=3.6.0",
     "ruff>=0.4.0",
+    "ty>=1.1.0",
 ]
 docs = [
     "zensical>=0.0.69",
-]
-semantic = [
-    "onnxruntime>=1.20.0; python_version < '3.15'",
-    "tokenizers>=0.20.0",
-    "numpy>=1.26.0",
 ]
 
 [project.scripts]
@@ -71,6 +74,7 @@ exclude = [
     "/.devcontainer",
     "/devcontainer-features",
     "/plugins",
+    "/skills-lock.json",
 ]
 
 [tool.hatch.build.targets.sdist.force-include]
@@ -124,3 +128,15 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "PLW1510"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+exclude = [
+    "src/eidos/_version.py",
+    "src/eidos/portal/frontend/**",
+]
+
+[tool.ty.terminal]
+error-on-warning = true

@@ -1,6 +1,7 @@
 """Living specification commands: validate and spec CRUD (`eidos spec ...`)."""
 
 from pathlib import Path
+from typing import Any
 
 import orjson
 import typer
@@ -65,7 +66,7 @@ def validate(
         if nested_projects:
             if len(all_projects) > 1:
                 validator = SpecValidator()
-                project_payloads: list[dict[str, object]] = []
+                project_payloads: list[dict[str, Any]] = []
                 any_failed = False
                 for proj_eidos in all_projects:
                     spec_root, repo_root = resolve_spec_and_repo_roots(proj_eidos)
@@ -158,24 +159,20 @@ def validate(
                         "broken_references": [
                             f"[{p['project_root']}] {ref}" if p["project_root"] not in ("", ".") else ref
                             for p in project_payloads
-                            for ref in p["broken_references"]  # type: ignore[union-attr]
+                            for ref in p["broken_references"]
                         ],
                         "warnings": [
                             f"[{p['project_root']}] {w}" if p["project_root"] not in ("", ".") else w
                             for p in project_payloads
-                            for w in p["warnings"]  # type: ignore[union-attr]
+                            for w in p["warnings"]
                         ],
                         "warning_count": sum(int(p["warning_count"]) for p in project_payloads),
                         "schema_errors": {
                             f"{p['project_root']}/{k}" if p["project_root"] not in ("", ".") else k: v
                             for p in project_payloads
-                            for k, v in p["schema_errors"].items()  # type: ignore[union-attr]
+                            for k, v in p["schema_errors"].items()
                         },
-                        "documents": [
-                            doc
-                            for p in project_payloads
-                            for doc in p["documents"]  # type: ignore[union-attr]
-                        ],
+                        "documents": [doc for p in project_payloads for doc in p["documents"]],
                         "monorepo_projects": project_payloads,
                     }
                     typer.echo(orjson.dumps(agg_payload, option=orjson.OPT_INDENT_2).decode("utf-8"))

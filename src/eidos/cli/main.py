@@ -134,7 +134,7 @@ ROOT_COMMAND_ORDER = (
 
 
 def _command_name(command_info: typer.models.CommandInfo) -> str:
-    return command_info.name or command_info.callback.__name__.lower().replace("_", "-")
+    return command_info.name or str(getattr(command_info.callback, "__name__", "")).lower().replace("_", "-")
 
 
 app.registered_commands.sort(key=lambda c: ROOT_COMMAND_ORDER.index(_command_name(c)))

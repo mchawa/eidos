@@ -8,7 +8,7 @@ import posixpath
 import re
 import sqlite3
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -210,7 +210,7 @@ def store_code_symbols(
     rel_path: str,
     owners: list[str],
     symbols: list[Any],
-    imports: list[str] | None = None,
+    imports: Sequence[str | tuple[str, int]] | None = None,
     *,
     is_test: bool = False,
 ) -> None:
@@ -293,7 +293,7 @@ def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
         )
 
 
-_SOURCE_AST_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[list[Any], list[str]]] = {}
+_SOURCE_AST_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[list[Any], list[tuple[str, int]]]] = {}
 _TEST_BINDING_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[dict[str, list[str]], str, str]] = {}
 
 
@@ -414,7 +414,7 @@ def index_source_file(
                     rq.file_path = rel_path
                     symbols.append(rq)
             raw_imports = ast_idx.extract_imports(path, content) if hasattr(ast_idx, "extract_imports") else []
-            imports: list[Any] = [(imp, _find_import_line(content, imp)) for imp in raw_imports]
+            imports: list[tuple[str, int]] = [(imp, _find_import_line(content, imp)) for imp in raw_imports]
             if cache_key is not None:
                 _SOURCE_AST_MEM_CACHE[cache_key] = (symbols, imports)
     else:

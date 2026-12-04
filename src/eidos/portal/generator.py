@@ -673,7 +673,8 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             for entry in listed_memories:
                 mid = str(entry.get("id") or "")
                 rel_p = _to_repo_rel_posix(entry.get("relative_path") or entry.get("path") or "", repo_root_resolved)
-                targets = entry.get("targets") if isinstance(entry.get("targets"), dict) else {}
+                raw_targets = entry.get("targets")
+                targets = raw_targets if isinstance(raw_targets, dict) else {}
                 raw_ent = targets.get("entities")
                 raw_pth = targets.get("paths")
                 memories.append(

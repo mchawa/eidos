@@ -123,7 +123,8 @@ def generate_memory_id(
 
 
 def _safe_target_lists(fm: dict[str, Any]) -> tuple[list[str], list[str]]:
-    targets = fm.get("targets") if isinstance(fm.get("targets"), dict) else {}
+    raw_targets = fm.get("targets")
+    targets = raw_targets if isinstance(raw_targets, dict) else {}
     raw_entities = targets.get("entities")
     raw_paths = targets.get("paths")
     entities = (
@@ -1426,7 +1427,8 @@ def search_memories(
 
     batch_inputs: list[tuple[str, dict[str, Any]]] = []
     for h in hits:
-        data = h.get("data") if isinstance(h.get("data"), dict) else {}
+        raw_data = h.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {}
         batch_inputs.append((str(h["id"]), data))
     catalog_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall()}
     freshness_map = resolve_memory_freshness_batch(
@@ -1442,7 +1444,8 @@ def search_memories(
     results: list[dict[str, Any]] = []
     for h in hits:
         mid = str(h["id"])
-        data = h.get("data") if isinstance(h.get("data"), dict) else {}
+        raw_data = h.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {}
         fresh, reason = freshness_map.get(mid, ("fresh", ""))
         results.append(
             {

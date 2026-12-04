@@ -810,11 +810,11 @@ class AstGrepIndexer(BaseAstIndexer):
                 cpp_member_is_private = False
                 if lang == "cpp" and parent_cls:
                     member_node = m
-                    while member_node.parent() is not None and member_node.parent().kind() in (
+                    while (parent_node := member_node.parent()) is not None and parent_node.kind() in (
                         "template_declaration",
                         "friend_declaration",
                     ):
-                        member_node = member_node.parent()
+                        member_node = parent_node
                     flist = member_node.parent()
                     if flist is not None and flist.kind() == "field_declaration_list":
                         access_val: str | None = None

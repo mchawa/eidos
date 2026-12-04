@@ -69,13 +69,13 @@ To provision `eidos` declaratively in a [Development Container](https://containe
 
 `eidos-ai` bundles **`ast-grep-py` (`SgRoot`), `fastyaml-rs`, and `orjson` by default** as core dependencies, enabling out-of-the-box structural code indexing across 17 languages (Python, TypeScript, TSX, JavaScript, JSX, Go, Rust, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift, Vue, and Svelte) and static test-binding verification across **Python, TypeScript, JavaScript, Go, Rust, Java, and Kotlin**.
 
-Optional extras are available for documentation building and repository development:
+Optional runtime extras and PEP 735 contributor dependency groups are available:
 
-| Extra | Description | Installation |
+| Extra / Group | Description | Installation |
 | :--- | :--- | :--- |
-| `semantic` | Optional local Harrier-OSS-v1-0.6B ONNX semantic embedding engine (`onnxruntime`, `tokenizers`, `numpy`) | `uv tool install "eidos-ai[semantic]"` |
-| `docs` | Documentation site building with Zensical | `uv tool install "eidos-ai[docs]"` |
-| `dev` | Contributor test suite (`pytest`, `pytest-cov`, `pytest-xdist`, `ruff`) | `uv sync --all-extras --dev` |
+| `semantic` *(extra)* | Optional local Harrier-OSS-v1-0.6B ONNX semantic embedding engine (`onnxruntime`, `tokenizers`, `numpy`) | `uv tool install "eidos-ai[semantic]"` |
+| `docs` *(dependency group)* | Documentation site building with Zensical (`zensical`) | `uv sync --group docs` |
+| `dev` *(dependency group)* | Contributor test, lint, and type-check suite (`pytest`, `pytest-cov`, `pytest-xdist`, `ruff`, `ty`) | `uv sync --all-extras --all-groups` |
 
 ---
 

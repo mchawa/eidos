@@ -528,7 +528,7 @@ class SpecDocument:
 class _SchemaErrorsMap(dict[str, list[str]]):
     """Repo-relative schema error mapping with fallback .get() lookup for resolved Path strings."""
 
-    def get(self, key: str, default: Any = None) -> Any:
+    def get(self, key: Any, default: Any = None, /) -> Any:
         if key in self:
             return self[key]
         if isinstance(key, str) and ("/" in key or "\\" in key):

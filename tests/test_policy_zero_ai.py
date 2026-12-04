@@ -64,6 +64,16 @@ def test_pyproject_contains_zero_ai_dependencies():
                 f"Violation of POL-ZERO-AI-CALL-DEPENDENCY: optional dependency '{dep}' in group '{group}' is an AI/LLM SDK."
             )
 
+    dep_groups = data.get("dependency-groups", {})
+    for group, deps in dep_groups.items():
+        for dep in deps:
+            if not isinstance(dep, str):
+                continue
+            pkg_name = _extract_pep508_pkg_name(dep)
+            assert pkg_name not in FORBIDDEN_AI_PACKAGES, (
+                f"Violation of POL-ZERO-AI-CALL-DEPENDENCY: dependency group entry '{dep}' in group '{group}' is an AI/LLM SDK."
+            )
+
 
 def test_src_contains_zero_agent_runner_stubs():
     """Verify POL-ZERO-AI-CALL-DEPENDENCY: src/eidos/agent/base.py is decommissioned and no agent runner stubs exist."""

@@ -746,7 +746,8 @@ def _collect_design_subgraph(
         if fp:
             paths.add(fp.lower())
         if e.get("type") == "design/system":
-            tokens = e.get("tokens") if isinstance(e.get("tokens"), dict) else {}
+            raw_tokens = e.get("tokens")
+            tokens = raw_tokens if isinstance(raw_tokens, dict) else {}
             tok = tokens.get("manifest")
             if isinstance(tok, str) and tok and fp:
                 tok_path = tok if "/" in tok else str(Path(fp).parent / tok)

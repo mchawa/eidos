@@ -187,7 +187,8 @@ def delta_show_cmd(
     doc_id_str = str(doc.doc_id or fm.get("id") or file_path.stem.upper())
     title_str = str(doc.title or fm.get("title") or "Untitled")
     status_str = str(fm.get("status") or "proposed").strip().lower()
-    intent = fm.get("intent") if isinstance(fm.get("intent"), dict) else {}
+    raw_intent = fm.get("intent")
+    intent = raw_intent if isinstance(raw_intent, dict) else {}
     kind_str = str(intent.get("kind") or "feature")
     motivation_str = str(intent.get("motivation") or "").strip()
     mutations = list(fm.get("mutations") or [])
