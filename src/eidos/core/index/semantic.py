@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib
 import importlib.util
 import logging
 import math
@@ -391,7 +392,7 @@ class SemanticEmbeddingEngine:
     def _ensure_loaded(self) -> None:
         if self._tokenizer is not None and self._session is not None:
             return
-        import onnxruntime as ort
+        ort: Any = importlib.import_module("onnxruntime")
         from tokenizers import Tokenizer
 
         tok_path = self.model_dir / "tokenizer.json"
