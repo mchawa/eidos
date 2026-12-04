@@ -74,6 +74,7 @@ exclude = [
     "/.devcontainer",
     "/devcontainer-features",
     "/plugins",
+    "/skills",
     "/skills-lock.json",
 ]
 

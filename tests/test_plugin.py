@@ -740,15 +740,28 @@ def test_assets_plugin_reference_conformance():
 
 
 def test_assets_and_installed_plugin_parity():
-    """Verify assets/plugin_reference/skills and Eidos-owned .agents/skills/<skill> dirs have identical structure and content."""
+    """Verify assets/plugin_reference/skills, top-level skills/ (skills.sh publisher mirror), and Eidos-owned .agents/skills/<skill> dirs have identical structure and content."""
     ref_skills = Path("assets/plugin_reference/skills")
+    published_skills = Path("skills")
     installed_skills = Path(".agents/skills")
     assert ref_skills.exists()
-    if not installed_skills.exists():
-        pytest.skip(".agents/skills not installed in this environment")
 
     ref_skill_names = {d.name for d in ref_skills.iterdir() if d.is_dir() and not d.name.startswith(".")}
     ref_files = {p.relative_to(ref_skills) for p in ref_skills.rglob("*") if p.is_file() and ".eidos" not in p.parts}
+
+    assert published_skills.exists(), "top-level skills/ publisher mirror missing (required for skills.sh indexing)"
+    pub_files = {
+        p.relative_to(published_skills) for p in published_skills.rglob("*") if p.is_file() and ".eidos" not in p.parts
+    }
+    assert ref_files == pub_files, f"skills/ mirror mismatch: {ref_files ^ pub_files}"
+    for rel in sorted(ref_files):
+        assert (ref_skills / rel).read_text(encoding="utf-8") == (published_skills / rel).read_text(encoding="utf-8"), (
+            f"Content mismatch between assets/plugin_reference/skills/{rel} and skills/{rel}"
+        )
+
+    if not installed_skills.exists():
+        pytest.skip(".agents/skills not installed in this environment")
+
     inst_files = {
         p.relative_to(installed_skills)
         for p in installed_skills.rglob("*")
