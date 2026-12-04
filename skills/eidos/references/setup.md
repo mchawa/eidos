@@ -1,6 +1,6 @@
 # Eidos Self-Setup & Workspace Configuration (`references/setup.md`)
 
-Use this guide when installing the `eidos` CLI from scratch, initializing a repository (single-repo or monorepo), configuring `eidos/eidos.yaml`, wiring AI agent plugins/hooks, or setting up CI and Dev Containers.
+Use this guide when installing the `eidos` CLI from scratch, initializing a repository (single-repo or monorepo), configuring `eidos/eidos.yaml`, installing Agent Skills, or verifying workspace health.
 
 ---
 
@@ -12,7 +12,7 @@ Verify whether `eidos` is already available on `PATH` (requires Python `>= 3.11`
 eidos --version
 ```
 
-If missing, install `eidos-ai` in an isolated tool environment (never add it to your application's runtime dependencies):
+If missing, install `eidos-ai` from PyPI in an isolated tool environment (never add it to your application's runtime dependencies):
 
 ```bash
 # Recommended: uv tool (global isolated CLI)
@@ -36,25 +36,23 @@ uv tool upgrade eidos-ai
 
 ---
 
-## 2. Initialize the Repository & Optional CI
+## 2. Initialize the Repository
 
 From the repository root (or a monorepo sub-project directory):
 
 ```bash
 # Scaffold eidos/ skeleton, eidos/.gitignore, and eidos/system.adoc
 eidos init --title "My System"
-
-# Optional: also scaffold a turnkey GitHub Actions or GitLab CI gate
-eidos init --title "My System" --ci github   # or --ci gitlab
 ```
 
 * **Monorepos with multiple `eidos/` directories**: Run `eidos init packages/api --title "API Service"` per sub-project, but install Agent Skills and `AGENTS.md` **once at the Git root** (`eidos plugin install` auto-targets the enclosing Git root and lists discovered sub-projects in `AGENTS.md`).
+* **CI workflows**: Do not scaffold or modify CI pipeline files unless the user explicitly asks (see `eidos init --help`).
 
 ---
 
 ## 3. Configure Repository Settings (`eidos/eidos.yaml`, Optional)
 
-Scaffold and inspect optional team defaults (path exclusions, drift ignores, default `plugin.targets`, hook defaults, semantic search mirror, portal options):
+Scaffold and inspect optional team defaults (path exclusions, drift ignores, default `plugin.targets`, semantic search, portal options):
 
 ```bash
 eidos config init
@@ -65,46 +63,46 @@ eidos config show --json
 Key sections in `eidos/eidos.yaml` (`eidos config schema` shows every key and `EIDOS_*` env var):
 * `workspace.exclude` / `workspace.tests.exclude`: Exclude generated/vendor code or test folders from AST indexing and coverage.
 * `drift.ignore_paths`: Paths ignored by `eidos drift`.
-* `plugin.targets` & `plugin.hooks.install`: Default targets and opt-in Stop hook preference for `eidos plugin install` / `update`.
+* `plugin.targets`: Default install targets for `eidos plugin install` / `update`.
 * `context.semantic.enabled`: Enable/disable local Harrier semantic retrieval.
 
 ---
 
-## 4. Install Agent Skills, `AGENTS.md` Block & Opt-In Stop Hooks
+## 4. Install Agent Skills & `AGENTS.md` Block
 
 Install the unified `eidos` skill (`SKILL.md` + `references/`) and canonical root `AGENTS.md` managed block for your team's coding harnesses (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, or `all`):
 
 ```bash
-# Skills + root AGENTS.md managed block (hooks off by default)
+# Skills + root AGENTS.md managed block (lifecycle hooks stay disabled by default)
 eidos plugin install antigravity
 
 # Multiple harnesses or all supported harnesses
 eidos plugin install claude cursor copilot
 eidos plugin install all
 
-# Opt-in native Stop / PreToolUse drift hook (uses global 'eidos' or pinned '--launcher uvx')
-eidos plugin install antigravity --hooks
-eidos plugin install claude --hooks --launcher uvx
-
 # Keep installed skills in sync after upgrading eidos-ai
 eidos plugin update all
 eidos plugin version
 eidos plugin validate
+
+# Cleanly revert installed skill files and managed blocks if needed
+eidos plugin uninstall antigravity
 ```
 
-* **Version Control (`.gitignore`)**: Commit `eidos/` (note `eidos/.gitignore` auto-ignores `eidos/.cache/`), `AGENTS.md`, and installed `.agents/skills/` (or `.claude/skills/`, `.aider/skills/`) plus `.eidos-manifest.json` so every teammate and CI runner shares the exact same skills and guardrails.
+* **Lifecycle hooks**: Hooks are off by default; never register or modify agent lifecycle hooks unless explicitly requested by the user (see `eidos plugin install --help`).
+* **Version Control (`.gitignore`)**: Commit `eidos/` (note `eidos/.gitignore` auto-ignores `eidos/.cache/`), `AGENTS.md`, and installed `.agents/skills/` (or `.claude/skills/`, `.aider/skills/`) plus `.eidos-manifest.json` so teammates share the same skills and guardrails.
 
 ---
 
-## 5. Optional: Dev Container Feature & Local Semantic Search
+## 5. Optional: Local Semantic Search
 
-* **VS Code Dev Containers / Codespaces**: Add `ghcr.io/mchawa/eidos/eidos:1` to `.devcontainer/devcontainer.json` with `version` (`"latest"`), `semantic` (`false`/`true`), and `pythonVersion` (`"3.14"`).
-* **Local Semantic Embeddings** (only when installed with `eidos-ai[semantic]`):
-  ```bash
-  eidos index semantic setup --model quantized
-  eidos index semantic sync
-  eidos index semantic status --json
-  ```
+Only when `eidos-ai[semantic]` is installed and the user wants local Harrier ONNX Hybrid RRF retrieval:
+
+```bash
+eidos index semantic setup --model quantized
+eidos index semantic sync
+eidos index semantic status --json
+```
 
 ---
 

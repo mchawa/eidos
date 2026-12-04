@@ -4,7 +4,7 @@ description: "Core workflow for repositories governed by Eidos living specs (eid
 license: MIT
 metadata:
   author: mchawa
-  version: "2.0.1"
+  version: "2.0.2"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
 
@@ -177,7 +177,7 @@ eidos/
 ```
 
 Read the matching reference file on demand:
-* **[references/setup.md](references/setup.md)**: Installing `eidos`, CI (`eidos init --ci`), `eidos/eidos.yaml` (`eidos config`), plugins/hooks (`eidos plugin`), and `eidos doctor`.
+* **[references/setup.md](references/setup.md)**: Installing `eidos`, `eidos init`, `eidos/eidos.yaml` (`eidos config`), `eidos plugin`, and `eidos doctor`.
 * **[references/spec.md](references/spec.md)**: Creating/editing `.adoc` specs under `eidos/` or binding `INV-*` to tests (`eidos spec`).
 * **[references/plan.md](references/plan.md)**: Planned Mode: `EXP-*` spikes, `DLT-*` SpecDeltas (`eidos delta`), `expect:` post-conditions, and 5-Dimension reviews.
 * **[references/ops.md](references/ops.md)**: Greenfield/brownfield extraction (`eidos init`, `eidos spec discover`), index/semantic ops, and `eidos portal`.

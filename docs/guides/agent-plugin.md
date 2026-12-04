@@ -187,7 +187,7 @@ Select your AI coding assistant below for step-by-step setup instructions and co
         └── eidos/
             ├── SKILL.md              # Master orchestrator, context slicing & continuous drift detection
             └── references/
-                ├── setup.md          # Self-setup: CLI install, CI, eidos.yaml, plugins/hooks & doctor
+                ├── setup.md          # Self-setup: CLI install, init, eidos.yaml, plugins & doctor
                 ├── spec.md           # Product, Arc42/C4 architecture, design systems & invariants (NO ADRs)
                 ├── plan.md           # Technical spikes (EXP-*), SpecDeltas (DLT-*) & Staff Architect review
                 ├── ops.md            # Greenfield init, brownfield extraction & Living Web Portal
@@ -197,7 +197,7 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     ### 2. How Antigravity Uses Eidos
 
     * **Unified Engineering Skill (`eidos`)**: Antigravity indexes `.agents/skills/eidos/SKILL.md` to guide agent decision-making, strictly enforcing the 8 Constitutional Guardrails (Single Source of Truth, Zero ADRs, Dual Workflow Mode Selection, Mandatory Invariant-Test Traceability, CLI-First Discovery & Determinism, Subagent Context Propagation, Zero Unreconciled Drift, and Mandatory Autonomous Pre-Completion Review) alongside `eidos context`, `eidos index`, `eidos memory`, and `eidos drift`.
-    * **Progressive-Disclosure References (`references/`)**: Agents read `references/setup.md` for self-setup (installing `eidos-ai`, `eidos init --ci`, `eidos config`, `eidos plugin`, `eidos doctor`); `references/spec.md` when authoring living specs, schemas (`eidos spec schema`), and invariants; `references/plan.md` for explorations, SpecDeltas, and Staff reviews; `references/ops.md` for repository initialization, brownfield extraction, and Web Portal operations; and `references/memory.md` for shared team operational memories (`eidos memory`).
+    * **Progressive-Disclosure References (`references/`)**: Agents read `references/setup.md` for self-setup (installing `eidos-ai`, `eidos init`, `eidos config`, `eidos plugin`, `eidos doctor`); `references/spec.md` when authoring living specs, schemas (`eidos spec schema`), and invariants; `references/plan.md` for explorations, SpecDeltas, and Staff reviews; `references/ops.md` for repository initialization, brownfield extraction, and Web Portal operations; and `references/memory.md` for shared team operational memories (`eidos memory`).
     * **Stateless Stop Hook**: When installed with `--hooks`, `eidos-drift-gate` (`eidos hook` in `.agents/hooks.json`) runs at task completion (`Stop`) to verify AsciiDoc schemas, invariant test bindings, and spec-to-code synchronization.
     * **Root `AGENTS.md`**: The shared Eidos block in the repository's root `AGENTS.md` is loaded as a project rule and lists `.agents/skills/` as the skill location.
 
@@ -481,7 +481,7 @@ How `eidos hook` works:
 When using any of the 9 supported agent clients (Google Antigravity, Claude Code, Cursor, Aider, Cline, Kilo Code, OpenCode, OpenAI Codex, or GitHub Copilot), a single unified `eidos` skill is installed using the `agentskills.io` 3-stage progressive disclosure model:
 
 * **`eidos` (`SKILL.md`)**: Master workflow orchestrator (Direct vs. Planned Mode), token-efficient architectural context slicing (`eidos context`), continuous spec-to-code drift detection (`eidos drift`), and conditional triggers to load on-demand references.
-* **`references/setup.md`**: End-to-end self-setup guide — installing/upgrading `eidos-ai` (`uv`/`pipx`/`uvx`/Dev Container), initializing repos & CI (`eidos init --ci`), configuring `eidos/eidos.yaml` (`eidos config`), installing agent plugins & opt-in `--hooks` (`eidos plugin`), and verifying workspace health (`eidos doctor`).
+* **`references/setup.md`**: End-to-end self-setup guide — installing/upgrading `eidos-ai` (`uv`/`pipx`/`uvx`), initializing repos (`eidos init`), configuring `eidos/eidos.yaml` (`eidos config`), installing agent skills (`eidos plugin`), and verifying workspace health (`eidos doctor`).
 * **`references/spec.md`**: Unified authoring reference for Product domains (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), Arc42/C4 architecture (`CNT-*`, standalone `CMP-*`, `CTR-*`, embedded `decisions:`), Multi-Design Systems (`DS-*`, W3C Design Tokens, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`), and system policies/invariants (`POL-*`, `INV-*` with polyglot `file::func` test bindings).
 * **`references/plan.md`**: Technical feasibility spikes (`EXP-*`), the SpecDelta mutation lifecycle (`DLT-*`, `create`, `verify`, `audit`, `apply`, `changelog`), and 5-dimension Staff Systems Architect reviews.
 * **`references/ops.md`**: Greenfield repository initialization (`eidos init`), systematic reverse-engineering of brownfield codebases into living specifications, and Living Web Portal operations (`eidos portal serve`, `eidos portal build`).
