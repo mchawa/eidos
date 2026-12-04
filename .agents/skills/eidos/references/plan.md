@@ -1,10 +1,6 @@
----
-name: eidos-plan
-description: "Planned-mode workflows: technical explorations (EXP-*), the SpecDelta lifecycle (DLT-*: create, verify, audit, apply), expect: post-conditions, and architectural reviews. Load for new or removed containers/components, breaking contract changes, cross-domain features, spikes, or PR and delta reviews."
----
-# Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)
+# Eidos Planning, SpecDeltas & Architectural Review (`references/plan.md`)
 
-This skill governs **Planned Mode** workflows in Eidos:
+This guide governs **Planned Mode** workflows in Eidos:
 1. **Technical Explorations (`EXP-*`)**: Hypothesis-driven spikes when requirements or technical feasibility are uncertain.
 2. **SpecDelta Lifecycle (`DLT-*`)**: Formal architectural mutations across product, architecture, and design specifications.
 3. **Staff Architectural Review**: Rigorous 5-dimension audit of SpecDeltas, PR diffs, and blast radius.

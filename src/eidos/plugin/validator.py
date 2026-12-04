@@ -11,6 +11,7 @@ from eidos.core.spec.parser import safe_load_yaml
 from eidos.plugin.version import PLUGIN_VERSION_FILENAME, get_bundled_plugin_version, is_valid_semver
 
 PLUGIN_NAME_PATTERN = re.compile(r"^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+_SKILL_REFERENCE_LINK_RE = re.compile(r"(?<![A-Za-z0-9_./-])references/([A-Za-z0-9_./-]+)")
 
 
 @dataclass
@@ -115,6 +116,8 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
                                         f"Skill '{item.name}' SKILL.md missing 'description' in frontmatter."
                                     )
                                 report.skills.append(str(s_name) if s_name else item.name)
+                                body_text = content[m_fm.end() :]
+                                _validate_skill_references(item, body_text, report)
                             else:
                                 report.add_error(f"Skill '{item.name}' SKILL.md frontmatter is not a dictionary.")
                         else:
@@ -187,6 +190,57 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
             report.add_error(f"Error reading 'hooks.json': {e}")
 
     return report
+
+
+def _validate_skill_references(skill_dir: Path, body_text: str, report: PluginValidationReport) -> None:
+    """Validate 1-level-deep relative references/ links in SKILL.md and any bundled references/ files."""
+    seen_refs: set[str] = set()
+    skill_root = skill_dir.resolve()
+    for match in _SKILL_REFERENCE_LINK_RE.finditer(body_text):
+        rel_after_refs = match.group(1).rstrip(".,;:")
+        if not rel_after_refs or rel_after_refs in seen_refs:
+            continue
+        seen_refs.add(rel_after_refs)
+        rel_path = f"references/{rel_after_refs}"
+        parts = Path(rel_path).parts
+        if ".." in parts or len(parts) != 2:
+            report.add_error(
+                f"Skill '{skill_dir.name}' references '{rel_path}': references must be one level deep inside 'references/' without '..'."
+            )
+            continue
+        target = skill_dir / rel_path
+        if target.is_symlink() or not target.is_file():
+            report.add_error(f"Skill '{skill_dir.name}' references missing file '{rel_path}'.")
+            continue
+        try:
+            if not target.resolve().is_relative_to(skill_root):
+                report.add_error(f"Skill '{skill_dir.name}' reference '{rel_path}' escapes the skill directory.")
+        except OSError as exc:
+            report.add_error(f"Error resolving reference '{rel_path}' in skill '{skill_dir.name}': {exc}")
+
+    refs_dir = skill_dir / "references"
+    if refs_dir.is_symlink():
+        report.add_error(f"Skill '{skill_dir.name}' contains symlinked 'references' directory.")
+    elif refs_dir.exists() and refs_dir.is_dir():
+        for entry in sorted(refs_dir.iterdir()):
+            if entry.name.startswith("."):
+                continue
+            if entry.is_symlink():
+                report.add_error(
+                    f"Skill '{skill_dir.name}' contains symlinked reference entry 'references/{entry.name}'."
+                )
+            elif entry.is_dir():
+                report.add_error(
+                    f"Skill '{skill_dir.name}' contains nested directory 'references/{entry.name}'; keep references one level deep."
+                )
+            elif entry.is_file():
+                try:
+                    if not entry.read_text(encoding="utf-8").strip():
+                        report.add_error(f"Skill '{skill_dir.name}' reference 'references/{entry.name}' is empty.")
+                except (OSError, UnicodeDecodeError) as exc:
+                    report.add_error(
+                        f"Error reading reference 'references/{entry.name}' in skill '{skill_dir.name}': {exc}"
+                    )
 
 
 def _verify_hook_command(

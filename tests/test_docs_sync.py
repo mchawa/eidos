@@ -100,15 +100,20 @@ def test_documentation_and_schemas_in_sync():
         assert cont_id, f"Container file {cont_file} missing id: frontmatter"
         assert cont_id in sys_arch_text, f"Container '{cont_id}' not registered in {sys_arch_path}"
 
-    # 4. Verify all 5 consolidated skills are documented in docs/guides/agent-plugin.md
+    # 4. Verify the unified eidos skill and all references/*.md guides are documented in docs/guides/agent-plugin.md
     agent_plugin_doc = repo_root / "docs/guides/agent-plugin.md"
     assert agent_plugin_doc.exists(), "agent-plugin.md guide missing"
     agent_plugin_text = agent_plugin_doc.read_text(encoding="utf-8")
     skills_dir = repo_root / "assets/plugin_reference/skills"
     bundled_skills = [d.name for d in skills_dir.iterdir() if d.is_dir()]
-    assert len(bundled_skills) == 5, f"Expected 5 skills, found {len(bundled_skills)}"
-    for skill_name in bundled_skills:
-        assert f"`{skill_name}`" in agent_plugin_text, f"Skill '{skill_name}' missing in {agent_plugin_doc}"
+    assert bundled_skills == ["eidos"], f"Expected single unified 'eidos' skill, found {bundled_skills}"
+    assert "`eidos`" in agent_plugin_text, f"Skill 'eidos' missing in {agent_plugin_doc}"
+    ref_guides = sorted(p.name for p in (skills_dir / "eidos" / "references").glob("*.md"))
+    assert ref_guides == ["memory.md", "ops.md", "plan.md", "setup.md", "spec.md"]
+    for ref_name in ref_guides:
+        assert f"references/{ref_name}" in agent_plugin_text, (
+            f"Reference 'references/{ref_name}' missing in {agent_plugin_doc}"
+        )
 
     # 5. Verify all YAML frontmatter templates in bundled skills validate against v1 JSON Schemas
     test_bundled_skill_yaml_templates_conform_to_v1_schemas()
@@ -162,7 +167,7 @@ def test_bundled_skill_yaml_templates_conform_to_v1_schemas():
     yaml_fence_re = re.compile(r"```yaml\n(.*?)```", re.DOTALL)
 
     validated_count = 0
-    for skill_md in sorted(skills_dir.glob("*/SKILL.md")):
+    for skill_md in sorted(skills_dir.rglob("*.md")):
         content = skill_md.read_text(encoding="utf-8")
         assert "eidos/clients/" not in content, f"Stale path 'eidos/clients/' found in {skill_md}"
         assert "type: tech/system" not in content, f"Invalid system type 'tech/system' found in {skill_md}"

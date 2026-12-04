@@ -226,6 +226,26 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
 
     # Explicit opt-out marker `<!-- eidos:agents-md off -->` allows custom AGENTS.md without drift
     sp.run(["git", "checkout", "--", ".agents", "CLAUDE.md", ".aider.conf.yml"], cwd=repo, env=git_env, check=True)
+    # Removing a retired or untracked skill directory when .eidos-manifest.json only tracks active skills must not false-positive
+    legacy_skill = repo / ".agents" / "skills" / "legacy-skill" / "SKILL.md"
+    legacy_skill.parent.mkdir(parents=True, exist_ok=True)
+    legacy_skill.write_text("---\nname: legacy-skill\ndescription: Old skill.\n---\n# Old\n", encoding="utf-8")
+    (repo / ".agents" / ".eidos-manifest.json").write_text(
+        '{"version": "2.0.0", "files": {"skills/eidos/SKILL.md": "abc"}}\n',
+        encoding="utf-8",
+    )
+    sp.run(["git", "add", ".agents"], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "track active manifest"], cwd=repo, env=git_env, check=True, capture_output=True)
+    legacy_skill.unlink()
+    res_legacy_removed = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
+    assert ".agents/skills/legacy-skill/SKILL.md" not in res_legacy_removed.validation_report.schema_errors
+
+    # Malformed manifest falls back to flagging deleted skill files defensively
+    (repo / ".agents" / ".eidos-manifest.json").write_text("{not-json", encoding="utf-8")
+    res_bad_manifest = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
+    assert ".agents/skills/legacy-skill/SKILL.md" in res_bad_manifest.validation_report.schema_errors
+    sp.run(["git", "checkout", "--", ".agents/.eidos-manifest.json"], cwd=repo, env=git_env, check=True)
+
     (repo / "AGENTS.md").write_text("<!-- eidos:agents-md off -->\nCustom manual instructions.\n", encoding="utf-8")
     res_ob_optout = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
     assert res_ob_optout.drift_detected is False

@@ -125,15 +125,7 @@ def locate_plugin_bundle() -> Path:
     raise FileNotFoundError("Could not locate Eidos plugin reference in assets or repository.")
 
 
-ACTIVE_EIDOS_SKILLS: frozenset[str] = frozenset(
-    {
-        "eidos",
-        "eidos-spec",
-        "eidos-plan",
-        "eidos-ops",
-        "eidos-memory",
-    }
-)
+ACTIVE_EIDOS_SKILLS: frozenset[str] = frozenset({"eidos"})
 
 
 # Shared, user-owned files that Eidos edits only through managed blocks or merges; they are never recorded in
@@ -667,7 +659,7 @@ def render_agents_md_block(
     """Render the AGENTS.md block body, listing each unique recorded skill location and any monorepo sub-projects."""
     if targets:
         unique_dirs = dict.fromkeys(skills_dir for _t, skills_dir in sorted(targets.items()))
-        locations = "\n".join(f"- `{skills_dir}/<skill>/SKILL.md`" for skills_dir in unique_dirs)
+        locations = "\n".join(f"- `{skills_dir}/eidos/SKILL.md`" for skills_dir in unique_dirs)
     else:
         locations = "- (no skill locations recorded)"
     sub_note = f" Sub-projects: {', '.join(f'`{p}`' for p in subprojects)}." if subprojects else ""
@@ -961,6 +953,7 @@ def _make_agents_skills_adapter(
     configure_hooks: Callable[[Path, str, bool], list[Path]] | None = None,
     extra_uninstall_hook: Callable[[Path], bool] | None = None,
 ) -> TargetAdapter:
+    skill_label = "the Eidos skill" if len(ACTIVE_EIDOS_SKILLS) == 1 else f"{len(ACTIVE_EIDOS_SKILLS)} skills"
     return TargetAdapter(
         target=target,
         name=name,
@@ -968,7 +961,7 @@ def _make_agents_skills_adapter(
         skills_subdir=".agents/skills",
         install_destination_subdir=".agents/skills",
         uninstall_destination_subdir=".agents/skills",
-        install_message=f"Installed {len(ACTIVE_EIDOS_SKILLS)} skills in .agents/skills/ and the root AGENTS.md block (read natively by {label}).",
+        install_message=f"Installed {skill_label} in .agents/skills/ and the root AGENTS.md block (read natively by {label}).",
         uninstall_removed_message="Removed .agents/skills/.",
         uninstall_clean_message=f"No {label} configuration found (already removed).",
         prune_dirs=(".agents/skills", ".agents"),
@@ -997,7 +990,11 @@ TARGET_ADAPTERS: dict[PluginInstallTarget, TargetAdapter] = {
         name="claude",
         plugin_subdir=".claude",
         skills_subdir=".claude/skills",
-        install_message=f"Installed {len(ACTIVE_EIDOS_SKILLS)} Claude Code skills in .claude/skills/ and imported the root AGENTS.md block from CLAUDE.md.",
+        install_message=(
+            "Installed the Eidos Claude Code skill in .claude/skills/ and imported the root AGENTS.md block from CLAUDE.md."
+            if len(ACTIVE_EIDOS_SKILLS) == 1
+            else f"Installed {len(ACTIVE_EIDOS_SKILLS)} Claude Code skills in .claude/skills/ and imported the root AGENTS.md block from CLAUDE.md."
+        ),
         uninstall_removed_message="Removed Claude Code skills from .claude/skills/ and cleaned up .claude/settings.json.",
         uninstall_clean_message="No Claude Code configuration found (already removed).",
         prune_dirs=(".claude/skills", ".claude"),
@@ -1012,7 +1009,11 @@ TARGET_ADAPTERS: dict[PluginInstallTarget, TargetAdapter] = {
         skills_subdir=".aider/skills",
         install_destination_subdir=".aider.conf.yml",
         uninstall_destination_subdir=".aider.conf.yml",
-        install_message=f"Installed {len(ACTIVE_EIDOS_SKILLS)} skills into .aider/skills/, the root AGENTS.md block, and AGENTS.md under read: in .aider.conf.yml.",
+        install_message=(
+            "Installed the Eidos skill into .aider/skills/, the root AGENTS.md block, and AGENTS.md under read: in .aider.conf.yml."
+            if len(ACTIVE_EIDOS_SKILLS) == 1
+            else f"Installed {len(ACTIVE_EIDOS_SKILLS)} skills into .aider/skills/, the root AGENTS.md block, and AGENTS.md under read: in .aider.conf.yml."
+        ),
         uninstall_removed_message="Removed .aider/skills/.",
         uninstall_clean_message="No Aider configuration found (already removed).",
         prune_dirs=(".aider/skills", ".aider"),

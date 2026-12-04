@@ -486,7 +486,7 @@ def test_cli_spec_lifecycle_tools(tmp_path):
 
 
 def test_all_skills_in_bundle():
-    """Verify that the plugin contains the 5 cohesive workflow skills (CAP-AGENT-ADAPTER, DLT-2026-171)."""
+    """Verify that the plugin contains the unified eidos workflow skill and its 4 progressive reference guides (CAP-AGENT-ADAPTER, DLT-2026-189)."""
     from eidos.plugin.installer import locate_plugin_bundle
     from eidos.plugin.validator import validate_plugin_package
 
@@ -494,15 +494,10 @@ def test_all_skills_in_bundle():
     report = validate_plugin_package(bundle_dir)
 
     assert report.is_valid
-    expected_skills = {
-        "eidos",
-        "eidos-spec",
-        "eidos-plan",
-        "eidos-ops",
-        "eidos-memory",
-    }
-    assert expected_skills == set(report.skills)
-    assert len(report.skills) == 5
+    assert set(report.skills) == {"eidos"}
+    assert len(report.skills) == 1
+    refs_dir = bundle_dir / "skills" / "eidos" / "references"
+    assert sorted(p.name for p in refs_dir.glob("*.md")) == ["memory.md", "ops.md", "plan.md", "setup.md", "spec.md"]
 
 
 def test_self_contained_eidos_gitignore(tmp_path):

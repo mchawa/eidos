@@ -1,0 +1,143 @@
+---
+type: delta/mutation
+id: DLT-2026-189-MERGE-BUNDLED-8CDC
+title: Merge Bundled Skills into Single Unified Eidos Skill with Progressive References
+status: applied
+intent:
+  kind: enabler
+  motivation: "Consolidate the 5 separate bundled Agent Skills (eidos, eidos-spec, eidos-plan, eidos-ops, eidos-memory) into a single unified 'eidos' Agent Skill following the agentskills.io 3-stage progressive disclosure pattern (skills/eidos/SKILL.md + skills/eidos/references/{spec,plan,ops,memory}.md), eliminating startup catalog clutter across all 9 supported coding harnesses while preserving core Eidos workflow activation, per-document no-growth word ceilings, recursive truthfulness checks, and fresh-install simplicity."
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-PLUGIN
+    details: "Record DEC-PLUGIN-SINGLE-UNIFIED-SKILL superseding DEC-PLUGIN-SKILLS-SELF-CONTAINED and DEC-PLUGIN-DEDICATED-MEMORY-SKILL, bump assets/plugin_reference/VERSION to 2.0.0, and update container documentation for the single unified eidos/ skill with 1-level-deep references/{spec,plan,ops,memory}.md."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-PLUGIN-SINGLE-UNIFIED-SKILL"
+      body:
+        contains:
+          - "DEC-PLUGIN-SINGLE-UNIFIED-SKILL"
+          - "references/"
+  - operation: modify
+    target: CMP-PLUGIN-INSTALLER
+    details: "Narrow ACTIVE_EIDOS_SKILLS to {'eidos'}, render concrete '{skills_dir}/eidos/SKILL.md' entries in render_agents_md_block, pluralize install messages cleanly for a single unified skill, and extend _collect_diverged_or_skipped_skills to recursively verify all files under skills/eidos/ (including references/*.md) while leaving legacy skill directories untouched on update (fresh-install only)."
+    expect:
+      body:
+        contains:
+          - "references/"
+          - "eidos/SKILL.md"
+  - operation: modify
+    target: CMP-PLUGIN-VALIDATOR
+    details: "Extend validate_plugin_package to validate 1-level-deep relative references/*.md links declared in SKILL.md (existence, non-empty UTF-8 content, no '..' traversal or nested subdirectories) per agentskills.io."
+    expect:
+      body:
+        contains:
+          - "references/"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: "Bump CAP-AGENT-ADAPTER to 1.26.0 and update INV-PLUGIN-SKILL-SIZE-CEILING, INV-PLUGIN-SKILL-CLI-PARITY, INV-PLUGIN-SKILL-DELTA-RECONCILIATION, INV-PLUGIN-INSTALL-TRUTHFULNESS, INV-MEMORY-CLI-AND-SKILL-PARITY, and capability prose for the single unified eidos/ skill + references/{spec,plan,ops,memory}.md layout."
+    expect:
+      frontmatter:
+        status: "active"
+        version: "1.26.0"
+        technical.invariants.id:
+          - "INV-PLUGIN-SKILL-SIZE-CEILING"
+          - "INV-PLUGIN-SKILL-CLI-PARITY"
+          - "INV-PLUGIN-SKILL-DELTA-RECONCILIATION"
+          - "INV-PLUGIN-INSTALL-TRUTHFULNESS"
+          - "INV-MEMORY-CLI-AND-SKILL-PARITY"
+      body:
+        contains:
+          - "references/"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-SIZE-CEILING
+    details: "Update INV-PLUGIN-SKILL-SIZE-CEILING to enforce per-file word ceilings across skills/eidos/SKILL.md (<= 2050 words, description <= 400 chars) and skills/eidos/references/{spec,plan,ops,memory}.md (<= 2250, 1650, 850, 450 words) plus AGENTS.md template (<= 250) and rendered (<= 320) ceilings."
+    expect:
+      frontmatter:
+        rule: "references/"
+        test_binding: "tests/test_plugin.py::test_bundled_skill_size_ceilings"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-CLI-PARITY
+    details: "Update INV-PLUGIN-SKILL-CLI-PARITY to scan both skills/eidos/SKILL.md and all skills/eidos/references/*.md files alongside agents-md/block.md."
+    expect:
+      frontmatter:
+        rule: "references/"
+        test_binding: "tests/test_plugin.py::test_bundled_skill_cli_parity"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-DELTA-RECONCILIATION
+    details: "Update INV-PLUGIN-SKILL-DELTA-RECONCILIATION to target skills/eidos/SKILL.md and skills/eidos/references/plan.md (including canonical DLT-2026-015 template)."
+    expect:
+      frontmatter:
+        rule: "references/plan.md"
+        test_binding: "tests/test_plugin.py::test_eidos_plan_skill_blast_radius_reconciliation_rules"
+  - operation: modify
+    target: INV-PLUGIN-INSTALL-TRUTHFULNESS
+    details: "Extend INV-PLUGIN-INSTALL-TRUTHFULNESS to cover recursive on-disk SHA-256 divergence checks across both SKILL.md and references/*.md files."
+    expect:
+      frontmatter:
+        rule: "references/*.md"
+        test_binding: "tests/test_plugin.py::test_installer_truthful_version_comments_symlinks_and_uninstall"
+  - operation: modify
+    target: INV-MEMORY-CLI-AND-SKILL-PARITY
+    details: "Update INV-MEMORY-CLI-AND-SKILL-PARITY to reference skills/eidos/references/memory.md (<= 450 words) in place of a separate eidos-memory skill."
+    expect:
+      frontmatter:
+        rule: "references/memory.md"
+        test_binding: "tests/test_memory.py::test_memory_cli_subcommands_and_nonblocking_audit"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE to 1.25.0 and update INV-CONTRACT-PROTOCOL-SCHEMA-SYNC to reference eidos/references/spec.md."
+    expect:
+      frontmatter:
+        status: "active"
+        version: "1.25.0"
+        technical.invariants.id:
+          - "INV-CONTRACT-PROTOCOL-SCHEMA-SYNC"
+  - operation: modify
+    target: INV-CONTRACT-PROTOCOL-SCHEMA-SYNC
+    details: "Update INV-CONTRACT-PROTOCOL-SCHEMA-SYNC to reference assets/plugin_reference/skills/eidos/references/spec.md instead of eidos-spec/SKILL.md."
+    expect:
+      frontmatter:
+        rule: "references/spec.md"
+        test_binding: "tests/test_validator.py::test_contract_protocol_schema_and_grpc_proto_parity"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: "Update UserGuides specification prose for the unified eidos Agent Skill (SKILL.md + references/{spec,plan,ops,memory}.md) documented in docs/guides/agent-plugin.md."
+    expect:
+      body:
+        contains:
+          - "references/"
+vcs:
+  branch: main
+  base_commit: bd42f7f357c47d050a82f34f021427c1a25038c5
+---
+= SpecDelta: Merge Bundled Skills into Single Unified Eidos Skill with Progressive References
+:toc: left
+
+== Problem Statement
+Bundling 5 separate top-level Agent Skills (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`) adds 5 entries to every coding harness's startup skill catalog and allows agents to activate a companion skill without loading the master `eidos` guardrails (`eidos context`, `eidos drift`). Consolidating them into a single `eidos/` Agent Skill (`SKILL.md` + 1-level-deep `references/{spec,plan,ops,memory}.md`) aligns directly with the `agentskills.io` 3-stage progressive disclosure model while keeping `SKILL.md` compact (~180 lines, `<= 2,050` words) and preserving every per-workflow reference guide on demand.
+
+== Proposed Specification Changes
+* **`CNT-EIDOS-PLUGIN` (`eidos/architecture/containers/plugin.adoc`)**: Record `DEC-PLUGIN-SINGLE-UNIFIED-SKILL` superseding `DEC-PLUGIN-SKILLS-SELF-CONTAINED` and `DEC-PLUGIN-DEDICATED-MEMORY-SKILL`, bump `assets/plugin_reference/VERSION` to `2.0.0`, and document the unified `skills/eidos/SKILL.md` + `skills/eidos/references/{spec,plan,ops,memory}.md` bundle layout with fresh-install-only updates (no legacy directory deletion on consumer upgrades).
+* **`CMP-PLUGIN-INSTALLER` (`eidos/architecture/components/plugin-installer.adoc`)**: Set `ACTIVE_EIDOS_SKILLS = frozenset({"eidos"})`, emit concrete `{skills_dir}/eidos/SKILL.md` paths in `render_agents_md_block`, fix singular install messages, and check all files recursively under each bundled skill (`SKILL.md` and `references/*.md`) in `_collect_diverged_or_skipped_skills`.
+* **`CMP-PLUGIN-VALIDATOR` (`eidos/architecture/components/plugin-validator.adoc`)**: Validate 1-level-deep relative `references/<file>.md` links declared in `SKILL.md` (no `..` traversal, no nested subdirectories, file must exist and be non-empty UTF-8).
+* **`CAP-AGENT-ADAPTER` (`1.26.0`) & `CAP-LIVING-SPEC-ENGINE` (`1.25.0`)**: Update `INV-PLUGIN-SKILL-SIZE-CEILING`, `INV-PLUGIN-SKILL-CLI-PARITY`, `INV-PLUGIN-SKILL-DELTA-RECONCILIATION`, `INV-PLUGIN-INSTALL-TRUTHFULNESS`, `INV-MEMORY-CLI-AND-SKILL-PARITY`, and `INV-CONTRACT-PROTOCOL-SCHEMA-SYNC` to reflect the unified `eidos/` skill and `references/*.md` files.
+* **`CMP-DOCS-USER-GUIDES` (`eidos/architecture/components/docs-user-guides.adoc`)**: Update `docs/guides/agent-plugin.md` documentation metadata for the unified `eidos` skill and `references/` guides.
+
+== Implementation Plan
+1. **Merge Bundled Skills (`assets/plugin_reference/skills/eidos/`, `assets/plugin_reference/agents-md/block.md`, `assets/plugin_reference/VERSION`, `assets/plugin_reference/README.md`)** *(covered via `CNT-EIDOS-PLUGIN`)*:
+   * Move `assets/plugin_reference/skills/eidos-{spec,plan,ops,memory}/SKILL.md` into `assets/plugin_reference/skills/eidos/references/{spec,plan,ops,memory}.md` (stripping YAML frontmatter and updating internal cross-references) and remove the 4 old top-level skill directories.
+   * Update `assets/plugin_reference/skills/eidos/SKILL.md` with a comprehensive `<= 400`-char `description` and explicit conditional routing pointers to `references/spec.md`, `references/plan.md`, `references/ops.md`, and `references/memory.md` (staying within `<= 2,050` words and preserving all `INV-PLUGIN-SKILL-DELTA-RECONCILIATION` rules).
+   * Update `assets/plugin_reference/agents-md/block.md` (`<= 250` template words / `<= 320` rendered words), `assets/plugin_reference/README.md`, and bump `assets/plugin_reference/VERSION` to `2.0.0`.
+2. **Update Plugin Engine (`src/eidos/plugin/installer.py`, `src/eidos/plugin/version.py`, `src/eidos/plugin/validator.py`)** *(covered via `CMP-PLUGIN-INSTALLER` & `CMP-PLUGIN-VALIDATOR`)*:
+   * Set `ACTIVE_EIDOS_SKILLS = frozenset({"eidos"})`, update `render_agents_md_block` to render ``- `{skills_dir}/eidos/SKILL.md` ``, and use singular grammar in `TargetAdapter.install_message` when installing 1 skill.
+   * Update `_collect_diverged_or_skipped_skills` in `src/eidos/plugin/version.py` to compare SHA-256 digests recursively across all files under each bundled skill directory (including `references/*.md`).
+   * Extend `validate_plugin_package` in `src/eidos/plugin/validator.py` to validate 1-level-deep `references/` links in `SKILL.md` and non-empty UTF-8 reference files.
+3. **Update Documentation (`docs/guides/agent-plugin.md`, `docs/concepts/how-eidos-works.md`, `docs/concepts/architectural-index.md`, `docs/concepts/explorations.md`, `docs/index.md`, `README.md`)**:
+   * Update `docs/guides/agent-plugin.md` *(covered via `CMP-DOCS-USER-GUIDES`)* to document the single unified `eidos` skill and its 4 `references/*.md` guides.
+   * Update `docs/concepts/how-eidos-works.md`, `docs/concepts/architectural-index.md`, `docs/concepts/explorations.md` *(body-only; no spec mutation on `CMP-DOCS-CORE-CONCEPTS`)*, `docs/index.md` *(body-only; no spec mutation on `CMP-DOCS-GETTING-STARTED`)*, and `README.md` *(unmapped root doc; no spec mutation)*.
+4. **Update Living Specs, Tests & Local Workspace Install**:
+   * Update `eidos/architecture/containers/plugin.adoc`, `eidos/architecture/components/plugin-installer.adoc`, `eidos/architecture/components/plugin-validator.adoc`, `eidos/domains/agent-intelligence/capabilities/agent-adapter.adoc`, `eidos/domains/spec-engine/capabilities/living-spec-engine.adoc`, and `eidos/architecture/components/docs-user-guides.adoc`.
+   * Update tests in `tests/test_plugin.py` (`test_bundled_skill_size_ceilings`, `test_bundled_skill_cli_parity`, `test_eidos_plan_skill_blast_radius_reconciliation_rules`, `test_installer_truthful_version_comments_symlinks_and_uninstall`, plus `references/` validation tests), `tests/test_docs_sync.py`, `tests/test_scaffolder.py`, `tests/test_memory.py`, and `tests/test_validator.py`.
+   * Re-install the workspace `.agents/skills/` cleanly (`eidos plugin uninstall antigravity && eidos plugin install antigravity`) so `.agents/skills/`, `.agents/.eidos-manifest.json`, and root `AGENTS.md` match `assets/plugin_reference/` (`2.0.0`).
+   * Run pytest, `eidos delta verify`, `eidos delta apply`, `eidos drift --uncommitted --json`, and adversarial `git diff` review.

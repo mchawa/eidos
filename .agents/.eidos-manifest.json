@@ -1,11 +1,12 @@
 {
-  "version": "1.1.1",
+  "version": "2.0.0",
   "files": {
-    "skills/eidos/SKILL.md": "6b78798c350747de4c2b027513f311d34bbd5b000e021c05d438613265c954b7",
-    "skills/eidos-memory/SKILL.md": "154945f5743525401b60eb2d77221483aa5cb5fd85f692134f7a78db17452244",
-    "skills/eidos-ops/SKILL.md": "536dc399638b08663c5929bfab2b4335d3b15918cd4d04d810ad70dff9933791",
-    "skills/eidos-plan/SKILL.md": "1d1258a9a1cef589cb55ed484f65747a24af33aa1f1ab683e9a1b309b4f8eed0",
-    "skills/eidos-spec/SKILL.md": "d1d82b5fe607a6575af5dba20738ea97fd6c72c4db1f2ef4b0515c5eff966a45"
+    "skills/eidos/SKILL.md": "15a7e7aff7508f891fef85fb4f708cd2f98d81d6a0849e2f8a61340021fd6226",
+    "skills/eidos/references/memory.md": "28a78d896c2716eb4e029f849f94a8c81b52a2ecb8d6b5dd69e530484f457517",
+    "skills/eidos/references/ops.md": "d6d648c077c7e6849dc056cb1bdae63915bae0ceb615cb764101fb3c50b56d7e",
+    "skills/eidos/references/plan.md": "f7592852f1e7a75b7e50cb3190f6843da0ac2a6e36b3451300c3a227f73dbf39",
+    "skills/eidos/references/spec.md": "f2236ad46ea9808ee5bceabc6994b9281729300465986a0c66f3b7c9aa12bd85",
+    "skills/eidos/references/setup.md": "0164f048e75988f07a4dbf3a5cf37b625d5cfdb1bd3afd69188ebce1d9badc13"
   },
   "skipped_files": [],
   "targets": {

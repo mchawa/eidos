@@ -296,12 +296,26 @@ def _validate_onboarding_governance(
                     )
                     onboarding_drift = True
             else:
-                top_dir = Path(ob_rel).parts[0] if Path(ob_rel).parts else ""
-                if top_dir and (eval_root / top_dir / ".eidos-manifest.json").is_file():
-                    validation_report.schema_errors.setdefault(ob_rel, []).append(
-                        "Installed Agent Skill file was deleted while '.eidos-manifest.json' remains active."
-                    )
-                    onboarding_drift = True
+                ob_parts = Path(ob_rel).parts
+                top_dir = ob_parts[0] if ob_parts else ""
+                manifest_path = (eval_root / top_dir / ".eidos-manifest.json") if top_dir else None
+                if manifest_path is not None and manifest_path.is_file():
+                    rel_in_top = Path(*ob_parts[1:]).as_posix() if len(ob_parts) > 1 else ""
+                    tracked_in_manifest = True
+                    try:
+                        import orjson
+
+                        m_data = orjson.loads(manifest_path.read_bytes())
+                        if isinstance(m_data, dict) and isinstance(m_data.get("files"), dict) and m_data["files"]:
+                            tracked_keys = {str(k).replace("\\", "/") for k in m_data["files"]}
+                            tracked_in_manifest = rel_in_top in tracked_keys
+                    except (OSError, ValueError):
+                        tracked_in_manifest = True
+                    if tracked_in_manifest:
+                        validation_report.schema_errors.setdefault(ob_rel, []).append(
+                            "Installed Agent Skill file was deleted while '.eidos-manifest.json' remains active."
+                        )
+                        onboarding_drift = True
 
         elif low_rel == "claude.md":
             had_claude = bool(old_ob and "<!-- eidos:begin claude-import" in old_ob)

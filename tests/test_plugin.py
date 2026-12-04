@@ -47,8 +47,8 @@ def test_bundled_plugin_conformance():
     assert report.is_valid, f"Skill package validation failed: {report.errors}"
     assert report.plugin_name == "eidos-agent-skills"
     assert report.plugin_version == get_bundled_plugin_version()
-    assert set(report.skills) == {"eidos", "eidos-spec", "eidos-plan", "eidos-ops", "eidos-memory"}
-    assert len(report.skills) == 5
+    assert set(report.skills) == {"eidos"}
+    assert len(report.skills) == 1
     assert len(report.mcp_servers) == 0
 
 
@@ -60,7 +60,7 @@ def test_repo_plugin_conformance():
     report = validate_plugin_package(plugin_dir)
     assert report.is_valid, f"Repo skill package validation failed: {report.errors}"
     assert len(report.errors) == 0
-    assert len(report.skills) == 5
+    assert len(report.skills) == 1
 
 
 def test_plugin_install_to_project_scope(tmp_path):
@@ -195,13 +195,11 @@ def test_plugin_install_to_claude_plugin(tmp_path):
     assert not (tmp_path / ".claude" / "plugins").exists()
     assert not (tmp_path / ".claude" / "commands").exists()
 
-    # Direct flat skills in .claude/skills/
+    # Direct unified skill + progressive references in .claude/skills/eidos/
     assert (tmp_path / ".claude" / "skills" / "eidos" / "SKILL.md").exists()
-    assert (tmp_path / ".claude" / "skills" / "eidos-spec" / "SKILL.md").exists()
-    assert (tmp_path / ".claude" / "skills" / "eidos-plan" / "SKILL.md").exists()
-    assert (tmp_path / ".claude" / "skills" / "eidos-ops" / "SKILL.md").exists()
-    assert (tmp_path / ".claude" / "skills" / "eidos-memory" / "SKILL.md").exists()
-    assert len([d for d in (tmp_path / ".claude" / "skills").iterdir() if d.is_dir()]) == 5
+    for ref_name in ("setup.md", "spec.md", "plan.md", "ops.md", "memory.md"):
+        assert (tmp_path / ".claude" / "skills" / "eidos" / "references" / ref_name).exists()
+    assert len([d for d in (tmp_path / ".claude" / "skills").iterdir() if d.is_dir()]) == 1
 
     # Verify .claude/.eidos-manifest.json tracks skills and target hook intent, but NOT settings.json
     manifest_file = tmp_path / ".claude" / ".eidos-manifest.json"
@@ -247,7 +245,7 @@ def test_plugin_uninstall_claude_plugin(tmp_path):
     assert len(results) == 1
     assert results[0].success
 
-    assert not (tmp_path / ".claude" / "skills" / "eidos-spec").exists()
+    assert not (tmp_path / ".claude" / "skills" / "eidos").exists()
     assert not settings_file.exists()
     assert not (tmp_path / ".claude").exists()
 
@@ -409,7 +407,8 @@ def test_plugin_install_and_uninstall_codex(tmp_path):
     assert not (agent_dir / "hooks.json").exists()
     assert (agent_dir / "skills" / "eidos" / "SKILL.md").exists()
     assert "targets=codex:.agents/skills" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
-    assert len([d for d in (agent_dir / "skills").iterdir() if d.is_dir()]) == 5
+    assert len([d for d in (agent_dir / "skills").iterdir() if d.is_dir()]) == 1
+    assert (agent_dir / "skills" / "eidos" / "references" / "plan.md").exists()
 
     # Opt-in hooks=True creates .codex/hooks.json
     install_plugin(target=PluginInstallTarget.CODEX, project_dir=tmp_path, force=True, hooks=True)
@@ -448,7 +447,8 @@ def test_plugin_install_and_uninstall_copilot(tmp_path):
     agent_dir = tmp_path / ".agents"
     assert not (agent_dir / "hooks.json").exists()
     assert (agent_dir / "skills" / "eidos" / "SKILL.md").exists()
-    assert len([d for d in (agent_dir / "skills").iterdir() if d.is_dir()]) == 5
+    assert len([d for d in (agent_dir / "skills").iterdir() if d.is_dir()]) == 1
+    assert (agent_dir / "skills" / "eidos" / "references" / "spec.md").exists()
 
     # Opt-in hooks=True creates .github/hooks/hooks.json
     install_plugin(target=PluginInstallTarget.COPILOT, project_dir=tmp_path, force=True, hooks=True)
@@ -2659,7 +2659,8 @@ _AGENTS_MD_TEMPLATE = Path(__file__).parent.parent / "assets" / "plugin_referenc
 
 # No-growth word ceilings (post-tightening size rounded up to the next 50; never above the pre-DLT-2026-121 size).
 # Raising a ceiling is a deliberate decision: edit this table in the same change that grows the skill.
-_SKILL_WORD_CEILINGS = {"eidos": 2050, "eidos-spec": 2250, "eidos-plan": 1650, "eidos-ops": 850, "eidos-memory": 450}
+_SKILL_WORD_CEILINGS = {"eidos": 2050}
+_REFERENCE_WORD_CEILINGS = {"setup.md": 650, "spec.md": 2250, "plan.md": 1650, "ops.md": 850, "memory.md": 450}
 
 
 def _skill_frontmatter_and_body(skill_md: Path) -> tuple[dict, str]:
@@ -2670,7 +2671,7 @@ def _skill_frontmatter_and_body(skill_md: Path) -> tuple[dict, str]:
 
 
 def test_bundled_skill_size_ceilings():
-    """Verify INV-PLUGIN-SKILL-SIZE-CEILING: bundled skills, descriptions, and the AGENTS.md block cannot grow unchecked."""
+    """Verify INV-PLUGIN-SKILL-SIZE-CEILING: bundled skill, references/*.md, description, and AGENTS.md block cannot grow unchecked."""
     from eidos.plugin.installer import TARGET_ADAPTERS, render_agents_md_block
 
     skill_dirs = sorted(d.name for d in _SKILLS_DIR.iterdir() if d.is_dir())
@@ -2680,6 +2681,13 @@ def test_bundled_skill_size_ceilings():
         words = len(body.split())
         assert words <= ceiling, f"{name}/SKILL.md body has {words} words (ceiling {ceiling})"
         assert len(fm["description"]) <= 400, f"{name} description is {len(fm['description'])} chars (max 400)"
+
+    refs_dir = _SKILLS_DIR / "eidos" / "references"
+    ref_files = sorted(p.name for p in refs_dir.iterdir() if p.is_file())
+    assert ref_files == sorted(_REFERENCE_WORD_CEILINGS), "every bundled reference guide needs an explicit word ceiling"
+    for ref_name, ceiling in _REFERENCE_WORD_CEILINGS.items():
+        ref_words = len((refs_dir / ref_name).read_text(encoding="utf-8").split())
+        assert ref_words <= ceiling, f"eidos/references/{ref_name} has {ref_words} words (ceiling {ceiling})"
 
     template = _AGENTS_MD_TEMPLATE.read_text(encoding="utf-8")
     assert len(template.split()) <= 250, "agents-md/block.md template exceeds 250 words"
@@ -2739,8 +2747,8 @@ def _cli_parity_violations(text: str) -> list[str]:
 
 
 def test_bundled_skill_cli_parity():
-    """Verify INV-PLUGIN-SKILL-CLI-PARITY: every eidos command and option in skills and the AGENTS.md block exists."""
-    sources = [*sorted(_SKILLS_DIR.glob("*/SKILL.md")), _AGENTS_MD_TEMPLATE]
+    """Verify INV-PLUGIN-SKILL-CLI-PARITY: every eidos command and option in SKILL.md, references/*.md, and AGENTS.md block exists."""
+    sources = [*sorted(_SKILLS_DIR.rglob("*.md")), _AGENTS_MD_TEMPLATE]
     checked = 0
     for src in sources:
         text = src.read_text(encoding="utf-8")
@@ -2919,7 +2927,7 @@ def test_agents_md_fresh_install_all_targets(tmp_path, target):
             assert text.startswith(user_content)
         block = read_managed_block(agents_md, "agents-md")
         assert block is not None and block.targets == {target.value: skills_dir}
-        assert f"`{skills_dir}/<skill>/SKILL.md`" in block.inner
+        assert f"`{skills_dir}/eidos/SKILL.md`" in block.inner
         assert (ws / skills_dir / "eidos" / "SKILL.md").exists()
 
         # Idempotent re-install and update
@@ -2956,12 +2964,12 @@ def test_agents_md_shared_across_targets(tmp_path):
     install_plugin(target=PluginInstallTarget.ALL, project_dir=all_ws, force=True)
     all_text = (all_ws / "AGENTS.md").read_text(encoding="utf-8")
     for skills_dir in (".claude/skills", ".agents/skills", ".aider/skills"):
-        assert f"`{skills_dir}/<skill>/SKILL.md`" in all_text
+        assert f"`{skills_dir}/eidos/SKILL.md`" in all_text
 
     # Shared skills directory is rendered once, and uninstalled targets are pruned on next install
     install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=all_ws, force=True)
     shared_text = (all_ws / "AGENTS.md").read_text(encoding="utf-8")
-    assert shared_text.count("`.agents/skills/<skill>/SKILL.md`") == 1
+    assert shared_text.count("`.agents/skills/eidos/SKILL.md`") == 1
     uninstall_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=order_a)
     install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=order_a, force=True)
     pruned_text = (order_a / "AGENTS.md").read_text(encoding="utf-8")
@@ -3160,7 +3168,7 @@ def test_agents_md_symlink_layouts_never_abort_install(tmp_path):
 
 
 def test_eidos_plan_skill_blast_radius_reconciliation_rules():
-    """Verify INV-PLUGIN-SKILL-DELTA-RECONCILIATION: bundled eidos-plan and eidos skills (and canonical DLT-2026-015)
+    """Verify INV-PLUGIN-SKILL-DELTA-RECONCILIATION: bundled eidos/SKILL.md and eidos/references/plan.md (and canonical DLT-2026-015)
     enforce bottom-up Implementation Plan file/glob reconciliation, SYS-*/ARCH-* non-coverage, 1-hop parent CNT-* and
     design/* coverage, UNMODIFIED-avoidance annotations, INV-* test pairing, live CLI/workspace verification, and
     autonomous pre-presentation 5-Dimension self-review."""
@@ -3170,13 +3178,13 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     from eidos.core.spec.parser import safe_load_yaml, split_frontmatter_and_body
     from eidos.core.spec.validator import SpecValidator
 
-    _, plan_body = _skill_frontmatter_and_body(_SKILLS_DIR / "eidos-plan" / "SKILL.md")
+    plan_body = (_SKILLS_DIR / "eidos" / "references" / "plan.md").read_text(encoding="utf-8")
     _, core_body = _skill_frontmatter_and_body(_SKILLS_DIR / "eidos" / "SKILL.md")
 
-    # 1. Both eidos-plan and eidos skills enforce bottom-up quoted-glob/comma reconciliation, 1-hop + design/*
+    # 1. Both eidos/references/plan.md and eidos/SKILL.md enforce bottom-up quoted-glob/comma reconciliation, 1-hop + design/*
     #    coverage, SYS-*/ARCH-* non-coverage, UNMODIFIED-avoidance annotations, INV-* test pairing, and
     #    autonomous pre-presentation 5-Dimension review.
-    for label, text in (("eidos-plan", plan_body), ("eidos", core_body)):
+    for label, text in (("references/plan.md", plan_body), ("eidos", core_body)):
         assert 'eidos context -f "apps/*/Dockerfile" --tier guardrails --json' in text, label
         assert "1-hop" in text, label
         assert "SYS-*" in text and "ARCH-*" in text and "unmapped" in text, label
@@ -3192,9 +3200,11 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     assert "eidos drift --strict" in plan_body
     assert "symlinks" in plan_body and "templates" in plan_body
 
-    # 2. Programmatically extract, schema-validate, and reconcile the canonical DLT-2026-015 template in eidos-plan
+    # 2. Programmatically extract, schema-validate, and reconcile the canonical DLT-2026-015 template in references/plan.md
     dlt_blocks = re.findall(r"```yaml\n(---\ntype: delta/mutation\nid: DLT-2026-015\n.*?)```", plan_body, flags=re.S)
-    assert len(dlt_blocks) == 1, "Expected exactly one canonical DLT-2026-015 template block in eidos-plan/SKILL.md"
+    assert len(dlt_blocks) == 1, (
+        "Expected exactly one canonical DLT-2026-015 template block in eidos/references/plan.md"
+    )
     dlt_fm_raw, dlt_body = split_frontmatter_and_body(dlt_blocks[0])
     dlt_fm = safe_load_yaml(dlt_fm_raw)
 
@@ -3282,6 +3292,54 @@ def test_installer_truthful_version_comments_symlinks_and_uninstall(tmp_path, mo
         dev_div = check_plugin_version_status(project_dir=dev_ws)
         assert dev_div["status"] == "modified"
         assert ".agents/skills/eidos/SKILL.md" in dev_div["skipped_files"]
+
+        # Modifying a bundled reference guide under references/*.md also flips status to 'modified'
+        install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=dev_ws, force=True)
+        assert check_plugin_version_status(project_dir=dev_ws)["status"] == "up_to_date"
+        dev_ref = dev_ws / ".agents" / "skills" / "eidos" / "references" / "spec.md"
+        dev_ref.write_text(dev_ref.read_text(encoding="utf-8") + "\n# ref drift\n", encoding="utf-8")
+        dev_ref_div = check_plugin_version_status(project_dir=dev_ws)
+        assert dev_ref_div["status"] == "modified"
+        assert ".agents/skills/eidos/references/spec.md" in dev_ref_div["skipped_files"]
+
+    # validate_plugin_package enforces 1-level-deep references/ links and non-empty UTF-8 reference files
+    bad_ref_bundle = tmp_path / "bad_ref_bundle"
+    (bad_ref_bundle / "skills" / "demo" / "references" / "nested").mkdir(parents=True)
+    (bad_ref_bundle / "skills" / "demo" / "references" / ".hidden").write_text("ignored\n", encoding="utf-8")
+    (bad_ref_bundle / "skills" / "demo" / "references" / "empty.md").write_text("   \n", encoding="utf-8")
+    (bad_ref_bundle / "skills" / "demo" / "references" / "bad_utf8.md").write_bytes(b"\xff\xfe\x00")
+    ext_ref = tmp_path / "ext_ref.md"
+    ext_ref.write_text("# External\n", encoding="utf-8")
+    (bad_ref_bundle / "skills" / "demo" / "references" / "link.md").symlink_to(ext_ref)
+    (bad_ref_bundle / "skills" / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill.\n---\nSee references/missing.md and references/nested/deep.md and references/../escape.md.\n",
+        encoding="utf-8",
+    )
+    (bad_ref_bundle / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+    bad_ref_report = validate_plugin_package(bad_ref_bundle)
+    assert not bad_ref_report.is_valid
+    assert any("missing file 'references/missing.md'" in e for e in bad_ref_report.errors)
+    assert any("one level deep" in e for e in bad_ref_report.errors)
+    assert any("nested directory 'references/nested'" in e for e in bad_ref_report.errors)
+    assert any("references/empty.md' is empty" in e for e in bad_ref_report.errors)
+    assert any("symlinked reference entry 'references/link.md'" in e for e in bad_ref_report.errors)
+    assert any("Error reading reference 'references/bad_utf8.md'" in e for e in bad_ref_report.errors)
+
+    symlink_ref_bundle = tmp_path / "symlink_ref_bundle"
+    (symlink_ref_bundle / "skills" / "demo").mkdir(parents=True)
+    outside_refs = tmp_path / "outside_refs"
+    outside_refs.mkdir()
+    (outside_refs / "escaped.md").write_text("# Escaped\n", encoding="utf-8")
+    (symlink_ref_bundle / "skills" / "demo" / "references").symlink_to(outside_refs)
+    (symlink_ref_bundle / "skills" / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill.\n---\nSee references/escaped.md.\n",
+        encoding="utf-8",
+    )
+    (symlink_ref_bundle / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+    symlink_ref_report = validate_plugin_package(symlink_ref_bundle)
+    assert not symlink_ref_report.is_valid
+    assert any("symlinked 'references' directory" in e for e in symlink_ref_report.errors)
+    assert any("escapes the skill directory" in e for e in symlink_ref_report.errors)
 
     # validate_plugin_package reads and validates <plugin_dir>/VERSION directly when present
     bad_ver_bundle = tmp_path / "bad_ver_bundle"

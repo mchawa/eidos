@@ -1,6 +1,6 @@
 # AI Agent Integration
 
-Eidos is **agent-agnostic** and **model-agnostic**. It provides 5 cohesive **Agent Skills** conforming to **[agentskills.io](https://agentskills.io)** across 9 supported AI coding assistants (**Google Antigravity**, **Claude Code**, **Cursor**, **Aider**, **Cline**, **Kilo Code**, **OpenCode**, **GitHub Copilot**, and **OpenAI Codex**) and an opt-in turn-scoped `Stop` / `PreToolUse` lifecycle hook (`--hooks`) for the 6 hook-capable clients (**Google Antigravity**, **Claude Code**, **Cursor**, **Cline**, **GitHub Copilot**, and **OpenAI Codex**)—so agents can understand, query, and mutate your living specifications safely.
+Eidos is **agent-agnostic** and **model-agnostic**. It provides a single unified **Agent Skill** (`eidos/` with on-demand `references/` guides) conforming to **[agentskills.io](https://agentskills.io)** across 9 supported AI coding assistants (**Google Antigravity**, **Claude Code**, **Cursor**, **Aider**, **Cline**, **Kilo Code**, **OpenCode**, **GitHub Copilot**, and **OpenAI Codex**) and an opt-in turn-scoped `Stop` / `PreToolUse` lifecycle hook (`--hooks`) for the 6 hook-capable clients (**Google Antigravity**, **Claude Code**, **Cursor**, **Cline**, **GitHub Copilot**, and **OpenAI Codex**)—so agents can understand, query, and mutate your living specifications safely.
 
 ```
                     ┌─────────────────────────────────────────┐
@@ -178,17 +178,20 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     ├── .eidos-manifest.json          # Managed files & per-target hook state
     ├── hooks.json                    # Stateless Stop drift gate hook (when --hooks is passed)
     └── skills/
-        ├── eidos/SKILL.md            # Master orchestrator, context slicing & continuous drift detection
-        ├── eidos-spec/SKILL.md       # Product, Arc42/C4 architecture, design systems & invariants (NO ADRs)
-        ├── eidos-plan/SKILL.md       # Technical spikes (EXP-*), SpecDeltas (DLT-*) & Staff Architect review
-        ├── eidos-ops/SKILL.md        # Greenfield init, brownfield extraction & Living Web Portal
-        └── eidos-memory/SKILL.md     # Git-native team operational memory (eidos/memory/mem-*.adoc)
+        └── eidos/
+            ├── SKILL.md              # Master orchestrator, context slicing & continuous drift detection
+            └── references/
+                ├── setup.md          # Self-setup: CLI install, CI, eidos.yaml, plugins/hooks & doctor
+                ├── spec.md           # Product, Arc42/C4 architecture, design systems & invariants (NO ADRs)
+                ├── plan.md           # Technical spikes (EXP-*), SpecDeltas (DLT-*) & Staff Architect review
+                ├── ops.md            # Greenfield init, brownfield extraction & Living Web Portal
+                └── memory.md         # Git-native team operational memory (eidos/memory/mem-*.adoc)
     ```
 
     ### 2. How Antigravity Uses Eidos
 
-    * **Master Engineering Skill**: Antigravity indexes `.agents/skills/eidos/SKILL.md` to guide agent decision-making, strictly enforcing the 8 Constitutional Guardrails (Single Source of Truth, Zero ADRs, Dual Workflow Mode Selection, Mandatory Invariant-Test Traceability, CLI-First Discovery & Determinism, Subagent Context Propagation, Zero Unreconciled Drift, and Mandatory Autonomous Pre-Completion Review) alongside `eidos context`, `eidos index`, `eidos memory`, and `eidos drift`.
-    * **Workflow-Aligned Agent Skills**: Antigravity agents invoke `eidos-spec` to author or inspect living specs, schemas (`eidos spec schema`), and invariants, `eidos-plan` for explorations, SpecDeltas, and Staff reviews, `eidos-ops` for repository initialization, brownfield extraction, and Web Portal operations, and `eidos-memory` for shared team operational memories (`eidos memory`).
+    * **Unified Engineering Skill (`eidos`)**: Antigravity indexes `.agents/skills/eidos/SKILL.md` to guide agent decision-making, strictly enforcing the 8 Constitutional Guardrails (Single Source of Truth, Zero ADRs, Dual Workflow Mode Selection, Mandatory Invariant-Test Traceability, CLI-First Discovery & Determinism, Subagent Context Propagation, Zero Unreconciled Drift, and Mandatory Autonomous Pre-Completion Review) alongside `eidos context`, `eidos index`, `eidos memory`, and `eidos drift`.
+    * **Progressive-Disclosure References (`references/`)**: Agents read `references/setup.md` for self-setup (installing `eidos-ai`, `eidos init --ci`, `eidos config`, `eidos plugin`, `eidos doctor`); `references/spec.md` when authoring living specs, schemas (`eidos spec schema`), and invariants; `references/plan.md` for explorations, SpecDeltas, and Staff reviews; `references/ops.md` for repository initialization, brownfield extraction, and Web Portal operations; and `references/memory.md` for shared team operational memories (`eidos memory`).
     * **Stateless Stop Hook**: When installed with `--hooks`, `eidos-drift-gate` (`eidos hook` in `.agents/hooks.json`) runs at task completion (`Stop`) to verify AsciiDoc schemas, invariant test bindings, and spec-to-code synchronization.
     * **Root `AGENTS.md`**: The shared Eidos block in the repository's root `AGENTS.md` is loaded as a project rule and lists `.agents/skills/` as the skill location.
 
@@ -199,7 +202,7 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     ### Claude Code (CLI)
 
     Claude Code natively discovers project-scoped skills and lifecycle hooks inside `.claude/`:
-    1. **Skills (`.claude/skills/*/SKILL.md`)**: Domain expertise and orchestration workflows automatically discovered via progressive disclosure and directly invokable as `/eidos`, `/eidos-spec`, `/eidos-plan`, `/eidos-ops`, and `/eidos-memory`.
+    1. **Skill (`.claude/skills/eidos/SKILL.md` + `references/`)**: Domain expertise and orchestration workflows automatically discovered via progressive disclosure and directly invokable as `/eidos`.
     2. **Hooks (`.claude/settings.json`)**: Deterministic `Stop` lifecycle hook (`eidos hook`) that checks specification validity, invariant test bindings, and spec-to-code drift when Claude finishes a turn.
 
     #### 1. Automatic Installation
@@ -212,7 +215,7 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     ```
 
     This automatically:
-    - Installs all 5 cohesive Eidos skills (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`) into `.claude/skills/<skill-name>/SKILL.md` so they are immediately discovered by Claude Code on startup.
+    - Installs the unified Eidos skill (`eidos/SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`) into `.claude/skills/eidos/` so it is immediately discovered by Claude Code on startup.
     - When `--hooks` is passed, non-destructively registers the Eidos `SessionStart` baseline and `Stop` drift hooks (`eidos hook`, or `uvx --from eidos-ai==<ver> eidos hook` when `--launcher uvx` is passed) under `hooks.SessionStart` and `hooks.Stop` in `.claude/settings.json` while preserving your existing settings and custom hooks.
     - Tracks managed skill files in `.claude/.eidos-manifest.json` for clean updates and uninstallation (`eidos plugin uninstall claude`).
     - Writes the shared Eidos block into the root `AGENTS.md` and a one-line import block into the root `CLAUDE.md` so Claude Code loads it as project memory (skipped if your `CLAUDE.md` already imports `@AGENTS.md`):
@@ -469,13 +472,14 @@ How `eidos hook` works:
 
 ## Bundled Skills for AI Agents
 
-When using any of the 9 supported agent clients (Google Antigravity, Claude Code, Cursor, Aider, Cline, Kilo Code, OpenCode, OpenAI Codex, or GitHub Copilot), 5 cohesive workflow skills are available:
+When using any of the 9 supported agent clients (Google Antigravity, Claude Code, Cursor, Aider, Cline, Kilo Code, OpenCode, OpenAI Codex, or GitHub Copilot), a single unified `eidos` skill is installed using the `agentskills.io` 3-stage progressive disclosure model:
 
-* **`eidos`**: Master workflow orchestrator (Direct vs. Planned Mode), token-efficient architectural context slicing (`eidos context`), and continuous spec-to-code drift detection (`eidos drift`).
-* **`eidos-spec`**: Unified authoring reference for Product domains (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), Arc42/C4 architecture (`CNT-*`, standalone `CMP-*`, `CTR-*`, embedded `decisions:`), Multi-Design Systems (`DS-*`, W3C Design Tokens, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`), and system policies/invariants (`POL-*`, `INV-*` with polyglot `file::func` test bindings).
-* **`eidos-plan`**: Technical feasibility spikes (`EXP-*`), the SpecDelta mutation lifecycle (`DLT-*`, `create`, `verify`, `audit`, `apply`, `changelog`), and 5-dimension Staff Systems Architect reviews.
-* **`eidos-ops`**: Greenfield repository initialization (`eidos init`), systematic reverse-engineering of brownfield codebases into living specifications, and Living Web Portal operations (`eidos portal serve`, `eidos portal build`).
-* **`eidos-memory`**: Shared Git-native team operational memory (`eidos/memory/mem-*.adoc`) — automatic capture with explicit disclosure, freshness verification, non-blocking audits, and promotion into formal `DEC-*`/`INV-*`/`POL-*` specs (`eidos memory`).
+* **`eidos` (`SKILL.md`)**: Master workflow orchestrator (Direct vs. Planned Mode), token-efficient architectural context slicing (`eidos context`), continuous spec-to-code drift detection (`eidos drift`), and conditional triggers to load on-demand references.
+* **`references/setup.md`**: End-to-end self-setup guide — installing/upgrading `eidos-ai` (`uv`/`pipx`/`uvx`/Dev Container), initializing repos & CI (`eidos init --ci`), configuring `eidos/eidos.yaml` (`eidos config`), installing agent plugins & opt-in `--hooks` (`eidos plugin`), and verifying workspace health (`eidos doctor`).
+* **`references/spec.md`**: Unified authoring reference for Product domains (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), Arc42/C4 architecture (`CNT-*`, standalone `CMP-*`, `CTR-*`, embedded `decisions:`), Multi-Design Systems (`DS-*`, W3C Design Tokens, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`), and system policies/invariants (`POL-*`, `INV-*` with polyglot `file::func` test bindings).
+* **`references/plan.md`**: Technical feasibility spikes (`EXP-*`), the SpecDelta mutation lifecycle (`DLT-*`, `create`, `verify`, `audit`, `apply`, `changelog`), and 5-dimension Staff Systems Architect reviews.
+* **`references/ops.md`**: Greenfield repository initialization (`eidos init`), systematic reverse-engineering of brownfield codebases into living specifications, and Living Web Portal operations (`eidos portal serve`, `eidos portal build`).
+* **`references/memory.md`**: Shared Git-native team operational memory (`eidos/memory/mem-*.adoc`) — automatic capture with explicit disclosure, freshness verification, non-blocking audits, and promotion into formal `DEC-*`/`INV-*`/`POL-*` specs (`eidos memory`).
 
 ---
 
@@ -496,9 +500,9 @@ Output:
 ```text
 ╭──────────────────────── Eidos Agent Skills Package ─────────────────────────╮
 │ Package Identifier:  eidos-agent-skills                                     │
-│            Version:  1.0.0                                                  │
+│            Version:  2.0.0                                                  │
 │      Specification:  agentskills.io                                         │
-│             Skills:  eidos, eidos-memory, eidos-ops, eidos-plan, eidos-spec │
+│             Skills:  eidos                                                  │
 │    Lifecycle Hooks:  eidos-drift-gate                                       │
 ╰─────────────────────────────────────────────────────────────────────────────╯
 ```
@@ -535,9 +539,9 @@ Output:
 ┃ Property          ┃ Value                                                  ┃
 ┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
 │ Package Name      │ eidos-agent-skills                                     │
-│ Package Version   │ 1.0.0                                                  │
+│ Package Version   │ 2.0.0                                                  │
 │ Overall Status    │ CONFORMANT                                             │
-│ Discovered Skills │ eidos, eidos-memory, eidos-ops, eidos-plan, eidos-spec │
+│ Discovered Skills │ eidos                                                  │
 │ Lifecycle Hooks   │ eidos-drift-gate                                       │
 └───────────────────┴────────────────────────────────────────────────────────┘
 ```

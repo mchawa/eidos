@@ -244,7 +244,7 @@ def get_installed_plugin_version(project_dir: Path | None = None) -> str | None:
 
 
 def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) -> list[str]:
-    """Return repository-relative paths of skipped or locally modified SKILL.md files."""
+    """Return repository-relative paths of skipped or locally modified bundled skill files (SKILL.md and references/)."""
     from eidos.plugin.installer import (
         ACTIVE_EIDOS_SKILLS,
         MANIFEST_FILENAME,
@@ -278,12 +278,20 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
         if not has_install or not skills_dir.exists():
             continue
         for skill_name in ACTIVE_EIDOS_SKILLS:
-            bundled_md = bundle_skills / skill_name / "SKILL.md"
-            installed_md = skills_dir / skill_name / "SKILL.md"
-            if not bundled_md.is_file():
+            bundled_skill_dir = bundle_skills / skill_name
+            if not bundled_skill_dir.is_dir():
                 continue
-            if not installed_md.is_file() or _compute_sha256(installed_md) != _compute_sha256(bundled_md):
-                flagged.add(f"{sub}/skills/{skill_name}/SKILL.md")
+            for bundled_file in sorted(bundled_skill_dir.rglob("*")):
+                if not bundled_file.is_file() or bundled_file.name.startswith("."):
+                    continue
+                rel_in_skill = bundled_file.relative_to(bundled_skill_dir).as_posix()
+                installed_file = skills_dir / skill_name / rel_in_skill
+                if (
+                    installed_file.is_symlink()
+                    or not installed_file.is_file()
+                    or _compute_sha256(installed_file) != _compute_sha256(bundled_file)
+                ):
+                    flagged.add(f"{sub}/skills/{skill_name}/{rel_in_skill}")
 
     return sorted(flagged)
 

@@ -1,10 +1,6 @@
----
-name: eidos-ops
-description: "Eidos setup and operations: eidos init for new repositories, extracting living specs from existing (brownfield) codebases, index and optional semantic search setup, and serving or building the Living Web Portal. Load when onboarding a repository to Eidos or maintaining the index or portal."
----
-# Eidos Operations: Bootstrap, Brownfield Extraction, Index & Web Portal (`eidos-ops`)
+# Eidos Operations: Bootstrap, Brownfield Extraction, Index & Web Portal (`references/ops.md`)
 
-This skill covers repository-level lifecycle operations in Eidos:
+This guide covers repository-level lifecycle operations in Eidos:
 1. **Greenfield Repository Initialization (`eidos init`)**: Bootstrapping a new repository with the Eidos specification skeleton.
 2. **Brownfield Codebase Extraction**: Reverse-engineering an existing codebase into accurate Arc42/C4 living specifications, domains, capabilities, and test-bound invariants.
 3. **Knowledge Graph & Opt-In Semantic Index Operations (`eidos index`)**: Inspecting index telemetry, force-syncing the SQLite graph, and provisioning/syncing local Harrier ONNX semantic embeddings.
@@ -19,7 +15,7 @@ This skill covers repository-level lifecycle operations in Eidos:
 eidos init --title "My System"
 
 # 2. Scaffold Arc42 Master Architecture, initial product domains, personas, and C4 containers
-#    (consult 'eidos-spec' or run 'eidos spec schema <type>' for YAML schemas)
+#    (consult 'references/spec.md' or run 'eidos spec schema <type>' for YAML schemas)
 eidos spec schema
 eidos spec create architecture ARCH-MY-SYSTEM --title "My System Architecture"
 eidos spec create domain DOM-CORE --title "Core Application Domain"

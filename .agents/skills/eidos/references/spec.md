@@ -1,10 +1,6 @@
----
-name: eidos-spec
-description: "Author and edit Eidos living specs: domains, capabilities, personas, C4 containers, components and contracts, decisions, design systems, policies, and INV-* test bindings. Load when creating or changing any .adoc file under eidos/ or binding invariants to tests."
----
-# Eidos Specification & Invariant Authoring (`eidos-spec`)
+# Eidos Specification & Invariant Authoring (`references/spec.md`)
 
-This skill provides the authoring rules, CLI scaffolding commands, and v1 YAML frontmatter schemas for all **Living Specifications** in `eidos/`.
+This guide provides the authoring rules, CLI scaffolding commands, and v1 YAML frontmatter schemas for all **Living Specifications** in `eidos/`.
 
 > **Constitutional Rule**: Never create standalone Architecture Decision Records (ADRs). All architectural state, product requirements, contracts, design systems, policies, and embedded design decisions (`decisions:`) live inside `eidos/` specifications.
 

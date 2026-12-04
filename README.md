@@ -94,7 +94,7 @@ eidos drift
 # Launch interactive C4 architecture & Team Memory portal
 eidos portal serve --path eidos --port 8080
 
-# Install AI agent plugin (5 skills for Antigravity, Claude, Cursor, Copilot, Aider, Cline, Kilo Code, OpenCode, Codex)
+# Install AI agent plugin (unified eidos skill for Antigravity, Claude, Cursor, Copilot, Aider, Cline, Kilo Code, OpenCode, Codex)
 eidos plugin install all
 ```
 
@@ -152,7 +152,7 @@ eidos/
 │
 ├── assets/                        # [BUNDLED SCHEMAS, SKILLS & PORTAL ASSETS]
 │   ├── schemas/v1/                # 17 canonical JSON/YAML schemas + shared `common/defs.yaml`
-│   ├── plugin_reference/          # Canonical `agentskills.io` 5 workflow skills & reference `hooks.json`
+│   ├── plugin_reference/          # Canonical `agentskills.io` unified `eidos` skill (`SKILL.md` + `references/`) & `hooks.json`
 │   └── portal/                    # Pre-compiled air-gapped portal SPA (`bundle.html.gz`)
 │
 ├── eidos/                         # [THE LIVING SPECIFICATION / DOGFOODED CATALOG]

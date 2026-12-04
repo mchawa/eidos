@@ -1,8 +1,4 @@
----
-name: eidos-memory
-description: "Git-native team operational memory (eidos/memory/mem-*.adoc). Load when corrected or after hitting a non-obvious build/test/CI/tooling gotcha, when reconciling stale/expired memories surfaced in eidos context or eidos drift, or when auditing or promoting team notes into formal DEC-*/INV-*/POL-* specs."
----
-# Eidos Team Auto-Memory (`eidos-memory`)
+# Eidos Team Auto-Memory (`references/memory.md`)
 
 `eidos/memory/` stores **shared, Git-tracked team operational memory** (`type: agent/memory`, one `mem-*.adoc` file per entry) across all coding agents (in monorepos, pass `-p <subproject>/eidos` or rely on `--file` / `--from-diff` auto-routing). Personal developer preferences never belong here.
 
