@@ -248,7 +248,7 @@ properties:
     properties:
       commit_drift_threshold:
         $ref: "#/$defs/positive_int"
-        default: 5
+        default: 20
         description: "Number of commits touching a memory's anchored target paths before freshness transitions to stale."
       tier_caps:
         type: object

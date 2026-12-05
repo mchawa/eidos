@@ -11,8 +11,8 @@ targets:
   paths:
     - src/eidos/cli/**
     - tests/fixtures/cli_command_tree.json
-verified_at: "2026-11-30"
-verified_commit: 2a6366d4188d0aa147434fa934fa25cf127e50b2
+verified_at: "2026-12-05"
+verified_commit: 45f71cffe328c152a4eb23f03b94f2b6e389ae45
 ---
 = Memory: Regenerate cli_command_tree.json after Typer option or help edits
 :toc: left

@@ -16,23 +16,34 @@ _GITHUB_CI_WORKFLOW_TEMPLATE = """name: Eidos Living Spec Drift Gate
 on:
   pull_request:
 
+concurrency:
+  group: eidos-drift-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   eidos-drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository (full history for merge-base diff)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Validate living specifications
         run: uvx --from eidos-ai eidos validate
 
       - name: Check spec-to-code drift
-        run: uvx --from eidos-ai eidos drift --base "origin/${{ github.base_ref }}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uvx --from eidos-ai eidos drift --base "origin/${BASE_REF}"
 """
 
 _GITLAB_CI_WORKFLOW_TEMPLATE = """# Include this template from your root .gitlab-ci.yml:
@@ -41,7 +52,7 @@ _GITLAB_CI_WORKFLOW_TEMPLATE = """# Include this template from your root .gitlab
 
 eidos-governance:
   stage: test
-  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
   variables:
     GIT_DEPTH: "0"
   rules:

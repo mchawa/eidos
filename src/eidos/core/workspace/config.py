@@ -156,7 +156,7 @@ version: 1
 #     half_life_days: 90
 
 # memory:
-#   commit_drift_threshold: 5
+#   commit_drift_threshold: 20
 #   tier_caps:
 #     anchor: [2, 0]
 #     guardrails: [3, 2]
@@ -357,7 +357,7 @@ class MemoryTierCapsConfig:
 class MemoryConfig:
     """Team operational memory freshness threshold, tier caps, and default TTL."""
 
-    commit_drift_threshold: int = 5
+    commit_drift_threshold: int = 20
     tier_caps: MemoryTierCapsConfig = field(default_factory=MemoryTierCapsConfig)
     default_expiry_days: int | None = None
 

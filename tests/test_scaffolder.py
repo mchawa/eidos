@@ -2221,9 +2221,20 @@ def test_init_repository_ci_workflow_templates(tmp_path):
     gh_parsed = safe_load_yaml(gh_wf.read_text(encoding="utf-8"))
     assert isinstance(gh_parsed, dict)
     assert "jobs" in gh_parsed and "eidos-drift" in gh_parsed["jobs"]
-    steps = gh_parsed["jobs"]["eidos-drift"]["steps"]
-    assert any((s.get("with") or {}).get("fetch-depth") == 0 for s in steps)
-    assert any("eidos drift" in str(s.get("run", "")) and "--markdown" not in str(s.get("run", "")) for s in steps)
+    assert gh_parsed.get("permissions") == {"contents": "read"}
+    assert "concurrency" in gh_parsed
+    drift_job = gh_parsed["jobs"]["eidos-drift"]
+    assert drift_job.get("timeout-minutes") == 10
+    steps = drift_job["steps"]
+    assert any(
+        (s.get("with") or {}).get("fetch-depth") == 0 and (s.get("with") or {}).get("persist-credentials") is False
+        for s in steps
+    )
+    drift_steps = [s for s in steps if "eidos drift" in str(s.get("run", ""))]
+    assert len(drift_steps) == 1
+    assert "--markdown" not in str(drift_steps[0].get("run", ""))
+    assert "${{" not in str(drift_steps[0].get("run", ""))
+    assert (drift_steps[0].get("env") or {}).get("BASE_REF") == "${{ github.base_ref }}"
     assert "GITHUB_STEP_SUMMARY" not in gh_wf.read_text(encoding="utf-8")
 
     # 2. Non-destructive preservation when workflow already exists without --force, overwrite with --force

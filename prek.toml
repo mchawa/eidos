@@ -37,6 +37,7 @@ repo = "https://github.com/astral-sh/uv-pre-commit"
 rev = "a4082238db3c89d91d857df2399780762c2cdf73" # 0.13.13
 hooks = [
   { id = "uv-lock" },
+  { id = "uv-audit", args = ["--preview-features", "audit-command"] },
 ]
 
 [[repos]]

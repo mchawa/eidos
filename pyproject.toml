@@ -122,14 +122,25 @@ select = [
     "B",
     "SIM",
     "RUF",
+    "S",
 ]
 ignore = [
     "B008",
     "E501",
+    "S101", # type-narrowing asserts
+    "S104", # loopback/all-interface allowlist checks in portal server
+    "S105", # false positives on tokenizer/regex variable names containing "token"
+    "S106",
+    "S107",
+    "S310", # validated HTTPS/scheme-checked urllib requests
+    "S314", # local WSDL schema XML parsing
+    "S603", # subprocess.run with argument lists (no shell=True)
+    "S607", # invoking git/uv/pnpm from PATH
+    "S608", # parameterized SQLite queries with internal table/placeholder formatting
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "PLW1510"]
+"tests/*" = ["S"]
 
 [tool.ty.environment]
 python-version = "3.11"

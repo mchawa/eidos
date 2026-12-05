@@ -14,8 +14,8 @@ targets:
     - src/eidos/core/index/storage.py
     - tests/test_semantic_index.py
     - tests/test_index_lock_contention.py
-verified_at: "2026-12-03"
-verified_commit: 9b417e534d9309de3d1f47f7c0167c879323d7d5
+verified_at: "2026-12-05"
+verified_commit: 45f71cffe328c152a4eb23f03b94f2b6e389ae45
 ---
 = Memory: Guard Windows locks/PIDs/uv trampoline and optional-dep test coverage
 :toc: left

@@ -67,7 +67,7 @@ uv run pytest -n 0 -k test_name
 
 ### 4. Pre-commit Hooks (`prek`), Linting, Formatting & Type Checking
 
-We use [prek](https://github.com/j178/prek) (`prek.toml`) to share file/symlink/BOM/line-ending hygiene, [Ruff](https://github.com/astral-sh/ruff), `uv-lock`, `commit-check` (Conventional Commit messages & branch names), `gitleaks`, `typos`, `shellcheck`, `actionlint`, and `zizmor` checks between local commits and CI, alongside [ty](https://github.com/astral-sh/ty) for static type checking:
+We use [prek](https://github.com/j178/prek) (`prek.toml`) to share file/symlink/BOM/line-ending hygiene, [Ruff](https://github.com/astral-sh/ruff), `uv-lock`, `uv-audit`, `commit-check` (Conventional Commit messages & branch names), `gitleaks`, `typos`, `shellcheck`, `actionlint`, and `zizmor` checks between local commits and CI, alongside [ty](https://github.com/astral-sh/ty) for static type checking:
 
 ```bash
 # Install git hooks locally (one-time)

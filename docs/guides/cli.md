@@ -154,7 +154,7 @@ context:
     half_life_days: 90
 
 memory:
-  commit_drift_threshold: 5
+  commit_drift_threshold: 20
   tier_caps:
     anchor: [2, 0]                   # [max_anchored, max_global]
     guardrails: [3, 2]

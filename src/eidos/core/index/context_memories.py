@@ -23,7 +23,7 @@ from eidos.core.index.storage import (
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import match_path_pattern
 
-DEFAULT_MEMORY_COMMIT_DRIFT_THRESHOLD = 5
+DEFAULT_MEMORY_COMMIT_DRIFT_THRESHOLD = 20
 
 # Per-tier (max_anchored, max_global) caps calibrated in EXP-2026-012 Spike 2.
 MEMORY_TIER_CAPS: dict[str, tuple[int, int]] = {

@@ -10,8 +10,8 @@ targets:
     - tests/test_graph_index.py
     - tests/test_ast_indexer.py
     - tests/test_portal_spike.py
-verified_at: "2026-12-01"
-verified_commit: 092ed679939667edbf24d99acd79b62d2c0d0efb
+verified_at: "2026-12-05"
+verified_commit: 45f71cffe328c152a4eb23f03b94f2b6e389ae45
 ---
 = Memory: Warm up and use median latency with instrumented ceilings in timing tests
 :toc: left
