@@ -1,0 +1,355 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      deploy_pages:
+        description: "Deploy documentation & portal to GitHub Pages (main branch only)"
+        type: boolean
+        default: false
+      publish_devcontainer:
+        description: "Publish Dev Container Feature to GHCR (main branch only)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.13.13"
+
+jobs:
+  verify-ci:
+    name: Verify CI Status for Commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read # Read ci.yml run status for this commit SHA
+    outputs:
+      ci_passed: ${{ steps.check.outputs.ci_passed }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+    steps:
+      - name: Check existing or active main CI run for this commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          DEPLOY_PAGES: ${{ inputs.deploy_pages || false }}
+          PUBLISH_DEVCONTAINER: ${{ inputs.publish_devcontainer || false }}
+        run: |
+          set -euo pipefail
+
+          # Fail fast on manual dispatches targeting a non-main branch or with all actions disabled.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$REF" != "refs/heads/main" ]; then
+              echo "::error::Manual Release workflow_dispatch is restricted to refs/heads/main (got '${REF}')."
+              exit 1
+            fi
+            if [ "$DEPLOY_PAGES" != "true" ] && [ "$PUBLISH_DEVCONTAINER" != "true" ]; then
+              echo "::error::Enable at least one workflow_dispatch input (deploy_pages or publish_devcontainer)."
+              exit 1
+            fi
+          fi
+
+          if [[ "$REF" == refs/tags/v* ]] && [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Atomic single-API query per attempt (up to 3 attempts: 0s, 5s, 10s) to absorb
+          # webhook lag when main and tag are pushed back-to-back without TOCTOU status races.
+          for attempt in 1 2 3; do
+            RUNS_JSON=$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&branch=main&event=push&per_page=20")
+
+            SUCCESS_RUN_ID=$(jq -r '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | .[0].id // empty' <<< "$RUNS_JSON")
+            if [ -n "$SUCCESS_RUN_ID" ]; then
+              echo "CI already succeeded on main for ${SHA} (run ${SUCCESS_RUN_ID}); reusing verification."
+              echo "ci_passed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            ACTIVE_RUN_ID=$(jq -r '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting" or .status == "pending" or .status == "requested")] | .[0].id // empty' <<< "$RUNS_JSON")
+            if [ -n "$ACTIVE_RUN_ID" ]; then
+              echo "Waiting for active main CI run ${ACTIVE_RUN_ID} on ${SHA}..."
+              while true; do
+                gh run watch "$ACTIVE_RUN_ID" --repo "$REPO" || true
+                RUN_STATE=$(gh api "repos/${REPO}/actions/runs/${ACTIVE_RUN_ID}")
+                STATUS=$(jq -r '.status // empty' <<< "$RUN_STATE")
+                CONCLUSION=$(jq -r '.conclusion // empty' <<< "$RUN_STATE")
+                if [ "$STATUS" = "completed" ]; then
+                  break
+                fi
+                echo "Run ${ACTIVE_RUN_ID} still in status '${STATUS:-unknown}'; continuing to watch..."
+                sleep 10
+              done
+
+              if [ "$CONCLUSION" = "success" ]; then
+                echo "Active main CI run ${ACTIVE_RUN_ID} succeeded; reusing verification."
+                echo "ci_passed=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              elif [ "$CONCLUSION" = "cancelled" ]; then
+                echo "Active main CI run ${ACTIVE_RUN_ID} was cancelled (likely superseded by a newer main push); falling back to full CI workflow."
+                echo "ci_passed=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              else
+                echo "::error::Active main CI run ${ACTIVE_RUN_ID} for ${SHA} ended with '${CONCLUSION:-unknown}'. Aborting release."
+                exit 1
+              fi
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              sleep "$((attempt * 5))"
+            fi
+          done
+
+          echo "No green or active main CI run found for ${SHA}; falling back to full CI workflow."
+          echo "ci_passed=false" >> "$GITHUB_OUTPUT"
+
+  run-ci:
+    name: Fallback CI Verification
+    needs: [verify-ci]
+    if: needs.verify-ci.outputs.ci_passed != 'true'
+    uses: ./.github/workflows/ci.yml
+
+  build-site:
+    name: Build Documentation & Living Portal
+    needs: [verify-ci, run-ci]
+    if: |
+      !cancelled() &&
+      needs.verify-ci.result == 'success' &&
+      (needs.verify-ci.outputs.ci_passed == 'true' || needs.run-ci.result == 'success') &&
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.verify-ci.outputs.is_prerelease != 'true') ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_pages)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: false
+          version: ${{ env.UV_VERSION }}
+
+      - name: Set up Python
+        run: uv python install 3.15
+
+      - name: Install dependencies
+        run: uv sync --frozen --python 3.15 --all-extras --all-groups
+
+      - name: Generate living architecture changelog
+        run: uv run --python 3.15 eidos delta changelog
+
+      - name: Build documentation site with Zensical
+        run: uv run --python 3.15 zensical build --strict
+
+      - name: Build Living Architecture Portal into site/portal
+        run: uv run --python 3.15 eidos portal build --path eidos --out site/portal
+
+      - name: Verify generated static assets
+        run: |
+          test -f site/index.html
+          test -f site/sitemap.xml
+          test -f site/search.json
+          test -f site/portal/index.html
+          test -f site/portal/data.json
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: site/
+
+  build-package:
+    name: Build package distributions 📦
+    needs: [verify-ci, run-ci]
+    if: |
+      !cancelled() &&
+      needs.verify-ci.result == 'success' &&
+      (needs.verify-ci.outputs.ci_passed == 'true' || needs.run-ci.result == 'success') &&
+      startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: false
+          version: ${{ env.UV_VERSION }}
+
+      - name: Set up Python
+        run: uv python install 3.15
+
+      - name: Install dependencies
+        run: uv sync --frozen --python 3.15 --all-extras --dev
+
+      - name: Generate release changelog & notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          uv run --python 3.15 eidos delta changelog
+          python3 - << 'EOF'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG_NAME"].strip()
+          version = tag.lstrip("v")
+          content = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"(## \[{re.escape(version)}\][^\n]*\n.*?)(?=\n## \[|\Z)"
+          match = re.search(pattern, content, re.DOTALL)
+          if match:
+              notes = match.group(1).strip()
+          else:
+              notes = f"## [{version}]\n\nMaintenance release `{tag}`."
+          pathlib.Path("RELEASE_NOTES.md").write_text(notes + "\n", encoding="utf-8")
+          EOF
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Upload package distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: python-package-distributions
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+          if-no-files-found: error
+
+  publish-to-pypi:
+    name: Publish to PyPI 🚀
+    needs: [build-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment:
+      name: pypi
+      url: https://pypi.org/p/eidos-ai
+    permissions:
+      id-token: write # Required for PyPI Trusted Publishing (OIDC)
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          skip-existing: true
+
+  github-release:
+    name: Attach assets to GitHub Release 🏷️
+    needs: [verify-ci, build-package, publish-to-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write # Create/update GitHub Release and attach dist/* assets
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-notes
+          path: release-notes/
+
+      - name: Upload artifacts to GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        with:
+          files: dist/*
+          body_path: release-notes/RELEASE_NOTES.md
+          prerelease: ${{ needs.verify-ci.outputs.is_prerelease == 'true' }}
+
+  deploy-pages:
+    name: Deploy to GitHub Pages 🌐
+    needs: [verify-ci, build-site, publish-to-pypi]
+    if: |
+      !cancelled() &&
+      needs.verify-ci.result == 'success' &&
+      needs.build-site.result == 'success' &&
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.verify-ci.outputs.is_prerelease != 'true' && needs.publish-to-pypi.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_pages && needs.publish-to-pypi.result == 'skipped')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write # Deploy built site/ artifact to GitHub Pages
+      id-token: write # Required for GitHub Pages OIDC deployment
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  publish-devcontainer-feature:
+    name: Publish Dev Container Feature 🐳
+    needs: [verify-ci, run-ci, publish-to-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: |
+      !cancelled() &&
+      needs.verify-ci.result == 'success' &&
+      (needs.verify-ci.outputs.ci_passed == 'true' || needs.run-ci.result == 'success') &&
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.verify-ci.outputs.is_prerelease != 'true' && needs.publish-to-pypi.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_devcontainer && needs.publish-to-pypi.result == 'skipped')
+      )
+    permissions:
+      contents: write # Required by devcontainers/action when publishing feature metadata
+      packages: write # Publish OCI Dev Container Feature to GHCR
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Publish Dev Container Feature to GHCR
+        uses: devcontainers/action@bef2cf2d1a019b00b45e184f83035e01bd1972f3 # v1
+        with:
+          publish-features: "true"
+          base-path-to-features: "./devcontainer-features/src"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

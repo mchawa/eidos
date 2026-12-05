@@ -65,11 +65,19 @@ To run serially (for example, when stepping through a single test with `--pdb` o
 uv run pytest -n 0 -k test_name
 ```
 
-### 4. Code Formatting, Linting & Type Checking
+### 4. Pre-commit Hooks (`prek`), Linting, Formatting & Type Checking
 
-We use [Ruff](https://github.com/astral-sh/ruff) for linting/formatting and [ty](https://github.com/astral-sh/ty) for static type checking:
+We use [prek](https://github.com/j178/prek) (`prek.toml`) to share file/symlink/BOM/line-ending hygiene, [Ruff](https://github.com/astral-sh/ruff), `uv-lock`, `commit-check` (Conventional Commit messages & branch names), `gitleaks`, `typos`, `shellcheck`, `actionlint`, and `zizmor` checks between local commits and CI, alongside [ty](https://github.com/astral-sh/ty) for static type checking:
 
 ```bash
+# Install git hooks locally (one-time)
+uv tool install prek
+prek install
+
+# Run all pre-commit hooks locally (matches the CI prek job)
+prek run --all-files
+
+# Or run Ruff and ty directly
 uv run ruff check src/ tests/
 uv run ruff format --check src/ tests/
 uv run ty check src/
@@ -120,7 +128,7 @@ We follow the Conventional Commits specification:
 
 ## Creating a Release
 
-Releases are driven by annotated SemVer Git tags (`vX.Y.Z`) via `hatch-vcs` and [.github/workflows/ci.yml](https://github.com/mchawa/eidos/blob/main/.github/workflows/ci.yml). Always push `main` **first** and push the tag **last** as a separate command so `origin/main` is updated before the release tag triggers (the tag workflow automatically cancels superseded `main` push CI runs without ever being cancelled by `main`):
+Releases are driven by annotated SemVer Git tags (`vX.Y.Z`) via `hatch-vcs` and [.github/workflows/release.yml](https://github.com/mchawa/eidos/blob/main/.github/workflows/release.yml) (PyPI Trusted Publishing must be configured for `release.yml` on environment `pypi`). Always push `main` **first** and push the tag **last** as a separate command so `origin/main` is updated before the release tag triggers. `release.yml` checks whether [.github/workflows/ci.yml](https://github.com/mchawa/eidos/blob/main/.github/workflows/ci.yml) already passed (or is actively running) on `main` for the exact tagged commit SHA—reusing that verification instead of re-running the full CI matrix—and falls back to running `ci.yml` via `workflow_call` only if no `main` CI run exists for that commit. Pre-release tags (e.g. `vX.Y.Z-rc.1`) publish to PyPI and create a prerelease GitHub Release while skipping production Pages and GHCR Dev Container Feature deploys; manual `workflow_dispatch` runs on `main` can opt into `deploy_pages` and/or `publish_devcontainer`:
 
 ```bash
 # 1. Update version examples in docs/guides/agent-plugin.md and commit
@@ -131,4 +139,3 @@ git push origin main
 git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin vX.Y.Z
 ```
-

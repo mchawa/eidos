@@ -74,6 +74,7 @@ exclude = [
     "/.devcontainer",
     "/devcontainer-features",
     "/plugins",
+    "/prek.toml",
     "/skills",
     "/skills-lock.json",
 ]
@@ -141,3 +142,25 @@ exclude = [
 
 [tool.ty.terminal]
 error-on-warning = true
+
+[tool.typos.files]
+extend-exclude = [
+    "eidos/deltas/archive/**",
+    "assets/portal/**",
+    "tests/fixtures/**",
+]
+
+[tool.typos.default]
+extend-ignore-re = [
+    "\\b[0-9a-f]{7,40}\\b",
+    "POL-GIT-SOURCE-OF-TRU…",
+]
+
+[tool.typos.default.extend-words]
+anc = "anc"
+exclud = "exclud"
+invokable = "invokable"
+mis = "mis"
+nd = "nd"
+nodel = "nodel"
+unparseable = "unparseable"

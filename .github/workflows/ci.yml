@@ -3,64 +3,69 @@ name: CI
 on:
   push:
     branches: [main]
-    tags:
-      - "v*.*.*"
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: ci-${{ github.event.pull_request.number || ((github.workflow != 'CI' || startsWith(github.ref, 'refs/tags/')) && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'CI' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
 
+env:
+  UV_VERSION: "0.13.13"
+  PLAYWRIGHT_VERSION: "1.65.3"
+
 jobs:
+  prek:
+    name: Pre-commit Hooks (prek)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run prek hooks
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+        with:
+          prek-version: "latest-known"
+
   validate:
     name: Validate Specs & Plugin
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
+    timeout-minutes: 15
     steps:
-      - name: Cancel superseded main CI runs on release tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for status in in_progress queued; do
-            gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&event=push&status=${status}" \
-              --jq ".workflow_runs[] | select(.id != ${{ github.run_id }}) | .id" | \
-            while read -r run_id; do
-              [ -n "$run_id" ] && gh api -X POST "repos/${{ github.repository }}/actions/workflows/ci.yml/runs/${run_id}/cancel" || true
-            done
-          done
-
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           enable-cache: true
-          version: "latest"
+          cache-suffix: "validate-py315"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         run: uv python install 3.15
 
       - name: Install dependencies
-        run: uv sync --frozen --all-extras --dev
+        run: uv sync --frozen --python 3.15 --all-extras --dev
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.11.2
+          version: "12.11.2"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: "pnpm"
@@ -74,57 +79,69 @@ jobs:
           pnpm build
           python3 scripts/build_assets.py --check
 
-      - name: Lint, format, and type-check with Ruff & ty
-        run: |
-          uv run ruff check src/ tests/
-          uv run ruff format --check src/ tests/
-          uv run ty check src/
+      - name: Type-check with ty
+        run: uv run --python 3.15 ty check src/
 
       - name: Validate Eidos living specifications
-        run: uv run eidos validate eidos --fail-on-warnings
+        run: uv run --python 3.15 eidos validate eidos --fail-on-warnings
 
       - name: Validate Agent Plugin conformance
-        run: uv run eidos plugin validate
+        run: uv run --python 3.15 eidos plugin validate
 
       - name: Verify Spec-to-Code Synchronization & Invariant Traceability
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" != "tag" ] && [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
-            uv run eidos drift --base "${{ github.event.before }}" --fail-on-warnings
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" != "tag" ]; then
+            if [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+              uv run --python 3.15 eidos drift --base "$EVENT_BEFORE" --fail-on-warnings
+            else
+              echo "::warning::Prior commit (${EVENT_BEFORE:-none}) is unavailable; falling back to origin/${BASE_REF} for drift verification."
+              uv run --python 3.15 eidos drift --base "origin/${BASE_REF}" --fail-on-warnings
+            fi
           else
-            uv run eidos drift --base "origin/${{ github.base_ref || 'main' }}" --fail-on-warnings
+            uv run --python 3.15 eidos drift --base "origin/${BASE_REF}" --fail-on-warnings
           fi
 
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    env:
+      PYTHON_VERSION: ${{ matrix.python-version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           enable-cache: true
-          version: "latest"
-        
+          cache-suffix: "test-py${{ matrix.python-version }}"
+          version: ${{ env.UV_VERSION }}
+
       - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+        run: uv python install "$PYTHON_VERSION"
 
       - name: Install dependencies
-        run: uv sync --frozen --python ${{ matrix.python-version }} --all-extras --dev
+        run: uv sync --frozen --python "$PYTHON_VERSION" --all-extras --dev
 
       - name: Run parallel test suite with coverage
         env:
           COVERAGE_CORE: ${{ matrix.python-version != '3.11' && 'sysmon' || 'ctrace' }}
         run: |
-          uv run eidos index sync
-          uv run pytest -v --cov=src/eidos --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=json:coverage.json --junitxml=junit.xml
+          uv run --python "$PYTHON_VERSION" eidos index sync
+          uv run --python "$PYTHON_VERSION" pytest -v --cov=src/eidos --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=json:coverage.json --junitxml=junit.xml
 
       - name: Verify per-file >90% statement coverage (POL-STATEMENT-TEST-COVERAGE)
         run: |
@@ -156,8 +173,6 @@ jobs:
 
       - name: Write test summary
         if: always()
-        env:
-          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
           python3 - << 'EOF' >> "$GITHUB_STEP_SUMMARY"
           import os
@@ -201,9 +216,9 @@ jobs:
           EVENT_BEFORE: ${{ github.event.before }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            uv run python tests/check_diff_coverage.py --base "origin/${BASE_REF}" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
+            uv run --python "$PYTHON_VERSION" python tests/check_diff_coverage.py --base "origin/${BASE_REF}" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
           elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
-            uv run python tests/check_diff_coverage.py --base "$EVENT_BEFORE" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
+            uv run --python "$PYTHON_VERSION" python tests/check_diff_coverage.py --base "$EVENT_BEFORE" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
           else
             echo "Skipping diff-line coverage check (no prior base commit available)."
           fi
@@ -211,30 +226,40 @@ jobs:
   wheel-e2e:
     name: Installed Wheel E2E Smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           enable-cache: true
-          version: "latest"
+          cache-suffix: "wheel-e2e-py313"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         run: uv python install 3.13
 
-      - name: Build wheel distribution
-        run: uv build --wheel --out-dir dist-smoke
+      - name: Build sdist and wheel distributions
+        run: uv build --out-dir dist-smoke
 
       - name: Run isolated installed-wheel E2E smoke suite
         run: uv run --python 3.13 --no-project python tests/smoke_wheel_e2e.py --dist-dir dist-smoke
+
+      - name: Verify sdist builds and installs cleanly
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          uv venv --python 3.13 /tmp/sdist-venv
+          uv pip install --python /tmp/sdist-venv/bin/python dist-smoke/*.tar.gz
+          /tmp/sdist-venv/bin/eidos --version
 
       - name: Run targeted Windows lock, semantic worker, and real-ONNX tests
         if: matrix.os == 'windows-latest'
@@ -245,17 +270,20 @@ jobs:
   portal-e2e:
     name: Portal Headless Browser E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           enable-cache: true
-          version: "latest"
+          cache-suffix: "portal-e2e-py313"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         run: uv python install 3.13
@@ -263,41 +291,55 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --python 3.13 --dev
 
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Playwright Chromium system dependencies
+        run: uv run --frozen --python 3.13 --with "playwright==${PLAYWRIGHT_VERSION}" playwright install-deps chromium
+
       - name: Install Playwright Chromium browser
-        run: uv run --frozen --python 3.13 --with "playwright==1.65.3" playwright install --with-deps chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: uv run --frozen --python 3.13 --with "playwright==${PLAYWRIGHT_VERSION}" playwright install chromium
 
       - name: Run headless Chromium E2E smoke test on built portal bundle
-        run: uv run --frozen --python 3.13 --with "playwright==1.65.3" python tests/smoke_portal_browser.py --path eidos
+        run: uv run --frozen --python 3.13 --with "playwright==${PLAYWRIGHT_VERSION}" python tests/smoke_portal_browser.py --path eidos
 
   build-site:
     name: Build Documentation & Living Portal
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           enable-cache: true
-          version: "latest"
+          cache-suffix: "docs-py315"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         run: uv python install 3.15
 
       - name: Install dependencies
-        run: uv sync --frozen --all-extras --all-groups
+        run: uv sync --frozen --python 3.15 --all-extras --all-groups
 
       - name: Generate living architecture changelog
-        run: uv run eidos delta changelog
+        run: uv run --python 3.15 eidos delta changelog
 
       - name: Build documentation site with Zensical
-        run: uv run zensical build --strict
+        run: uv run --python 3.15 zensical build --strict
 
       - name: Build Living Architecture Portal into site/portal
-        run: uv run eidos portal build --path eidos --out site/portal
+        run: uv run --python 3.15 eidos portal build --path eidos --out site/portal
 
       - name: Verify generated static assets
         run: |
@@ -306,156 +348,3 @@ jobs:
           test -f site/search.json
           test -f site/portal/index.html
           test -f site/portal/data.json
-
-      - name: Upload Pages artifact
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: site/
-
-  deploy-pages:
-    name: Deploy to GitHub Pages 🌐
-    needs: [validate, test, wheel-e2e, portal-e2e, build-site]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    permissions:
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
-
-  build-package:
-    name: Build package distributions 📦
-    needs: [validate, test, wheel-e2e, portal-e2e, build-site]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.3.0
-        with:
-          enable-cache: true
-          version: "latest"
-
-      - name: Set up Python
-        run: uv python install 3.15
-
-      - name: Install dependencies
-        run: uv sync --frozen --all-extras --dev
-
-      - name: Generate release changelog & notes
-        run: |
-          uv run eidos delta changelog
-          python3 -c "
-          import re, pathlib
-          content = pathlib.Path('CHANGELOG.md').read_text()
-          match = re.search(r'(## \[[^\]]+\][^\n]*\n.*?\n)(?=## \[|\Z)', content, re.DOTALL)
-          pathlib.Path('RELEASE_NOTES.md').write_text(match.group(1).strip() if match else content)
-          "
-
-      - name: Build sdist and wheel
-        run: uv build
-
-      - name: Upload package distributions
-        uses: actions/upload-artifact@v7
-        with:
-          name: python-package-distributions
-          path: dist/
-          if-no-files-found: error
-
-      - name: Upload release notes artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-notes
-          path: RELEASE_NOTES.md
-
-  publish-to-pypi:
-    name: Publish to PyPI 🚀
-    needs: [build-package]
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
-    environment:
-      name: pypi
-      url: https://pypi.org/p/eidos-ai
-    permissions:
-      id-token: write # Required for PyPI Trusted Publishing (OIDC)
-    steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: python-package-distributions
-          path: dist/
-
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true
-
-  github-release:
-    name: Attach assets to GitHub Release 🏷️
-    needs: [build-package]
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: python-package-distributions
-          path: dist/
-
-      - name: Download release notes
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notes
-          path: release-notes/
-
-      - name: Upload artifacts to GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: dist/*
-          body_path: release-notes/RELEASE_NOTES.md
-
-  publish-devcontainer-feature:
-    name: Publish Dev Container Feature 🐳
-    needs: [validate, test, wheel-e2e, portal-e2e, build-site, publish-to-pypi]
-    runs-on: ubuntu-latest
-    if: |
-      always() &&
-      needs.validate.result == 'success' &&
-      needs.test.result == 'success' &&
-      needs.wheel-e2e.result == 'success' &&
-      needs.portal-e2e.result == 'success' &&
-      needs.build-site.result == 'success' &&
-      (
-        (startsWith(github.ref, 'refs/tags/v') && needs.publish-to-pypi.result == 'success') ||
-        (github.event_name == 'workflow_dispatch' && needs.publish-to-pypi.result == 'skipped')
-      )
-    permissions:
-      contents: write
-      packages: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Publish Dev Container Feature to GHCR
-        uses: devcontainers/action@v1
-        with:
-          publish-features: "true"
-          base-path-to-features: "./devcontainer-features/src"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-

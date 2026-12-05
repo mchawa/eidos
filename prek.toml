@@ -1,0 +1,83 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+default_install_hook_types = ["pre-commit", "commit-msg"]
+exclude = '^(\.agents/skills/|assets/portal/|tests/fixtures/|src/eidos/portal/frontend/pnpm-lock\.yaml$|uv\.lock$)'
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "trailing-whitespace", types_or = ["python", "yaml", "toml"] },
+  { id = "end-of-file-fixer", types_or = ["python", "yaml", "toml"] },
+  { id = "fix-byte-order-marker" },
+  { id = "mixed-line-ending", args = ["--fix=lf"] },
+  { id = "check-case-conflict" },
+  { id = "check-symlinks" },
+  { id = "destroyed-symlinks" },
+  { id = "forbid-new-submodules" },
+  { id = "check-added-large-files" },
+  { id = "check-yaml" },
+  { id = "check-toml" },
+  { id = "check-json", exclude = '^(\.vscode/|\.devcontainer/)' },
+  { id = "check-jsonc", files = '^(\.vscode/|\.devcontainer/).*\.json$|\.jsonc$', types = ["file"] },
+  { id = "check-merge-conflict" },
+]
+
+[[repos]]
+repo = "https://github.com/astral-sh/ruff-pre-commit"
+rev = "44b5042edab9382aba712eed4f9c7bab7a3d6a3e" # v0.17.0
+hooks = [
+  { id = "ruff-check", files = "^(src|tests)/" },
+  { id = "ruff-format", files = "^(src|tests)/" },
+]
+
+[[repos]]
+repo = "https://github.com/astral-sh/uv-pre-commit"
+rev = "a4082238db3c89d91d857df2399780762c2cdf73" # 0.13.13
+hooks = [
+  { id = "uv-lock" },
+]
+
+[[repos]]
+repo = "https://github.com/commit-check/commit-check"
+rev = "6f1d5f3c025885605763d538ad948558583f4425" # v2.26.1
+hooks = [
+  { id = "check-message" },
+  { id = "check-branch" },
+]
+
+[[repos]]
+repo = "https://github.com/gitleaks/gitleaks"
+rev = "83d9cd684c87d95d656c1458ef04895a7f1cbd8e" # v8.30.1
+hooks = [
+  { id = "gitleaks" },
+]
+
+[[repos]]
+repo = "https://github.com/crate-ci/typos"
+rev = "530a344fe896d73d3051f14d9985d10463c95fba" # v1.53.0
+hooks = [
+  { id = "typos", args = ["--force-exclude"] },
+]
+
+[[repos]]
+repo = "https://github.com/shellcheck-py/shellcheck-py"
+rev = "745eface02aef23e168a8afb6b5737818efbea95" # v0.11.0.1
+hooks = [
+  { id = "shellcheck", args = ["--severity=error"] },
+]
+
+[[repos]]
+repo = "https://github.com/rhysd/actionlint"
+rev = "914e7df21a07ef503a81201c76d2b11c789d3fca" # v1.7.12
+hooks = [
+  { id = "actionlint" },
+]
+
+[[repos]]
+repo = "https://github.com/zizmorcore/zizmor-pre-commit"
+rev = "c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8" # v1.33.1
+hooks = [
+  { id = "zizmor", args = ["--persona=regular", "--min-severity=medium", "--min-confidence=medium"] },
+]

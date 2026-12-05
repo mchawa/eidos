@@ -1,4 +1,4 @@
-"""Tests verifying the OCI Dev Container Feature manifest, installer script, test suite, and CI workflow (INV-DEVCONTAINER-FEATURE-CONFORMANCE)."""
+"""Tests verifying the OCI Dev Container Feature manifest, installer script, test suite, and release workflow (INV-DEVCONTAINER-FEATURE-CONFORMANCE)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from eidos.core.spec.parser import safe_load_yaml
 
 
 def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path) -> None:
-    """Verify INV-DEVCONTAINER-FEATURE-CONFORMANCE: devcontainer-feature.json, install.sh, test scenarios, pyproject.toml sdist exclusion, and CI workflow publishing."""
+    """Verify INV-DEVCONTAINER-FEATURE-CONFORMANCE: devcontainer-feature.json, install.sh, test scenarios, pyproject.toml sdist exclusion, and release workflow publishing."""
     repo_root = Path(__file__).resolve().parent.parent
     feature_dir = repo_root / "devcontainer-features" / "src" / "eidos"
     test_dir = repo_root / "devcontainer-features" / "test" / "eidos"
@@ -104,7 +104,8 @@ def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path)
 
     patched_install = tmp_path / "install_test.sh"
     patched_text = (
-        install_text.replace('"/usr/local/bin"', f'"{tmp_path / "local_bin"}"')
+        install_text.replace('export PATH="/usr/local/bin:$PATH"', 'export PATH="$PATH"')
+        .replace('"/usr/local/bin"', f'"{tmp_path / "local_bin"}"')
         .replace('"/usr/local/share/uv/tools"', f'"{tmp_path / "uv_tools"}"')
         .replace('"/usr/local/share/uv/python"', f'"{tmp_path / "uv_python"}"')
         .replace("/usr/local/bin/eidos --version", "echo 'eidos 0.5.0'")
@@ -137,10 +138,10 @@ def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path)
     assert '"/devcontainer-features"' in pyproject_text
     assert '"/.devcontainer"' in pyproject_text
 
-    # 5. Verify .github/workflows/ci.yml wires publish-devcontainer-feature via devcontainers/action@v1
-    ci_workflow = safe_load_yaml((repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    jobs = ci_workflow.get("jobs", {})
-    assert "publish-devcontainer-feature" in jobs, "publish-devcontainer-feature job missing from ci.yml"
+    # 5. Verify .github/workflows/release.yml wires publish-devcontainer-feature via devcontainers/action
+    release_workflow = safe_load_yaml((repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    jobs = release_workflow.get("jobs", {})
+    assert "publish-devcontainer-feature" in jobs, "publish-devcontainer-feature job missing from release.yml"
     pub_job = jobs["publish-devcontainer-feature"]
     assert "publish-to-pypi" in pub_job.get("needs", [])
     assert pub_job.get("permissions", {}).get("packages") == "write"
