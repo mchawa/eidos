@@ -1,8 +1,8 @@
 """Deterministic 4-tier diff-scoped affected test selection and runner formatting (CMP-GRAPH-TRAVERSAL-ENGINE).
 
-Strictly free of ``eidos.vcs.*`` imports to preserve acyclic ``CNT-EIDOS-INDEX`` / ``CNT-EIDOS-VCS``
-container boundaries, and strictly static/read-only (never invokes user test runners per
-``DEC-POL-STATIC-TRACEABILITY-BOUNDARY``).
+Strictly free of ``eidos.vcs.*`` imports to preserve acyclic container boundaries
+between the index and VCS layers, and strictly static/read-only (never invokes user
+test runners).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from eidos.core.index.code_graph import (
 )
 from eidos.core.index.storage import allowed_provenances_for_confidence, build_spec_path_resolver
 from eidos.core.index.traversal import execute_k_hop_traversal
-from eidos.core.workspace.config import load_repo_config
+from eidos.core.workspace.config import DEFAULT_CONFIG, load_repo_config_with_errors
 from eidos.core.workspace.project import is_polyglot_test_file, normalize_rel_path
 
 TIER_DIRECT_INVARIANT = "direct_invariant"
@@ -210,7 +210,12 @@ def compute_affected_tests(
 
     root_res = repo_root.resolve()
     eidos_res = eidos_dir.resolve()
-    eff_cfg = repo_config if repo_config is not None else load_repo_config(eidos_dir=eidos_res, repo_root=root_res)
+    if repo_config is not None:
+        eff_cfg = repo_config
+    else:
+        eff_cfg, cfg_errs = load_repo_config_with_errors(eidos_dir=eidos_res, repo_root=root_res)
+        if cfg_errs:
+            eff_cfg = DEFAULT_CONFIG
     ws_exclude = tuple(eff_cfg.workspace.exclude) if eff_cfg is not None else ()
     try:
         eidos_prefix = eidos_res.relative_to(root_res).as_posix().strip("/")

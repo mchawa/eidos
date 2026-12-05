@@ -3,8 +3,7 @@
 Replays recent local non-merge Git commits against the current synced SQLite index
 under a strictly read-only SQLite connection (``PRAGMA query_only = ON``) as an
 upper-bound vocabulary-alignment and localization diagnostic—with zero external LLM
-calls (``POL-ZERO-AI-CALL-DEPENDENCY``) and zero mutations to ``index.db`` or the
-working tree during replay.
+calls and zero mutations to ``index.db`` or the working tree during replay.
 """
 
 from __future__ import annotations

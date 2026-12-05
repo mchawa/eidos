@@ -736,6 +736,13 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
         assert targets["pkg/svc/handler_test.go"]["tier"] == TIER_AST_TEST_CONSUMER
         assert targets["tests/ServiceTests.cs"]["tier"] == TIER_AST_TEST_CONSUMER
         assert targets["tests/test_unique_ref.py"]["tier"] == TIER_AST_TEST_CONSUMER
+
+        # Invalid eidos.yaml must fall back cleanly to DEFAULT_CONFIG instead of crashing
+        bad_eidos = tmp_path / "bad_eidos"
+        bad_eidos.mkdir()
+        (bad_eidos / "eidos.yaml").write_text("version: 1\nunknown_bad_key: true\n", encoding="utf-8")
+        res_bad_cfg = compute_affected_tests(conn, tmp_path, bad_eidos, ["src/a.py"], include_cochange=False)
+        assert any(r["target"] == "tests/test_unique_ref.py" for r in res_bad_cfg)
     finally:
         conn.close()
 

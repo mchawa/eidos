@@ -1312,6 +1312,7 @@ def detect_drift(
             idx.get_affected_tests(
                 changed_files,
                 include_cochange=bool(eval_config.context.cochange.enabled) if eval_config is not None else True,
+                repo_config=eval_config,
             )
             if idx is not None and changed_files
             else []

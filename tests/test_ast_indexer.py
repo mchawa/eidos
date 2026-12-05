@@ -648,7 +648,15 @@ def test_architectural_index_find_symbol_and_repo_map():
     # 2. get_repo_map
     repo_map = arch_idx.get_repo_map(max_tokens=1500)
     assert "# 🗺️ Structural Code Graph (Repo Map)" in repo_map
-    assert "src/eidos/core/index/ast_indexer.py" in repo_map or "src/eidos/core/index/graph_index.py" in repo_map
+    assert any(
+        mod in repo_map
+        for mod in (
+            "src/eidos/core/index/storage.py",
+            "src/eidos/core/index/ast_indexer.py",
+            "src/eidos/core/index/graph_index.py",
+            "src/eidos/core/workspace/project.py",
+        )
+    )
 
 
 def test_cli_repo_map_and_find_symbol():

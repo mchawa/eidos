@@ -1363,7 +1363,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     if _add(caller, trait_node.text(), "inheritance", trait_node.range().start.line + 1 + line_offset):
                         return refs
         else:
-            inh_kinds_by_lang: dict[str, tuple[str, ...]] = {
+            inheritance_kinds_by_lang: dict[str, tuple[str, ...]] = {
                 "typescript": ("extends_clause", "implements_clause"),
                 "tsx": ("extends_clause", "implements_clause"),
                 "javascript": ("class_heritage",),
@@ -1376,7 +1376,7 @@ class AstGrepIndexer(BaseAstIndexer):
                 "ruby": ("superclass",),
             }
             ident_kinds = ("type_identifier", "identifier", "constant")
-            for hkind in inh_kinds_by_lang.get(sg_lang, ()):
+            for hkind in inheritance_kinds_by_lang.get(sg_lang, ()):
                 for hnode in _safe_find_all(root, hkind):
                     caller = self._enclosing_caller_symbol(hnode, sg_lang)
                     for ik in ident_kinds:

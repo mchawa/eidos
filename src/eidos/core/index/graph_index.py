@@ -605,6 +605,7 @@ class ArchitecturalIndex:
         changed_files: Sequence[str],
         *,
         include_cochange: bool = True,
+        repo_config: Any = None,
     ) -> list[dict[str, Any]]:
         """Compute deterministic 4-tier affected test targets for ``changed_files`` from the synced graph."""
         from eidos.core.index.affected_tests import compute_affected_tests
@@ -616,6 +617,7 @@ class ArchitecturalIndex:
             eidos_dir=self.eidos_dir,
             changed_files=changed_files,
             include_cochange=include_cochange,
+            repo_config=repo_config,
         )
 
     def evaluate_retrieval(

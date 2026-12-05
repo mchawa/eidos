@@ -33,7 +33,7 @@ Executes recursive Common Table Expression (CTE) `k`-hop blast-radius traversals
 * `compute_governance_health(conn: sqlite3.Connection, repo_root: Path, eidos_dir: Path, *, validation_report: Any = None, hotspots_limit: int = 15) -> dict[str, Any]`
 * `compute_architectural_hotspots(conn: sqlite3.Connection, repo_root: Path, eidos_dir: Path, *, limit: int = 15) -> list[dict[str, Any]]`
 * `detect_shadow_boundary_violations(conn: sqlite3.Connection, *, repo_root: Path | None = None, min_support: int = 3, min_confidence: float = 0.50, min_lift: float = 1.5) -> list[dict[str, Any]]`
-* `compute_affected_tests(conn: sqlite3.Connection, repo_root: Path, eidos_dir: Path, changed_files: Sequence[str], *, include_cochange: bool = True) -> list[dict[str, Any]]`
+* `compute_affected_tests(conn: sqlite3.Connection, repo_root: Path, eidos_dir: Path, changed_files: Sequence[str], *, include_cochange: bool = True, repo_config: Any = None) -> list[dict[str, Any]]`
 * `format_affected_tests(affected: Sequence[dict[str, Any]], fmt: str, *, changed_files: Sequence[str] = (), include_cochange: bool = True) -> str`
 
 == Design Constraints & Operational Notes
