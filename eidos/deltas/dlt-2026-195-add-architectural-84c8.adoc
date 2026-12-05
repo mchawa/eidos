@@ -1,0 +1,225 @@
+---
+type: delta/mutation
+id: DLT-2026-195-ADD-ARCHITECTURAL-84C8
+title: Add Architectural Hotspots Shadow Boundary Violations and Portal C4 Heatmap
+status: applied
+intent:
+  kind: feature
+  motivation: Unify Eidos's existing Git co-change/churn statistics, static import graph, import_boundaries tier/container rules, INV-* invariant density, and ratchet_baseline debt to detect strictly advisory Shadow Boundary Violations (mutually isolated code container pairs exhibiting strong historical co-change coupling despite zero static imports) and Governance Risk Hotspots (high-churn, high-fan-in components with low invariant coverage or ratchet debt), surfacing them in `eidos index health` and as an optional interactive C4 heatmap overlay in the Living Web Portal without breaching the 5 MiB air-gapped bundle cap.
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: Record DEC-INDEX-SHADOW-BOUNDARY-ADVISORY-ONLY in CNT-EIDOS-INDEX.decisions documenting why shadow boundary violations require bidirectional isolation (BOTH `A -> B` and `B -> A` forbidden across `tier_rules.{deny,allow}` and `CNT-*.import_boundary.{deny,allow}`, restricted to governed code files `_CODE_EXTS` and excluding `ratchet_baseline` pairs so legal vertical co-evolution like `presentation <-> core` or docs co-evolution never triggers false positives), why hotspot and shadow-boundary diagnostics remain strictly non-blocking advisory signals (never failing `eidos drift` or `eidos validate`), how this refines `DEC-INDEX-GIT-COCHANGE-COUPLING` (keeping top-level `portal_data["edges"]` 100% free of `git_cochange` while exposing advisory `governance_health` summaries), and the deterministic risk scoring formula; update Internal Structure prose.
+    expect:
+      frontmatter:
+        status: active
+        decisions.id:
+          - "DEC-INDEX-SHADOW-BOUNDARY-ADVISORY-ONLY"
+      body:
+        contains:
+          - "DEC-INDEX-SHADOW-BOUNDARY-ADVISORY-ONLY"
+          - "shadow_boundary_violations"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: Add cohesive analytics module `src/eidos/core/index/hotspots.py` to CMP-GRAPH-TRAVERSAL-ENGINE source_path implementing `compute_architectural_hotspots` (combining `git_file_commits` churn, `code_couplings` distinct incoming fan-in plus import-scoped `log1p(symbol_references)` weight, component `INV-*` coverage counting direct `CMP-*` invariants plus `CAP-*` invariants whose `test_binding` file imports/exercises the component's files or whose capability binds the component, and `ratchet_baseline` entries into deterministic 0..100 risk scores) and `detect_shadow_boundary_violations` (flagging undirected code-only `_CODE_EXTS` container pairs strictly when BOTH `A -> B` and `B -> A` are forbidden by `ARCH-*` `import_boundaries.tier_rules.{deny,allow}` or `CNT-*.import_boundary.{deny,allow}`, excluding pairs already having static `ast_import`/`ast_http` couplings or `ratchet_baseline` entries), wire both into `compute_governance_health` in src/eidos/core/index/traversal.py, and update graph-traversal-engine.adoc Public Surface.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/traversal.py
+          - src/eidos/core/index/hotspots.py
+      body:
+        contains:
+          - "hotspots.py"
+          - "compute_architectural_hotspots"
+          - "detect_shadow_boundary_violations"
+  - operation: modify
+    target: CMP-CLI-INDEX-COMMANDS
+    details: Surface advisory `hotspots` (top-N ranked risk components) and `shadow_boundary_violations` in `index_health_cmd` (`eidos index health`) Rich tables and `--json` output in src/eidos/cli/index_commands.py (preserving exit code 0), and update cli-index-commands.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/index_commands.py
+      body:
+        contains:
+          - "hotspots"
+          - "shadow_boundary_violations"
+  - operation: modify
+    target: CMP-PORTAL-GENERATOR
+    details: Export `governance_health.hotspots` and `governance_health.shadow_boundary_violations` inside `get_portal_data` (src/eidos/portal/generator.py) enriched with resolved human-readable container/component titles while keeping top-level `edges` strictly free of `git_cochange` edges, and update portal-generator.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/portal/generator.py
+          - src/eidos/portal/mermaid.py
+      body:
+        contains:
+          - "shadow_boundary_violations"
+          - "hotspots"
+  - operation: modify
+    target: CMP-PORTAL-ASSETS
+    details: Add typed `GovernanceHotspot` and `ShadowBoundaryViolation` interfaces in `src/eidos/portal/frontend/src/types.ts`, add an optional C4 Heatmap Overlay toggle (`#c4HeatmapToggle`) with accessible legend and orthogonal CSS-class SVG node risk styling (`c4-heatmap-node` + `data-risk-level="low|medium|high"`, kept orthogonal to `c4Highlight.ts` `data-orig-stroke` / `restoreC4SvgStyles`, hidden/disabled at C4 Level 1, aggregating `max(component.risk_score)` onto Level 2 `CNT_*` nodes, and styling Level 3 `mod_CMP_*` nodes directly) in `ArchitectureView.tsx` and `c4Highlight.ts`, surface top hotspots and shadow boundary summaries in `HomeView.tsx`'s Governance Health card using resolved human titles ONLY (zero raw `CMP-*`/`CNT-*` IDs or raw file paths per `INV-PORTAL-HUMAN-READABLE-UI`, zero new npm dependencies to preserve the `<= 5 MiB` uncompressed `assets/portal/bundle.html.gz` budget with `~112 KB` headroom, and generic Vitest fixtures per `MEM-USE-GENERIC-FIXTURE-IDS-IN-PORTAL-2B52`), rebuild `assets/portal/bundle.html.gz` via `build_assets.py --check`, and update portal-assets.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/portal/assets.py
+          - src/eidos/portal/frontend/scripts/build_assets.py
+          - src/eidos/portal/frontend/scripts/hatch_build.py
+          - src/eidos/portal/frontend/src
+      body:
+        contains:
+          - "#c4HeatmapToggle"
+          - "shadow_boundary_violations"
+  - operation: modify
+    target: SCR-PORTAL-ARCHITECTURE
+    details: Add `heatmap_overlay` screen state to SCR-PORTAL-ARCHITECTURE frontmatter and document the optional C4 Risk Heatmap toggle (`#c4HeatmapToggle`, Level 2 container max-risk aggregation and Level 3 component shading, hidden/disabled at Level 1) and human-readable Shadow Boundary Violations panel in portal-architecture.adoc.
+    expect:
+      frontmatter:
+        status: active
+        states.name:
+          - "heatmap_overlay"
+      body:
+        contains:
+          - "heatmap_overlay"
+          - "#c4HeatmapToggle"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: Bump CTR-EIDOS-CLI version to 3.5.0 documenting advisory `hotspots` and `shadow_boundary_violations` sections in `eidos index health` (Rich and `--json`).
+    expect:
+      frontmatter:
+        version: "3.5.0"
+        status: active
+      body:
+        contains:
+          - "hotspots"
+          - "shadow_boundary_violations"
+  - operation: modify
+    target: CTR-EIDOS-PORTAL
+    details: Bump CTR-EIDOS-PORTAL version to 1.3.0 documenting `governance_health.hotspots` and `governance_health.shadow_boundary_violations` in `GET /api/data`.
+    expect:
+      frontmatter:
+        version: "1.3.0"
+        status: active
+      body:
+        contains:
+          - "shadow_boundary_violations"
+          - "hotspots"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: Bump CAP-AST-CODE-GRAPH version to 1.18.0 and register INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES.
+    expect:
+      frontmatter:
+        version: "1.18.0"
+        technical.invariants.id:
+          - "INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES"
+      body:
+        contains:
+          - "INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES"
+  - operation: add
+    target: INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES
+    details: Bind INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES to tests/test_hotspots.py::test_architectural_hotspots_shadow_boundaries_and_advisory_isolation verifying deterministic hotspot scoring (churn, import-scoped fan-in, direct + capability-exercised invariant coverage, ratchet debt), bidirectional-only code-file shadow boundary detection honoring tier_rules.{deny,allow}, container import_boundary.{deny,allow}, and ratchet_baseline exclusions (emitting zero false positives on legal vertical co-evolution such as presentation<->core or docs commits), non-Git/shallow empty fallback, and strict non-blocking isolation from eidos drift and eidos validate.
+    expect:
+      frontmatter:
+        rule: "shadow_boundary_violations"
+        test_binding: "tests/test_hotspots.py::test_architectural_hotspots_shadow_boundaries_and_advisory_isolation"
+  - operation: modify
+    target: CAP-LIVING-WEB-PORTAL
+    details: Bump CAP-LIVING-WEB-PORTAL version to 1.8.0 and register INV-PORTAL-C4-HOTSPOT-HEATMAP.
+    expect:
+      frontmatter:
+        version: "1.8.0"
+        technical.invariants.id:
+          - "INV-PORTAL-C4-HOTSPOT-HEATMAP"
+      body:
+        contains:
+          - "INV-PORTAL-C4-HOTSPOT-HEATMAP"
+  - operation: add
+    target: INV-PORTAL-C4-HOTSPOT-HEATMAP
+    details: Bind INV-PORTAL-C4-HOTSPOT-HEATMAP to tests/test_portal.py::test_portal_hotspot_payload_and_c4_heatmap_bundle verifying get_portal_data exports hotspots and shadow_boundary_violations with resolved human titles while keeping top-level edges free of git_cochange, and verifying the compiled air-gapped portal bundle stays <= 5 MiB raw / <= 2 MiB gzip, includes #c4HeatmapToggle with orthogonal restoreC4SvgStyles behavior, renders human titles only (zero raw IDs/paths), and passes Vitest with generic fixtures.
+    expect:
+      frontmatter:
+        rule: "c4HeatmapToggle"
+        test_binding: "tests/test_portal.py::test_portal_hotspot_payload_and_c4_heatmap_bundle"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: Document hotspots and shadow boundary violations in `eidos index health` (docs/guides/cli.md) and the C4 Heatmap overlay in docs/guides/living-portal.md; update docs-user-guides.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/guides
+      body:
+        contains:
+          - "shadow_boundary_violations"
+          - "heatmap"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: Document cross-signal hotspot scoring and bidirectional shadow boundary violation semantics in docs/concepts/architectural-index.md and update docs-core-concepts.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/concepts
+      body:
+        contains:
+          - "shadow_boundary_violations"
+          - "hotspots"
+vcs:
+  branch: main
+  base_commit: a983541e619564b48acf9e8e9327a81851e56c03
+---
+= SpecDelta: Add Architectural Hotspots Shadow Boundary Violations and Portal C4 Heatmap
+:toc: left
+
+== Problem Statement
+Eidos currently computes five high-signal architectural datasets in isolation:
+
+1. Historical file churn and co-change coupling (`git_file_commits`, `git_cochange_pairs`).
+2. Static import and symbol-reference fan-in (`edges`, `code_couplings`, `symbol_references`).
+3. Executable architectural tier and container boundary rules (`ARCH-*` `import_boundaries.tier_rules.{deny,allow}`, `CNT-*.import_boundary.{deny,allow}`, and `ratchet_baseline`).
+4. Per-component and capability invariant binding coverage (`invariants`, `code_symbols` `is_test = 1`).
+5. Static/live C4 topology visualization (`CLT-WEB-PORTAL` / `SCR-PORTAL-ARCHITECTURE`).
+
+Unifying these existing signals (with zero SQLite schema changes beyond `SCHEMA_VERSION` `2.26.0` and zero AI calls) exposes two insights that neither static linters nor raw metrics can catch alone:
+
+* **Shadow Boundary Violations**: Mutually isolated code container pairs (where **both** `A -> B` and `B -> A` are forbidden by `import_boundaries`, excluding legal one-way vertical co-evolution such as `presentation -> core` and non-code documentation containers) that have zero static import violations yet exhibit strong historical `git_cochange` coupling—revealing hidden coupling through shared database tables, queues, env vars, or duplicated schemas.
+* **Governance Risk Hotspots**: Components combining high commit churn, high incoming dependency fan-in, low effective `INV-*` invariant coverage (counting both direct `CMP-*` invariants and `CAP-*` invariants whose `test_binding` exercises the component), and/or active `ratchet_baseline` debt—guiding teams to the highest-ROI component for their next invariant or refactor.
+
+This SpecDelta is **Stage 3** of the four-part intelligence sequence and executes sequentially **after** `DLT-2026-194-ADD-POLYGLOT-19C9` is committed and applied (refresh `vcs.base_commit` before `eidos delta verify DLT-2026-195`).
+
+== Proposed Specification Changes
+* **`CMP-GRAPH-TRAVERSAL-ENGINE` & `CNT-EIDOS-INDEX`**:
+  * Add `src/eidos/core/index/hotspots.py` as a cohesive internal analytics stage under `CMP-GRAPH-TRAVERSAL-ENGINE` (reading `ARCH-*` `import_boundaries` and `CNT-*.import_boundary` directly from the SQLite `entities` table so `CNT-EIDOS-INDEX` (`tier: persistence`) preserves strict acyclic tier boundaries with zero `presentation` or `extensibility` imports).
+  * Implement `compute_architectural_hotspots(conn, repo_root, eidos_dir, *, limit=15)` scoring each active `CMP-*` (0–100 deterministic composite risk score) from:
+    . Normalized commit churn (`git_file_commits`).
+    . Incoming static fan-in: distinct incoming `code_couplings` (`ast_import`/`ast_http`) files/entities plus import-scoped `log1p(symbol_references)` weight (never naive bare-symbol joins).
+    . Effective invariant coverage: direct `CMP-*` invariants **plus** `CAP-*` invariants whose `test_binding` file imports/exercises the component's files (`code_symbols` `kind='import', is_test=1`) or whose capability binds the component (`CAP-* --implements--> CMP-*`), avoiding false `invariant_count = 0` penalties on capability-governed components.
+    . Active `ratchet_baseline` debt count.
+  * Implement `detect_shadow_boundary_violations(conn)` intersecting undirected code-file `git_cochange_pairs` (both files must match governed code extensions `_CODE_EXTS`, excluding docs/Markdown containers like `CNT-EIDOS-DOCS`) at calibrated thresholds (`support >= 3`, `confidence >= 0.50`, `lift >= 1.5`) strictly against container pairs `(CNT-A, CNT-B)` where **BOTH** directions (`A -> B` and `B -> A`) are forbidden by `ARCH-*` `import_boundaries.tier_rules.{deny,allow}` or `CNT-*.import_boundary.{deny,allow}`—excluding pairs already having static `ast_import`/`ast_http` couplings or existing `ratchet_baseline` entries.
+  * Attach `hotspots` and `shadow_boundary_violations` to `compute_governance_health` (`src/eidos/core/index/traversal.py`), strictly advisory and non-blocking (`DEC-INDEX-SHADOW-BOUNDARY-ADVISORY-ONLY` recorded in `CNT-EIDOS-INDEX.decisions`, explicitly refining `DEC-INDEX-GIT-COCHANGE-COUPLING` so top-level `portal_data["edges"]` stays 100% free of `git_cochange` while `governance_health` surfaces advisory summaries).
+* **`CMP-CLI-INDEX-COMMANDS` & `CTR-EIDOS-CLI` (`3.4.0 -> 3.5.0`)**:
+  * Render top hotspots and shadow boundary violations inside `eidos index health` (both Rich terminal output and `--json`), keeping exit code `0`.
+* **`CMP-PORTAL-GENERATOR`, `CMP-PORTAL-ASSETS`, `SCR-PORTAL-ARCHITECTURE` & `CTR-EIDOS-PORTAL` (`1.2.0 -> 1.3.0`)**:
+  * Forward `governance_health.hotspots` and `governance_health.shadow_boundary_violations` (enriched with resolved human titles) through `get_portal_data` while preserving `git_cochange` exclusion from top-level `edges`.
+  * Add optional `#c4HeatmapToggle` toolbar control in `ArchitectureView.tsx` (`heatmap_overlay` state in `SCR-PORTAL-ARCHITECTURE`):
+    . Hidden/disabled at C4 Level 1 (System Context); aggregates `max(component.risk_score)` onto each Level 2 `CNT_*` node; styles Level 3 `mod_CMP_*` nodes directly.
+    . Uses dedicated orthogonal CSS classes (`c4-heatmap-node` + `data-risk-level="low|medium|high"`) independent of `c4Highlight.ts`'s `data-orig-stroke` / `restoreC4SvgStyles` so Focus Connections and Blast Radius never corrupt or silently wipe an active heatmap.
+    . Renders resolved human titles **only** in `HomeView.tsx` and `ArchitectureView.tsx` (zero raw `CMP-*`/`CNT-*` IDs or raw file paths from `sample_file_pairs`, satisfying `INV-PORTAL-HUMAN-READABLE-UI`).
+    . Introduces **zero new npm dependencies** and reuses existing imported Lucide icons and Tailwind v4 utilities so `assets/portal/bundle.html.gz` stays comfortably under the `5.000 MiB` uncompressed budget (`~112 KB` remaining headroom; `<= 2 MiB` gzip) verified by `build_assets.py --check` (`INV-PORTAL-AIR-GAPPED-BUNDLE`).
+* **Capabilities, Invariants & Documentation**:
+  * Bump `CAP-AST-CODE-GRAPH` to `1.18.0` (`INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES`) and `CAP-LIVING-WEB-PORTAL` to `1.8.0` (`INV-PORTAL-C4-HOTSPOT-HEATMAP`), and update `docs/guides/cli.md`, `docs/guides/living-portal.md`, and `docs/concepts/architectural-index.md` (`CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`).
+
+== Implementation Plan
+1. **Cross-Signal Analytics Engine (`CMP-GRAPH-TRAVERSAL-ENGINE`, `CNT-EIDOS-INDEX`)**:
+   * Create `src/eidos/core/index/hotspots.py` implementing `compute_architectural_hotspots` (direct + capability-exercised invariant counting, `code_couplings` + import-scoped `log1p(symbol_references)` fan-in) and `detect_shadow_boundary_violations` (bidirectional-isolation check across `tier_rules.{deny,allow}` and `CNT-*.import_boundary.{deny,allow}`, `_CODE_EXTS` filter, `ratchet_baseline` exclusion), and integrate both into `compute_governance_health` in `src/eidos/core/index/traversal.py`.
+   * Update `eidos/architecture/components/graph-traversal-engine.adoc` and record `DEC-INDEX-SHADOW-BOUNDARY-ADVISORY-ONLY` in `eidos/architecture/containers/index.adoc`.
+2. **CLI Health Output & Contract (`CMP-CLI-INDEX-COMMANDS`, `CTR-EIDOS-CLI`)**:
+   * Render advisory `hotspots` and `shadow_boundary_violations` in `index_health_cmd` (`src/eidos/cli/index_commands.py`; `CNT-EIDOS-CLI` covered via `CMP-CLI-INDEX-COMMANDS`).
+   * Update `eidos/architecture/components/cli-index-commands.adoc` and bump `eidos/architecture/contracts/cli.adoc` to `3.5.0`.
+3. **Living Portal Payload, C4 Heatmap UI & Screen Spec (`CMP-PORTAL-GENERATOR`, `CMP-PORTAL-ASSETS`, `SCR-PORTAL-ARCHITECTURE`, `CTR-EIDOS-PORTAL`)**:
+   * Enrich `governance_health.hotspots` / `shadow_boundary_violations` with resolved human titles in `src/eidos/portal/generator.py` (`CNT-EIDOS-PORTAL` covered via `CMP-PORTAL-GENERATOR` and `CMP-PORTAL-ASSETS`; `CLT-WEB-PORTAL` / `DS-EIDOS-DEFAULT` unchanged since existing semantic MD3 surface tokens are reused).
+   * Update `src/eidos/portal/frontend/src/types.ts`, `src/eidos/portal/frontend/src/lib/c4Highlight.ts` (orthogonal CSS-class heatmap styling safe across `restoreC4SvgStyles`), `src/eidos/portal/frontend/src/components/views/ArchitectureView.tsx` (Level 1/2/3 `#c4HeatmapToggle` behavior, zero new npm deps), and `src/eidos/portal/frontend/src/components/views/HomeView.tsx` (human-title-only hotspot/shadow-boundary summary; body-only reuse of `SCR-PORTAL-HOME` Governance Health card layout; no `SCR-PORTAL-HOME` state schema change).
+   * Add generic Vitest unit tests under `src/eidos/portal/frontend/tests/` (`MEM-USE-GENERIC-FIXTURE-IDS-IN-PORTAL-2B52`), rebuild `assets/portal/bundle.html.gz` via `python src/eidos/portal/frontend/scripts/build_assets.py --check` (verifying `<= 5 MiB` raw / `<= 2 MiB` gzip), update `portal-generator.adoc`, `portal-assets.adoc`, `portal-architecture.adoc`, and bump `eidos/architecture/contracts/portal.adoc` to `1.3.0`.
+4. **Docs, Invariants & Verification (`CAP-AST-CODE-GRAPH`, `CAP-LIVING-WEB-PORTAL`, `CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`, `INV-INDEX-HOTSPOTS-AND-SHADOW-BOUNDARIES`, `INV-PORTAL-C4-HOTSPOT-HEATMAP`)**:
+   * Synchronize `docs/guides/cli.md`, `docs/guides/living-portal.md`, `docs/concepts/architectural-index.md`, `docs-user-guides.adoc`, and `docs-core-concepts.adoc` (`CNT-EIDOS-DOCS` covered via both components).
+   * Bump `ast-code-graph.adoc` (`1.18.0`) and `living-web-portal.adoc` (`1.8.0`), bind both new invariants, add `tests/test_hotspots.py::test_architectural_hotspots_shadow_boundaries_and_advisory_isolation` and `tests/test_portal.py::test_portal_hotspot_payload_and_c4_heatmap_bundle` (`>90%` statement coverage per `POL-STATEMENT-TEST-COVERAGE`), and run pytest, Vitest, `eidos delta verify DLT-2026-195`, and `eidos drift --uncommitted --json`.

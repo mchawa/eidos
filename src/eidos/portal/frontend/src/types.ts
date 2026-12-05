@@ -469,6 +469,44 @@ export interface SpecValidationSummary {
   warning_count?: number;
 }
 
+export interface GovernanceHotspot {
+  entity_id: string;
+  title: string;
+  container_id: string;
+  container_title: string;
+  risk_score: number;
+  risk_level: "low" | "medium" | "high" | string;
+  commit_count: number;
+  weighted_commits: number;
+  incoming_fan_in: number;
+  incoming_ref_count: number;
+  invariant_count: number;
+  ratchet_debt_count: number;
+  file_count: number;
+}
+
+export interface ShadowBoundaryFilePair {
+  file_a: string;
+  file_b: string;
+  cochange_count: number;
+  confidence: number;
+  lift: number;
+}
+
+export interface ShadowBoundaryViolation {
+  container_a: string;
+  container_b: string;
+  container_a_title: string;
+  container_b_title: string;
+  rule_a_to_b: string;
+  rule_b_to_a: string;
+  support: number;
+  confidence: number;
+  lift: number;
+  file_pair_count: number;
+  sample_file_pairs?: ShadowBoundaryFilePair[];
+}
+
 export interface GovernanceHealth {
   source_ownership: {
     total_code_files: number;
@@ -506,6 +544,8 @@ export interface GovernanceHealth {
     entry_count: number;
     total_max_imports: number;
   };
+  hotspots?: GovernanceHotspot[];
+  shadow_boundary_violations?: ShadowBoundaryViolation[];
 }
 
 export interface SpecDriftStatus {

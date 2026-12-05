@@ -3559,3 +3559,39 @@ def test_portal_data_resilient_to_concurrent_index_eviction_and_catalog_bypass(
     reopened_specs, _ = _build_spec_catalog_with_invariants(eidos_dir)
     assert "DOM-EXTRA" in reopened_specs
     assert live_idx.db_path.is_file()
+
+
+def test_portal_hotspot_payload_and_c4_heatmap_bundle(tmp_path: Path) -> None:
+    """INV-PORTAL-C4-HOTSPOT-HEATMAP: portal payload exports enriched hotspots/shadow boundaries without git_cochange edges and bundle stays <= 5 MiB."""
+    import gzip
+
+    from eidos.portal.assets import _get_portal_html_bundle_bytes
+    from tests.test_hotspots import _build_hotspot_fixture_repo
+
+    repo = tmp_path / "portal_heatmap_repo"
+    repo.mkdir()
+    eidos_dir = _build_hotspot_fixture_repo(repo, with_git=True)
+    payload = get_portal_data(eidos_dir)
+
+    # Top-level edges must stay 100% free of git_cochange edges
+    edges = payload["edges"]
+    assert all(e.get("type") != "co_changed_with" for e in edges)
+
+    gh = payload["governance_health"]
+    hotspots = gh["hotspots"]
+    shadows = gh["shadow_boundary_violations"]
+    assert len(hotspots) >= 4
+    assert all(h.get("title") and h["title"] != h["entity_id"] for h in hotspots)
+    assert all(h.get("container_title") and h["container_title"] != h["container_id"] for h in hotspots)
+    assert len(shadows) == 1
+    assert shadows[0]["container_a_title"] == "Billing Service"
+    assert shadows[0]["container_b_title"] == "Identity Service"
+
+    # Compiled air-gapped portal bundle stays <= 5 MiB uncompressed / <= 2 MiB gzip and contains heatmap hooks
+    raw_bytes, gz_bytes = _get_portal_html_bundle_bytes()
+    assert len(raw_bytes) <= 5 * 1024 * 1024, f"Portal bundle exceeded 5 MiB raw cap: {len(raw_bytes)} bytes"
+    assert len(gz_bytes) <= 2 * 1024 * 1024, f"Portal bundle exceeded 2 MiB gzip cap: {len(gz_bytes)} bytes"
+    html_text = gzip.decompress(gz_bytes).decode("utf-8")
+    assert "c4HeatmapToggle" in html_text
+    assert "c4-heatmap-node" in html_text
+    assert "data-risk-level" in html_text

@@ -538,3 +538,145 @@ export function computeCenterPanForNode(
     y: Math.round((svgCenterY - nodeCenterY) * zoom),
   };
 }
+
+export type HeatmapRiskLevel = "low" | "medium" | "high";
+
+export interface HeatmapScoreInput {
+  entity_id: string;
+  container_id?: string;
+  risk_score: number;
+  risk_level?: string;
+}
+
+export interface C4HeatmapOverlayOptions {
+  enabled: boolean;
+  level: 1 | 2 | 3;
+  hotspots: HeatmapScoreInput[];
+  knownNodeIds: Set<string>;
+}
+
+function sanitizeEntitySlug(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_]/g, "_");
+}
+
+export function riskLevelForScore(score: number): HeatmapRiskLevel {
+  if (score >= 65) return "high";
+  if (score >= 35) return "medium";
+  return "low";
+}
+
+/**
+ * Aggregate component hotspot scores onto parent containers using `max(component.risk_score)`.
+ */
+export function aggregateContainerRiskScores(
+  hotspots: HeatmapScoreInput[]
+): Map<string, { score: number; level: HeatmapRiskLevel }> {
+  const result = new Map<string, { score: number; level: HeatmapRiskLevel }>();
+  for (const h of hotspots || []) {
+    const cid = (h.container_id || "").trim();
+    if (!cid || !Number.isFinite(h.risk_score)) continue;
+    const prev = result.get(cid);
+    if (!prev || h.risk_score > prev.score) {
+      result.set(cid, {
+        score: h.risk_score,
+        level: riskLevelForScore(h.risk_score),
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Remove C4 heatmap classes and `data-risk-*` attributes orthogonally without touching
+ * `data-orig-stroke`, inline shape styles, or Focus Connections / Blast Radius state.
+ */
+export function clearC4HeatmapOverlay(svgRoot: Element | null): void {
+  if (!svgRoot) return;
+  svgRoot
+    .querySelectorAll(".c4-heatmap-node, [data-risk-level], [data-risk-score]")
+    .forEach((node) => {
+      node.classList.remove("c4-heatmap-node");
+      node.removeAttribute("data-risk-level");
+      node.removeAttribute("data-risk-score");
+    });
+}
+
+/**
+ * Apply orthogonal CSS-class C4 risk heatmap styling (`c4-heatmap-node` + `data-risk-level`):
+ * - Level 1 (System Context): clears overlay and returns 0.
+ * - Level 2 (Containers): aggregates `max(component.risk_score)` onto `CNT_*` nodes.
+ * - Level 3 (Components): styles `mod_CMP_*` component nodes directly.
+ *
+ * Strictly orthogonal to `restoreC4SvgStyles` and `data-orig-stroke`.
+ */
+export function applyC4HeatmapOverlay(
+  svgRoot: Element | null,
+  options: C4HeatmapOverlayOptions
+): number {
+  clearC4HeatmapOverlay(svgRoot);
+  const { enabled, level, hotspots, knownNodeIds } = options;
+  if (!svgRoot || !enabled || level === 1 || !hotspots || hotspots.length === 0) {
+    return 0;
+  }
+
+  let styledCount = 0;
+  const nodeEls = Array.from(svgRoot.querySelectorAll("g.node, .node"));
+
+  if (level === 2) {
+    const containerRisk = aggregateContainerRiskScores(hotspots);
+    if (containerRisk.size === 0) return 0;
+
+    const slugToRisk = new Map<string, { score: number; level: HeatmapRiskLevel }>();
+    containerRisk.forEach((risk, cid) => {
+      slugToRisk.set(cid, risk);
+      slugToRisk.set(sanitizeEntitySlug(cid), risk);
+    });
+
+    nodeEls.forEach((nodeEl) => {
+      const entityAttr = (nodeEl.getAttribute("data-c4-entity") || "").trim();
+      const resolvedId = resolveSvgNodeId(nodeEl, knownNodeIds) || "";
+      const risk =
+        (entityAttr ? slugToRisk.get(entityAttr) : undefined) ??
+        (resolvedId ? slugToRisk.get(resolvedId) : undefined);
+      if (!risk) return;
+      nodeEl.classList.add("c4-heatmap-node");
+      nodeEl.setAttribute("data-risk-level", risk.level);
+      nodeEl.setAttribute("data-risk-score", String(risk.score));
+      styledCount += 1;
+    });
+    return styledCount;
+  }
+
+  // Level 3: direct styling on mod_CMP_* / CMP_* internal component nodes
+  const compSlugToRisk = new Map<string, { score: number; level: HeatmapRiskLevel }>();
+  for (const h of hotspots) {
+    const eid = (h.entity_id || "").trim();
+    if (!eid || !Number.isFinite(h.risk_score)) continue;
+    const entry = {
+      score: h.risk_score,
+      level: riskLevelForScore(h.risk_score),
+    };
+    const slug = sanitizeEntitySlug(eid);
+    compSlugToRisk.set(eid, entry);
+    compSlugToRisk.set(slug, entry);
+    compSlugToRisk.set(`mod_${slug}`, entry);
+  }
+
+  nodeEls.forEach((nodeEl) => {
+    const entityAttr = (nodeEl.getAttribute("data-c4-entity") || "").trim();
+    const resolvedId = resolveSvgNodeId(nodeEl, knownNodeIds) || "";
+    if (resolvedId.startsWith("peer_") || resolvedId.startsWith("ctr_")) {
+      return;
+    }
+    const risk =
+      (entityAttr ? compSlugToRisk.get(entityAttr) : undefined) ??
+      (resolvedId ? compSlugToRisk.get(resolvedId) : undefined);
+    if (!risk) return;
+    nodeEl.classList.add("c4-heatmap-node");
+    nodeEl.setAttribute("data-risk-level", risk.level);
+    nodeEl.setAttribute("data-risk-score", String(risk.score));
+    styledCount += 1;
+  });
+
+  return styledCount;
+}

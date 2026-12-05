@@ -874,7 +874,72 @@ def index_health_cmd(
         f"{ratchet['total_max_imports']}",
         f"{ratchet['entry_count']} ratchet_baseline entry(ies)",
     )
+    hotspots = health.get("hotspots") or []
+    shadow_violations = health.get("shadow_boundary_violations") or []
+    high_hotspots = sum(1 for h in hotspots if h.get("risk_level") == "high")
+    table.add_row(
+        "Governance Hotspots (Advisory)",
+        f"{len(hotspots)}",
+        f"{high_hotspots} high-risk component(s) ranked by churn, fan-in, invariant gap, and debt",
+    )
+    table.add_row(
+        "Shadow Boundaries (Advisory)",
+        f"{len(shadow_violations)}",
+        "Mutually isolated code containers with strong historical co-change coupling",
+    )
     console.print(table)
+
+    if hotspots:
+        from rich.markup import escape as rich_escape
+
+        hs_table = Table(
+            title="Top Architectural Hotspots (Advisory)",
+            show_header=True,
+            header_style="bold yellow",
+        )
+        hs_table.add_column("Component", style="bold cyan", no_wrap=True)
+        hs_table.add_column("Title", style="white")
+        hs_table.add_column("Risk", justify="right", style="bold")
+        hs_table.add_column("Churn", justify="right", style="dim")
+        hs_table.add_column("Fan-In", justify="right", style="dim")
+        hs_table.add_column("Invariants", justify="right", style="dim")
+        hs_table.add_column("Debt", justify="right", style="dim")
+        for h in hotspots[:10]:
+            lvl = str(h.get("risk_level") or "low").lower()
+            color = "red" if lvl == "high" else ("yellow" if lvl == "medium" else "green")
+            hs_table.add_row(
+                str(h.get("entity_id") or ""),
+                rich_escape(str(h.get("title") or "")),
+                f"[{color}]{float(h.get('risk_score') or 0.0):.1f} ({lvl})[/{color}]",
+                f"{int(h.get('commit_count') or 0)}",
+                f"{int(h.get('incoming_fan_in') or 0)} ({int(h.get('incoming_ref_count') or 0)} refs)",
+                f"{int(h.get('invariant_count') or 0)}",
+                f"{int(h.get('ratchet_debt_count') or 0)}",
+            )
+        console.print(hs_table)
+
+    if shadow_violations:
+        sb_table = Table(
+            title="Shadow Boundary Violations (Advisory)",
+            show_header=True,
+            header_style="bold magenta",
+        )
+        sb_table.add_column("Container Pair", style="bold cyan")
+        sb_table.add_column("Support", justify="right", style="white")
+        sb_table.add_column("Confidence", justify="right", style="yellow")
+        sb_table.add_column("Lift", justify="right", style="dim")
+        sb_table.add_column("Mutually Forbidden Rules", style="dim")
+        for sv in shadow_violations:
+            pair_label = f"{sv.get('container_a')} <-> {sv.get('container_b')}"
+            rules_label = f"{sv.get('rule_a_to_b')} | {sv.get('rule_b_to_a')}"
+            sb_table.add_row(
+                pair_label,
+                str(int(sv.get("support") or 0)),
+                f"{float(sv.get('confidence') or 0.0):.2f}",
+                f"{float(sv.get('lift') or 0.0):.1f}x",
+                rules_label,
+            )
+        console.print(sb_table)
 
     if src["unowned_files"]:
         preview = ", ".join(src["unowned_files"][:10])

@@ -355,6 +355,113 @@ export function HomeView({
                 </p>
               </div>
             </div>
+
+            {((data.governance_health.hotspots?.length || 0) > 0 ||
+              (data.governance_health.shadow_boundary_violations?.length || 0) > 0) && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-border/50">
+                {(data.governance_health.hotspots?.length || 0) > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-foreground">
+                        Top Governance Hotspots (Advisory)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab("architecture")}
+                        className="text-[11px] text-primary hover:underline cursor-pointer"
+                      >
+                        View Risk Heatmap
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {(data.governance_health.hotspots || []).slice(0, 3).map((hs) => {
+                        const displayTitle =
+                          hs.title && hs.title !== hs.entity_id
+                            ? hs.title
+                            : resolveEntityTitle(hs.entity_id, labelIndex, "Component");
+                        const containerTitle =
+                          hs.container_title && hs.container_title !== hs.container_id
+                            ? hs.container_title
+                            : hs.container_id
+                            ? resolveEntityTitle(hs.container_id, labelIndex, "")
+                            : "";
+                        const badgeVariant =
+                          hs.risk_level === "high"
+                            ? "warning"
+                            : hs.risk_level === "medium"
+                            ? "outline"
+                            : "success";
+                        return (
+                          <button
+                            key={hs.entity_id}
+                            type="button"
+                            onClick={() => requestSpecNavigation(hs.entity_id)}
+                            className="w-full text-left p-2.5 rounded-xl border border-border/60 bg-muted/20 hover:bg-muted/40 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-foreground truncate">
+                                {displayTitle}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground truncate">
+                                {containerTitle ? `${containerTitle} • ` : ""}
+                                {hs.commit_count} {hs.commit_count === 1 ? "commit" : "commits"} •{" "}
+                                {hs.invariant_count} {hs.invariant_count === 1 ? "rule" : "rules"}
+                              </p>
+                            </div>
+                            <Badge variant={badgeVariant} className="shrink-0 text-[10px]">
+                              {hs.risk_score.toFixed(0)} / 100
+                            </Badge>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {(data.governance_health.shadow_boundary_violations?.length || 0) > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-foreground">
+                        Shadow Boundary Signals (Advisory)
+                      </p>
+                      <Badge variant="warning" className="text-[10px]">
+                        {data.governance_health.shadow_boundary_violations?.length} Detected
+                      </Badge>
+                    </div>
+                    <div className="space-y-1.5">
+                      {(data.governance_health.shadow_boundary_violations || [])
+                        .slice(0, 3)
+                        .map((sv, idx) => {
+                          const titleA =
+                            sv.container_a_title && sv.container_a_title !== sv.container_a
+                              ? sv.container_a_title
+                              : resolveEntityTitle(sv.container_a, labelIndex, "Area");
+                          const titleB =
+                            sv.container_b_title && sv.container_b_title !== sv.container_b
+                              ? sv.container_b_title
+                              : resolveEntityTitle(sv.container_b, labelIndex, "Area");
+                          return (
+                            <div
+                              key={`${sv.container_a}-${sv.container_b}-${idx}`}
+                              className="p-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-foreground truncate">
+                                  {titleA} ↔ {titleB}
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Co-changed {sv.support}× ({Math.round(sv.confidence * 100)}% confidence,{" "}
+                                  {sv.lift.toFixed(1)}× lift)
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}

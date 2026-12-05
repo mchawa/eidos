@@ -3,7 +3,7 @@ type: tech/contract
 id: CTR-EIDOS-CLI
 title: "Eidos Command-Line Interface Contract"
 status: active
-version: "3.4.0"
+version: "3.5.0"
 protocol: "cli_args"
 container: "CNT-EIDOS-CLI"
 specification_file: "src/eidos/cli/main.py"
@@ -82,7 +82,7 @@ Manages the embedded SQLite architectural knowledge graph and FTS5 hybrid search
   - `find-symbol <query> [--limit <n>] [--json] [--path <path>]`: Locates code symbols (including class methods, `http_endpoint` / `http_request` symbols, and automated test symbols) across polyglot AST source files and links them to associated living component specifications. Each `--json` match carries `provenance`, `confidence`, `file_path` (the owning *specification* path), and a `location` object (`file`, `line_start`, `line_end`, `signature`, `parent_symbol`) pointing at the source definition, or `null` for non-AST matches.
   - `find-references <symbol> [--limit <n>] [--include-tests/--no-include-tests] [--path <path>] [--json]`: Locates polyglot AST call, instantiation, and inheritance reference sites (`symbol_references`) for `<symbol>` across governed source and test files, returning `file`, `line_num`, `caller_symbol`, `ref_kind`, `is_test`, owning `entity_id` (`CMP-*`/`CNT-*`), and epistemic `provenance` (`ast_reference`) / `confidence` (`derived`).
   - `semantic [action] [--model <variant>] [--force] [--path <path>] [--json]`: Manages and inspects the optional SHA-256 verified Harrier-OSS-v1-0.6B ONNX semantic embedding index (`status`, `setup`, or `sync`, resolving `--model` from `context.semantic.variant` and mirror base URL from `context.semantic.model_mirror_url`).
-  - `health [--path <path>] [--json]`: Displays a deterministic architecture governance health scorecard quantifying source file ownership coverage (and unowned files), active `CNT-*`/`CMP-*` `== Public Surface` coverage, verified `CTR-*` `specification_file` coverage, active `CAP-*` bound-invariant coverage, validation warning counts, and `ratchet_baseline` import debt in Rich table or `--json` format.
+  - `health [--path <path>] [--json]`: Displays a deterministic architecture governance health scorecard quantifying source file ownership coverage (and unowned files), active `CNT-*`/`CMP-*` `== Public Surface` coverage, verified `CTR-*` `specification_file` coverage, active `CAP-*` bound-invariant coverage, validation warning counts, `ratchet_baseline` import debt, and strictly advisory `hotspots` (top-N ranked risk components) and bidirectional code-only `shadow_boundary_violations` in Rich table or `--json` format (always preserving exit code `0`).
   - `eval [--commits <n>] [--max-files <n>] [--top-k <k>] [--tier <tier>] [--semantic/--no-semantic] [--compare-semantic] [--path <path>] [--json]`: Runs deterministic read-only Git-history commit replay (`eidos index eval`) to score Recall@K, MRR, Context Hit@Budget, blind-spot components, and optional side-by-side lexical vs. Harrier Hybrid RRF deltas (`--compare-semantic`) with zero external AI calls.
 
 === `eidos memory`

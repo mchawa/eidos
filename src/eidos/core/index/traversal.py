@@ -11,6 +11,11 @@ from typing import Any
 import orjson
 
 from eidos.core.index.ast_indexer import AstGrepIndexer
+from eidos.core.index.hotspots import (
+    DEFAULT_HOTSPOTS_LIMIT,
+    compute_architectural_hotspots,
+    detect_shadow_boundary_violations,
+)
 from eidos.core.index.storage import (
     allowed_provenances_for_confidence,
     build_spec_path_resolver,
@@ -824,6 +829,7 @@ def compute_governance_health(
     eidos_dir: Path,
     *,
     validation_report: Any = None,
+    hotspots_limit: int = DEFAULT_HOTSPOTS_LIMIT,
 ) -> dict[str, Any]:
     """Compute a deterministic architecture governance health scorecard from the synced knowledge graph."""
     from eidos.core.workspace.project import is_generated_or_vendored
@@ -1008,6 +1014,9 @@ def compute_governance_health(
             else:
                 mem_fresh += 1
 
+    hotspots = compute_architectural_hotspots(conn, root_res, eidos_res, limit=hotspots_limit)
+    shadow_boundary_violations = detect_shadow_boundary_violations(conn, repo_root=root_res)
+
     return {
         "source_ownership": {
             "total_code_files": total_code_files,
@@ -1056,4 +1065,6 @@ def compute_governance_health(
             "expired": mem_expired,
             "unverifiable": mem_unverifiable,
         },
+        "hotspots": hotspots,
+        "shadow_boundary_violations": shadow_boundary_violations,
     }

@@ -4,7 +4,7 @@ id: CAP-LIVING-WEB-PORTAL
 title: "Interactive Living Web Portal & Visual Documentation Engine"
 domain: DOM-EXPERIENCE-PORTAL
 status: active
-version: "1.7.0"
+version: "1.8.0"
 
 business:
   personas:
@@ -90,6 +90,9 @@ technical:
     - id: INV-PORTAL-DOCS-READER-AND-FLOW-FULLSCREEN
       rule: "CatalogView must default to a borderless 3-pane Docs Reader (#catalogDocsReader) with deduplicated SpecReader titles, 90ch narrative prose measure (with wide table/code/Mermaid breakouts), and Prev/Next document navigation; Business, Deltas, Explorations, and Memory views must present de-carded scannable lists/tables with native <details> metadata disclosures; and DesignView User Flows plus MermaidDiagram toolbars must provide native <dialog> Full Screen expansion (data-flow-fullscreen, #flowFullscreenDialog) without leaking raw Eidos entity IDs."
       test_binding: "tests/test_portal.py::test_portal_docs_reader_decarded_views_and_flow_fullscreen"
+    - id: INV-PORTAL-C4-HOTSPOT-HEATMAP
+      rule: "PortalGenerator.get_portal_data must export governance_health.hotspots and governance_health.shadow_boundary_violations enriched with resolved human titles while keeping top-level edges strictly free of git_cochange; PortalAssets must ship the optional #c4HeatmapToggle C4 Risk Heatmap overlay (hidden at Level 1, aggregating max(component.risk_score) onto Level 2 containers and shading Level 3 components directly via orthogonal CSS classes safe across restoreC4SvgStyles) plus HomeView hotspot and shadow-boundary summaries using resolved human titles only (zero raw IDs or file paths), staying within <= 5 MiB raw / <= 2 MiB gzip air-gapped bundle limits with zero new npm dependencies."
+      test_binding: "tests/test_portal.py::test_portal_hotspot_payload_and_c4_heatmap_bundle"
 ---
 = Capability: Interactive Living Web Portal & Visual Documentation Engine
 :toc: left
@@ -108,5 +111,5 @@ Technical specifications and architecture models are often trapped in raw text f
 * Full-text fuzzy search (`⌘K`), real-time category filtering, and inline validation diagnostics (including non-blocking amber advisory validation `warnings` badges and collapsible diagnostics lists) across all catalog entities.
 * **Team Operational Memory View & Inline Entity Cross-Links (`SCR-PORTAL-MEMORY`, `INV-PORTAL-TEAM-MEMORY-SURFACE`)**: Surfaces Git-native team memories (`agent/memory`, `MEM-*`) with category/freshness filters, non-blocking `memory_audit` hygiene highlights (separate from `validation.warnings`), zero-memory onboarding guidance, `HomeView` memory health summary, and inline active memory cross-links inside C4 container/component and Domain/Capability inspection drawers.
 * **Interactive Embedded AsciiDoc Mermaid Diagram Rendering (`INV-PORTAL-DOCUMENT-MERMAID-RENDERING`)**: Automatically renders embedded AsciiDoc Mermaid (`[mermaid]` and `[source,mermaid]`) diagram blocks as interactive, theme-reactive Mermaid v12 SVG cards post-DOMPurify across all 8 portal views sharing `AsciiDocRenderer` (`UIC-PORTAL-READER`), with caption headers, `View Source` / `Copy` controls, non-scroll-trapping modifier-wheel zoom, and human-readable raw-source error fallbacks under `securityLevel: "strict"`.
-* **Human-First, Slug-Free Presentation (`INV-PORTAL-HUMAN-READABLE-UI`)**: Renders human-readable titles, humanized statuses/types/states, plain-language copy, and clean Mermaid diagram labels across every view, navigation chrome, command palette, specification reader, and diagram while keeping canonical IDs strictly internal for routing, DOM/Mermaid click binding, and search indexing.
+* **Interactive C4 Governance Risk Heatmap & Human-First Presentation (`INV-PORTAL-C4-HOTSPOT-HEATMAP`, `INV-PORTAL-HUMAN-READABLE-UI`)**: Provides an optional `#c4HeatmapToggle` C4 Risk Heatmap overlay (hidden at Level 1, aggregating `max(component.risk_score)` on Level 2 containers and shading Level 3 components orthogonally via CSS classes safe across `restoreC4SvgStyles`) alongside human-readable advisory hotspot and shadow-boundary summaries in `HomeView` and `ArchitectureView`, while rendering human-readable titles, humanized statuses/types/states, plain-language copy, and clean Mermaid diagram labels across every view without leaking raw entity IDs or file paths.
 

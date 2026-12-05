@@ -35,6 +35,7 @@ import { requestSpecNavigation } from "@/lib/specNav";
 import {
   applyC4BlastRadiusEdges,
   applyC4ConnectionHighlight,
+  applyC4HeatmapOverlay,
   computeCenterPanForNode,
   computeFullPageZoom,
   parseMermaidEdges,
@@ -110,8 +111,18 @@ export function ArchitectureView({
   const [expandedSubSpecIds, setExpandedSubSpecIds] = React.useState<Record<string, boolean>>({});
   const [inspectedContract, setInspectedContract] = React.useState<SpecContract | null>(null);
   const [blastTargetId, setBlastTargetId] = React.useState<string>("");
+  const [heatmapEnabled, setHeatmapEnabled] = React.useState<boolean>(false);
   const [diagramError, setDiagramError] = React.useState<string | null>(null);
   const pendingHighlightNodeRef = React.useRef<string | null>(null);
+
+  const governanceHotspots = React.useMemo(
+    () => data.governance_health?.hotspots || [],
+    [data.governance_health]
+  );
+  const shadowBoundaryViolations = React.useMemo(
+    () => data.governance_health?.shadow_boundary_violations || [],
+    [data.governance_health]
+  );
 
   const selectHighlightNode = React.useCallback((nodeId: string) => {
     setHighlightedNodeId(nodeId);
@@ -445,9 +456,24 @@ export function ArchitectureView({
     });
   }, [highlightedNodeId, highlightDirection, parsedDiagram, blastRadiusReport]);
 
+  const applyDiagramHeatmap = React.useCallback(() => {
+    const svgRoot = diagramRef.current?.querySelector("svg") || diagramRef.current;
+    if (!svgRoot) return;
+    applyC4HeatmapOverlay(svgRoot, {
+      enabled: heatmapEnabled && level > 1,
+      level,
+      hotspots: governanceHotspots,
+      knownNodeIds: parsedDiagram.nodeIds,
+    });
+  }, [heatmapEnabled, level, governanceHotspots, parsedDiagram.nodeIds]);
+
   React.useEffect(() => {
     applyDiagramHighlights();
   }, [applyDiagramHighlights, level, selectedContainerId]);
+
+  React.useEffect(() => {
+    applyDiagramHeatmap();
+  }, [applyDiagramHeatmap, level, selectedContainerId]);
 
   const activeTiers = React.useMemo(() => {
     const tierMap = new Map<string, { id: string; name: string }>();
@@ -878,6 +904,8 @@ export function ArchitectureView({
 
   const applyHighlightsRef = React.useRef(applyDiagramHighlights);
   applyHighlightsRef.current = applyDiagramHighlights;
+  const applyHeatmapRef = React.useRef(applyDiagramHeatmap);
+  applyHeatmapRef.current = applyDiagramHeatmap;
   const applyFullPageZoomRef = React.useRef(applyFullPageZoom);
   applyFullPageZoomRef.current = applyFullPageZoom;
   const isFullPageRef = React.useRef(isFullPage);
@@ -902,6 +930,7 @@ export function ArchitectureView({
             svgEl.style.maxWidth = "none";
           }
           decorateC4Nodes();
+          applyHeatmapRef.current();
           if (pendingHighlightNodeRef.current) {
             const pending = pendingHighlightNodeRef.current;
             pendingHighlightNodeRef.current = null;
@@ -1149,6 +1178,32 @@ export function ArchitectureView({
               <Crosshair className="h-3.5 w-3.5" />
               <span>Focus Connections</span>
             </button>
+
+            {level > 1 && (
+              <button
+                id="c4HeatmapToggle"
+                type="button"
+                aria-pressed={heatmapEnabled}
+                disabled={governanceHotspots.length === 0}
+                onClick={() => setHeatmapEnabled((prev) => !prev)}
+                className={cn(
+                  "px-2.5 py-1 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors",
+                  governanceHotspots.length === 0
+                    ? "bg-muted/30 text-muted-foreground/60 border-border/40 cursor-not-allowed"
+                    : heatmapEnabled
+                    ? "bg-rose-500/15 text-rose-500 border-rose-500/40 font-semibold cursor-pointer"
+                    : "bg-muted/50 text-muted-foreground hover:text-foreground border-border/60 cursor-pointer"
+                )}
+                title={
+                  governanceHotspots.length === 0
+                    ? "Risk heatmap requires indexed component metrics"
+                    : "Overlay advisory governance risk heatmap onto diagram nodes"
+                }
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Risk Heatmap</span>
+              </button>
+            )}
           </div>
 
           {/* Zoom, Fit & Full Page Controls */}
@@ -1261,7 +1316,29 @@ export function ArchitectureView({
               })}
             </div>
           )}
-          <div className="ml-auto">
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            {heatmapEnabled && level > 1 && governanceHotspots.length > 0 && (
+              <div
+                id="c4HeatmapLegend"
+                role="note"
+                aria-label="Governance risk heatmap legend"
+                className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground"
+              >
+                <span className="font-semibold uppercase tracking-wider">Risk:</span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  Low (&lt;35)
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  Medium (35–64)
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-rose-500" />
+                  High (65+)
+                </span>
+              </div>
+            )}
             <span className="text-xs text-muted-foreground hidden sm:inline">
               {level === 1
                 ? "System Context"
@@ -1271,6 +1348,50 @@ export function ArchitectureView({
             </span>
           </div>
         </div>
+
+        {/* Advisory Shadow Boundary Violations Banner (human-readable titles only) */}
+        {shadowBoundaryViolations.length > 0 && level > 1 && (
+          <div
+            id="c4ShadowBoundariesPanel"
+            role="region"
+            aria-label="Advisory Shadow Boundary Violations"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs space-y-1.5 shrink-0"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-foreground">
+                Advisory Shadow Boundary Coupling ({shadowBoundaryViolations.length})
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                Mutually isolated areas changing together without static imports
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {shadowBoundaryViolations.slice(0, 4).map((sv, idx) => {
+                const titleA =
+                  sv.container_a_title && sv.container_a_title !== sv.container_a
+                    ? sv.container_a_title
+                    : resolveEntityTitle(sv.container_a, labelIndex, "Area");
+                const titleB =
+                  sv.container_b_title && sv.container_b_title !== sv.container_b
+                    ? sv.container_b_title
+                    : resolveEntityTitle(sv.container_b, labelIndex, "Area");
+                return (
+                  <span
+                    key={`${sv.container_a}-${sv.container_b}-${idx}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-background/80 border border-amber-500/25 text-foreground"
+                  >
+                    <span className="font-medium">{titleA}</span>
+                    <span className="text-muted-foreground">↔</span>
+                    <span className="font-medium">{titleB}</span>
+                    <span className="text-[11px] text-muted-foreground">
+                      ({sv.support}× • {Math.round(sv.confidence * 100)}%)
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Main Diagram Viewport Card with Drag-to-Pan */}
         <Card

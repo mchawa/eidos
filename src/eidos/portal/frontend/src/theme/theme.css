@@ -949,6 +949,39 @@ dialog::backdrop {
 }
 
 /* ============================================================================
+ * C4 Diagram Governance Risk Heatmap Overlay (DLT-2026-195, INV-PORTAL-C4-HOTSPOT-HEATMAP)
+ * Strictly orthogonal to Connection Highlighting & Blast Radius (CSS classes only;
+ * yielded cleanly via :not(...) whenever focus or blast-radius classes are active).
+ * ============================================================================ */
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="low"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > rect,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="low"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > polygon,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="low"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > path,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="low"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > circle {
+  stroke: #10b981 !important;
+  stroke-width: 2.5px !important;
+}
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="medium"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > rect,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="medium"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > polygon,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="medium"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > path,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="medium"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > circle {
+  stroke: #f59e0b !important;
+  stroke-width: 3px !important;
+}
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="medium"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) {
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.4));
+}
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="high"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > rect,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="high"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > polygon,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="high"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > path,
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="high"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) > circle {
+  stroke: #f43f5e !important;
+  stroke-width: 3.5px !important;
+}
+#c4ActiveDiagram svg .c4-heatmap-node[data-risk-level="high"]:not(.c4-node-selected):not(.c4-node-connected):not(.c4-node-dimmed):not(.blast-radius-target):not(.blast-radius-1-hop):not(.blast-radius-2-hop):not(.blast-radius-dimmed) {
+  filter: drop-shadow(0 0 10px rgba(244, 63, 94, 0.55));
+}
+
+/* ============================================================================
  * C4 Diagram Connection Highlighting (DEC-PORTAL-C4-FULLPAGE-AND-CONNECTION-FOCUS)
  * ============================================================================ */
 #c4ActiveDiagram svg .c4-node-selected {

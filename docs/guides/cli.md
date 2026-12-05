@@ -470,7 +470,7 @@ Options:
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index health`
-Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `== Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, and import-boundary `ratchet_baseline` debt.
+Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `== Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, import-boundary `ratchet_baseline` debt, and strictly advisory cross-signal `hotspots` (top-N components ranked 0–100 by churn, incoming fan-in + import-scoped symbol references, effective invariant gap, and ratchet debt) and bidirectional code-only `shadow_boundary_violations` (mutually isolated code containers co-changing strongly without static imports; always exit code `0`).
 
 ```bash
 eidos index health

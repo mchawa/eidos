@@ -797,7 +797,36 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         repo_root=repo_root_resolved,
         eidos_dir=eidos_path,
         validation_report=report,
+        hotspots_limit=0,
     )
+    # Ensure portal governance_health hotspots and shadow_boundary_violations carry resolved human titles
+    entity_title_map: dict[str, str] = {}
+    for comp in components:
+        cid = str(comp.get("id") or "")
+        if cid:
+            entity_title_map[cid] = str(comp.get("title") or cid)
+        for ic in comp.get("internal_components", []):
+            icid = str(ic.get("id") or "")
+            if icid:
+                entity_title_map[icid] = str(ic.get("title") or icid)
+
+    for hs in governance_health.get("hotspots") or []:
+        if isinstance(hs, dict):
+            eid = str(hs.get("entity_id") or "")
+            cnt_id = str(hs.get("container_id") or "")
+            if eid and (not hs.get("title") or hs.get("title") == eid):
+                hs["title"] = entity_title_map.get(eid, eid)
+            if cnt_id and (not hs.get("container_title") or hs.get("container_title") == cnt_id):
+                hs["container_title"] = entity_title_map.get(cnt_id, cnt_id)
+
+    for sv in governance_health.get("shadow_boundary_violations") or []:
+        if isinstance(sv, dict):
+            ca = str(sv.get("container_a") or "")
+            cb = str(sv.get("container_b") or "")
+            if ca and (not sv.get("container_a_title") or sv.get("container_a_title") == ca):
+                sv["container_a_title"] = entity_title_map.get(ca, ca)
+            if cb and (not sv.get("container_b_title") or sv.get("container_b_title") == cb):
+                sv["container_b_title"] = entity_title_map.get(cb, cb)
 
     return {
         "overview": overview,
