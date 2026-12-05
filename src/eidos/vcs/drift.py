@@ -130,6 +130,7 @@ class DriftCheckResult:
     ready_to_apply_deltas: list[dict[str, Any]] = field(default_factory=list)
     untouched_consumers: list[dict[str, Any]] = field(default_factory=list)
     affected_memories: list[dict[str, Any]] = field(default_factory=list)
+    affected_tests: list[dict[str, Any]] = field(default_factory=list)
     remediation_suggestions: list[str] = field(default_factory=list)
     eval_config: EidosConfig | None = None
     eval_config_errors: list[str] = field(default_factory=list)
@@ -1306,6 +1307,16 @@ def detect_drift(
             snap_root=snap_root,
         )
 
+        # 5d. Advisory Diff-Scoped Affected Test Selection (DLT-2026-196; strictly non-blocking)
+        affected_tests = (
+            idx.get_affected_tests(
+                changed_files,
+                include_cochange=bool(eval_config.context.cochange.enabled) if eval_config is not None else True,
+            )
+            if idx is not None and changed_files
+            else []
+        )
+
         # 6. Remediation suggestions (CMP-DRIFT-DETECTOR report module)
         remediation = build_drift_remediation(
             base_direct_drift=base_direct_drift,
@@ -1355,6 +1366,7 @@ def detect_drift(
             ready_to_apply_deltas=ready_to_apply_deltas,
             untouched_consumers=untouched_consumers,
             affected_memories=affected_memories,
+            affected_tests=affected_tests,
             remediation_suggestions=remediation,
             eval_config=eval_config,
             eval_config_errors=all_eval_cfg_errors,

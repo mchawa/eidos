@@ -1,0 +1,177 @@
+---
+type: delta/mutation
+id: DLT-2026-196-ADD-DIFF-3702
+title: Add Diff-Scoped Affected Test Selection
+status: applied
+intent:
+  kind: feature
+  motivation: Leverage Eidos's existing file-to-component-to-capability-to-invariant graph, `code_symbols` (`kind = 'import', is_test = 1`) test imports, `symbol_references`, and Git co-change production siblings to output a deterministic minimal affected test target list (`eidos index affected-tests` and strictly non-blocking advisory `affected_tests` in `eidos drift`) for fast local and agent inner loops—without Eidos ever invoking a test runner itself (preserving `DEC-POL-STATIC-TRACEABILITY-BOUNDARY`).
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: Record DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY in CNT-EIDOS-INDEX.decisions documenting the 4-tier deterministic affected-test selection model (`direct_invariant`, `ast_test_consumer` over `code_symbols` `is_test=1`, `downstream_invariant`, and 2-step `git_cochange_sibling_tests` over `query_cochanged_files`), why `affected_tests.py` stays strictly free of `eidos.vcs.*` imports to preserve acyclic container boundaries, and rejected alternatives (executing test runners or ingesting runtime JUnit/CTRF reports inside Eidos per `DEC-POL-STATIC-TRACEABILITY-BOUNDARY`), and update Internal Structure prose.
+    expect:
+      frontmatter:
+        status: active
+        decisions.id:
+          - "DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY"
+      body:
+        contains:
+          - "DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY"
+          - "affected_tests.py"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: "Add cohesive module `src/eidos/core/index/affected_tests.py` (strictly zero `eidos.vcs.*` imports to preserve acyclic `CNT-EIDOS-INDEX` / `CNT-EIDOS-VCS` container boundaries) to CMP-GRAPH-TRAVERSAL-ENGINE source_path implementing `compute_affected_tests(conn, repo_root, eidos_dir, changed_files, *, include_cochange=True)` across four deterministic provenance tiers (1. `direct_invariant`: `INV-*` `test_binding`s on owning `CMP-*`/`CNT-*`/`CAP-*`/`POL-*`; 2. `ast_test_consumer`: test files resolved via `code_symbols WHERE kind='import' AND is_test=1` using `resolve_import_target_files` plus import-scoped `symbol_references WHERE is_test=1`; 3. `downstream_invariant`: 1-hop downstream dependent `INV-*` bindings at `min_confidence='derived'`; 4. `git_cochange_sibling_tests`: 2-step bridge via `query_cochanged_files` over co-changed production sibling files mapped to their direct `INV-*` bindings and reverse-importing test files, degrading gracefully when co-change tables are absent) and formatting runner-ready invocations (`json`, `paths`, `pytest`, `vitest`, `go`); update graph-traversal-engine.adoc Public Surface."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/traversal.py
+          - src/eidos/core/index/hotspots.py
+          - src/eidos/core/index/affected_tests.py
+      body:
+        contains:
+          - "affected_tests.py"
+          - "compute_affected_tests"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: Expose `ArchitecturalIndex.get_affected_tests(changed_files, *, include_cochange=True)` in src/eidos/core/index/graph_index.py delegating to `compute_affected_tests`, and update graph-storage.adoc Public Surface.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/storage.py
+          - src/eidos/core/index/graph_index.py
+      body:
+        contains:
+          - "get_affected_tests"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Extend `detect_drift` and `DriftCheckResult` in src/eidos/vcs/drift.py and src/eidos/vcs/report.py with strictly non-blocking advisory `affected_tests` (computed via `compute_affected_tests` for diff-changed files, never altering `is_clean`, `drift_detected`, or `--fail-on-warnings`, and noting Tier 4 degrades gracefully on `--base`/`--head` `_materialize_head_snapshot` runs without `.git`); update drift-detector.adoc Public Surface."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/vcs/drift.py
+          - src/eidos/vcs/snapshot.py
+          - src/eidos/vcs/structural.py
+          - src/eidos/vcs/consumers.py
+          - src/eidos/vcs/report.py
+      body:
+        contains:
+          - "affected_tests"
+  - operation: modify
+    target: CMP-CLI-INDEX-COMMANDS
+    details: "Add `index_affected_tests_cmd` (`eidos index affected-tests`) in src/eidos/cli/index_commands.py supporting `--file`, `--uncommitted`, `--base`, `--head`, `--format` (`json|paths|pytest|vitest|go`), `--cochange/--no-cochange`, `--path`, and `--json` (defaulting to `--uncommitted` when none of `--file`/`--uncommitted`/`--base` is specified, honoring `--json` precedence over `--format`, calling `get_git_diff_files` in CLI so `affected_tests.py` stays free of `eidos.vcs` imports, and routing monorepo `hint_files`/diff targets cleanly like `eidos context`), regenerate tests/fixtures/cli_command_tree.json (MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B), and update cli-index-commands.adoc Public Surface."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/index_commands.py
+      body:
+        contains:
+          - "index_affected_tests_cmd"
+          - "affected-tests"
+  - operation: modify
+    target: CMP-CLI-DRIFT-COMMANDS
+    details: "Render strictly non-blocking advisory `affected_tests` in `drift_cmd` Rich and `--json` outputs in src/eidos/cli/drift_commands.py and aggregate `affected_tests` (via `_prefix_project_path`) inside `monorepo_projects` `agg_data`; update cli-drift-commands.adoc prose."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/drift_commands.py
+      body:
+        contains:
+          - "affected_tests"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: Bump CTR-EIDOS-CLI version to 3.6.0 documenting `eidos index affected-tests` (flags, formats, and `--uncommitted` default) and the advisory `affected_tests` field in `eidos drift --json`.
+    expect:
+      frontmatter:
+        version: "3.6.0"
+        status: active
+      body:
+        contains:
+          - "affected-tests"
+          - "affected_tests"
+  - operation: modify
+    target: CAP-DRIFT-DETECTION
+    details: Bump CAP-DRIFT-DETECTION version to 1.20.0 and register INV-DRIFT-AFFECTED-TESTS.
+    expect:
+      frontmatter:
+        version: "1.20.0"
+        technical.invariants.id:
+          - "INV-DRIFT-AFFECTED-TESTS"
+      body:
+        contains:
+          - "INV-DRIFT-AFFECTED-TESTS"
+  - operation: add
+    target: INV-DRIFT-AFFECTED-TESTS
+    details: Bind INV-DRIFT-AFFECTED-TESTS to tests/test_affected_tests.py::test_affected_test_selection_tiers_formatting_and_drift_advisory verifying deterministic 4-tier affected test ranking (`direct_invariant`, `code_symbols` `is_test=1` `ast_test_consumer`, `downstream_invariant`, and 2-step `query_cochanged_files` production-sibling bridge), runner formatting (`pytest`/`vitest`/`go`/`paths`/`json`), `--uncommitted` default and `--json` precedence, monorepo routing/aggregation, graceful snapshot Tier-4 fallback, and strictly non-blocking advisory `affected_tests` surfacing in `eidos drift` without ever executing user test runners.
+    expect:
+      frontmatter:
+        rule: "affected_tests"
+        test_binding: "tests/test_affected_tests.py::test_affected_test_selection_tiers_formatting_and_drift_advisory"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: Document `eidos index affected-tests` and advisory `affected_tests` in `eidos drift` in docs/guides/cli.md (using `|` or separate command examples—never `/`-joined `--cochange/--no-cochange`—inside bash fences per tests/test_docs_sync.py and MEM-AVOID-NESTED-FLAG-TOKENS-INSIDE-1C5E) and update docs-user-guides.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/guides
+      body:
+        contains:
+          - "affected-tests"
+          - "affected_tests"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: Document diff-scoped 4-tier affected test selection in docs/concepts/invariants.md and docs/concepts/architectural-index.md; update docs-core-concepts.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/concepts
+      body:
+        contains:
+          - "affected_tests"
+vcs:
+  branch: main
+  base_commit: b67596839e44525148fac7b415e9987cc9a789cc
+---
+= SpecDelta: Add Diff-Scoped Affected Test Selection
+:toc: left
+
+== Problem Statement
+Eidos maintains an exact, polyglot mapping from source files and symbols to owning components (`CMP-*`), capabilities (`CAP-*`), policies (`POL-*`), and bound invariant tests (`INV-*` `test_binding: file::func`), as well as reverse test imports (`code_symbols` `kind = 'import', is_test = 1`), AST call references (`symbol_references`), and Git co-change production siblings (`git_cochange_pairs`).
+
+Yet when an engineer or AI coding agent edits 1–3 files, they still guess which tests to run or pay for the full test suite instead of asking Eidos for the exact invariant-bound and reverse-imported test targets affected by their diff. Surfacing a deterministic, runner-ready affected test list via `eidos index affected-tests` (and as a strictly non-blocking advisory `affected_tests` field in `eidos drift`) accelerates local and agent inner loops while strictly honoring `DEC-POL-STATIC-TRACEABILITY-BOUNDARY` (Eidos never invokes project test runners).
+
+This SpecDelta is **Stage 4** of the four-part intelligence sequence and executes sequentially **after** `DLT-2026-195-ADD-ARCHITECTURAL-84C8` is committed and applied (refresh `vcs.base_commit` before `eidos delta verify DLT-2026-196`).
+
+== Proposed Specification Changes
+* **`CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-GRAPH-STORAGE` & `CNT-EIDOS-INDEX`**:
+  * Add `src/eidos/core/index/affected_tests.py` under `CMP-GRAPH-TRAVERSAL-ENGINE` (strictly zero `eidos.vcs.*` imports so `CNT-EIDOS-INDEX` never introduces a circular container edge to `CNT-EIDOS-VCS`) implementing `compute_affected_tests(conn, repo_root, eidos_dir, changed_files, *, include_cochange=True)` returning an ordered, deduplicated list of affected test targets ranked across four deterministic provenance tiers:
+    . `direct_invariant`: `INV-*` `test_binding` (`file::func`) bound to owning `CMP-*`, parent `CNT-*`, or linked `CAP-*` / `POL-*`.
+    . `ast_test_consumer`: test files resolved from `code_symbols WHERE kind = 'import' AND is_test = 1` via `resolve_import_target_files(...)` (not `code_couplings`, which intentionally excludes test files per `INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`), plus `symbol_references WHERE is_test = 1` matches restricted to files importing the changed target or unique/qualified symbols.
+    . `downstream_invariant`: `INV-*` `test_binding` targets on 1-hop downstream dependent components (`min_confidence="derived"`).
+    . `git_cochange_sibling_tests` (opt-out via `--no-cochange`): deterministic 2-step bridge using existing tables without touching `cochange.py` (`cochange.py` intentionally strips test files)—maps `changed_files -> query_cochanged_files(...)` (co-changed *production* sibling files) `->` their direct `INV-*` `test_binding` targets and reverse-importing `is_test = 1` test files (gracefully returning empty when co-change tables are absent, such as `--base`/`--head` snapshots without `.git`).
+  * Provide runner formatters (`json`, `paths`, `pytest` node IDs `file::func`, `vitest` file paths, `go` package dirs) and expose `ArchitecturalIndex.get_affected_tests(...)` in `src/eidos/core/index/graph_index.py`.
+  * Record `DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY` in `eidos/architecture/containers/index.adoc`.
+* **`CMP-DRIFT-DETECTOR`, `CMP-CLI-INDEX-COMMANDS`, `CMP-CLI-DRIFT-COMMANDS` & `CTR-EIDOS-CLI` (`3.5.0 -> 3.6.0`)**:
+  * Attach strictly non-blocking advisory `affected_tests` on `DriftCheckResult` (`src/eidos/vcs/drift.py`, `src/eidos/vcs/report.py`), never altering `is_clean`, `drift_detected`, exit code `0`, or `--fail-on-warnings`, and aggregate `affected_tests` via `_prefix_project_path` across `monorepo_projects` in `src/eidos/cli/drift_commands.py`.
+  * Add `eidos index affected-tests [--file PATH ...] [--uncommitted] [--base REF] [--head REF] [--format json|paths|pytest|vitest|go] [--cochange/--no-cochange] [--path PATH] [--json]` in `src/eidos/cli/index_commands.py` (defaulting to `--uncommitted` when no diff/file selector is given, letting `--json` override `--format`, calling `get_git_diff_files` in CLI to keep `affected_tests.py` free of `eidos.vcs` imports, and auto-routing monorepo sub-projects via `hint_files`/diff targets), regenerate `tests/fixtures/cli_command_tree.json` (`MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B`), and bump `CTR-EIDOS-CLI` to `3.6.0`.
+* **`CAP-DRIFT-DETECTION` (`1.19.0 -> 1.20.0`), `INV-DRIFT-AFFECTED-TESTS` & Documentation**:
+  * Bump `CAP-DRIFT-DETECTION` to `1.20.0`, bind `INV-DRIFT-AFFECTED-TESTS`, and document `eidos index affected-tests` and advisory `affected_tests` in `docs/guides/cli.md` (using `|` or separate bash fence examples per `tests/test_docs_sync.py` and `MEM-AVOID-NESTED-FLAG-TOKENS-INSIDE-1C5E`), `docs/concepts/invariants.md`, and `docs/concepts/architectural-index.md` (`CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`).
+
+== Implementation Plan
+1. **Affected Test Selection Engine (`CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-GRAPH-STORAGE`, `CNT-EIDOS-INDEX`)**:
+   * Create `src/eidos/core/index/affected_tests.py` (zero `eidos.vcs.*` imports) implementing `compute_affected_tests` (`code_symbols` `is_test=1` import resolution + 2-step `query_cochanged_files` production-sibling bridge) and runner formatters (`json`, `paths`, `pytest`, `vitest`, `go`), and wire `ArchitecturalIndex.get_affected_tests` in `src/eidos/core/index/graph_index.py`.
+   * Update `eidos/architecture/components/graph-traversal-engine.adoc`, `eidos/architecture/components/graph-storage.adoc`, and record `DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY` in `eidos/architecture/containers/index.adoc`.
+2. **Advisory Drift Surfacing (`CMP-DRIFT-DETECTOR`)**:
+   * Wire strictly non-blocking advisory `affected_tests` into `detect_drift` (`src/eidos/vcs/drift.py`) and remediation/report formatting (`src/eidos/vcs/report.py`; `CNT-EIDOS-VCS` covered via `CMP-DRIFT-DETECTOR`), degrading Tier 4 gracefully when co-change tables are absent on snapshot runs.
+   * Update `eidos/architecture/components/drift-detector.adoc`.
+3. **CLI Commands, Monorepo Aggregation, Snapshot & Contract (`CMP-CLI-INDEX-COMMANDS`, `CMP-CLI-DRIFT-COMMANDS`, `CTR-EIDOS-CLI`)**:
+   * Add `index_affected_tests_cmd` (`eidos index affected-tests` with `--uncommitted` default, `--json` precedence, CLI-side `get_git_diff_files`, and monorepo auto-routing) in `src/eidos/cli/index_commands.py` and render/aggregate advisory `affected_tests` (via `_prefix_project_path`) in `src/eidos/cli/drift_commands.py` (`CNT-EIDOS-CLI` covered via both components).
+   * Regenerate `tests/fixtures/cli_command_tree.json` (`MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B`).
+   * Update `cli-index-commands.adoc`, `cli-drift-commands.adoc`, and bump `eidos/architecture/contracts/cli.adoc` to `3.6.0`.
+4. **Docs, Invariant & Verification (`CAP-DRIFT-DETECTION`, `INV-DRIFT-AFFECTED-TESTS`, `CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`)**:
+   * Synchronize `docs/guides/cli.md` (with `|` or separate bash fence examples per `tests/test_docs_sync.py`), `docs/concepts/invariants.md`, `docs/concepts/architectural-index.md`, `docs-user-guides.adoc`, and `docs-core-concepts.adoc` (`CNT-EIDOS-DOCS` covered via both components).
+   * Bump `eidos/domains/vcs-lifecycle/capabilities/drift-detection.adoc` to `1.20.0` adding `INV-DRIFT-AFFECTED-TESTS`.
+   * Add `tests/test_affected_tests.py::test_affected_test_selection_tiers_formatting_and_drift_advisory` (achieving `>90%` statement coverage per `POL-STATEMENT-TEST-COVERAGE`), run targeted pytest + `tests/test_docs_sync.py` + diff coverage + `eidos delta verify DLT-2026-196` + `eidos drift --uncommitted --json`.

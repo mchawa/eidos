@@ -4,7 +4,7 @@ id: CAP-DRIFT-DETECTION
 title: "Git-Native Spec-to-Code Drift Detection"
 domain: DOM-VCS-LIFECYCLE
 status: active
-version: "1.19.0"
+version: "1.20.0"
 
 business:
   personas:
@@ -69,6 +69,9 @@ technical:
     - id: INV-PHP-VALIDATION-AND-DRIFT-TRACEABILITY
       rule: "CMP-SPEC-VALIDATOR, CMP-ARCHITECTURE-BOUNDARY-VALIDATOR, and CMP-INVARIANT-TRACEABILITY-VERIFIER must validate PHP namespace-qualified Public Surface declarations (flagging missing or colliding ambiguous short names), classify PHP declaration-level vs body/hook/PHPDoc-only drift accurately, and reject unconditionally skipped, incomplete, todo, or ambiguous PHPUnit/Pest test bindings without executing PHP."
       test_binding: "tests/test_drift.py::test_php_public_surface_validation_declaration_drift_and_disabled_test_rejection"
+    - id: INV-DRIFT-AFFECTED-TESTS
+      rule: "CMP-GRAPH-TRAVERSAL-ENGINE (affected_tests.py::compute_affected_tests, format_affected_tests, strictly free of eidos.vcs imports), ArchitecturalIndex.get_affected_tests, 'eidos index affected-tests', and 'eidos drift' must deterministically rank diff-scoped affected_tests across four tiers (direct_invariant, code_symbols is_test=1 ast_test_consumer + scoped symbol_references, 1-hop derived downstream_invariant, and 2-step query_cochanged_files git_cochange_sibling_tests with graceful empty fallback when co-change tables are absent), format json/paths/pytest/vitest/go outputs with --uncommitted default and --json precedence, auto-route and aggregate monorepo projects, and surface strictly non-blocking advisory affected_tests in eidos drift without ever invoking user test runners."
+      test_binding: "tests/test_affected_tests.py::test_affected_test_selection_tiers_formatting_and_drift_advisory"
 ---
 = Capability: Git-Native Spec-to-Code Drift Detection
 :toc: left
@@ -91,4 +94,5 @@ By leveraging the SQLite Knowledge Graph (`eidos/.cache/index.db`), drift detect
 * **Executable Import Boundary & Monotonic Ratchet Enforcement (`INV-DRIFT-IMPORT-BOUNDARY-RATCHET`, `DEC-VCS-EXECUTABLE-IMPORT-RATCHET`)**: Evaluates `ARCH-*.import_boundaries` and `CNT-*/CMP-*.import_boundary` against snapshot-synced `ast_import` and `ast_http` `code_couplings`, failing closed with `boundary_violations` when forbidden couplings or `ratchet_baseline` count increases occur while surfacing non-blocking `ratchet_shrink_candidates` tightening advisories.
 * **Untouched Sibling Consumer Discovery (`INV-DRIFT-UNTOUCHED-CONSUMERS`, `DEC-VCS-UNTOUCHED-CONSUMERS-ADVISORY`)**: Surfaces deterministic, severity-sorted non-blocking `untouched_consumers` identifying governed source files outside the diff that import and reference changed, removed, or body-modified symbols (including 1-hop re-export barrels and deleted targets) across JSON and Rich terminal outputs.
 * **Diff-Affected Team Operational Memories (`INV-DRIFT-AFFECTED-MEMORIES-ADVISORY`)**: Deterministically matches diff-changed non-memory files and `touched_components` against active non-archived `agent/memory` entries isolated to `eval_root` on `--base`/`--head` runs (`find_affected_memories`), surfacing freshness-annotated `affected_memories` in JSON and Rich terminal outputs strictly outside blocking drift verdicts and `--fail-on-warnings`.
+* **Diff-Scoped Affected Test Selection (`INV-DRIFT-AFFECTED-TESTS`, `DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY`)**: Surfacing strictly non-blocking advisory `affected_tests` in `eidos drift` (Rich, `--json`, `generate_remediation_prompt`, and `monorepo_projects` aggregation) alongside `eidos index affected-tests` across four deterministic provenance tiers (`direct_invariant`, `ast_test_consumer`, `downstream_invariant`, `git_cochange_sibling_tests`) without ever invoking user test runners.
 * **Direct Mode Frictionless Co-evolution**: Enabling developers and autonomous agents to write code first and instantly reconcile specifications in the same commit.

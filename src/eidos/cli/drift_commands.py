@@ -51,6 +51,7 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "ready_to_apply_deltas": result.ready_to_apply_deltas,
         "untouched_consumers": result.untouched_consumers,
         "affected_memories": result.affected_memories,
+        "affected_tests": result.affected_tests,
     }
 
 
@@ -266,6 +267,17 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
                 )
         if len(result.affected_memories) > 10:
             console.print(f"  [dim]... and {len(result.affected_memories) - 10} more (use --json for full list)[/dim]")
+
+    if result.affected_tests:
+        console.print("\n[bold cyan]→ Affected Tests to Run (Advisory):[/bold cyan]")
+        for at in result.affected_tests[:15]:
+            tgt = escape(str(at.get("target") or at.get("file") or ""))
+            tier = escape(str(at.get("tier") or ""))
+            reasons = at.get("reasons") or []
+            reason_suffix = f" — {escape(str(reasons[0]))}" if reasons else ""
+            console.print(f"  [cyan]• {tgt}[/cyan] [dim]\\[{tier}][/dim]{reason_suffix}")
+        if len(result.affected_tests) > 15:
+            console.print(f"  [dim]... and {len(result.affected_tests) - 15} more (use --json for full list)[/dim]")
 
     has_advisory_warnings = bool(result.validation_warnings or result.ready_to_apply_deltas)
     if result.is_clean and eff_fail_on_warnings and has_advisory_warnings:
@@ -486,6 +498,33 @@ def drift_cmd(
                     for p in project_entries
                     for r in p.get("remediation_suggestions", [])
                 ],
+                "affected_tests": sorted(
+                    [
+                        {
+                            **at,
+                            "project_root": p["project_root"],
+                            "file": _prefix_project_path(p["project_root"], str(at.get("file") or "")),
+                            "target": (
+                                f"{_prefix_project_path(p['project_root'], str(at.get('file') or ''))}::{at['test_name']}"
+                                if at.get("test_name")
+                                else _prefix_project_path(
+                                    p["project_root"], str(at.get("target") or at.get("file") or "")
+                                )
+                            ),
+                            "triggered_by": [
+                                _prefix_project_path(p["project_root"], str(tb))
+                                for tb in (at.get("triggered_by") or [])
+                            ],
+                        }
+                        for p in project_entries
+                        for at in p.get("affected_tests", [])
+                    ],
+                    key=lambda item: (
+                        item["tier_rank"] if isinstance(item.get("tier_rank"), int) else 99,
+                        str(item.get("file") or ""),
+                        str(item.get("target") or ""),
+                    ),
+                ),
             }
             console.print_json(data=agg_data)
 

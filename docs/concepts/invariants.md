@@ -139,3 +139,16 @@ Verify invariant coverage at any time with:
 eidos drift --uncommitted
 ```
 
+---
+
+## 6. Diff-Scoped Affected Test Selection (`eidos index affected-tests`)
+
+Because Eidos statically links source files to owning `CMP-*`/`CNT-*` specs, bound `INV-*` `test_binding`s, reverse AST test imports (`code_symbols` `kind = 'import', is_test = 1`), test call references (`symbol_references` `is_test = 1`), and Git co-change production siblings, it can deterministically compute the minimal set of affected tests for any diff without executing your test runner:
+
+1. **`direct_invariant`**: Bound `INV-*` `test_binding` (`file::func`) targets on owning `CMP-*`/`CNT-*` and directly linked `CAP-*`/`POL-*` specs.
+2. **`ast_test_consumer`**: Directly modified test files, test files importing changed modules (`code_symbols` `is_test = 1`), and scoped `symbol_references` (`is_test = 1`) callers.
+3. **`downstream_invariant`**: Bound `INV-*` targets on 1-hop downstream dependents (`min_confidence = "derived"`).
+4. **`git_cochange_sibling_tests`**: 2-step bridge via `query_cochanged_files` mapping historically co-changed production sibling files to their direct `INV-*` bindings and reverse-importing test files (opt-out via `--no-cochange`).
+
+Query affected tests directly via `eidos index affected-tests --format pytest|vitest|go|paths|json` or inspect the strictly non-blocking advisory `affected_tests` field in `eidos drift`.
+

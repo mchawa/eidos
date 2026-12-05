@@ -254,13 +254,13 @@ Options:
 * `--head REF`: Head git reference (defaults to `HEAD`; commit-range checks load specs and `eidos/eidos.yaml` strictly from `--head`).
 * `--uncommitted, -u`: Analyze uncommitted working tree and staged changes instead of branch diff.
 * `--path, -p PATH`: Path to eidos specifications directory (defaults to `./eidos`).
-* `--json`: Output raw JSON verification result (including `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, and strictly non-blocking diff-scoped `affected_memories`).
+* `--json`: Output raw JSON verification result (including `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`).
 * `--strict / --no-strict`: Treat body-only code changes as drift unless accompanied by a 1-hop spec, active SpecDelta, or test update (resolves default from `drift.strict` / `EIDOS_DRIFT_STRICT`).
-* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, and `affected_memories` remain strictly non-blocking review advisories.
+* `--fail-on-warnings / --no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is active (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
 * `--warn-only / --no-warn-only`: Do not exit with code 1 when drift is detected (resolves default from `drift.warn_only` / `EIDOS_DRIFT_WARN_ONLY`).
 
 Exit Codes:
-* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
+* `0`: Specifications and code are synchronized, all schemas, import boundaries, and bindings valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is active).
 * `1`: Spec-to-code drift detected, architectural import `boundary_violations` detected, unowned structural code found, specification or `eidos/eidos.yaml` validation errors found, uncovered/orphan invariants detected, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 > [!IMPORTANT]
@@ -499,6 +499,28 @@ Options:
 * `--semantic / --no-semantic`: Enable or disable Harrier ONNX Hybrid RRF during evaluation when provisioned (defaults to `context.semantic.enabled`).
 * `--compare-semantic`: Run both lexical BM25 and Harrier Hybrid RRF passes side-by-side when embeddings are ready.
 * `--json`: Output retrieval evaluation metrics as machine-readable JSON.
+* `-p, --path PATH`: Path to specifications directory (default: `eidos`).
+
+#### `eidos index affected-tests`
+Deterministically select diff-scoped affected tests across four provenance tiers (`direct_invariant`, `ast_test_consumer` via `code_symbols` `is_test = 1` imports + scoped `symbol_references`, 1-hop `downstream_invariant`, and opt-out 2-step `git_cochange_sibling_tests`) without ever executing user test runners. Defaults to `--uncommitted` when none of `--file`, `--uncommitted`, or `--base` is passed.
+
+```bash
+eidos index affected-tests
+eidos index affected-tests --uncommitted --format pytest
+eidos index affected-tests --file src/eidos/core/index/hotspots.py --format paths
+eidos index affected-tests --base origin/main --head HEAD --no-cochange --json
+eidos index affected-tests --cochange --format vitest
+eidos index affected-tests --format go
+```
+
+Options:
+* `-f, --file TEXT`: Target changed file path(s) or comma-separated paths.
+* `-u, --uncommitted`: Select affected tests for uncommitted working-tree and staged Git changes (default when no selector is passed).
+* `-b, --base TEXT`: Select affected tests for files changed relative to a base Git reference (e.g. `origin/main`).
+* `--head TEXT`: Head Git reference when selecting with `--base` (default: `HEAD`).
+* `--format TEXT`: Output format: `json`, `paths`, `pytest`, `vitest`, or `go` (defaults to Rich table; overridden by `--json`).
+* `--cochange / --no-cochange`: Enable or disable Tier 4 Git co-change sibling test suggestions (defaults to `context.cochange.enabled`).
+* `--json`: Output affected tests as machine-readable JSON (takes precedence over `--format`).
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 ---

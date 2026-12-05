@@ -201,4 +201,15 @@ def generate_remediation_prompt(report: Any) -> str:
         lines.append("Recommended Actions:")
         for rem in remediation:
             lines.append(f"- {rem}")
+
+    affected_tests = list(getattr(report, "affected_tests", None) or [])
+    if affected_tests:
+        lines.append("")
+        lines.append("Affected Tests to Run (Advisory):")
+        for item in affected_tests[:15]:
+            target = str(item.get("target") or item.get("file") or "").strip()
+            tier = str(item.get("tier") or "").strip()
+            if target:
+                tier_suffix = f" [{tier}]" if tier else ""
+                lines.append(f"- `{target}`{tier_suffix}")
     return "\n".join(lines)

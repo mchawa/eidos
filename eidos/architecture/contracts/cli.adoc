@@ -3,7 +3,7 @@ type: tech/contract
 id: CTR-EIDOS-CLI
 title: "Eidos Command-Line Interface Contract"
 status: active
-version: "3.5.0"
+version: "3.6.0"
 protocol: "cli_args"
 container: "CNT-EIDOS-CLI"
 specification_file: "src/eidos/cli/main.py"
@@ -84,6 +84,7 @@ Manages the embedded SQLite architectural knowledge graph and FTS5 hybrid search
   - `semantic [action] [--model <variant>] [--force] [--path <path>] [--json]`: Manages and inspects the optional SHA-256 verified Harrier-OSS-v1-0.6B ONNX semantic embedding index (`status`, `setup`, or `sync`, resolving `--model` from `context.semantic.variant` and mirror base URL from `context.semantic.model_mirror_url`).
   - `health [--path <path>] [--json]`: Displays a deterministic architecture governance health scorecard quantifying source file ownership coverage (and unowned files), active `CNT-*`/`CMP-*` `== Public Surface` coverage, verified `CTR-*` `specification_file` coverage, active `CAP-*` bound-invariant coverage, validation warning counts, `ratchet_baseline` import debt, and strictly advisory `hotspots` (top-N ranked risk components) and bidirectional code-only `shadow_boundary_violations` in Rich table or `--json` format (always preserving exit code `0`).
   - `eval [--commits <n>] [--max-files <n>] [--top-k <k>] [--tier <tier>] [--semantic/--no-semantic] [--compare-semantic] [--path <path>] [--json]`: Runs deterministic read-only Git-history commit replay (`eidos index eval`) to score Recall@K, MRR, Context Hit@Budget, blind-spot components, and optional side-by-side lexical vs. Harrier Hybrid RRF deltas (`--compare-semantic`) with zero external AI calls.
+  - `affected-tests [--file <path> ...] [--uncommitted] [--base <ref>] [--head <ref>] [--format <json|paths|pytest|vitest|go>] [--cochange/--no-cochange] [--path <path>] [--json]`: Selects deterministic diff-scoped affected tests across four provenance tiers (`direct_invariant`, `ast_test_consumer`, `downstream_invariant`, `git_cochange_sibling_tests`), defaulting to `--uncommitted` when no selector is passed, honoring `--json` precedence over `--format`, auto-routing monorepo sub-projects, and formatting runner-ready invocations without ever invoking test runners.
 
 === `eidos memory`
 Manages Git-native team operational memories (`type: agent/memory`, `MEM-*`) stored under `eidos/memory/` and `eidos/memory/archive/`.
@@ -150,11 +151,11 @@ Detects spec-to-code drift, schema validity (including `<eidos_dir>/eidos.yaml` 
   - `--path, -p`: Path to the specifications directory (default: `eidos`).
   - `--uncommitted, -u`: Analyze uncommitted working tree and staged changes instead of branch diff.
   - `--strict/--no-strict`: Enforce strict drift detection on behavioral (`body_only_code_files`) modifications, requiring a substantive 1-hop specification update, an active SpecDelta target, or a modified bound test file (resolves default from `drift.strict` / `EIDOS_DRIFT_STRICT`).
-  - `--json`: Output raw JSON verification result, including `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, and strictly non-blocking diff-scoped `affected_memories`.
-  - `--fail-on-warnings/--no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is set (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, and `affected_memories` remain strictly non-blocking review advisories.
+  - `--json`: Output raw JSON verification result, including `structural_code_files`, `body_only_code_files`, `trivially_covered_files`, `boundary_violations`, `ratchet_shrink_candidates`, non-blocking `validation_warnings`, diff-scoped `ready_to_apply_deltas`, advisory `untouched_consumers`, strictly non-blocking diff-scoped `affected_memories`, and strictly non-blocking diff-scoped `affected_tests`.
+  - `--fail-on-warnings/--no-fail-on-warnings`: Exit with code `1` when advisory `validation_warnings` or `ready_to_apply_deltas` are non-empty unless effective `warn_only` is set (resolves default from `drift.fail_on_warnings` / `EIDOS_DRIFT_FAIL_ON_WARNINGS`); `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, and `affected_tests` remain strictly non-blocking review advisories.
   - `--warn-only/--no-warn-only`: Do not exit with code 1 on drift (resolves default from `drift.warn_only` / `EIDOS_DRIFT_WARN_ONLY`).
 * **Exit Codes**:
-  - `0`: Specifications and code are synchronized, all schemas valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is enabled).
+  - `0`: Specifications and code are synchronized, all schemas valid, invariant tests green (advisory `ratchet_shrink_candidates`, `untouched_consumers`, `affected_memories`, `affected_tests`, `validation_warnings`, and `ready_to_apply_deltas` do not fail exit code `0`, though `validation_warnings` and `ready_to_apply_deltas` escalate when effective `fail_on_warnings` is enabled).
   - `1`: Spec-to-code drift detected, shallow-clone history insufficient, specification or `eidos/eidos.yaml` validation errors, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 === `eidos init [PATH]`

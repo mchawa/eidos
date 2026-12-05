@@ -1089,3 +1089,224 @@ def index_eval_cmd(
         console.print(bs_tbl)
 
     console.print(f"[dim]Note: {escape(str(result.get('note') or ''))}[/dim]")
+
+
+@index_app.command("affected-tests")
+def index_affected_tests_cmd(
+    files: list[str] | None = typer.Option(
+        None,
+        "--file",
+        "-f",
+        help="Target changed file path(s) or comma-separated paths.",
+    ),
+    uncommitted: bool = typer.Option(
+        False,
+        "--uncommitted",
+        "-u",
+        help="Select affected tests for uncommitted working-tree and staged Git changes (default when no selector is passed).",
+    ),
+    base: str | None = typer.Option(
+        None,
+        "--base",
+        "-b",
+        help="Select affected tests for files changed relative to a base Git reference (e.g. 'origin/main').",
+    ),
+    head: str = typer.Option(
+        "HEAD",
+        "--head",
+        help="Head Git reference when selecting with --base (defaults to 'HEAD').",
+    ),
+    fmt: str | None = typer.Option(
+        None,
+        "--format",
+        help="Output format: json, paths, pytest, vitest, or go (defaults to Rich table; overridden by --json).",
+    ),
+    cochange: bool = typer.Option(
+        True,
+        "--cochange/--no-cochange",
+        help="Enable or disable Tier 4 Git co-change sibling test suggestions.",
+    ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        "-p",
+        help="Path to eidos directory (defaults to ./eidos).",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Output affected tests as machine-readable JSON (takes precedence over --format).",
+    ),
+):
+    """Select deterministic diff-scoped affected tests across invariant bindings, AST test imports, downstream dependents, and co-change siblings."""
+    from eidos.cli._shared import (
+        discover_workspace_eidos_dirs,
+        format_rel_eidos_paths,
+        has_eidos_markers,
+        resolve_git_diff_workspace_eidos_dirs,
+        resolve_hint_eidos_dirs,
+    )
+    from eidos.core.index.affected_tests import SUPPORTED_AFFECTED_TEST_FORMATS, format_affected_tests
+    from eidos.core.workspace.project import is_excluded_by_config, normalize_rel_path
+    from eidos.vcs.diff import GitResolutionError, get_git_diff_files
+
+    if fmt is not None and fmt.strip().lower() not in SUPPORTED_AFFECTED_TEST_FORMATS:
+        valid_str = ", ".join(sorted(SUPPORTED_AFFECTED_TEST_FORMATS))
+        msg = f"Invalid --format '{fmt}'. Expected one of: {valid_str}."
+        if json_output:
+            typer.echo(orjson.dumps({"error": msg}).decode("utf-8"))
+        else:
+            console.print(f"[bold red]Error:[/bold red] {escape(msg)}")
+        raise typer.Exit(code=1)
+
+    eff_fmt = "json" if json_output else (fmt.strip().lower() if fmt is not None else None)
+    is_json_mode = eff_fmt == "json"
+
+    split_files: list[str] = []
+    for raw_f in files or ():
+        for part in str(raw_f).split(","):
+            cleaned = part.strip()
+            if cleaned:
+                split_files.append(cleaned)
+
+    use_uncommitted = uncommitted or (not split_files and base is None)
+    effective_path = path
+
+    if split_files and not is_explicit_cli_path(path):
+        spanned = resolve_hint_eidos_dirs(split_files)
+        if len(spanned) > 1:
+            rel_spanned = format_rel_eidos_paths(spanned)
+            msg = (
+                f"Files span multiple sub-projects ({', '.join(rel_spanned)}). "
+                "Pass '--path <subproject>/eidos' to select one."
+            )
+            if is_json_mode:
+                typer.echo(orjson.dumps({"error": msg, "discovered_subprojects": rel_spanned}).decode("utf-8"))
+            else:
+                console.print(f"[bold red]Error:[/bold red] {escape(msg)}")
+            raise typer.Exit(code=1)
+
+    if (use_uncommitted or base is not None) and not split_files and not is_explicit_cli_path(path):
+        workspace_projects = discover_workspace_eidos_dirs()
+        has_root_eidos = has_eidos_markers(Path("eidos"))
+        if len(workspace_projects) > 1 or (workspace_projects and not has_root_eidos):
+            try:
+                dirty_projects = resolve_git_diff_workspace_eidos_dirs(
+                    base_ref=base,
+                    head_ref=head,
+                    uncommitted=use_uncommitted,
+                    eidos_dirs=workspace_projects,
+                )
+            except GitResolutionError as exc:
+                if is_json_mode:
+                    typer.echo(orjson.dumps({"error": str(exc)}).decode("utf-8"))
+                else:
+                    console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
+                raise typer.Exit(code=1) from None
+            if len(dirty_projects) == 1:
+                effective_path = dirty_projects[0]
+            elif len(dirty_projects) > 1:
+                rel_dirty = format_rel_eidos_paths(dirty_projects)
+                msg = (
+                    f"Changes span multiple sub-projects ({', '.join(rel_dirty)}). "
+                    "Pass '--path <subproject>/eidos' to select one."
+                )
+                if is_json_mode:
+                    typer.echo(orjson.dumps({"error": msg, "discovered_subprojects": rel_dirty}).decode("utf-8"))
+                else:
+                    console.print(f"[bold red]Error:[/bold red] {escape(msg)}")
+                raise typer.Exit(code=1)
+            elif not has_root_eidos:
+                # No dirty files across any sub-project in a rootless monorepo -> clean empty result
+                if eff_fmt is not None:
+                    out_empty = format_affected_tests([], eff_fmt, changed_files=[], include_cochange=cochange)
+                    if out_empty:
+                        typer.echo(out_empty)
+                else:
+                    console.print("[dim]No changed files found; 0 affected tests.[/dim]")
+                return
+
+    hint_files = split_files if (split_files and not is_explicit_cli_path(effective_path)) else None
+    eidos_dir = require_cli_eidos_dir(effective_path, hint_files=hint_files, json_output=is_json_mode)
+    repo_cfg = load_cli_repo_config(eidos_dir, json_output=is_json_mode)
+    eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
+    ws_exclude = tuple(repo_cfg.workspace.exclude)
+
+    resolved_eidos = eidos_dir.resolve()
+    repo_root = (resolved_eidos.parent if resolved_eidos.name == "eidos" else find_repo_root(resolved_eidos)).resolve()
+    cwd_res = Path.cwd().resolve()
+
+    changed_files: list[str] = []
+    if split_files:
+        for raw_f in split_files:
+            p_f = Path(raw_f)
+            abs_cand = p_f.resolve() if p_f.is_absolute() else (cwd_res / p_f).resolve()
+            if abs_cand.is_relative_to(repo_root) and (abs_cand.exists() or not (repo_root / p_f).exists()):
+                norm_f = normalize_rel_path(abs_cand.relative_to(repo_root).as_posix())
+            else:
+                norm_f = normalize_rel_path(raw_f)
+            if norm_f and norm_f not in changed_files:
+                changed_files.append(norm_f)
+
+    if use_uncommitted or base is not None:
+        try:
+            diff_files = get_git_diff_files(
+                repo_root=repo_root,
+                base_ref=base,
+                head_ref=head,
+                uncommitted=use_uncommitted,
+                repo_config=repo_cfg,
+                eidos_dir=resolved_eidos,
+            )
+        except GitResolutionError as exc:
+            if is_json_mode:
+                typer.echo(orjson.dumps({"error": str(exc)}).decode("utf-8"))
+            else:
+                console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from None
+        for df in diff_files:
+            norm_df = normalize_rel_path(df)
+            if (
+                norm_df
+                and norm_df not in changed_files
+                and not (ws_exclude and is_excluded_by_config(norm_df, ws_exclude))
+            ):
+                changed_files.append(norm_df)
+
+    idx = get_architectural_index(eidos_dir=eidos_dir, repo_root=repo_root)
+    affected = idx.get_affected_tests(changed_files, include_cochange=eff_cochange)
+
+    if eff_fmt is not None:
+        formatted = format_affected_tests(
+            affected,
+            eff_fmt,
+            changed_files=changed_files,
+            include_cochange=eff_cochange,
+        )
+        if formatted:
+            typer.echo(formatted)
+        return
+
+    if not affected:
+        console.print(f"[dim]No affected tests found for {len(changed_files)} changed file(s).[/dim]")
+        return
+
+    table = Table(
+        title=f"Diff-Scoped Affected Tests ({len(affected)} target(s) from {len(changed_files)} changed file(s))",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    table.add_column("Tier", style="bold magenta", no_wrap=True)
+    table.add_column("Test Target", style="bold white")
+    table.add_column("Reason", style="dim")
+    for item in affected:
+        reasons = item.get("reasons") or []
+        reason_text = str(reasons[0]) if reasons else ""
+        if len(reasons) > 1:
+            reason_text = f"{reason_text} (+{len(reasons) - 1})"
+        table.add_row(
+            escape(str(item.get("tier") or "")),
+            escape(str(item.get("target") or item.get("file") or "")),
+            escape(reason_text),
+        )
+    console.print(table)
