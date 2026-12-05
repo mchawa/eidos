@@ -1,0 +1,85 @@
+---
+type: delta/mutation
+id: DLT-2026-197-IMPROVE-TASK-432F
+title: "Improve Task-Based Context Slicing Recall via Rank-Ordered Retention, Polyglot Symbol/Path Lookup, and Defined-Symbol FTS Projection"
+status: applied
+intent:
+  kind: feature
+  motivation: "Graduate EXP-2026-015 into a universal, polyglot, corpus-size-invariant production design: close the gap between FTS5 search recall and task-only guardrails context slicing recall (+14.5 pp Hit@Budget, +16.4 pp Component Recall, +15.8 pp File Recall, +0.4 pp Search Recall@5, +0.024 Search MRR@5 on live n=117 commits with zero budget overruns, zero stop-word lists, and zero AI calls) via rank-ordered Stage 2 trimming across direct invariants and components, deferred inferred parent-container ordering, O(log N) exact defined-symbol and polyglot _CODE_EXTS segment-anchored path lookups, and component-defined AST symbol/stem projection into specs_fts.symbols."
+mutations:
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Record DEC-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION (graduated from EXP-2026-015) and document rank-ordered task-only guardrails retention, deferred inferred parent-container ordering, and O(log N) exact defined-symbol plus polyglot _CODE_EXTS segment-anchored path resolution in context.py and context_models.py."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION"
+      body:
+        contains:
+          - "DEC-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION"
+          - "code_symbols"
+          - "direct_rank_map"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Extend _project_ast_code_symbols_into_fts in spec_edges.py to project component-defined non-test AST symbols (classes, interfaces, structs, enums, callables, variables; never kind='import') and non-trivial source file stems (with entrypoint parent-directory fallback) into specs_fts.symbols with a non-destructive metadata.key = 'ast_fts_symbols_enriched' backfill in sync.py."
+    expect:
+      body:
+        contains:
+          - "ast_fts_symbols_enriched"
+          - "specs_fts"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH to 1.19.0 and bind INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION."
+    expect:
+      frontmatter:
+        version: "1.19.0"
+        technical.invariants.id:
+          - "INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION"
+      body:
+        contains:
+          - "INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION"
+  - operation: add
+    target: INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION
+    details: "Enforce universal rank-ordered task guardrails retention, deferred inferred parent-container ordering without displacing explicit IDs or FTS rank #1, O(log N) exact defined-symbol and polyglot _CODE_EXTS segment-anchored path lookup without stop-word lists, and component-defined AST symbol/stem FTS projection (excluding kind='import') with non-destructive backfill."
+    expect:
+      frontmatter:
+        rule: "Task-only guardrails context slicing (CMP-TIERED-CONTEXT-COMPRESSOR) and index-time AST FTS projection (CMP-INCREMENTAL-SYNC-ENGINE) must retain direct task-matched components and invariants via rank-ordered budget eviction within configured tier limits (preserving at least 1 item per matched section and respecting invariant-first rank order), defer inferred owning parent containers behind direct task-matched components without altering --file/--component ordering or displacing explicit entity IDs and FTS rank #1, resolve exact defined compound symbols (code_symbols, is_test=0, kind!='import') and polyglot _CODE_EXTS segment-anchored paths (symbol_mappings) with ambiguity gating and zero language-specific stop-word lists, and project only component-defined non-test AST symbols plus source file stems (with entrypoint parent-directory fallback, never kind='import') into specs_fts.symbols via a non-destructive ast_fts_symbols_enriched metadata backfill."
+        test_binding: "tests/test_context.py::test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symbols"
+vcs:
+  branch: main
+  base_commit: bd0bd5bc9effeff8ea8193218cb78f33bd6d5e60
+---
+= SpecDelta: Improve Task-Based Context Slicing Recall via Rank-Ordered Retention, Polyglot Symbol/Path Lookup, and Defined-Symbol FTS Projection
+:toc: left
+
+== Problem Statement
+
+Empirical Git-history replay in `EXP-2026-015` (`HEAD = 458407f`, `n = 117` evaluated commits on a frozen `index.db`, `tier=guardrails`) revealed a ~29 pp gap between `eidos index search` Recall@5 (`65.7%`) and `eidos context -t` Component/File Recall (`36.7%` / `37.9%`), driven by three universal, repo-agnostic bottlenecks:
+
+1. **Premature Component Collapse on `--task` Queries**: Whenever a `--task` query also matches a `CAP-*`, `INV-*`, or `POL-*`, `_enforce_token_budget` collapses `self.components` down to `1` before compacting metadata or trimming lower-ranked secondary items—evicting `46.9%` (`84 / 179`) of missed components that were already in FTS Top-12.
+2. **Parent-Container Interleaving on `--task` Queries**: Inserting the inferred parent `CNT-*` of direct hit `#1` into slot `#2` displaces real direct FTS component hits into the eviction zone.
+3. **Unresolved AST Symbols & Source File Stems**: `_project_ast_code_symbols_into_fts` skips non-primary helper definitions, `variable` constants, and source file stems (including parent directories of polyglot entrypoint files such as `index.ts`, `mod.rs`, `main.go`), and `build_tiered_context_slice(task=...)` does not resolve exact defined compound identifiers or file paths against `code_symbols` / `symbol_mappings`.
+
+== Proposed Specification Changes
+
+1. **`CMP-TIERED-CONTEXT-COMPRESSOR` (`context.py`, `context_models.py`)**:
+   * **Universal Rank-Ordered Task Guardrails Retention**: For `--task`-only `guardrails` slices, compact secondary metadata and trim extra contracts/policies/capabilities down to `1` before running rank-ordered tail eviction across direct invariants and direct task-matched components (`direct_rank_map`, always preserving `>= 1` item per matched section within configured tier budgets—zero hardcoded slot caps and zero special-case invariant toggles).
+   * **Task-Only Deferred Parent Ordering**: Preserve immediate parent-container interleaving for `--file` and `--component` queries; for `--task`-only queries, place direct task-matched components ahead of inferred parent containers (`Owning container of ...`).
+   * **Polyglot Exact Symbol & Path Lookup**: Resolve exact defined compound identifiers (`code_symbols`, `is_test = 0`, `kind != 'import'`, using indexed `WHERE symbol IN (...)`) and polyglot `_CODE_EXTS`-derived segment-anchored paths (`symbol_mappings`, `kind IN ('source_path', 'owned_path', 'inferred_path')`) with `max_ambiguity = 2` and zero stop-word lists, placed strictly after explicit entity IDs (`_ENTITY_ID_TOKEN_RE`) and FTS rank `#1` so anchor/top-1 hits are never displaced.
+2. **`CMP-INCREMENTAL-SYNC-ENGINE` (`spec_edges.py`, `sync.py`)**:
+   * **Component-Defined AST FTS Projection**: Extend `_project_ast_code_symbols_into_fts` to project only component-defined non-test AST symbols (`class`, `function`, `method`, `interface`, `struct`, `enum`, `variable` across primary and secondary owners—never `kind = 'import'`) and non-trivial source file stems (with parent-directory fallback for entrypoint filenames such as `__init__`, `index`, `main`, `mod`, `lib`, `route`, `page`, `layout`) plus decompounded sub-tokens into `specs_fts.symbols`, with a non-destructive one-time `metadata.key = 'ast_fts_symbols_enriched'` backfill in `sync.py` (preserving warm `spec_embeddings` without bumping `SCHEMA_VERSION`).
+3. **`CAP-AST-CODE-GRAPH` & `EXP-2026-015`**:
+   * Bump `CAP-AST-CODE-GRAPH` to `1.19.0`, add `INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION` bound to `tests/test_context.py::test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symbols`, and graduate `EXP-2026-015` to `status: adopted` (recording the post-review rejection of Lever D, Lever E's raw `-18.0` BM25 gate, `kind = 'import'` FTS projection, and language-specific stop-word lists).
+
+== Implementation Plan
+
+1. **Index-Time AST FTS Enrichment**:
+   * `src/eidos/core/index/spec_edges.py` — Project component-defined non-test AST symbols and source file stems (with entrypoint parent-directory fallback) into `specs_fts.symbols` without `kind = 'import'` pollution or stop-word lists.
+   * `src/eidos/core/index/sync.py` — Add non-destructive `ast_fts_symbols_enriched` metadata backfill check in `check_index_dirty` and `sync_index` (mirroring `test_imports_indexed`).
+2. **Task-Only Context Slicing Recall & Universal Rank-Ordered Retention**:
+   * `src/eidos/core/index/context.py` — Add `O(log N)` indexed `_resolve_task_symbol_and_path_components` (placed after explicit IDs and FTS `#1`) and task-only deferred parent-container ordering.
+   * `src/eidos/core/index/context_models.py` — Replace hardcoded component/invariant caps with universal rank-ordered Stage 2 eviction across `(invariants, components)` via `direct_rank_map`.
+3. **Tests & Living Specifications**:
+   * `tests/test_context.py` — Add `test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symbols` bound to `INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION` covering polyglot repos (`.ts`, `.vue`, `.kt`, `.cpp`, `.swift`, container-only repos, entrypoint parent-dir stems), zero `kind='import'` pollution, monotonic rank preservation (never displacing explicit IDs or FTS `#1`), rank-ordered eviction for both component-first and invariant-first tasks, and `>= 90%` diff-line statement coverage.
+   * Update `eidos/architecture/components/tiered-context-compressor.adoc`, `eidos/architecture/components/incremental-sync-engine.adoc`, `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc`, and `eidos/explorations/exp-2026-015.adoc`.
+   * Verify via `pytest`, `check_diff_coverage.py`, `ruff`, `ty check src`, adversarial `git diff` review, `eidos delta verify DLT-2026-197`, `eidos delta apply DLT-2026-197`, and `eidos drift --uncommitted --json`.

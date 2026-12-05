@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import posixpath
 import re
 import sqlite3
 from pathlib import Path
@@ -748,19 +749,65 @@ def _reconcile_invariant_coverage(
             )
 
 
+_DEFINED_FTS_SYMBOL_KINDS = ("class", "function", "method", "interface", "struct", "enum", "variable")
+_ENTRYPOINT_FTS_FILE_STEMS = frozenset({"__init__", "index", "main", "mod", "lib", "route", "page", "layout"})
+_GENERIC_FTS_PARENT_DIRS = frozenset({"src", "lib", "app", "pkg", "internal", "cmd"})
+
+
+def _collect_entity_fts_tokens(rows: list[Any]) -> dict[str, list[str]]:
+    """Collect deduplicated component-defined AST symbols and non-trivial file stems per owning entity."""
+    by_entity: dict[str, list[str]] = {}
+    seen_per_entity: dict[str, set[str]] = {}
+
+    def _add_tok(tok: str, seen: set[str], bucket: list[str]) -> None:
+        if tok and tok not in seen:
+            seen.add(tok)
+            bucket.append(tok)
+
+    for row in rows:
+        eid = str(row[0] or "")
+        sym = str(row[1] or "").strip()
+        fp = str(row[2] or "").strip()
+        if not eid:
+            continue
+        bucket = by_entity.setdefault(eid, [])
+        seen = seen_per_entity.setdefault(eid, set())
+
+        if fp:
+            norm_fp = _normalize_rel_path(fp)
+            stem = posixpath.basename(norm_fp).rsplit(".", 1)[0]
+            if stem.lower() in _ENTRYPOINT_FTS_FILE_STEMS:
+                parent = posixpath.basename(posixpath.dirname(norm_fp))
+                if len(parent) >= 3 and parent.lower() not in _GENERIC_FTS_PARENT_DIRS:
+                    _add_tok(parent, seen, bucket)
+                    for st in compound_identifier_subtokens(parent).split():
+                        if len(st) >= 3:
+                            _add_tok(st, seen, bucket)
+            elif len(stem) >= 3:
+                _add_tok(stem, seen, bucket)
+                for st in compound_identifier_subtokens(stem).split():
+                    if len(st) >= 3:
+                        _add_tok(st, seen, bucket)
+
+        if sym:
+            _add_tok(sym, seen, bucket)
+            for st in compound_identifier_subtokens(sym).split():
+                _add_tok(st, seen, bucket)
+    return by_entity
+
+
 def _project_ast_code_symbols_into_fts(
     conn: sqlite3.Connection,
     target_entity_ids: set[str] | None = None,
     fresh_base_symbols: dict[str, str] | None = None,
 ) -> None:
-    """Deterministically project primary AST code_symbols (class, function, method, interface, struct, enum) into specs_fts.symbols."""
-    # compound_identifier_subtokens imported at top-level from fts_query
-
+    """Deterministically project non-test defined AST symbols and non-trivial file stems into specs_fts.symbols."""
     if target_entity_ids is not None and not target_entity_ids:
         return
 
     local_base_symbols = fresh_base_symbols or {}
-    by_entity: dict[str, list[str]] = {}
+    kinds_sql = ", ".join(f"'{k}'" for k in _DEFINED_FTS_SYMBOL_KINDS)
+    raw_sym_rows: list[Any] = []
     if target_entity_ids is not None:
         clean_targets = sorted(t for t in target_entity_ids if t)
         if not clean_targets:
@@ -768,18 +815,18 @@ def _project_ast_code_symbols_into_fts(
         spec_rows = []
         for chunk in _iter_id_chunks(clean_targets):
             ph = ",".join("?" for _ in chunk)
-            for row in conn.execute(
-                f"""
-                SELECT DISTINCT entity_id, symbol FROM code_symbols
-                WHERE is_primary = 1
-                  AND is_test = 0
-                  AND kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum')
-                  AND entity_id IN ({ph})
-                ORDER BY entity_id, symbol;
-                """,
-                tuple(chunk),
-            ).fetchall():
-                by_entity.setdefault(row[0], []).append(row[1])
+            raw_sym_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT DISTINCT entity_id, symbol, file_path FROM code_symbols
+                    WHERE is_test = 0
+                      AND kind IN ({kinds_sql})
+                      AND entity_id IN ({ph})
+                    ORDER BY entity_id, symbol, file_path;
+                    """,
+                    tuple(chunk),
+                ).fetchall()
+            )
             spec_rows.extend(
                 conn.execute(
                     f"""
@@ -794,16 +841,16 @@ def _project_ast_code_symbols_into_fts(
                 ).fetchall()
             )
     else:
-        for row in conn.execute(
-            """
-            SELECT DISTINCT entity_id, symbol FROM code_symbols
-            WHERE is_primary = 1
-              AND is_test = 0
-              AND kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum')
-            ORDER BY entity_id, symbol;
-            """
-        ).fetchall():
-            by_entity.setdefault(row[0], []).append(row[1])
+        raw_sym_rows = list(
+            conn.execute(
+                f"""
+                SELECT DISTINCT entity_id, symbol, file_path FROM code_symbols
+                WHERE is_test = 0
+                  AND kind IN ({kinds_sql})
+                ORDER BY entity_id, symbol, file_path;
+                """
+            ).fetchall()
+        )
         spec_rows = conn.execute(
             """
             SELECT f.rowid, f.entity_id, f.title, f.jtbd_or_rule, f.body_text, f.symbols, e.type, e.data_json
@@ -813,6 +860,8 @@ def _project_ast_code_symbols_into_fts(
               AND (e.type IN ('tech/container', 'tech/component') OR f.entity_id IN (SELECT DISTINCT entity_id FROM code_symbols WHERE is_test = 0));
             """
         ).fetchall()
+
+    by_entity = _collect_entity_fts_tokens(raw_sym_rows)
 
     for srow in spec_rows:
         rowid = srow[0]
@@ -829,16 +878,10 @@ def _project_ast_code_symbols_into_fts(
 
         existing_tokens = set(base_symbols.split())
         new_parts: list[str] = []
-        for sym in by_entity.get(entity_id, ()):
-            if sym and sym not in existing_tokens:
-                new_parts.append(sym)
-                existing_tokens.add(sym)
-            sub = compound_identifier_subtokens(sym)
-            if sub:
-                for st in sub.split():
-                    if st not in existing_tokens:
-                        new_parts.append(st)
-                        existing_tokens.add(st)
+        for tok in by_entity.get(entity_id, ()):
+            if tok and tok not in existing_tokens:
+                new_parts.append(tok)
+                existing_tokens.add(tok)
 
         recomputed = f"{base_symbols} {' '.join(new_parts)}".strip()
         if recomputed != cur_symbols:

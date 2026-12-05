@@ -819,11 +819,16 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     to_update.sort()
     deleted = sorted(Path(rel) for rel in db_files.keys() - disk_files)
     needs_test_imports = False
+    needs_ast_fts_enrichment = False
     if not to_update and not deleted and db_files:
         ti_row = cursor.execute("SELECT value FROM metadata WHERE key = 'test_imports_indexed';").fetchone()
         if ti_row is None or ti_row[0] != "1":
             has_tests = cursor.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/test' LIMIT 1;").fetchone()
             needs_test_imports = has_tests is not None
+        fts_row = cursor.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
+        if fts_row is None or fts_row[0] != "1":
+            has_code = cursor.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;").fetchone()
+            needs_ast_fts_enrichment = has_code is not None
 
     current_cfg_sha = _compute_repo_config_sha256(index.eidos_dir, index.root)
     cfg_meta_row = cursor.execute("SELECT value FROM metadata WHERE key = 'repo_config_sha256';").fetchone()
@@ -855,6 +860,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         len(to_update) > 0
         or len(deleted) > 0
         or needs_test_imports
+        or needs_ast_fts_enrichment
         or config_changed
         or composer_changed
         or cochange_dirty
@@ -966,6 +972,10 @@ def _sync_index_locked(
         needs_ti = (ti_row is None or ti_row[0] != "1") and conn.execute(
             "SELECT 1 FROM indexed_files WHERE doc_type = 'code/test' LIMIT 1;"
         ).fetchone() is not None
+        fts_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
+        needs_fts_fast = (fts_fast_row is None or fts_fast_row[0] != "1") and conn.execute(
+            "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
+        ).fetchone() is not None
         tracked_php_fast = [
             str(r[0])
             for r in conn.execute(
@@ -995,6 +1005,7 @@ def _sync_index_locked(
         cc_cfg = cfg.context.cochange
         if (
             not needs_ti
+            and not needs_fts_fast
             and not composer_dirty
             and is_cochange_dirty(
                 conn,
@@ -1611,9 +1622,21 @@ def _sync_index_locked(
                             (pat, ds_id),
                         )
 
-        if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed:
+        fts_enrich_meta = conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
+        needs_fts_backfill = fts_enrich_meta is None or fts_enrich_meta[0] != "1"
+        if (
+            force
+            or spec_updates
+            or specs_deleted
+            or processed_code
+            or code_deleted
+            or config_changed
+            or needs_fts_backfill
+        ):
             fts_target_ids: set[str] | None = None
-            if not (force or specs_deleted or code_deleted or any_doc_id_renamed or config_changed):
+            if not (
+                force or specs_deleted or code_deleted or any_doc_id_renamed or config_changed or needs_fts_backfill
+            ):
                 fts_target_ids = set(updated_spec_doc_ids)
                 if processed_code:
                     ph_code = ",".join("?" for _ in processed_code)
@@ -1639,6 +1662,8 @@ def _sync_index_locked(
                 target_entity_ids=fts_target_ids,
                 fresh_base_symbols=fresh_base_symbols,
             )
+            if needs_fts_backfill:
+                conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_fts_symbols_enriched', '1');")
 
         if spec_updates:
             conn.execute(

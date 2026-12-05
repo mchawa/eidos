@@ -1969,3 +1969,408 @@ def test_context_structural_tie_breaking_for_capabilities_and_policies(tmp_path)
     sl = build_tiered_context_slice(idx, files=["src/cli/entry.py"], tier="deep", use_semantic=False)
     assert [c["id"] for c in sl.capabilities[:2]] == ["CAP-ZETA-CORE", "CAP-ALPHA-TINY"]
     assert [p["id"] for p in sl.policies] == ["POL-ZETA-BLOCKING", "POL-MID-BLOCKING", "POL-ALPHA-ADVISORY"]
+
+
+def test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symbols(tmp_path):
+    """Verify INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION: universal rank-ordered task guardrails retention, deferred parent ordering without displacing explicit IDs or FTS #1, O(log N) exact defined-symbol and polyglot _CODE_EXTS segment-anchored path lookup with zero stop-word lists, and component-defined AST symbol/stem FTS projection (excluding kind='import') with non-destructive backfill."""
+    import sqlite3
+
+    from eidos.core.index.context import (
+        _fetch_task_entity_hit,
+        _matches_path_segment_boundary,
+        _resolve_task_symbol_and_path_components,
+        build_tiered_context_slice,
+    )
+    from eidos.core.index.context_models import TieredContextSlice
+    from eidos.core.index.graph_index import TIER_TOKEN_BUDGETS, ArchitecturalIndex
+    from eidos.core.index.spec_edges import _collect_entity_fts_tokens
+
+    repo = tmp_path / "task_recall_repo"
+    eidos_dir = repo / "eidos"
+    (eidos_dir / "architecture" / "containers").mkdir(parents=True)
+    (eidos_dir / "architecture" / "components").mkdir(parents=True)
+    (eidos_dir / "domains" / "payments" / "capabilities").mkdir(parents=True)
+    (eidos_dir / "policies").mkdir(parents=True)
+    (repo / "src" / "payments").mkdir(parents=True)
+    (repo / "src" / "billing").mkdir(parents=True)
+    (repo / "src" / "audit").mkdir(parents=True)
+    (repo / "src" / "mobile").mkdir(parents=True)
+    (repo / "src" / "native").mkdir(parents=True)
+    (repo / "src" / "web").mkdir(parents=True)
+    (repo / "src" / "standalone").mkdir(parents=True)
+
+    # Polyglot source files: Python, TypeScript entrypoint (index.ts), Kotlin, C++, Swift, Vue
+    (repo / "src" / "payments" / "ledger_guard.py").write_text(
+        "import fastledger_ext\n"
+        "import importlib.metadata\n"
+        "import select\n"
+        "def _validate_ledger_out_dir(path):\n"
+        "    return bool(path)\n"
+        "def fetchUserOrders(uid):\n"
+        "    return [uid]\n"
+        "def shared_helper_fn(x):\n"
+        "    return x\n"
+        "def post_settlement_entry(entry):\n"
+        "    return _validate_ledger_out_dir(entry)\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "payments" / "async.py").write_text(
+        "def poll_async_queue():\n    return True\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "billing" / "index.ts").write_text(
+        'export const LEDGER_SCHEMA_VERSION = "2.9";\n',
+        encoding="utf-8",
+    )
+    (repo / "src" / "payments" / "refund_worker.py").write_text(
+        "def shared_helper_fn(x):\n    return x\ndef execute_refund_batch(items):\n    return len(items)\n",
+        encoding="utf-8",
+    )
+    # AuditSink imports post_settlement_entry from ledger_guard — must NOT pollute AuditSink's specs_fts.symbols!
+    (repo / "src" / "audit" / "audit_sink.py").write_text(
+        "from src.payments.ledger_guard import post_settlement_entry\n"
+        "def shared_helper_fn(x):\n    return x\n"
+        "def emit_audit_record(payload):\n    return post_settlement_entry(payload)\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "audit" / "compliance_check.py").write_text(
+        "def verify_compliance_rule(record):\n    return bool(record)\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "mobile" / "PaymentScreen.kt").write_text(
+        "class PaymentScreen { fun renderCheckout() = Unit }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "mobile" / "BiometricAuth.swift").write_text(
+        "import Security\nclass BiometricAuth { func verifyToken() -> Bool { return true } }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "native" / "crypto_engine.cpp").write_text(
+        "#include <filesystem>\nint compute_digest_hash(int x) { return x; }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "web" / "CheckoutModal.vue").write_text(
+        "<script setup>\nfunction submitCheckoutForm() { return true; }\n</script>\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "web" / "auth.service.ts").write_text(
+        "export const X_API_KEY = 'k';\nexport function __verifySession_V2() { return true; }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "standalone" / "worker_loop.py").write_text(
+        "def drain_standalone_queue(n):\n    return n\n",
+        encoding="utf-8",
+    )
+
+    inv_refund_id = "INV" + "-REFUND-IDEMPOTENCY"
+    inv_finality_id = "INV" + "-SETTLEMENT-FINALITY"
+    inv_zero_loss_id = "INV" + "-POL-ZERO-LOSS"
+
+    (eidos_dir / "domains" / "payments" / "domain.adoc").write_text(
+        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments\nstatus: active\nclassification: core\n---\n= Payments\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "containers" / "payments.adoc").write_text(
+        "---\ntype: tech/container\nid: CNT-PAYMENTS\ntitle: Payments Service\nstatus: active\n"
+        "container_type: service\nruntime: Python\nsource_path: src/payments\ndomain: DOM-PAYMENTS\n"
+        "decisions:\n"
+        "  - id: DEC-PAY-CORE\n"
+        "    title: Core Ledger Decision\n"
+        "    decision: Keep ledger writes deterministic across restarts and replay queues.\n"
+        "    rationale: Prevents duplicate debit posting under concurrent retries.\n"
+        "---\n= Payments Service\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "containers" / "audit.adoc").write_text(
+        "---\ntype: tech/container\nid: CNT-AUDIT\ntitle: Audit Service\nstatus: active\n"
+        "container_type: service\nruntime: Python\nsource_path: src/audit\ndomain: DOM-PAYMENTS\n---\n= Audit Service\n",
+        encoding="utf-8",
+    )
+    # Container-only entity (zero child CMP-* components)
+    (eidos_dir / "architecture" / "containers" / "standalone.adoc").write_text(
+        "---\ntype: tech/container\nid: CNT-STANDALONE\ntitle: Standalone Worker\nstatus: active\n"
+        "container_type: worker\nruntime: Python\nsource_path: src/standalone\ndomain: DOM-PAYMENTS\n---\n= Standalone Worker\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "components" / "ledger-guard.adoc").write_text(
+        "---\ntype: tech/component\nid: CMP-LEDGER-GUARD\ntitle: LedgerGuard\ncontainer: CNT-PAYMENTS\n"
+        "status: active\nsource_path:\n  - src/payments/ledger_guard.py\n  - src/billing/index.ts\n"
+        "---\n= LedgerGuard\n\nHandles settlement posting.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "components" / "refund-worker.adoc").write_text(
+        "---\ntype: tech/component\nid: CMP-REFUND-WORKER\ntitle: RefundWorker\ncontainer: CNT-PAYMENTS\n"
+        "status: active\nsource_path: src/payments/refund_worker.py\n---\n= RefundWorker\n\nProcesses refund batches.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "components" / "audit-sink.adoc").write_text(
+        "---\ntype: tech/component\nid: CMP-AUDIT-SINK\ntitle: AuditSink\ncontainer: CNT-AUDIT\n"
+        "status: active\nsource_path: src/audit/audit_sink.py\n---\n= AuditSink\n\nStreams ledger and refund audit records.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "components" / "compliance-check.adoc").write_text(
+        "---\ntype: tech/component\nid: CMP-COMPLIANCE-CHECK\ntitle: ComplianceCheck\ncontainer: CNT-AUDIT\n"
+        "status: active\nsource_path: src/audit/compliance_check.py\n---\n= ComplianceCheck\n\nChecks settlement compliance.\n",
+        encoding="utf-8",
+    )
+    # 1-word component ID + polyglot owned files (.kt, .swift, .cpp, .vue)
+    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-AUDIT\n"
+        "status: active\nsource_path:\n"
+        "  - src/mobile/PaymentScreen.kt\n"
+        "  - src/mobile/BiometricAuth.swift\n"
+        "  - src/native/crypto_engine.cpp\n"
+        "  - src/web/CheckoutModal.vue\n"
+        "  - src/web/auth.service.ts\n"
+        "---\n= Auth\n\nPolyglot mobile, native, and web authentication.\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "policies" / "zero-loss.adoc").write_text(
+        "---\ntype: product/policy\nid: POL-ZERO-LOSS\ntitle: Zero Financial Loss\nstatus: active\n"
+        f"category: security\nseverity: blocking\ninvariants:\n  - id: {inv_zero_loss_id}\n    rule: Never drop ledger events.\n---\n= Zero Loss\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "domains" / "payments" / "capabilities" / "settlement.adoc").write_text(
+        "---\ntype: product/capability\nid: CAP-SETTLEMENT\ntitle: Settlement and Compliance Pipeline\n"
+        "domain: DOM-PAYMENTS\nstatus: active\n"
+        "business:\n  policies:\n    - eidos/policies/zero-loss.adoc\n"
+        "technical:\n  containers:\n    - CNT-PAYMENTS\n    - CNT-AUDIT\n"
+        "  components:\n    - CMP-LEDGER-GUARD\n    - CMP-REFUND-WORKER\n    - CMP-AUDIT-SINK\n    - CMP-COMPLIANCE-CHECK\n"
+        "  invariants:\n"
+        f"    - id: {inv_refund_id}\n"
+        "      rule: Duplicate chargeback reversals must remain idempotent across retries.\n"
+        "      test_binding: TBD\n"
+        f"    - id: {inv_finality_id}\n"
+        "      rule: Finalized settlement batches cannot mutate prior balances.\n"
+        "      test_binding: TBD\n"
+        "---\n= Settlement\n",
+        encoding="utf-8",
+    )
+
+    idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
+    try:
+        idx.sync(force=True)
+        conn = idx._get_connection()
+
+        # 1. Component-defined AST FTS projection (NO kind='import' pollution, entrypoint parent-dir stem fallback)
+        fts_ledger = str(
+            conn.execute("SELECT symbols FROM specs_fts WHERE entity_id = 'CMP-LEDGER-GUARD';").fetchone()["symbols"]
+        )
+        assert "_validate_ledger_out_dir" in fts_ledger
+        assert "LEDGER_SCHEMA_VERSION" in fts_ledger
+        assert "ledger_guard" in fts_ledger
+        # Entrypoint src/billing/index.ts projects parent directory 'billing', not 'index'
+        assert "billing" in fts_ledger
+        assert "fastledger_ext" not in fts_ledger
+
+        # Importer CMP-AUDIT-SINK must NOT inherit imported symbol 'post_settlement_entry' into specs_fts.symbols
+        fts_audit = str(
+            conn.execute("SELECT symbols FROM specs_fts WHERE entity_id = 'CMP-AUDIT-SINK';").fetchone()["symbols"]
+        )
+        assert "emit_audit_record" in fts_audit
+        assert "post_settlement_entry" not in fts_audit
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()[0] == "1"
+
+        # Non-destructive backfill when metadata marker is absent (dirty detection + sync backfill)
+        conn.execute("DELETE FROM metadata WHERE key = 'ast_fts_symbols_enriched';")
+        conn.execute("UPDATE specs_fts SET symbols = '' WHERE entity_id = 'CMP-LEDGER-GUARD';")
+        conn.commit()
+        dirty, to_upd, deleted = idx.is_dirty()
+        assert dirty is True and not to_upd and not deleted
+        idx.sync(force=False)
+        fts_syms_after = str(
+            conn.execute("SELECT symbols FROM specs_fts WHERE entity_id = 'CMP-LEDGER-GUARD';").fetchone()["symbols"]
+        )
+        assert "_validate_ledger_out_dir" in fts_syms_after
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()[0] == "1"
+
+        # Helper unit checks for _collect_entity_fts_tokens (entrypoint parent-dir fallback, compound parent, empty safety)
+        assert _collect_entity_fts_tokens(
+            [
+                ("", "foo", "a.py"),
+                ("CMP-X", "", "__init__.py"),
+                ("CMP-Y", "", "src/billing_engine/index.ts"),
+                ("CMP-Z", "", "src/x.py"),
+            ]
+        ) == {"CMP-X": [], "CMP-Y": ["billing_engine", "billing", "engine"], "CMP-Z": []}
+
+        # 2. Polyglot O(log N) exact defined-symbol & _CODE_EXTS segment-anchored path lookup
+        cur = conn.cursor()
+        assert _resolve_task_symbol_and_path_components(cur, "fix _validate_ledger_out_dir edge case") == [
+            "CMP-LEDGER-GUARD"
+        ]
+        assert _resolve_task_symbol_and_path_components(cur, "fix fetchUserOrders pagination") == ["CMP-LEDGER-GUARD"]
+        assert _resolve_task_symbol_and_path_components(cur, "bump src/payments/ledger_guard.py timeout") == [
+            "CMP-LEDGER-GUARD"
+        ]
+        # Trailing sentence period on slash path & multi-dot polyglot filename & mixed-case/single-letter CONST_CASE symbols
+        assert _resolve_task_symbol_and_path_components(cur, "Fix race condition in src/payments/ledger_guard.py.") == [
+            "CMP-LEDGER-GUARD"
+        ]
+        assert _resolve_task_symbol_and_path_components(cur, "Fix token refresh in auth.service.ts.") == ["CMP-AUTH"]
+        assert _resolve_task_symbol_and_path_components(cur, "rotate X_API_KEY and __verifySession_V2") == ["CMP-AUTH"]
+        # Polyglot extensions beyond Python (.kt, .swift, .cpp, .vue) + 1-word component ID (CMP-AUTH)
+        assert _resolve_task_symbol_and_path_components(cur, "fix PaymentScreen.kt layout") == ["CMP-AUTH"]
+        assert _resolve_task_symbol_and_path_components(cur, "harden BiometricAuth.swift key") == ["CMP-AUTH"]
+        assert _resolve_task_symbol_and_path_components(cur, "optimize crypto_engine.cpp loop") == ["CMP-AUTH"]
+        assert _resolve_task_symbol_and_path_components(cur, "update CheckoutModal.vue submit") == ["CMP-AUTH"]
+        # Container-only repo entity (CNT-STANDALONE without child CMP-*)
+        assert _resolve_task_symbol_and_path_components(cur, "fix drain_standalone_queue leak") == ["CNT-STANDALONE"]
+        assert _resolve_task_symbol_and_path_components(cur, "tune worker_loop.py backoff") == ["CNT-STANDALONE"]
+        # Ambiguous symbol defined in 3 components is automatically filtered by max_ambiguity=2 (zero stop-word lists!)
+        assert _resolve_task_symbol_and_path_components(cur, "refactor shared_helper_fn") == []
+        # Imports (Python/C++/Swift), unanchored path substrings (sync.py vs async.py), and generic prose never match
+        assert _resolve_task_symbol_and_path_components(cur, "handle fastledger_ext import") == []
+        assert _resolve_task_symbol_and_path_components(cur, "fix Security and filesystem imports") == []
+        assert _resolve_task_symbol_and_path_components(cur, "fix SQLite metadata and select query") == []
+        assert _resolve_task_symbol_and_path_components(cur, "fix sync.py race condition") == []
+        assert _resolve_task_symbol_and_path_components(cur, "run get main status config path error") == []
+        assert _resolve_task_symbol_and_path_components(cur, "ok") == []
+        assert _matches_path_segment_boundary("src/payments/async.py", "sync.py") is False
+        assert _matches_path_segment_boundary("src/payments/ledger_guard.py", "ledger_guard.py") is True
+        assert _fetch_task_entity_hit(cur, "CMP-MISSING", provenance="ast_symbol", reason_tag="x") is None
+
+        # Graceful SQL error fallback on empty/bare connection
+        bare_conn = sqlite3.connect(":memory:")
+        try:
+            assert (
+                _resolve_task_symbol_and_path_components(bare_conn.cursor(), "fix _validate_ledger_out_dir src/a/b.py")
+                == []
+            )
+        finally:
+            bare_conn.close()
+
+        # 3. Monotonic rank preservation: explicit ID and FTS rank #1 are NEVER displaced (even on anchor tier)
+        explicit_anchor = build_tiered_context_slice(
+            idx,
+            task="CMP-AUDIT-SINK: fix _validate_ledger_out_dir mismatch",
+            tier="anchor",
+            use_semantic=False,
+        )
+        assert explicit_anchor.components[0]["id"] == "CMP-AUDIT-SINK"
+
+        fts_top1_anchor = build_tiered_context_slice(
+            idx,
+            task="Streams audit records after _validate_ledger_out_dir",
+            tier="anchor",
+            use_semantic=False,
+        )
+        assert fts_top1_anchor.components[0]["id"] == "CMP-AUDIT-SINK"
+
+        # Tail-ranked FTS hit matched by AST symbol/path is cleanly promoted right after FTS #1
+        promoted_sl = build_tiered_context_slice(
+            idx,
+            task="Streams ledger audit compliance settlement records via execute_refund_batch",
+            tier="guardrails",
+            use_semantic=False,
+        )
+        promoted_ids = [c["id"] for c in promoted_sl.components]
+        assert "CMP-REFUND-WORKER" in promoted_ids[:3]
+
+        # Explicit --file query preserves immediate parent-container interleaving
+        file_sl = build_tiered_context_slice(
+            idx, files=["src/payments/ledger_guard.py"], tier="guardrails", use_semantic=False
+        )
+        assert [c["id"] for c in file_sl.components[:2]] == ["CMP-LEDGER-GUARD", "CNT-PAYMENTS"]
+
+        # Multi-component task query retains multiple direct components ahead of inferred parent containers within budget
+        multi_sl = build_tiered_context_slice(
+            idx,
+            task="settlement ledger refund compliance records",
+            tier="guardrails",
+            use_semantic=False,
+        )
+        assert multi_sl.token_estimate <= TIER_TOKEN_BUDGETS["guardrails"]
+        assert len(multi_sl.to_json()) // 4 <= TIER_TOKEN_BUDGETS["guardrails"]
+        multi_ids = [c["id"] for c in multi_sl.components]
+        assert len(multi_ids) >= 3
+        assert all(cid.startswith("CMP-") for cid in multi_ids[:3])
+
+        # 4. Universal rank-ordered Stage 2 eviction serves BOTH invariant-first and component-first tasks
+        d1_id, d2_id = "INV" + "-D1", "INV" + "-D2"
+        inv_first_sl = TieredContextSlice(
+            tier="guardrails",
+            query={"files": [], "component": None, "task": "invariant focus"},
+            components=[
+                {"id": f"CMP-T{i}", "title": f"Comp {i}", "type": "tech/component", "source_path": f"src/c{i}.py"}
+                for i in range(4)
+            ],
+            contracts=[
+                {"id": "CTR-1", "title": "Contract 1", "contract_type": "api", "format": "json"},
+                {"id": "CTR-2", "title": "Contract 2", "contract_type": "api", "format": "json"},
+            ],
+            capabilities=[
+                {"id": "CAP-T1", "title": "Cap 1", "domain": "DOM-X", "status": "active"},
+                {"id": "CAP-T2", "title": "Cap 2", "domain": "DOM-X", "status": "active"},
+            ],
+            policies=[
+                {"id": "POL-1", "title": "Policy 1", "category": "security", "severity": "blocking"},
+                {"id": "POL-2", "title": "Policy 2", "category": "quality", "severity": "warning"},
+            ],
+            invariants=[
+                {"id": d1_id, "rule": "Direct invariant one must hold strictly.", "has_test_coverage": True},
+                {"id": d2_id, "rule": "Direct invariant two must hold strictly.", "has_test_coverage": True},
+            ],
+        )
+        inv_first_sl._enforce_token_budget(
+            {"CMP-T0", "CMP-T1", "CMP-T2", "CMP-T3"},
+            direct_inv_ids={d1_id, d2_id},
+            tier_budgets={"guardrails": 340},
+            direct_task_comp_ids={"CMP-T0", "CMP-T1", "CMP-T2", "CMP-T3"},
+            direct_rank_map={d1_id: 0, d2_id: 1, "CMP-T0": 2, "CMP-T1": 3, "CMP-T2": 4, "CMP-T3": 5},
+        )
+        assert [i["id"] for i in inv_first_sl.invariants] == [d1_id, d2_id]
+        assert len(inv_first_sl.contracts) <= 1
+        assert len(inv_first_sl.policies) <= 1
+        assert len(inv_first_sl.capabilities) <= 1
+        assert inv_first_sl.token_estimate <= 340
+
+        comp_first_sl = TieredContextSlice(
+            tier="guardrails",
+            query={"files": [], "component": None, "task": "component focus"},
+            components=[
+                {"id": f"CMP-C{i}", "title": f"Comp {i}", "type": "tech/component", "source_path": f"src/c{i}.py"}
+                for i in range(4)
+            ],
+            invariants=[
+                {"id": d1_id, "rule": "Top invariant rule for safety.", "has_test_coverage": True},
+                {"id": d2_id, "rule": "Lower ranked invariant rule.", "has_test_coverage": True},
+            ],
+        )
+        comp_first_sl._enforce_token_budget(
+            {"CMP-C0", "CMP-C1", "CMP-C2", "CMP-C3"},
+            direct_inv_ids={d1_id, d2_id},
+            tier_budgets={"guardrails": 240},
+            direct_task_comp_ids={"CMP-C0", "CMP-C1", "CMP-C2", "CMP-C3"},
+            direct_rank_map={"CMP-C0": 0, "CMP-C1": 1, "CMP-C2": 2, "CMP-C3": 3, d1_id: 4, d2_id: 7},
+        )
+        assert len(comp_first_sl.invariants) == 1
+        assert comp_first_sl.invariants[0]["id"] == d1_id
+        assert len(comp_first_sl.components) >= 2
+        assert comp_first_sl.token_estimate <= 240
+
+        # Rank tie-breaker pops components before invariants to protect guardrails on equal ranks
+        tie_sl = TieredContextSlice(
+            tier="guardrails",
+            query={"files": [], "component": None, "task": "rank tie"},
+            components=[
+                {"id": "CMP-TIE0", "title": "Tie 0", "type": "tech/component", "source_path": "src/t0.py"},
+                {"id": "CMP-TIE1", "title": "Tie 1", "type": "tech/component", "source_path": "src/t1.py"},
+            ],
+            invariants=[
+                {"id": d1_id, "rule": "Tie invariant one.", "has_test_coverage": True},
+                {"id": d2_id, "rule": "Tie invariant two.", "has_test_coverage": True},
+            ],
+        )
+        tie_sl._enforce_token_budget(
+            {"CMP-TIE0", "CMP-TIE1"},
+            direct_inv_ids={d1_id, d2_id},
+            tier_budgets={"guardrails": 195},
+            direct_task_comp_ids={"CMP-TIE0", "CMP-TIE1"},
+            direct_rank_map={"CMP-TIE0": 0, d1_id: 1, "CMP-TIE1": 5, d2_id: 5},
+        )
+        assert [i["id"] for i in tie_sl.invariants] == [d1_id, d2_id]
+        assert [c["id"] for c in tie_sl.components] == ["CMP-TIE0"]
+        assert tie_sl.token_estimate <= 195
+    finally:
+        idx.close()

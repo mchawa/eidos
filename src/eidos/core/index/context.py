@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import posixpath
+import re
 import sqlite3
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ import orjson
 
 from eidos.core.index.cochange import query_cochanged_files
 from eidos.core.index.code_graph import (
+    _CODE_EXTS,
     _normalize_rel_path,
     build_module_to_file_map,
     build_php_composer_context_from_db,
@@ -71,6 +74,7 @@ from eidos.core.index.context_models import (
     format_decisions_markdown as format_decisions_markdown,
 )
 from eidos.core.index.fts_query import (
+    _ENTITY_ID_TOKEN_RE,
     PRIMARY_TASK_SLICE_ENTITY_TYPES,
     SECONDARY_TASK_SLICE_ENTITY_TYPES,
     TASK_SLICE_ENTITY_TYPES,
@@ -79,6 +83,139 @@ from eidos.core.index.fts_query import (
 from eidos.core.index.storage import CONFIDENCE_RANK, EDGE_PROVENANCE_PRECEDENCE, provenance_to_confidence
 from eidos.core.index.traversal import resolve_symbol_or_path_in_db
 from eidos.core.workspace.config import load_repo_config_with_errors
+
+_TASK_COMPOUND_IDENT_RE = re.compile(
+    r"\b(?:"
+    r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+"  # snake_case / CONST_CASE / Mixed_Case / X_API_KEY
+    r"|_+[A-Za-z][A-Za-z0-9_]*"  # _private / __internal / _UPPER_CONST
+    r"|[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*"  # camelCase
+    r"|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*"  # PascalCase
+    r"|[A-Z]{2,}[a-z][A-Za-z0-9]*"  # AcronymPascalCase (HTTPServer, ASTIndexer)
+    r")\b"
+)
+_TASK_PATH_EXTS = sorted(
+    {ext.lstrip(".").lower() for ext in _CODE_EXTS if ext.startswith(".")}
+    | {"yaml", "yml", "json", "toml", "adoc", "md", "css", "html", "sql"}
+)
+_TASK_PATH_TOKEN_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]*[A-Za-z0-9_-])+|\b[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:{'|'.join(re.escape(e) for e in _TASK_PATH_EXTS)})\b)",
+    re.IGNORECASE,
+)
+
+
+def _escape_sql_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _matches_path_segment_boundary(fp_low: str, pt_low: str) -> bool:
+    """Return True iff normalized ``pt_low`` matches ``fp_low`` on strict path-segment boundaries."""
+    return (
+        fp_low == pt_low or fp_low.endswith(f"/{pt_low}") or fp_low.startswith(f"{pt_low}/") or f"/{pt_low}/" in fp_low
+    )
+
+
+def _resolve_task_symbol_and_path_components(
+    cursor: sqlite3.Cursor,
+    task: str,
+    *,
+    max_ambiguity: int = 2,
+) -> list[str]:
+    """Resolve exact defined compound symbols and segment-anchored file paths mentioned in ``task``."""
+    compound_toks = list(dict.fromkeys(tok for tok in _TASK_COMPOUND_IDENT_RE.findall(task) if len(tok) >= 5))[:24]
+    path_toks: list[str] = []
+    seen_ptoks: set[str] = set()
+    for raw in _TASK_PATH_TOKEN_RE.findall(task):
+        norm_p = _normalize_rel_path(raw).strip("/").rstrip(".").lower()
+        if len(norm_p) >= 5 and norm_p not in seen_ptoks:
+            seen_ptoks.add(norm_p)
+            path_toks.append(norm_p)
+            if len(path_toks) >= 12:
+                break
+
+    if not compound_toks and not path_toks:
+        return []
+
+    scores: dict[str, int] = defaultdict(int)
+    if compound_toks:
+        sym_owners: dict[str, set[str]] = defaultdict(set)
+        ph_c = ",".join("?" for _ in compound_toks)
+        try:
+            sym_rows = cursor.execute(
+                f"""
+                SELECT symbol, entity_id FROM code_symbols
+                WHERE is_test = 0 AND kind != 'import'
+                  AND (entity_id LIKE 'CMP-%' OR entity_id LIKE 'CNT-%')
+                  AND symbol IN ({ph_c});
+                """,
+                tuple(compound_toks),
+            ).fetchall()
+        except sqlite3.Error:
+            sym_rows = []
+        for sym, eid in sym_rows:
+            s_str = str(sym or "").strip()
+            e_str = str(eid or "").strip()
+            if s_str and e_str:
+                sym_owners[s_str].add(e_str)
+        for tok in compound_toks:
+            owners = sym_owners.get(tok, set())
+            cmp_only = {c for c in owners if c.startswith("CMP-")}
+            chosen = cmp_only or owners
+            if 1 <= len(chosen) <= max_ambiguity:
+                for cid in chosen:
+                    scores[cid] += 3
+
+    if path_toks:
+        sm_clauses = " OR ".join("LOWER(symbol) LIKE ? ESCAPE '\\'" for _ in path_toks)
+        like_p_params = [f"%{_escape_sql_like(pt)}%" for pt in path_toks]
+        try:
+            path_rows = cursor.execute(
+                f"""
+                SELECT DISTINCT symbol, entity_id FROM symbol_mappings
+                WHERE kind IN ('source_path', 'owned_path', 'inferred_path')
+                  AND (entity_id LIKE 'CMP-%' OR entity_id LIKE 'CNT-%')
+                  AND ({sm_clauses});
+                """,
+                tuple(like_p_params),
+            ).fetchall()
+        except sqlite3.Error:
+            path_rows = []
+        norm_pairs = [
+            (_normalize_rel_path(str(fp or "")).lower(), str(eid or "").strip()) for fp, eid in path_rows if fp and eid
+        ]
+        for pt in path_toks:
+            matched = {eid for fp_low, eid in norm_pairs if fp_low and _matches_path_segment_boundary(fp_low, pt)}
+            cmp_only = {c for c in matched if c.startswith("CMP-")}
+            chosen = cmp_only or matched
+            if 1 <= len(chosen) <= max_ambiguity:
+                for cid in chosen:
+                    scores[cid] += 3
+
+    return [cid for cid, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:2]]
+
+
+def _fetch_task_entity_hit(
+    cursor: sqlite3.Cursor,
+    eid: str,
+    *,
+    provenance: str,
+    reason_tag: str,
+) -> dict[str, Any] | None:
+    """Fetch an entity row formatted as a task-match entry for ``build_tiered_context_slice``."""
+    row = cursor.execute(
+        "SELECT id, type, title, file_path, data_json FROM entities WHERE id = ?;",
+        (eid,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "type": row["type"],
+        "title": row["title"],
+        "file_path": row["file_path"],
+        "provenance": provenance,
+        "data": orjson.loads(row["data_json"]),
+        "_custom_reason": reason_tag,
+    }
 
 
 def get_context_slice(
@@ -535,6 +672,7 @@ def build_tiered_context_slice(
     # 3. Resolve by Task prompt (FTS5 lexical + optional Harrier Hybrid RRF search restricted to sliceable entity types,
     #    retaining up to 8 primary structural matches and up to 4 secondary persona/design matches so secondary entities
     #    never displace primary C4/capability/invariant candidates)
+    fts_hit_ranks: dict[str, int] = {}
     if task and task.strip():
         fts_eidos_dir = getattr(index, "eidos_dir", None) if allow_cache_writes else None
         raw_matches = execute_fts_query(
@@ -546,9 +684,9 @@ def build_tiered_context_slice(
             eidos_dir=fts_eidos_dir,
             query_embedding=query_embedding,
         )
-        primary_hits = [m for m in raw_matches if m["type"] in PRIMARY_TASK_SLICE_ENTITY_TYPES][:8]
-        if len(primary_hits) < 8 and len(raw_matches) >= 12:
-            seen_primary = {m["id"] for m in primary_hits}
+        raw_primary_hits = [m for m in raw_matches if m["type"] in PRIMARY_TASK_SLICE_ENTITY_TYPES][:8]
+        if len(raw_primary_hits) < 8 and len(raw_matches) >= 12:
+            seen_primary = {m["id"] for m in raw_primary_hits}
             for m in execute_fts_query(
                 conn,
                 text=task,
@@ -559,10 +697,55 @@ def build_tiered_context_slice(
                 query_embedding=query_embedding,
             ):
                 if m["id"] not in seen_primary:
-                    primary_hits.append(m)
+                    raw_primary_hits.append(m)
                     seen_primary.add(m["id"])
-                    if len(primary_hits) >= 8:
+                    if len(raw_primary_hits) >= 8:
                         break
+
+        # Augment task matches with exact defined-symbol and segment-anchored path hits, placed
+        # strictly after explicit entity ID mentions and FTS rank #1 so anchor/top-1 hits are never displaced.
+        explicit_task_ids = {m.upper() for m in _ENTITY_ID_TOKEN_RE.findall(task.upper())}
+        explicit_id_hits = [m for m in raw_primary_hits if str(m["id"]).upper() in explicit_task_ids]
+        non_explicit_hits = [m for m in raw_primary_hits if str(m["id"]).upper() not in explicit_task_ids]
+        anchor_fts_hits = non_explicit_hits[:1]
+        tail_fts_hits = non_explicit_hits[1:]
+        protected_ids = {m["id"] for m in explicit_id_hits} | {m["id"] for m in anchor_fts_hits}
+
+        sym_resolved_ids = _resolve_task_symbol_and_path_components(cursor, task, max_ambiguity=2)
+        promoted_from_tail: dict[str, dict[str, Any]] = {}
+        if sym_resolved_ids:
+            sym_set = set(sym_resolved_ids)
+            kept_tail: list[dict[str, Any]] = []
+            for m in tail_fts_hits:
+                if m["id"] in sym_set:
+                    promoted_from_tail[m["id"]] = m
+                else:
+                    kept_tail.append(m)
+            tail_fts_hits = kept_tail
+
+        primary_hits: list[dict[str, Any]] = [*explicit_id_hits, *anchor_fts_hits]
+        seen_ordered_ids = set(protected_ids)
+        for sym_cid in sym_resolved_ids:
+            if sym_cid in seen_ordered_ids:
+                continue
+            if sym_cid in promoted_from_tail:
+                primary_hits.append(promoted_from_tail[sym_cid])
+                seen_ordered_ids.add(sym_cid)
+            else:
+                sym_hit = _fetch_task_entity_hit(
+                    cursor,
+                    sym_cid,
+                    provenance="ast_symbol",
+                    reason_tag="AST symbol/path match on task",
+                )
+                if sym_hit is not None:
+                    primary_hits.append(sym_hit)
+                    seen_ordered_ids.add(sym_cid)
+        for m in tail_fts_hits:
+            if m["id"] not in seen_ordered_ids:
+                primary_hits.append(m)
+                seen_ordered_ids.add(m["id"])
+
         secondary_hits = [
             m
             for idx, m in enumerate(raw_matches)
@@ -579,8 +762,11 @@ def build_tiered_context_slice(
             if m.get("file_path"):
                 data.setdefault("file_path", m["file_path"])
 
+            custom_reason = m.get("_custom_reason")
             match_source = m.get("match_source")
-            if match_source == "hybrid":
+            if custom_reason:
+                reason = str(custom_reason)
+            elif match_source == "hybrid":
                 lex_rank = int(m.get("bm25_rank") or m.get("lexical_rank") or 0)
                 reason = (
                     f"Hybrid task match (RRF: {float(m.get('rrf_score') or 0.0):.3f}, "
@@ -677,10 +863,20 @@ def build_tiered_context_slice(
             c_data.setdefault("file_path", row["file_path"])
             matched_components[row["id"]] = c_data
 
-    # 4b. Ensure every matched standalone tech/component includes its owning parent tech/container,
-    #     interleaving the owning container of any direct component hit immediately after that component
-    #     in direct_cnt_ids so token-budget tail eviction never drops the #1 component's parent container.
+    # 4b. Ensure every matched standalone tech/component includes its owning parent tech/container.
+    #     For explicit --file / --component queries, interleave the owning container immediately after
+    #     each component so tail eviction never drops the #1 component's parent container. For --task-only
+    #     queries, place direct task-matched components ahead of inferred parent containers so
+    #     inferred parents do not displace direct FTS/AST hits under guardrails budgets.
+    is_task_only_query = (
+        bool(task and task.strip())
+        and not requested_files
+        and not clean_files
+        and not (component and component.strip())
+    )
     prioritized_direct_cnt_ids: list[str] = []
+    inferred_parent_cnt_ids: list[str] = []
+    direct_cnt_origin = set(direct_cnt_ids)
     for cid in list(direct_cnt_ids):
         if cid not in prioritized_direct_cnt_ids:
             prioritized_direct_cnt_ids.append(cid)
@@ -701,9 +897,17 @@ def build_tiered_context_slice(
             if parent_cnt in matched_components:
                 _add_reason(parent_cnt, f"Owning container of {cid}")
                 _record_prov(parent_cnt, "declared_spec", f"{cid}:container")
-                if parent_cnt not in prioritized_direct_cnt_ids:
+                if is_task_only_query and parent_cnt not in direct_cnt_origin:
+                    if parent_cnt not in inferred_parent_cnt_ids:
+                        inferred_parent_cnt_ids.append(parent_cnt)
+                elif parent_cnt not in prioritized_direct_cnt_ids:
                     prioritized_direct_cnt_ids.append(parent_cnt)
-    direct_cnt_ids = prioritized_direct_cnt_ids
+    if is_task_only_query and inferred_parent_cnt_ids:
+        direct_cnt_ids = prioritized_direct_cnt_ids + [
+            pid for pid in inferred_parent_cnt_ids if pid not in prioritized_direct_cnt_ids
+        ]
+    else:
+        direct_cnt_ids = prioritized_direct_cnt_ids
 
     for cid, c_data in list(matched_components.items()):
         parent_cnt = str(c_data.get("container") or "").strip()
@@ -1390,6 +1594,8 @@ def build_tiered_context_slice(
         direct_pol_ids=set(direct_pol_ids),
         tier_budgets=repo_cfg.context.budgets.as_dict(),
         cochanged_candidates=cochanged_candidates,
+        direct_task_comp_ids=direct_cnt_origin if is_task_only_query else None,
+        direct_rank_map=fts_hit_ranks if is_task_only_query else None,
     )
     slice_obj.query_latency_ms = (time.perf_counter() - t0) * 1000
     return slice_obj

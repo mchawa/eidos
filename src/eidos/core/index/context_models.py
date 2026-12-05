@@ -1100,6 +1100,8 @@ class TieredContextSlice(ArchitecturalContextSlice):
         *,
         tier_budgets: dict[str, int] | None = None,
         cochanged_candidates: list[dict[str, Any]] | None = None,
+        direct_task_comp_ids: set[str] | None = None,
+        direct_rank_map: dict[str, int] | None = None,
     ) -> None:
         """Enforce rank-ordered token budget truncation for the requested tier across Markdown and JSON (DLT-2026-047)."""
         effective_budgets = tier_budgets if tier_budgets is not None else TIER_TOKEN_BUDGETS
@@ -1213,64 +1215,97 @@ class TieredContextSlice(ArchitecturalContextSlice):
         _prune_memories_first()
 
         # Stage 1a: Progressively compress verbose prose fields (invariant rules and primary tail DEC-* narratives)
-        # before evicting invariants, policies, or capabilities (deferring _compact_metadata to Stage 3).
+        # before evicting invariants, policies, or capabilities (for task-only guardrails queries, also compact
+        # secondary metadata before dropping direct matched components or invariants).
         if self._exceeds_budget(budget):
             self._compress_verbose_fields_in_place(primary_cids)
         if self._exceeds_budget(budget) and not self._compact_primary_decisions:
             self._compress_verbose_fields_in_place(primary_cids)
 
-        # Stage 1b: Trim 1-hop expanded (non-direct) entities before touching any direct query matches.
-        _pop_non_direct(self.invariants, direct_invs, min_len=3)
-        _pop_non_direct(
-            self.components, primary_cids, min_len=1 if has_non_comp_direct else max(4, len(primary_cids) + 3)
-        )
-        _pop_non_direct(self.capabilities, direct_caps, min_len=3)
-
-        if not has_non_comp_direct and any(
-            len(collect_component_decisions(c)) > 3 for c in self.components if c.get("id") in primary_cids
-        ):
-            _pop_non_direct(self.components, primary_cids, min_len=max(1, len(primary_cids)))
+        if self.tier == "guardrails" and direct_task_comp_ids:
+            if self._exceeds_budget(budget):
+                self._compress_verbose_fields_in_place(primary_cids)
+            _pop_non_direct(self.invariants, direct_invs, min_len=3)
+            _pop_non_direct(self.components, direct_task_comp_ids, min_len=1)
+            _pop_non_direct(self.capabilities, direct_caps, min_len=1)
             _pop_non_direct(self.policies, direct_pols, min_len=1)
-            _pop_non_direct(self.capabilities, direct_caps, min_len=1)
-
-        _pop_non_direct(self.capabilities, direct_caps, min_len=2)
-        _pop_non_direct(self.policies, direct_pols, min_len=1)
-        if self.tier == "guardrails" and self._exceeds_budget(budget):
-            _pop_non_direct(self.capabilities, direct_caps, min_len=1)
             if self._exceeds_budget(budget) and not self._compact_decisions:
                 self._compact_decisions = True
                 self._invalidate_budget_cache()
-        _pop_non_direct(self.invariants, direct_invs, min_len=2)
-        _pop_non_direct(self.invariants, direct_invs, min_len=1)
-        _pop_non_direct(self.capabilities, direct_caps, min_len=1)
+            _pop_non_direct(self.invariants, direct_invs, min_len=1)
+            while len(self.contracts) > 1 and self._exceeds_budget(budget):
+                self._pop_item(self.contracts)
+            while len(self.policies) > 1 and self._exceeds_budget(budget):
+                self._pop_item(self.policies)
+            while len(self.capabilities) > 1 and self._exceeds_budget(budget):
+                self._pop_item(self.capabilities)
+            # Universal rank-ordered Stage 2: evict the lowest-ranked tail direct item across
+            # (invariants, components) while preserving at least 1 item per matched section.
+            rank_lookup = direct_rank_map or {}
+            while self._exceeds_budget(budget):
+                candidates: list[tuple[int, int, list[dict[str, Any]]]] = []
+                for sec_pri, lst in ((0, self.invariants), (1, self.components)):
+                    if len(lst) > 1:
+                        tail_id = str(lst[-1].get("id") or "")
+                        rk = rank_lookup.get(tail_id, 500 + len(lst))
+                        candidates.append((rk, sec_pri, lst))
+                if not candidates:
+                    break
+                candidates.sort(key=lambda item: (-item[0], -item[1]))
+                self._pop_item(candidates[0][2])
+        else:
+            # Stage 1b: Trim 1-hop expanded (non-direct) entities before touching any direct query matches.
+            _pop_non_direct(self.invariants, direct_invs, min_len=3)
+            _pop_non_direct(
+                self.components, primary_cids, min_len=1 if has_non_comp_direct else max(4, len(primary_cids) + 3)
+            )
+            _pop_non_direct(self.capabilities, direct_caps, min_len=3)
 
-        # If still over budget and direct invariant/capability/policy matches exist, compact decision prose
-        # and trim lower-ranked tail components before evicting direct matches.
-        if has_non_comp_direct and self._exceeds_budget(budget):
-            if self.tier == "guardrails":
-                self._compact_decisions = True
-                self._invalidate_budget_cache()
-            while len(self.components) > 1 and self._exceeds_budget(budget):
-                self._pop_item(self.components)
+            if not has_non_comp_direct and any(
+                len(collect_component_decisions(c)) > 3 for c in self.components if c.get("id") in primary_cids
+            ):
+                _pop_non_direct(self.components, primary_cids, min_len=max(1, len(primary_cids)))
+                _pop_non_direct(self.policies, direct_pols, min_len=1)
+                _pop_non_direct(self.capabilities, direct_caps, min_len=1)
 
-        # Stage 2: If still over budget, trim lowest-ranked tail items while keeping primary components intact.
-        while len(self.invariants) > 3 and self._exceeds_budget(budget):
-            self._pop_item(self.invariants)
+            _pop_non_direct(self.capabilities, direct_caps, min_len=2)
+            _pop_non_direct(self.policies, direct_pols, min_len=1)
+            if self.tier == "guardrails" and self._exceeds_budget(budget):
+                _pop_non_direct(self.capabilities, direct_caps, min_len=1)
+                if self._exceeds_budget(budget) and not self._compact_decisions:
+                    self._compact_decisions = True
+                    self._invalidate_budget_cache()
+            _pop_non_direct(self.invariants, direct_invs, min_len=2)
+            _pop_non_direct(self.invariants, direct_invs, min_len=1)
+            _pop_non_direct(self.capabilities, direct_caps, min_len=1)
 
-        while len(self.policies) > 1 and self._exceeds_budget(budget):
-            self._pop_item(self.policies)
+            # If still over budget and direct invariant/capability/policy matches exist, compact decision prose
+            # and trim lower-ranked tail components before evicting direct matches.
+            if has_non_comp_direct and self._exceeds_budget(budget):
+                if self.tier == "guardrails":
+                    self._compact_decisions = True
+                    self._invalidate_budget_cache()
+                while len(self.components) > 1 and self._exceeds_budget(budget):
+                    self._pop_item(self.components)
 
-        while len(self.invariants) > 2 and self._exceeds_budget(budget):
-            self._pop_item(self.invariants)
+            # Stage 2: If still over budget, trim lowest-ranked tail items while keeping primary components intact.
+            while len(self.invariants) > 3 and self._exceeds_budget(budget):
+                self._pop_item(self.invariants)
 
-        while len(self.capabilities) > 2 and self._exceeds_budget(budget):
-            self._pop_item(self.capabilities)
+            while len(self.policies) > 1 and self._exceeds_budget(budget):
+                self._pop_item(self.policies)
 
-        while len(self.invariants) > 1 and self._exceeds_budget(budget):
-            self._pop_item(self.invariants)
+            while len(self.invariants) > 2 and self._exceeds_budget(budget):
+                self._pop_item(self.invariants)
 
-        while len(self.capabilities) > 1 and self._exceeds_budget(budget):
-            self._pop_item(self.capabilities)
+            while len(self.capabilities) > 2 and self._exceeds_budget(budget):
+                self._pop_item(self.capabilities)
+
+            while len(self.invariants) > 1 and self._exceeds_budget(budget):
+                self._pop_item(self.invariants)
+
+            while len(self.capabilities) > 1 and self._exceeds_budget(budget):
+                self._pop_item(self.capabilities)
 
         # Stage 3: If still over budget, trim remaining non-primary 1-hop components, compact secondary metadata, and compact decisions.
         if self._exceeds_budget(budget):

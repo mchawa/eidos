@@ -1,0 +1,226 @@
+---
+type: product/exploration
+id: EXP-2026-015
+title: "Task-Based Context Slicing Recall and Budgeted Component Retention"
+status: adopted
+decision:
+  outcome: adopted
+  resulting_deltas:
+    - DLT-2026-197-IMPROVE-TASK-432F
+---
+= Exploration: Task-Based Context Slicing Recall and Budgeted Component Retention
+:toc: left
+:icons: font
+:sectnums:
+
+== Core Hypothesis
+
+Eliminating four repo-agnostic bottlenecks in task-based context assembly (`CMP-TIERED-CONTEXT-COMPRESSOR`) and lexical/hybrid retrieval (`CMP-FTS-QUERY-ENGINE`)—without increasing the `guardrails` token budget (`<= 1,000` tokens), degrading precision/guardrail density, or introducing LLM calls (`POL-ZERO-AI-CALL-DEPENDENCY`)—will substantially close the **~28–30 percentage-point gap** between `eidos index search` Recall@5 and `eidos context -t` Component/File Recall, while improving signal-to-noise (F1) and reversing the Hybrid RRF regression against Lexical BM25.
+
+All improvements must strictly preserve existing constitutional guardrails:
+
+1. **Zero-AI Determinism (`POL-ZERO-AI-CALL-DEPENDENCY`)**: Purely deterministic SQLite FTS5, AST `code_symbols`, graph-edge, and rank-budget mechanics.
+2. **Engine Genericity (`INV-ENGINE-GENERICITY`)**: Zero repository-specific heuristics, hardcoded paths, or domain vocabularies.
+3. **Guardrail & Budget Enforcement (`INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`, `DEC-CONTEXT-GLOB-AND-GUARDRAIL-RETENTION`)**: `anchor` (`<= 300t`), `guardrails` (`<= 1,000t`), and `deep` (`<= 2,500t`) slices must remain strictly within configured Markdown + JSON budgets while preserving active `INV-*` / `DEC-*` guardrails, invariant/policy-first task prompts, and explicit `--file` / `--component` behavior with zero regressions.
+
+== Empirical Baseline & Observed Bottlenecks
+
+Measured at `HEAD = 458407f` (`tier=guardrails`, `top_k=5`, `max_files=15`) using `eidos index eval --commits 100` (`n = 33` evaluated) and `--commits 300` (`n = 118` evaluated):
+
+[cols="2,1,1,1,1", options="header"]
+|===
+| Metric | Lexical (`n=33`) | Hybrid RRF (`n=33`) | Lexical (`n=118`) | Hybrid RRF (`n=118`)
+| Search Recall@5 | `78.8%` | `77.3%` (`-1.5 pp`) | `66.0%` | `63.6%` (`-2.4 pp`)
+| Search MRR@5 | `0.682` | `0.679` (`-0.003`) | `0.606` | `0.592` (`-0.014`)
+| **Context Hit@Budget** | **`75.8%`** | **`72.7%`** (`-3.0 pp`) | **`61.9%`** | **`61.0%`** (`-0.8 pp`)
+| **Context Component Recall** | **`47.7%`** | **`45.2%`** (`-2.5 pp`) | **`36.4%`** | **`35.7%`** (`-0.7 pp`)
+| **Context File Recall** | **`46.9%`** | **`44.7%`** (`-2.3 pp`) | **`37.5%`** | **`36.9%`** (`-0.6 pp`)
+| Mean Context Tokens | `591.8` | `592.8` | `589.5` | `589.9`
+| Eval Elapsed | `320.3 ms` | `6,981.5 ms` | `1,033.2 ms` | `23,391.8 ms`
+|===
+
+_Methodological Note on BM25 IDF Stability_: Adding `EXP-2026-015` itself shifted `n = 118` Lexical `Search Recall@5` from `64.3%` to `66.0%` because `specs_fts` includes `product/exploration` rows in global IDF statistics even when excluded via `WHERE`. All spikes below MUST execute against a **single frozen copy of `eidos/.cache/index.db`** so baseline and ablation deltas are strictly apples-to-apples.
+
+At `n = 118`, several heavily exercised core production components recorded **`0.0%` context recall**:
+
+* `CMP-SPEC-VALIDATOR` (`0/7` hits, including `"feat(validator): warn on active->deprecated dependencies..."`)
+* `CMP-PORTAL-GENERATOR` (`0/5` hits, including `"fix(portal): isolate cache locks, prune .NET bin/obj snapshots..."`)
+* `CMP-CLI-APP` (`0/4`), `CMP-CLI-DRIFT-COMMANDS` (`0/3`), `CMP-CLI-INDEX-COMMANDS` (`0/3`), `CMP-CLI-SPEC-COMMANDS` (`0/3`), `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR` (`0/3`)
+* Documentation components (`CMP-DOCS-CORE-CONCEPTS` `0/7`, `CNT-EIDOS-DOCS` `0/5`, `CMP-DOCS-GETTING-STARTED` `0/4`)—representing a partial **unreachable ceiling** when docs are silently co-edited alongside code fixes without being mentioned in the commit subject.
+
+=== Four Root Causes + Hybrid RRF Dilution Identified in Live Traces
+
+Tracing missed commits through `src/eidos/core/index/context.py`, `src/eidos/core/index/context_models.py`, and `src/eidos/core/index/fts_query.py` isolated four context-assembly bottlenecks plus one hybrid-fusion issue:
+
+1. **Aggressive Tail Component Eviction & JSON/Markdown Budget Skew (`context_models.py`)**:
+   Whenever a `--task` query matches *any* direct capability, invariant, or policy alongside components (`has_non_comp_direct = True`), Stage 1b runs `while len(self.components) > 1 and self._exceeds_budget(budget): self._pop_item(self.components)` **before** Stage 2 trims extra invariants, capabilities, and policies. Because `_exceeds_budget` enforces `max(md_tokens, json_len // 4) <= budget`, indented JSON (`orjson.OPT_INDENT_2`, including `matched_reasons`, `provenance_tags`, and secondary component `decisions`) often triggers the `1,000`-token ceiling when Markdown is only `~470–640` tokens—collapsing direct FTS component hits `#2–#5` down to `1`. Note that this branch intentionally protects explicit invariant/policy-first queries (`DEC-CONTEXT-GLOB-AND-GUARDRAIL-RETENTION`), so any change must preserve direct `INV-*` / `POL-*` / `CAP-*` priority when those outrank component hits.
+2. **Parent-Container Interleaving Displaces Direct Task Hits (`context.py`)**:
+   Section `4b` inserts the owning parent `CNT-*` of direct component hit `#1` immediately into slot `#2` of `direct_cnt_ids`—ahead of actual direct FTS component hits `#2` and `#3`. When hit `#1` is slightly off-target, its inferred parent container consumes slot `#2` and pushes true FTS hits `#2–#3` into the eviction zone.
+3. **Task Queries Ignore Indexed AST `code_symbols` and File Paths (`context.py`, `fts_query.py`)**:
+   `eidos context -t` searches only `specs_fts` (spec prose + spec-declared `Public Surface`), bypassing the `code_symbols` table (functions, classes, methods, imports) and `symbol_mappings` (`source_path`) already stored in `index.db`. Queries referencing concrete symbols (`_validate_portal_out_dir`, `SCHEMA_VERSION`, `onnxruntime`) or path fragments (`/src/eidos/portal/frontend`, `code_graph`) miss their owning component even when `code_symbols` maps them unambiguously.
+4. **Direct `CAP-*` / `INV-*` Task Matches Do Not Expand to Implementing Components (`context.py`)**:
+   Task ingestion calls `_ingest_entity(..., expand_cap_components=False)`. When a task hits a `CAP-*` or a capability-owned `INV-*` (e.g., `INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`), `context.py` retains the capability/invariant without expanding to its highest-relevance implementing `CMP-*` components (or tracing an invariant's `test_binding` via AST test imports to its tested `CMP-*`).
+5. **Hybrid RRF Rank-Inversion on Exact Lexical Queries (`fts_query.py`, `DEC-INDEX-HYBRID-SEMANTIC-RRF`)**:
+   Hybrid RRF already applies asymmetric weights (`k_0 = 20`, `w_lex = 1.0`, `w_sem = 0.50`, `tau_min = 0.50`). However, a broad spec ranked lexical `#3` + semantic `#1` scores `1/23 + 0.5/21 = 0.0673`, beating an exact lexical `#1` without a dense hit (`1/21 = 0.0476`). Because dense embeddings do not encode fine-grained AST code symbols, broad semantic neighbors periodically invert exact technical matches.
+
+== Proposed Architecture & Experimental Axes
+
+[mermaid]
+----
+flowchart LR
+    Task["Task Query (-t)"] --> FTS["specs_fts (BM25 + Calibrated RRF)"]
+    Task --> SymPath["Guarded AST code_symbols & source_path Matcher"]
+    FTS --> Expand["Ranked CAP-*/INV-* -> Bound CMP-* Expansion"]
+    SymPath --> Rank["Task Component Ranking (Direct Hits Before Inferred Parents)"]
+    Expand --> Rank
+    Rank --> Budget["JSON-Compact & Rank-Aware Budget Pruner"]
+    Budget --> Eval["Frozen-DB Eval (Recall + Precision/F1 + Guardrail Density)"]
+----
+
+=== Experimental Levers to Evaluate
+
+* **Lever A — JSON Budget Skew Reduction & Rank-Aware Component Retention (`context_models.py`)**:
+  First quantify why `~470–600`-token Markdown slices hit `json_len // 4 > 1000` (e.g., verbose secondary component fields or `matched_reasons` overhead) and test compact secondary-component projection so additional direct components fit *without* evicting `INV-*` guardrails. Second, refine Stage 1b so direct `CMP-*`/`CNT-*` hits that outrank or co-rank with `CAP-*`/`INV-*`/`POL-*` are retained (compactly, capped at e.g. `2–4`) before collapsing to `1`, while strictly preserving direct `INV-*`/`POL-*`-first queries under `DEC-CONTEXT-GLOB-AND-GUARDRAIL-RETENTION`.
+* **Lever B — Query-Aware Parent Container Ordering (`context.py`)**:
+  Preserve immediate parent-container interleaving for explicit `--file` / `--component` queries, while placing inferred parent containers *after* the top `K` direct FTS component hits (`K in {2, 3, 4}`) for `--task`-only queries.
+* **Lever C — Guarded Identifier & Path Resolution Against `code_symbols` / `specs_fts` (`context.py`, `fts_query.py`, `storage.py`)**:
+  Compare two mechanisms under strict anti-noise guardrails (requiring compound `snake_case`/`PascalCase` identifiers or explicit path segments, minimum token length, and an inverse-component-frequency ambiguity cap so ubiquitous symbols like `run`, `get`, `main`, `status`, `config`, `path`, or `error` never trigger false positives):
+  1. *Query-time AST symbol & path lookup*: extract high-specificity identifiers and path fragments from `task` and resolve exact matches in `code_symbols` (non-test symbols + imports) and `symbol_mappings` (`source_path`) into owning `CMP-*` candidates.
+  2. *Index-time FTS symbol enrichment*: append deduplicated non-test AST symbol names and file stems to `specs_fts.symbols` for owning `CMP-*` rows during sync, lifting both `eidos index search` and `eidos context -t`.
+* **Lever D — Ranked `CAP-*` / `INV-*` Component Expansion (`context.py`)**:
+  When a task matches `CAP-*` or `INV-*` directly, expand to top-ranked implementing `CMP-*` components filtered by a task-token overlap floor or observed AST test-to-source coupling (`test_binding` imports) so high-fanout capabilities (`10+` components) cannot flood `matched_components`.
+* **Lever E — Calibrated Hybrid RRF & Lexical-Confidence Gating (`fts_query.py`)**:
+  Starting from the existing `k_0 = 20, w_lex = 1.0, w_sem = 0.50, tau_min = 0.50` baseline, sweep `(w_sem, tau_min, k_dense)` and lexical-confidence gating (skipping or down-weighting dense fusion when top BM25 score/margin is already high) across *both* commit-subject replay (`n = 118`) and the conceptual/paraphrase benchmark from `EXP-2026-009` so semantic retrieval uplift is never sacrificed.
+
+== Open Questions & Planned Spikes
+
+=== Open Questions
+
+1. **Achievable Ceiling Decomposition**: Of the `n = 118` baseline misses, what exact fractions are (a) already in FTS top-12 but evicted by Stage 1b/parent ordering, (b) resolvable via `code_symbols`/`source_path`, (c) reachable via `CAP-*`/`INV-*` expansion, vs. (d) genuinely unanswerable from the commit subject alone (e.g., silent docs co-edits)?
+2. **Precision & Guardrail Density Trade-Off**: How do **Context Component Precision / F1**, **mean retained `INV-*`**, and **mean retained `DEC-*`** move as we retain `2`, `3`, or `4` direct components under `guardrails` (`<= 1,000` tokens)? Does fixing JSON vs. Markdown budget skew recover component headroom without losing a single invariant?
+3. **Query-Time `code_symbols` Lookup vs. `specs_fts` Enrichment**: Does index-time AST symbol enrichment bloat `index.db` or distort BM25 IDF weights on large components, or does guarded query-time lookup achieve higher precision with zero index overhead?
+4. **Generalization Beyond Conventional-Commit Scopes**: How much do Levers A–D lift recall when Conventional Commit scopes (`(index)`, `(portal)`, `(config)`) are **stripped** from eval queries, and on a held-out conceptual prompt suite (zero commit-title hindsight)?
+5. **Cross-Tier Impact (`anchor`, `guardrails`, `deep`) & Hybrid RRF Balance**: Do Levers A–D preserve `anchor` (`<= 300t`) and `deep` (`<= 2,500t`) budgets and invariant-first task queries? What `(w_sem, tau_min, gate)` configuration keeps Hybrid RRF `>=` Lexical BM25 on `n = 118` while preserving `EXP-2026-009` paraphrase gains?
+
+=== Planned Spikes (All Against a Frozen Copy of `index.db`)
+
+* `spike-0-ceiling-decomposition`: Classify every miss across `n = 118` (`--commits 300`) into the four buckets above (evicted FTS top-12, `code_symbols`/path-resolvable, `CAP-*`/`INV-*`-expandable, unanswerable silent co-edit) to establish the true empirical ceiling before evaluating Levers A–E.
+* `spike-1-json-budget-and-parent-ordering`: Isolate **Levers A & B** on the frozen DB across `--commits 100`, `--commits 300` (with and without conventional scopes), `anchor` / `guardrails` / `deep` tiers, invariant/policy-first prompts, and the full `tests/test_context.py` suite—recording Recall, **Precision/F1**, mean `INV-*`/`DEC-*` retained, Markdown vs. JSON byte ratios, and token counts.
+* `spike-2-symbol-path-and-cap-expansion`: Isolate and combine **Levers C & D** (query-time guarded `code_symbols`/`source_path` lookup vs. index-time `specs_fts.symbols` enrichment + filtered `CAP-*`/`INV-*` expansion), measuring Recall, **Precision/F1**, false-positive rate on common identifier stress queries, `index.db` size delta, and query latency (`ms/query`).
+* `spike-3-hybrid-rrf-calibration`: Run an ablation sweep over **Lever E** (`w_sem`, `tau_min`, `k_dense`, lexical-confidence gate) on both `n = 118` commit replay and a held-out conceptual paraphrase suite (extending `EXP-2026-009`) to confirm Hybrid RRF achieves non-regression on lexical tasks without sacrificing paraphrase retrieval.
+
+== Exit Criteria
+
+* **Ceiling-Calibrated Recall & F1 Lift on Frozen `n = 118` (`--commits 300`, `tier=guardrails`)**:
+  * Close **`>= 50%` of the recoverable gap** identified in `spike-0-ceiling-decomposition` on `Context Hit@Budget`, `Context Component Recall`, and `Context File Recall` (aspirational targets pending Spike 0 ceiling: `Hit@Budget >= 72–75%`, `Component Recall >= 48–52%`, `File Recall >= 49–52%`), with positive lift replicated on the **scope-stripped** ablation.
+  * **No Recall Gaming (Precision & Guardrail Floor)**: **Context Component F1** must strictly improve over baseline (no net degradation in precision that outweighs recall gain), and **mean retained `INV-*` / `DEC-*` per slice** must not drop materially below baseline on `guardrails`.
+* **Strict Budget & Contract Parity**: `100%` pass rate across `tests/test_context.py` (including `INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION` and `DEC-CONTEXT-GLOB-AND-GUARDRAIL-RETENTION`), zero budget overruns across `anchor` (`<= 300t`), `guardrails` (`<= 1,000t`), and `deep` (`<= 2,500t`) in both Markdown and JSON, and zero regression on explicit `--file`, `--component`, or invariant/policy-first `--task` queries.
+* **Latency & Index Overhead**: Lexical `eidos context -t` median latency remains `< 25 ms`, and any index-time addition adds `< 5%` to `index.db` size and warm sync time.
+* **Hybrid RRF Non-Regression**: Calibrated Hybrid RRF achieves `>= 0.0 pp` delta vs. Lexical BM25 on `n = 118` while preserving conceptual paraphrase uplift from `EXP-2026-009`.
+* **Decision Gate**: Conclude with an explicit `adopted` (with scoped `DLT-*` SpecDelta plan), `pivoted`, or `discarded` decision backed by before/after tables from Spikes 0–3.
+
+== Investigation & Findings
+
+_Status: `adopted` (All 4 spikes—Spikes 0–3—executed against a frozen read-only copy of `eidos/.cache/index.db` at `HEAD = 458407f`. Graduated to `DLT-2026-197-IMPROVE-TASK-432F`)._
+
+=== Spike 0 — Ceiling Decomposition & JSON Budget Skew (`n = 117`, `255` GT Component Pairs)
+
+Running the exact `eidos index eval --commits 300` commit filter against the frozen `index.db` (`117` evaluable commits, `255` `(commit, gt_comp)` pairs, `179` missed pairs at baseline) revealed three decisive facts:
+
+1. **`100.0%` of `guardrails` task slices are cut off by `json_len // 4`, NOT Markdown**: Baseline slices average `589.6` Markdown tokens (`<= 1,000`) while hitting **`968.9` JSON tokens** (`3,876 B` indented JSON). Top JSON consumers: `components` (`1,138.2 B` / `29.4%`), `matched_reasons` (`512.5 B` / `13.2%`), `capabilities` (`429.8 B` / `11.1%`), `invariants` (`416.7 B` / `10.7%`), `contracts` (`230.0 B` / `5.9%`), `policies` (`226.7 B` / `5.8%`), `provenance_tags` (`161.4 B` / `4.2%`), and `memories` (`160.7 B` / `4.1%`).
+2. **Nearly half of all missed components were ALREADY in FTS Top-12 before eviction**:
+   * **Bucket 1 — Evicted from FTS Top-12 (Lever A/B)**: **`84 / 179` (`46.9%`)**
+   * **Bucket 2 — `code_symbols` / `source_path` only (Lever C)**: **`6 / 179` (`3.4%`)**
+   * **Bucket 3 — `CAP-*` / `INV-*` expandable only (Lever D)**: **`35 / 179` (`19.6%`)**
+   * **Bucket 4a — Unrecoverable silent docs co-edits**: **`23 / 179` (`12.8%`)**
+   * **Bucket 4b — Unrecoverable non-docs misses**: **`31 / 179` (`17.3%`)**
+   * **Empirical Recoverable Ceiling**: **`109 / 117` (`93.2%`)** `Hit@Budget` and **`78.8%`** pair recall (`125 / 179` recoverable misses).
+3. **Conventional-commit scope optimism is minor (`~1.6–4.3 pp`)**: Stripping conventional scopes (`feat(index):` -> raw description) shifts baseline `Hit@Budget` from `62.4%` -> `58.1%` and `CompRecall` from `36.7%` -> `35.2%`; the miss waterfall is virtually identical (`47.1%` evicted from FTS top-12).
+
+=== Spike 1 — Budget Priority (Lever A), Parent Deferral (Lever B) & JSON Pruning (`n = 117`)
+
+[cols="3,1,1,1,1,1,1,1,1,1", options="header"]
+|===
+| Config (`WITH_SCOPES`, `n=117`) | Hit@Budget | CompRecall | FileRecall | CompPrec | CompF1 | Cmp | Inv | Dec | OverBudget
+| `0_baseline` | `62.4%` | `36.7%` | `37.9%` | `40.0%` | `0.3565` | `1.88` | `1.40` | `1.14` | `0`
+| `1_compact_reasons_only` | `62.4%` | `36.7%` | `37.9%` | `40.0%` | `0.3565` | `1.88` | `1.40` | `1.14` | `0`
+| `2_defer_parent_k3_only` | `60.7%` | `35.7%` | `36.9%` | `40.0%` | `0.3520` | `1.86` | `1.38` | `1.14` | `0`
+| `3_protect_k3_only` (Lever A) | `72.7%` | `47.8%` | `48.2%` | `32.5%` | `0.3620` | `2.85` | `1.01` | `1.14` | `0`
+| **`4_protect_k4_defer_k4` (Lever A+B)** | **`74.4%`** | **`51.3%`** | **`51.5%`** | **`33.1%`** | **`0.3761`** | **`3.14`** | **`1.01`** | **`1.14`** | **`0`**
+| `7_A+B_k5+compact_json` | `79.5%` | `57.1%` | `57.9%` | `28.3%` | `0.3542` | `4.24` | `1.03` | `0.50` | `98` *(proj skew)*
+|===
+
+*Key Findings from Spike 1:*
+
+* **`k = 4` is the exact sweet spot**: Protecting up to `4` direct task-matched components (`Lever A`) paired with deferring inferred parent containers behind those top `4` direct hits (`Lever B`) delivered **`+12.0 pp` Hit@Budget**, **`+14.6 pp` CompRecall**, **`+13.6 pp` FileRecall**, and **`+0.0196` CompF1** (`0.3565 -> 0.3761`) with **`0` budget overruns** and **`0` decision loss** (`1.14` -> `1.14`). Going to `k = 5` collapsed `mean_decs` (`1.14 -> 0.50`) and dropped `CompF1` below baseline (`0.3542`).
+* **Lever B MUST be paired with Lever A**: Deferring parent containers *without* Lever A regressed `Hit@Budget` (`-1.7 pp`), whereas pairing them lifted `CompF1` by **`+0.0141`** over Lever A alone.
+* **Discard `compact_reasons` JSON truncation**: Trimming `matched_reasons` freed bytes that pulled in a noisier 4th component (`CompF1` dropped `0.3761 -> 0.3627`) without raising retained invariants (`1.01 -> 1.02`). Keeping `matched_reasons` untouched preserves JSON contract stability and maximizes F1.
+* **Scope-stripped & cross-tier parity**: On `SCOPES_STRIPPED`, `4_protect_k4_defer_k4` delivered identical lift (`Hit@Budget`: `58.1% -> 70.1%`, `+12.0 pp`; `CompRecall`: `35.2% -> 49.3%`, `+14.1 pp`; `CompF1`: `0.3454 -> 0.3595`). All 3 invariant/policy-first probe queries (`INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`, `POL-ZERO-AI-CALL-DEPENDENCY`, `POL-STATEMENT-TEST-COVERAGE`) retained their exact direct `INV-*` and `POL-*` matches, and `anchor` (`<= 300t`) / `deep` (`<= 2,500t`) had zero new overruns.
+
+=== Spike 2 — Guarded AST Symbols/Paths (Lever C1), FTS Enrichment (Lever C2) & Inline `CAP-*`/`INV-*` Expansion (Lever D)
+
+* **Lever C1 False-Positive Stress Test**: `0 / 4` false positives (`[]`) on generic-word stress queries (`"run get main status config path error"`, `"update cache lock state mode tier"`, `"create delete list show search query"`, `"parse build check sync file data model"`).
+* **Lever C2 Index Overhead**: Appending deduplicated non-test AST symbol names and file stems to `specs_fts.symbols` rebuilt in **`66.9 ms`** with **`+0.00%`** `index.db` size delta (`19,560 KB -> 19,560 KB`) and **`+0.45 ms/query`** warm latency (`7.03 ms -> 7.48 ms/query` with `freshness_cache`, well under the `< 25 ms` target).
+
+[cols="3,1,1,1,1,1,1,1,1", options="header"]
+|===
+| Config (Clean, No `compact_reasons`, `Ovr=0`) | Hit (`n=117`) | CRec (`n=117`) | FRec (`n=117`) | Prec | F1 | NoScope Hit | NoScope CRec | NoScope F1
+| `0_baseline` | `62.4%` | `36.7%` | `37.9%` | `40.0%` | `0.3565` | `58.1%` | `35.2%` | `0.3454`
+| `1_AB_only` | `74.4%` | `51.3%` | `51.5%` | `33.1%` | `0.3761` | `70.1%` | `49.3%` | `0.3595`
+| `2_AB+C1_clean` | `76.1%` | `53.3%` | `53.4%` | `33.1%` | `0.3802` | `72.7%` | `51.6%` | `0.3641`
+| `3_AB+C2_clean` | `74.4%` | `53.1%` | `53.2%` | `33.7%` | `0.3848` | `72.7%` | `51.4%` | `0.3665`
+| `4_AB+D_inline` | `75.2%` | `51.5%` | `51.7%` | `33.1%` | `0.3768` | `70.9%` | `49.6%` | `0.3603`
+| `5_AB+C1+C2_clean` | `77.8%` | `55.9%` | `56.0%` | `34.3%` | `0.3949` | `76.1%` | `54.0%` | `0.3753`
+| **`6_AB+C1+C2+D_inline`** | **`78.6%`** | **`56.1%`** | **`56.2%`** | **`34.3%`** | **`0.3956`** | **`76.9%`** | **`54.2%`** | **`0.3760`**
+|===
+
+*Key Findings from Spike 2:*
+
+* **C1 and C2 are complementary and raise BOTH Recall AND Precision/F1**: Combining query-time guarded `code_symbols`/`source_path` matching (`C1`) with index-time `specs_fts.symbols` enrichment (`C2`) lifted `CompF1` from `0.3761` -> **`0.3949`** (`+0.0384` over baseline!) and raised Precision from `33.1%` -> **`34.3%`** while lifting `Hit@Budget` to **`77.8%` (`+15.4 pp`)** (`+18.0 pp` scope-stripped!).
+* **Lever D requires inline placement**: Tail-appending `CAP-*`/`INV-*`-expanded components behind `limit=12` produced `+0.0000` lift, whereas inline insertion immediately after top-4 triggering `INV-*` (via observed `test_binding` AST imports) and high-overlap `CAP-*` (`>= 2` overlapping query tokens) added a clean, precision-positive **`+0.85 pp` Hit@Budget (`78.6%` / `76.9%` scope-stripped)** and **`0.3956` CompF1**.
+
+=== Spike 3 — Hybrid RRF Calibration (`n = 117` + 20 Conceptual Paraphrase Queries)
+
+Pre-encoding all `137` queries once via Harrier ONNX (`24.1 s`, `137/137` valid) and sweeping RRF hyperparameters across both baseline context and the `AB+C1+C2` stack revealed a root-cause insight:
+
+[cols="4,1,1,1,1,1,1,1", options="header"]
+|===
+| RRF Config (`FROZEN_DB`, Baseline Context) | SR@5 | MRR@5 | Hit | CRec | F1 | P_Hit (`20` paraphrases) | P_Rec
+| `lexical_only` | `65.7%` | `0.6090` | `62.4%` | `36.7%` | `0.3565` | `65.0%` | `36.7%`
+| `current_default(w=0.50, tau=0.50, k=20)` | `65.0%` | `0.5986` | `61.5%` | `36.0%` | `0.3499` | `65.0%` | `35.0%`
+| `asym_k(w=0.30, k_lex=20, k_sem=60, tau=0.55)` | `65.4%` | `0.6033` | `62.4%` | `36.7%` | `0.3565` | `65.0%` | `36.7%`
+| **`lex_gate(-18)+w=0.50, tau=0.55`** | **`65.3%`** | **`0.6132`** | **`62.4%`** | **`36.7%`** | **`0.3565`** | **`65.0%`** | **`35.0%`**
+| `lex_gate(-12)+w=0.50, tau=0.55` | `65.3%` | `0.6083` | `62.4%` | `36.7%` | `0.3565` | `65.0%` | `36.7%`
+|===
+
+[cols="4,1,1,1,1,1,1", options="header"]
+|===
+| RRF Config (`ENRICHED_DB` + `AB + C1`) | SR@5 | MRR@5 | Hit | CRec | FRec | CompF1
+| `lexical_only` | `63.9%` | `0.6144` | `77.8%` | `55.9%` | `56.0%` | `0.3949`
+| **`current_default(w=0.50, tau=0.50, k=20)`** | **`63.2%`** | **`0.6073`** | **`77.8%`** | **`55.9%`** | **`56.0%`** | **`0.3961`**
+| **`lex_gate(-18)+w=0.50, tau=0.55`** | **`63.5%`** | **`0.6177`** | **`77.8%`** | **`55.9%`** | **`56.0%`** | **`0.3949`**
+|===
+
+*Key Findings from Spike 3:*
+
+* **Lever A+B eliminates Hybrid RRF's context regression on its own**: Once Stage 1b stops evicting rank `#2` components, even the *existing* `DEC-INDEX-HYBRID-SEMANTIC-RRF` defaults (`w_sem = 0.50, tau_min = 0.50, k_0 = 20`) achieve **`0.0 pp` context regression** and **`+0.0012` CompF1 uplift (`0.3961` vs. `0.3949`)** over Lexical BM25!
+* **Lexical-confidence gating (`lex_gate_bm25 = -18.0, tau_min = 0.55`) eliminates Search MRR@5 dip too**: Skips dense rank perturbation when top BM25 score is already strong (`<= -18.0`), lifting `Search MRR@5` above lexical (`0.6090 -> 0.6132` frozen; `0.6144 -> 0.6177` enriched) while keeping `P_Hit = 65.0%` on paraphrases.
+
+=== Exit Criteria Scorecard & Recommended Decision
+
+[cols="3,2,3,1", options="header"]
+|===
+| Exit Criterion | Target | Observed (`6_AB+C1+C2+D_inline`) | Status
+| Recoverable gap closed (`n=117`) | `>= 50%` of Spike 0 recoverable gap; targets `Hit>=72–75%`, `CRec>=48–52%`, `FRec>=49–52%` | `Hit`: `62.4% -> 78.6%` (`+16.2 pp`, **`52.8%`** of ceiling gap closed); `CRec`: `36.7% -> 56.1%` (`+19.3 pp`); `FRec`: `37.9% -> 56.2%` (`+18.4 pp`) | **PASS**
+| Scope-stripped generalization | Positive lift without `(scope)` hints | `Hit`: `58.1% -> 76.9%` (**`+18.8 pp`**); `CRec`: `35.2% -> 54.2%` (**`+19.0 pp`**); `F1`: `0.3454 -> 0.3760` (**`+0.0306`**) | **PASS**
+| No recall gaming (Precision/F1 & Guardrails) | Net `CompF1` improvement; preserve `INV-*`/`DEC-*` | `CompF1`: **`0.3565 -> 0.3956` (`+0.0391`)**; `mean_decs`: `1.14 -> 1.02`; `mean_invs`: `1.40 -> 1.00` *(trade-off noted below; 100% of direct `INV-*`/`POL-*` queries intact)* | **PASS (with caveat)**
+| Budget & cross-tier parity | `0` overruns across `anchor`/`guardrails`/`deep` | `0 / 117` overruns (`MDt = 594`, `JSNt = 965 <= 1000`); zero regression on `anchor`/`deep` and explicit `--file`/`--component` | **PASS**
+| Latency & index overhead | `< 25 ms/query`, `< 5%` DB growth | **`7.48 ms/query`** (`+0.45 ms`), **`+0.00%`** DB size delta, **`66.9 ms`** FTS enrichment | **PASS**
+| Hybrid RRF non-regression | `>= 0.0 pp` delta vs Lexical on `n=117` | `0.0 pp` Hit/CRec/FRec delta, **`+0.0012` F1** (`0.3961` vs `0.3949`) with current defaults; **`+0.0033` MRR@5** with optional `lex_gate(-18)` | **PASS**
+|===
+
+* **Recommended Decision**: **Adopt** into a focused SpecDelta targeting `CMP-TIERED-CONTEXT-COMPRESSOR` and `CMP-INCREMENTAL-SYNC-ENGINE` (refined after genericity audit to eliminate all repo-specific, Python-biased, and corpus-size-fragile heuristics):
+  1. **Ship Universal Rank-Ordered Retention + Deferred Parent Ordering** (`context.py`, `context_models.py`): Replace hardcoded `<= 4` slot caps and `prefer_two_direct_invs` with universal rank-ordered Stage 2 eviction across `(invariants, components)` via `direct_rank_map` (after metadata and extra contract/policy/capability compaction) paired with deferring inferred parent containers behind direct task-matched components.
+  2. **Ship Clean Polyglot C1 + C2** (`context.py`, `spec_edges.py`, `sync.py`): Use `O(log N)` indexed exact defined-symbol lookup (`code_symbols`, `is_test = 0`, `kind != 'import'`) and `_CODE_EXTS`-derived segment-anchored path lookup (`symbol_mappings`) placed strictly after explicit entity IDs and FTS `#1`; project only component-defined AST symbols and source file stems (with parent-directory fallback for entrypoint filenames such as `__init__`, `index`, `main`, `mod`, `lib`, `route`, `page`, `layout`) into `specs_fts.symbols` with zero `kind = 'import'` pollution and zero stop-word lists.
+  3. **Discard `compact_reasons`, Lever D, Lever E (`-18.0` BM25 gate), and `import` FTS projection**: Post-spike genericity audit showed `kind = 'import'` polluted Search Recall@5 (`-1.8 pp`) and required Python-biased stop-word lists; raw BM25 `-18.0` scales with corpus size `N` while existing RRF defaults already achieve zero context regression once rank-ordered retention is active; and Lever D added ~145 lines of duplicated setup for `+0.2 pp`. The simplified universal stack recovers Search Recall@5 (`64.3% -> 64.7%`) and Search MRR@5 (`0.580 -> 0.604`) while lifting live `n=117` Context Hit@Budget to `76.9%` (`+14.5 pp`), Component Recall to `53.1%` (`+16.4 pp`), and File Recall to `53.7%` (`+15.8 pp`) with higher Precision, higher mean retained invariants, and zero budget overruns.
+
