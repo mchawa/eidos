@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import logging
+import re
 import sqlite3
 import subprocess
 from dataclasses import dataclass, field
@@ -15,8 +16,9 @@ from eidos.core.lifecycle.catalog import (
     _build_spec_catalog_with_invariants,
     find_spec_by_id_or_path,
 )
-from eidos.core.spec.models import resolve_entity_prefix_meta
+from eidos.core.spec.models import InvariantModel, resolve_entity_prefix_meta
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
+from eidos.core.workspace.project import is_safe_git_ref
 
 _logger = logging.getLogger(__name__)
 
@@ -267,7 +269,7 @@ def _resolve_git_baseline_sha(
                     vcs_block = dlt_fm.get("vcs")
                     if isinstance(vcs_block, dict):
                         base_commit = vcs_block.get("base_commit")
-                        if isinstance(base_commit, str) and base_commit.strip():
+                        if isinstance(base_commit, str) and is_safe_git_ref(base_commit.strip()):
                             revs.append(base_commit.strip())
         if not revs:
             revs = _compute_fallback_revs()
@@ -278,6 +280,8 @@ def _resolve_git_baseline_sha(
 
     def _digest_from_rev(rev: str) -> tuple[bool, str | None]:
         """Return (blob_found, digest_or_none) for (rev, rel_target)."""
+        if not rel_target or not is_safe_git_ref(rev) or any(ch in rel_target for ch in ("\x00", "\r", "\n")):
+            return False, None
         cache_key = (rev, rel_target)
         raw_bytes: bytes | None = None
         hist_fm: dict[str, Any] | None = None
@@ -286,12 +290,12 @@ def _resolve_git_baseline_sha(
         else:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 show_res = subprocess.run(
-                    ["git", "-C", str(repo_root), "show", f"{rev}:{rel_target}"],
+                    ["git", "-C", str(repo_root), "show", "--end-of-options", f"{rev}:{rel_target}", "--"],
                     capture_output=True,
                     timeout=5,
                     check=False,
                 )
-                if show_res.returncode == 0 and show_res.stdout:
+                if show_res.returncode == 0:
                     raw_bytes = show_res.stdout
             if blob_cache is not None:
                 blob_cache[cache_key] = (raw_bytes, None)
@@ -311,8 +315,12 @@ def _resolve_git_baseline_sha(
                 if isinstance(tech, dict) and isinstance(tech.get("invariants"), list):
                     invs.extend(tech["invariants"])
                 for inv in invs:
-                    if isinstance(inv, dict) and inv.get("id") == target_key:
-                        return True, _digest_dict(inv)
+                    if isinstance(inv, dict) and str(inv.get("id") or "").strip() == target_key:
+                        try:
+                            norm_inv = InvariantModel.model_validate(inv).model_dump(exclude_none=True)
+                        except Exception:
+                            norm_inv = inv
+                        return True, _digest_dict(norm_inv)
             return True, None
         return True, _digest_normalized_bytes(raw_bytes)
 
@@ -413,10 +421,10 @@ def _strip_spec_comments(raw_text: str) -> str:
     out: list[str] = []
     in_fm = False
     fm_delims = 0
-    in_block_comment = False
+    block_comment_delim: str | None = None
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if stripped == "---" and fm_delims < 2 and (idx == 0 or in_fm):
+        if block_comment_delim is None and stripped == "---" and fm_delims < 2 and (idx == 0 or in_fm):
             fm_delims += 1
             in_fm = fm_delims == 1
             out.append(line)
@@ -426,10 +434,14 @@ def _strip_spec_comments(raw_text: str) -> str:
                 continue
             out.append(line)
             continue
-        if stripped.startswith("////"):
-            in_block_comment = not in_block_comment
+        if block_comment_delim is not None:
+            if stripped == block_comment_delim:
+                block_comment_delim = None
             continue
-        if in_block_comment or stripped.startswith("//"):
+        if re.fullmatch(r"/{4,}", stripped):
+            block_comment_delim = stripped
+            continue
+        if stripped.startswith("//"):
             continue
         out.append(line)
     return "\n".join(out)
@@ -513,6 +525,12 @@ def _evaluate_declarative_postcondition(
                 diagnostics.append("expect.frontmatter must be a mapping")
             return False
 
+        contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
+        contains_items = [item for item in contains_items if item]
+        not_contains_items = [item for item in not_contains_items if item]
+        if not contains_items and not not_contains_items and not fm_expectations:
+            return None
+
         target_dict: dict[str, Any] = {}
         raw_text = ""
         if target in invariant_map:
@@ -536,7 +554,6 @@ def _evaluate_declarative_postcondition(
             fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
             parsed_body = extracted_body if (fm_dict is not None and fm_err is None) else raw_text
         uncommented_body = _strip_spec_comments(parsed_body) if parsed_body else ""
-        contains_items, not_contains_items, fm_expectations = _normalize_expect_spec(expect)
 
         for needle in contains_items:
             if needle not in uncommented_body:

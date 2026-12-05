@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -23,7 +24,12 @@ from eidos.core.index.storage import (
     provenance_to_confidence,
 )
 from eidos.core.spec.models import resolve_entity_prefix_meta
-from eidos.core.workspace.project import _POLYGLOT_TEST_CODE_EXTS, extract_entity_paths, match_path_pattern
+from eidos.core.workspace.project import (
+    _POLYGLOT_TEST_CODE_EXTS,
+    extract_entity_paths,
+    match_path_pattern,
+    normalize_rel_path,
+)
 
 
 def resolve_blast_radius_targets(
@@ -156,10 +162,7 @@ def execute_k_hop_traversal(
     if not seed_ids or not allowed_provs:
         return []
 
-    seed_select_sql = " UNION ALL ".join("SELECT ?, 0, ?, 'declared_spec', '', ''" for _ in seed_ids)
-    seed_params: list[Any] = []
-    for sid in seed_ids:
-        seed_params.extend((sid, sid))
+    seed_json = orjson.dumps(list(seed_ids)).decode("utf-8")
     prov_ph = ",".join("?" for _ in allowed_provs)
 
     rank_case_e = (
@@ -178,7 +181,7 @@ def execute_k_hop_traversal(
         f"""
         WITH RECURSIVE
         graph_walk(node_id, depth, path, walk_prov, via_rel_type, evidence) AS (
-            {seed_select_sql}
+            SELECT value, 0, value, 'declared_spec', '', '' FROM json_each(?)
             UNION
             SELECT
                 CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END,
@@ -216,7 +219,7 @@ def execute_k_hop_traversal(
                   )
               )
               AND CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END NOT LIKE 'DLT-%'
-              AND ('->' || gw.path || '->') NOT LIKE '%->' || CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END || '->%'
+              AND instr('->' || gw.path || '->', '->' || CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END || '->') = 0
         )
         SELECT gw.node_id, gw.depth, gw.walk_prov, gw.via_rel_type, gw.evidence,
                ent.type, ent.title, ent.domain, ent.file_path, ent.data_json
@@ -224,7 +227,7 @@ def execute_k_hop_traversal(
         JOIN entities ent ON ent.id = gw.node_id
         ORDER BY gw.depth ASC, gw.node_id ASC;
         """,
-        (*seed_params, max_depth, *allowed_provs),
+        (seed_json, max_depth, *allowed_provs),
     )
 
     best_by_node: dict[str, dict[str, Any]] = {}
@@ -499,7 +502,7 @@ def query_spec_catalog_in_db(
     for row in rows:
         doc_id = str(row["id"] or "").strip()
         doc_type = str(row["type"] or "").strip()
-        rel_fp = str(row["file_path"] or "").replace("\\", "/").strip().lstrip("./")
+        rel_fp = normalize_rel_path(str(row["file_path"] or ""))
         if not doc_id or not rel_fp:
             continue
         try:
@@ -922,7 +925,8 @@ def compute_governance_health(
             for entry in ratchet:
                 if isinstance(entry, dict):
                     ratchet_entries += 1
-                    ratchet_max_imports += int(entry.get("max_imports") or 0)
+                    with contextlib.suppress(TypeError, ValueError):
+                        ratchet_max_imports += int(entry.get("max_imports") or 0)
 
     # 2. Source file ownership across indexed production code files (excluding gitignored & linguist-generated/vendored)
     code_rows = conn.execute(

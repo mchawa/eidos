@@ -11,6 +11,7 @@ from eidos.cli._shared import (
     PANEL_GOVERNANCE,
     console,
     discover_workspace_eidos_dirs,
+    echo_json,
     format_rel_eidos_paths,
     has_eidos_markers,
     is_explicit_cli_path,
@@ -372,7 +373,7 @@ def drift_cmd(
             except GitResolutionError as err:
                 eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
                 if json_output:
-                    console.print_json(data={"error": str(err), "is_clean": False})
+                    echo_json({"error": str(err), "is_clean": False})
                 else:
                     console.print(f"[bold red]Git Resolution Error:[/bold red] {err}")
                 if not eff_warn_only:
@@ -526,7 +527,7 @@ def drift_cmd(
                     ),
                 ),
             }
-            console.print_json(data=agg_data)
+            echo_json(agg_data)
 
         if any_should_fail:
             raise typer.Exit(code=1)
@@ -547,7 +548,7 @@ def drift_cmd(
     except GitResolutionError as err:
         eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
         if json_output:
-            console.print_json(data={"error": str(err), "is_clean": False})
+            echo_json({"error": str(err), "is_clean": False})
         else:
             console.print(f"[bold red]Git Resolution Error:[/bold red] {err}")
         if not eff_warn_only:
@@ -562,7 +563,7 @@ def drift_cmd(
             except ValueError:
                 data["project_root"] = str(repo_root.resolve())
             data["eidos_dir"] = format_rel_eidos_paths([resolved_eidos], cwd_res)[0]
-        console.print_json(data=data)
+        echo_json(data)
     else:
         if routed_subproject:
             rel_ed = format_rel_eidos_paths([resolved_eidos], cwd_res)[0]

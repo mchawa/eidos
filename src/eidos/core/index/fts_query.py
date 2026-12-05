@@ -58,7 +58,8 @@ TASK_SLICE_ENTITY_TYPES: tuple[str, ...] = (
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _ENTITY_ID_TOKEN_RE = re.compile(
-    rf"\b(?:{'|'.join(re.escape(p.rstrip('-')) for p in ENTITY_PREFIX_REGISTRY)})-[A-Za-z0-9_-]+\b"
+    rf"\b(?:{'|'.join(re.escape(p.rstrip('-')) for p in ENTITY_PREFIX_REGISTRY)})-[A-Za-z0-9_-]+\b",
+    re.IGNORECASE,
 )
 
 _FTS_STOP_WORDS: frozenset[str] = frozenset(
@@ -297,11 +298,16 @@ def execute_fts_query(
     id_boost_sql = ""
     id_boost_params: list[str] = []
     if explicit_ids:
-        ph = ",".join("?" for _ in explicit_ids)
-        kw_clauses = " OR ".join("(' ' || UPPER(f.keywords) || ' ') LIKE '% ' || ? || ' %'" for _ in explicit_ids)
-        id_boost_sql = f"(CASE WHEN UPPER(e.id) IN ({ph}) OR ({kw_clauses}) THEN -1000.0 ELSE 0.0 END) + "
-        id_boost_params.extend(explicit_ids)
-        id_boost_params.extend(explicit_ids)
+        explicit_json = orjson.dumps(explicit_ids).decode("utf-8")
+        escaped_kw_ids = [eid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for eid in explicit_ids]
+        escaped_kw_json = orjson.dumps(escaped_kw_ids).decode("utf-8")
+        id_boost_sql = (
+            "(CASE WHEN UPPER(e.id) IN (SELECT value FROM json_each(?)) "
+            "OR EXISTS (SELECT 1 FROM json_each(?) WHERE (' ' || UPPER(f.keywords) || ' ') LIKE '% ' || value || ' %' ESCAPE '\\') "
+            "THEN -1000.0 ELSE 0.0 END) + "
+        )
+        id_boost_params.append(explicit_json)
+        id_boost_params.append(escaped_kw_json)
 
     cursor = conn.cursor()
     try:
@@ -337,10 +343,9 @@ def execute_fts_query(
         and_boost_sql = ""
         and_boost_params: list[str] = []
         if and_matched_ids:
-            sorted_and_ids = sorted(and_matched_ids)
-            ph_and = ",".join("?" for _ in sorted_and_ids)
-            and_boost_sql = f"(CASE WHEN e.id IN ({ph_and}) THEN -50.0 ELSE 0.0 END) + "
-            and_boost_params.extend(sorted_and_ids)
+            and_ids_json = orjson.dumps(sorted(and_matched_ids)).decode("utf-8")
+            and_boost_sql = "(CASE WHEN e.id IN (SELECT value FROM json_each(?)) THEN -50.0 ELSE 0.0 END) + "
+            and_boost_params.append(and_ids_json)
 
         def _fetch_fts_rows(match_expr: str, row_limit: int) -> list[dict[str, Any]]:
             cursor.execute(

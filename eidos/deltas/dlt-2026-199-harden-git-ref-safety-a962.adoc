@@ -1,0 +1,89 @@
+---
+type: delta/mutation
+id: DLT-2026-199-HARDEN-GIT-REF-SAFETY-A962
+title: "Harden Git Ref Safety, Commit-Range Drift Snapshots, and Workspace Glob Resolution"
+status: applied
+intent:
+  kind: bug
+  bug_classification: spec_gap
+  severity: critical
+  motivation: "Prevent Git argument injection (e.g. --output= file overwrite) and ambiguous-ref failures, preserve export-ignore files and linguist-generated/vendored filtering in commit-range detect_drift snapshots, fix monorepo subproject blob prefix collisions and non-HEAD auto base-ref resolution, restore untouched constructor/Kotlin/Swift consumer detection, and fix Next.js [id] literal path and segment-boundary glob matching."
+mutations:
+  - operation: modify
+    target: CMP-GIT-DIFF-INSPECTOR
+    details: "Validate Git ref arguments against leading dashes/control chars with --end-of-options and -- separators, thread head_ref through auto base-ref resolution, unconditionally prepend subproject rel_prefix and reject embedded newlines in batch_read_git_blobs, run git check-attr --source=<head_ref> against the real Git root on snapshot diffs, include memory_files in total_changed, and preserve spaces in NUL-delimited filenames."
+    expect:
+      body:
+        contains:
+          - "--end-of-options"
+          - "head_ref"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Materialize commit-range snapshots via Git index/tree checkout without dropping export-ignore files or mutating export-subst blobs, copy index.db safely via SQLite backup, filter exact symlink paths in _head_tree_has_symlink, pass real Git root + head_ref for generated/vendored filtering, detect untouched constructor/dunder/short-method and Kotlin/Swift simple_identifier consumers, honor brace globs in declares_at_base, expand all modified symbols across wildcard barrels, use capped expand_brace_globs and single-backslash SQLite replace in find_affected_memories, and check relative delta paths for archive."
+    expect:
+      body:
+        contains:
+          - "export-ignore"
+          - "simple_identifier"
+  - operation: modify
+    target: CMP-INVARIANT-TRACEABILITY-VERIFIER
+    details: "Pass container package_paths to is_polyglot_test_file in _load_or_update_test_binding_cache and make _strip_ts_disabled_and_suite_calls comment-aware while stripping describe(...) suite header strings."
+    expect:
+      body:
+        contains:
+          - "package_paths"
+          - "describe"
+  - operation: modify
+    target: CMP-PROJECT-RESOLVER
+    details: "Match exact literal paths (including [id] route segments) before glob compilation, enforce segment boundaries on **/ and /** with slash-safe negated [!...] character classes, use clean disjoint directory probes in _is_dir_excluded_by_patterns, anchor relative eidos_dir to repo_root in load_project, and keep _SUBPROJECT_ROOTS_CACHE accurate for depth >= 2 subprojects, marker removal, and .gitignore edits."
+    expect:
+      body:
+        contains:
+          - "segment boundaries"
+          - "repo_root"
+  - operation: modify
+    target: CAP-DRIFT-DETECTION
+    details: "Bump CAP-DRIFT-DETECTION to 1.20.1 and bind INV-VCS-DRIFT-AND-WORKSPACE-HARDENING."
+    expect:
+      frontmatter:
+        version: "1.20.1"
+        technical.invariants.id:
+          - "INV-VCS-DRIFT-AND-WORKSPACE-HARDENING"
+      body:
+        contains:
+          - "INV-VCS-DRIFT-AND-WORKSPACE-HARDENING"
+  - operation: add
+    target: INV-VCS-DRIFT-AND-WORKSPACE-HARDENING
+    details: "Enforce Git ref argument validation and --/--end-of-options safety, export-ignore-preserving commit-range snapshots with Git-backed linguist-generated/vendored checks and SQLite backup, accurate non-HEAD base-ref and subproject blob resolution, constructor and Kotlin/Swift untouched-consumer detection, comment-safe TS skipped/suite invariant filtering, and exact bracket/segment-safe workspace path and config resolution."
+    expect:
+      frontmatter:
+        rule: "CMP-GIT-DIFF-INSPECTOR, CMP-DRIFT-DETECTOR, CMP-INVARIANT-TRACEABILITY-VERIFIER, CMP-PROJECT-RESOLVER, CMP-REPO-CONFIG, and CMP-ASSET-LOCATOR must reject flag-like or control-char Git refs and pass --end-of-options/-- separators, materialize commit-range --head snapshots without dropping export-ignore files while preserving linguist-generated/vendored check-attr filtering and WAL-safe SQLite cache backups, resolve auto base refs relative to head_ref and prepend subproject prefixes unconditionally in batch_read_git_blobs, detect untouched constructor/dunder and Kotlin/Swift simple_identifier consumers plus wildcard-barrel re-exports, strip TS skipped/describe blocks with comment awareness and consistent package_paths test classification, match literal [id] paths and segment-bounded ** globs accurately, anchor relative eidos_dir to repo_root, refresh nested subproject discovery across depth >= 2 changes, and perform single-pass template substitution."
+        test_binding: "tests/test_bug_hunt_wave2_vcs_workspace.py::test_inv_vcs_drift_and_workspace_hardening"
+vcs:
+  branch: main
+  base_commit: 21454958c11d727699958a425756e66d2b368629
+---
+= SpecDelta: Harden Git Ref Safety, Commit-Range Drift Snapshots, and Workspace Glob Resolution
+:toc: left
+
+== Problem Statement
+
+Auditing `CNT-EIDOS-VCS` (`vcs/*`) and `CNT-EIDOS-CORE` workspace modules (`core/workspace/*`) revealed critical Git safety and CI commit-range drift defects:
+1. **Git Argument Injection & Ambiguous Refs**: `get_git_diff_files` and sibling Git helpers pass unvalidated ref strings without `--end-of-options` or `--`, permitting `--output=<file>` overwrites and failing when branch names collide with repo paths.
+2. **Commit-Range Snapshot & Subproject Drift Regressions**: `_materialize_head_snapshot` uses `git archive` (silently dropping `export-ignore` `tests/` or `eidos/` directories and copying WAL `index.db` via raw `shutil.copy2`), `classify_changed_files` loses `.gitattributes` `linguist-generated`/`linguist-vendored` detection on `snap_root`, `_head_tree_has_symlink` discards `eidos.yaml` on unrelated sibling symlinks, `_resolve_base_ref` hardcodes `"HEAD"` instead of `head_ref`, and `batch_read_git_blobs` drops `rel_prefix` on `app/app/main.py` subproject paths.
+3. **Consumers, Invariants & Workspace Path Resolution**: `consumers.py` misses constructors (`__init__`, `constructor`), Kotlin/Swift `simple_identifier` nodes, and multi-symbol wildcard barrels; `invariants.py` omits `package_paths` and breaks on apostrophes in comments inside `test.skip`; and `project.py`/`config.py`/`assets.py` mishandle Next.js `[id]` literal paths, mid-segment `**`, `[!...]` slash crossing, `__eidos_dir_probe__` false pruning, depth `>= 2` subproject cache invalidation, relative `eidos_dir` anchoring, and sequential `{key}` template replacement.
+
+== Proposed Specification Changes
+
+* Update `CMP-GIT-DIFF-INSPECTOR`, `CMP-DRIFT-DETECTOR`, `CMP-INVARIANT-TRACEABILITY-VERIFIER`, and `CMP-PROJECT-RESOLVER`, and bump `CAP-DRIFT-DETECTION` to `1.20.1` with `INV-VCS-DRIFT-AND-WORKSPACE-HARDENING`.
+
+== Implementation Plan
+
+1. **Git Diff, Snapshot & Drift Fixes**:
+   * `src/eidos/vcs/diff.py` (`CMP-GIT-DIFF-INSPECTOR`) — Add `_validate_git_ref`, `--end-of-options`, and `--`; thread `head_ref` into `_resolve_base_ref`/`_resolve_base_and_merge_base`; fix `_to_git_rel` and embedded newline guard in `batch_read_git_blobs`; support `git_repo_root`/`source_ref` for `is_generated_or_vendored`; include `memory_files` in `total_changed`; and preserve filename spaces in `_scope_git_paths_to_subproject`.
+   * `src/eidos/vcs/snapshot.py`, `src/eidos/vcs/drift.py`, `src/eidos/vcs/structural.py`, `src/eidos/vcs/consumers.py` (`CMP-DRIFT-DETECTOR`) — Materialize snapshots via temporary `GIT_INDEX_FILE` (`git read-tree` + `git checkout-index` / `git ls-tree -r -z` + `git cat-file --batch` without `export-ignore`), copy `index.db` via `sqlite3.Connection.backup`, check exact symlink paths in `_head_tree_has_symlink`, forward real Git root + `head_ref` in `detect_drift`, fix constructor/`sym_tok`, `simple_identifier`, and wildcard-barrel matching in `consumers.py`, check `has_brace_glob` in `declares_at_base`, and fix capped `expand_brace_globs`, single-backslash SQLite `replace`, and relative `d_rel` `"archive"` checks in `drift.py`.
+   * `src/eidos/vcs/invariants.py` (`CMP-INVARIANT-TRACEABILITY-VERIFIER`) — Pass `package_paths` to `is_polyglot_test_file` and make `_strip_ts_disabled_and_suite_calls` comment-aware while stripping `describe(...)` titles.
+2. **Workspace, Config & Template Fixes**:
+   * `src/eidos/core/workspace/project.py` (`CMP-PROJECT-RESOLVER`), `src/eidos/core/workspace/config.py` (body-only; no spec mutation), `src/eidos/core/workspace/assets.py` (body-only; no spec mutation) — Support `source_ref` in `is_generated_or_vendored`, check exact literal paths before globbing, fix segment-bounded `**` and slash-safe `[!...]` regexes, replace `__eidos_dir_probe__` with clean disjoint probes, refresh `_SUBPROJECT_ROOTS_CACHE` accurately with lock protection, anchor relative `eidos_dir` to `repo_root`, and use single-pass regex substitution in `render_spec_template`.
+3. **Verification & Tests**:
+   * Add `tests/test_bug_hunt_wave2_vcs_workspace.py` bound to `INV-VCS-DRIFT-AND-WORKSPACE-HARDENING`, update living specs, and verify via `eidos delta verify` and `eidos delta apply`.

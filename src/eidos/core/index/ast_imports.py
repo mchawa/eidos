@@ -123,7 +123,46 @@ class BaseAstIndexer(ABC):
 
             if suffix == ".rs":
                 rs_root = SgRoot(content, "rust").root()
-                cfg_test_re = re.compile(r"\bcfg\s*\([^)]*\btest\b")
+
+                def _is_rust_cfg_test_attr(attr_text: str) -> bool:
+                    scrubbed = re.sub(
+                        r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\r\n]*',
+                        '""',
+                        attr_text,
+                        flags=re.DOTALL,
+                    )
+                    for m_cfg in re.finditer(r"\bcfg\s*\(", scrubbed):
+                        cfg_depth = 1
+                        end_cfg = m_cfg.end()
+                        while end_cfg < len(scrubbed) and cfg_depth > 0:
+                            if scrubbed[end_cfg] == "(":
+                                cfg_depth += 1
+                            elif scrubbed[end_cfg] == ")":
+                                cfg_depth -= 1
+                            end_cfg += 1
+                        no_str = scrubbed[m_cfg.end() : max(m_cfg.end(), end_cfg - 1)]
+                        out_chars: list[str] = []
+                        idx_c = 0
+                        n_c = len(no_str)
+                        while idx_c < n_c:
+                            if (idx_c == 0 or (not no_str[idx_c - 1].isalnum() and no_str[idx_c - 1] != "_")) and (
+                                m_not := re.match(r"not\s*\(", no_str[idx_c:])
+                            ):
+                                depth = 1
+                                j = idx_c + m_not.end()
+                                while j < n_c and depth > 0:
+                                    if no_str[j] == "(":
+                                        depth += 1
+                                    elif no_str[j] == ")":
+                                        depth -= 1
+                                    j += 1
+                                idx_c = j
+                                continue
+                            out_chars.append(no_str[idx_c])
+                            idx_c += 1
+                        if re.search(r"\btest\b", "".join(out_chars)):
+                            return True
+                    return False
 
                 def _emit_rust_use(raw_path: str, mod_stack: list[str]) -> None:
                     clean_path = raw_path.lstrip(":").strip().rstrip(":")
@@ -198,7 +237,7 @@ class BaseAstIndexer(ABC):
                     for ch in container.children():
                         ck = ch.kind()
                         if ck == "attribute_item":
-                            if cfg_test_re.search(ch.text()):
+                            if _is_rust_cfg_test_attr(ch.text()):
                                 pending_cfg_test = True
                             continue
                         if ck in ("line_comment", "block_comment"):
@@ -277,13 +316,16 @@ class BaseAstIndexer(ABC):
                 rb_root = SgRoot(content, "ruby").root()
                 for call in rb_root.find_all(kind="call"):
                     m_field = call.field("method")
-                    if m_field is None or m_field.text().strip() not in ("require", "require_relative"):
+                    method_name = m_field.text().strip() if m_field is not None else ""
+                    if method_name not in ("require", "require_relative"):
                         continue
                     args = call.field("arguments")
                     if args is not None:
                         for str_node in args.find_all(kind="string"):
                             sc = "".join(c.text() for c in str_node.children() if c.kind() == "string_content")
                             if sc:
+                                if method_name == "require_relative" and not sc.startswith((".", "/")):
+                                    sc = f"./{sc}"
                                 _add(sc)
                 return imports
 

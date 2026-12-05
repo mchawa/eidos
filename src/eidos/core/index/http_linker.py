@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import orjson
+import yaml
 
 from eidos.core.index.ast_http import normalize_http_route_path
 from eidos.core.index.storage import (
@@ -58,13 +59,11 @@ def _extract_contract_http_routes(
             spec_abs = (eff_root / spec_rel).resolve()
             if spec_abs.is_file() and spec_abs.is_relative_to(eff_root):
                 parsed_spec: Any = None
-                with contextlib.suppress(OSError, ValueError, TypeError):
+                with contextlib.suppress(OSError, ValueError, TypeError, yaml.YAMLError):
                     raw_txt = spec_abs.read_text(encoding="utf-8", errors="replace")
                     if spec_rel.lower().endswith(".json"):
                         parsed_spec = orjson.loads(raw_txt)
                     else:
-                        import yaml
-
                         parsed_spec = yaml.safe_load(raw_txt)
                 if isinstance(parsed_spec, dict) and isinstance(parsed_spec.get("paths"), dict):
                     srv_prefixes = [""]
@@ -223,9 +222,13 @@ def _derive_http_request_edges(
             for ck in suffix_candidates:
                 for srv_f, _sl, d_cnt, d_cmp in endpoints_by_route.get(ck, ()):
                     if srv_f != cli_file:
-                        cand_owners.add(d_cmp or d_cnt)
+                        owner_key = d_cnt or d_cmp
+                        if owner_key:
+                            cand_owners.add(owner_key)
                 for c_id, _cf, c_cnt in contracts_by_route.get(ck, ()):
-                    cand_owners.add(c_cnt or c_id)
+                    owner_key = c_cnt or c_id
+                    if owner_key:
+                        cand_owners.add(owner_key)
             if len(suffix_candidates) == 1 and len(cand_owners) == 1:
                 matched_key = suffix_candidates[0]
 

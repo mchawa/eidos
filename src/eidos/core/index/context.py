@@ -328,18 +328,18 @@ def build_tiered_context_slice(
     def _expand_cap_to_components(cap_ids: list[str], member_reason: str, member_ids: list[str] | None = None) -> None:
         if not cap_ids:
             return
-        ph_sc = ",".join("?" for _ in cap_ids)
+        cap_ids_json = orjson.dumps(cap_ids).decode("utf-8")
         cap_comp_rows = cursor.execute(
-            f"""
+            """
             SELECT DISTINCT e.id, e.title, e.type, e.file_path, e.data_json
             FROM edges ed
             JOIN entities e ON e.id = ed.target_id
-            WHERE ed.source_id IN ({ph_sc}) AND ed.rel_type = 'implements'
+            WHERE ed.source_id IN (SELECT value FROM json_each(?)) AND ed.rel_type = 'implements'
               AND e.type IN ('tech/container', 'tech/component')
             ORDER BY CASE WHEN e.type = 'tech/container' THEN 0 ELSE 1 END, e.id
             LIMIT 4;
             """,
-            tuple(cap_ids),
+            (cap_ids_json,),
         ).fetchall()
         for row in cap_comp_rows:
             m_data = orjson.loads(row["data_json"])
@@ -516,15 +516,17 @@ def build_tiered_context_slice(
             _add_reason(eid, f"{reason}{expanded}")
 
     # 1. Resolve by Component / Container / Entity parameter
-    if component:
-        c_clean = component.strip().upper()
+    c_clean = (component or "").strip().upper()
+    if c_clean:
+        escaped_c = _escape_sql_like(c_clean)
         comp_rows = cursor.execute(
             """
             SELECT id, title, type, domain, file_path, data_json
             FROM entities
-            WHERE type IN ('tech/container', 'tech/component') AND (id = ? OR id LIKE '%' || ? || '%');
+            WHERE type IN ('tech/container', 'tech/component') AND UPPER(id) = ?
+            ORDER BY id ASC;
             """,
-            (c_clean, c_clean),
+            (c_clean,),
         ).fetchall()
         if not comp_rows:
             ph_types = ",".join("?" for _ in TASK_SLICE_ENTITY_TYPES)
@@ -532,9 +534,33 @@ def build_tiered_context_slice(
                 f"""
                 SELECT id, title, type, domain, file_path, data_json
                 FROM entities
-                WHERE type IN ({ph_types}) AND (id = ? OR id LIKE '%' || ? || '%');
+                WHERE type IN ({ph_types}) AND UPPER(id) = ?
+                ORDER BY id ASC;
                 """,
-                (*TASK_SLICE_ENTITY_TYPES, c_clean, c_clean),
+                (*TASK_SLICE_ENTITY_TYPES, c_clean),
+            ).fetchall()
+        if not comp_rows:
+            comp_rows = cursor.execute(
+                """
+                SELECT id, title, type, domain, file_path, data_json
+                FROM entities
+                WHERE type IN ('tech/container', 'tech/component')
+                  AND UPPER(id) LIKE '%' || ? || '%' ESCAPE '\\'
+                ORDER BY length(id) ASC, id ASC;
+                """,
+                (escaped_c,),
+            ).fetchall()
+        if not comp_rows:
+            ph_types = ",".join("?" for _ in TASK_SLICE_ENTITY_TYPES)
+            comp_rows = cursor.execute(
+                f"""
+                SELECT id, title, type, domain, file_path, data_json
+                FROM entities
+                WHERE type IN ({ph_types})
+                  AND UPPER(id) LIKE '%' || ? || '%' ESCAPE '\\'
+                ORDER BY length(id) ASC, id ASC;
+                """,
+                (*TASK_SLICE_ENTITY_TYPES, escaped_c),
             ).fetchall()
         for row in comp_rows:
             cid = row["id"]
@@ -844,9 +870,7 @@ def build_tiered_context_slice(
                 u_data.setdefault("file_path", row["file_path"])
                 _ingest_entity(row["id"], row["type"], u_data, f"Owning UI component of matched invariant {iid}")
 
-    has_explicit_query = bool(
-        requested_files or clean_files or (component and component.strip()) or (task and task.strip())
-    )
+    has_explicit_query = bool(requested_files or clean_files or component is not None or task is not None)
     any_matched = bool(
         matched_components or matched_capabilities or matched_contracts or matched_invariants or matched_policies
     )
@@ -931,14 +955,14 @@ def build_tiered_context_slice(
     primary_cids = list(
         dict.fromkeys([*direct_cnt_ids, *[cid for cid in matched_components if cid not in direct_cnt_ids]])
     )
+    primary_cids_json = orjson.dumps(primary_cids).decode("utf-8") if primary_cids else ""
     if primary_cids:
-        ph = ",".join("?" for _ in primary_cids)
         dep_rows = cursor.execute(
-            f"""
+            """
             SELECT target_id, provenance, evidence FROM edges
-            WHERE source_id IN ({ph}) AND rel_type IN ('depends_on', 'consumes_api')
+            WHERE source_id IN (SELECT value FROM json_each(?)) AND rel_type IN ('depends_on', 'consumes_api')
             """,
-            tuple(primary_cids),
+            (primary_cids_json,),
         ).fetchall()
         dep_prov_by_target: dict[str, tuple[str, str]] = {}
         for d_tid, d_prov, d_ev in dep_rows:
@@ -951,11 +975,12 @@ def build_tiered_context_slice(
                 dep_prov_by_target[d_tid] = (p_str, e_str)
         missing_dep_ids = [tid for tid in dep_prov_by_target if tid not in matched_components]
         if missing_dep_ids:
-            ph_dep = ",".join("?" for _ in missing_dep_ids)
+            missing_dep_json = orjson.dumps(missing_dep_ids).decode("utf-8")
             cursor.execute(
-                f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id IN ({ph_dep}) "
+                "SELECT id, title, type, domain, file_path, data_json FROM entities "
+                "WHERE id IN (SELECT value FROM json_each(?)) "
                 "ORDER BY CASE WHEN type = 'tech/container' THEN 0 ELSE 1 END, id;",
-                tuple(missing_dep_ids),
+                (missing_dep_json,),
             )
             for row in cursor.fetchall():
                 c_data = orjson.loads(row["data_json"])
@@ -971,16 +996,15 @@ def build_tiered_context_slice(
     direct_ctr_ids = list(matched_contracts.keys())
     direct_pol_ids = list(matched_policies.keys())
     if primary_cids:
-        ph = ",".join("?" for _ in primary_cids)
         cursor.execute(
-            f"""
+            """
             SELECT id, title, type, domain, file_path, data_json FROM entities
             WHERE type = 'tech/contract' AND (
-                id IN (SELECT target_id FROM edges WHERE source_id IN ({ph}) AND rel_type IN ('provides', 'consumes'))
-                OR id IN (SELECT source_id FROM edges WHERE target_id IN ({ph}) AND rel_type = 'provides')
+                id IN (SELECT target_id FROM edges WHERE source_id IN (SELECT value FROM json_each(?)) AND rel_type IN ('provides', 'consumes'))
+                OR id IN (SELECT source_id FROM edges WHERE target_id IN (SELECT value FROM json_each(?)) AND rel_type = 'provides')
             );
             """,
-            tuple(primary_cids + primary_cids),
+            (primary_cids_json, primary_cids_json),
         )
         for row in cursor.fetchall():
             ctr_data = orjson.loads(row["data_json"])
@@ -993,16 +1017,15 @@ def build_tiered_context_slice(
     # then fall back to domain capabilities when no direct capability edges exist or when domain capabilities match.
     direct_edge_cap_ids: set[str] = set()
     if primary_cids:
-        ph = ",".join("?" for _ in primary_cids)
         cursor.execute(
-            f"""
+            """
             SELECT id, title, type, domain, file_path, data_json FROM entities
             WHERE type = 'product/capability' AND (
-                id IN (SELECT source_id FROM edges WHERE target_id IN ({ph}) AND rel_type IN ('implemented_by', 'implements'))
-                OR id IN (SELECT target_id FROM edges WHERE source_id IN ({ph}) AND rel_type IN ('implements', 'implemented_by'))
+                id IN (SELECT source_id FROM edges WHERE target_id IN (SELECT value FROM json_each(?)) AND rel_type IN ('implemented_by', 'implements'))
+                OR id IN (SELECT target_id FROM edges WHERE source_id IN (SELECT value FROM json_each(?)) AND rel_type IN ('implements', 'implemented_by'))
             );
             """,
-            tuple(primary_cids + primary_cids),
+            (primary_cids_json, primary_cids_json),
         )
         for row in cursor.fetchall():
             cap_data = orjson.loads(row["data_json"])
@@ -1016,10 +1039,11 @@ def build_tiered_context_slice(
     domains.discard("")
     domains.discard(None)
     if domains:
-        ph = ",".join("?" for _ in domains)
+        domains_json = orjson.dumps(sorted(str(d) for d in domains if d)).decode("utf-8")
         cursor.execute(
-            f"SELECT id, title, type, domain, file_path, data_json FROM entities WHERE type = 'product/capability' AND domain IN ({ph});",
-            tuple(domains),
+            "SELECT id, title, type, domain, file_path, data_json FROM entities "
+            "WHERE type = 'product/capability' AND domain IN (SELECT value FROM json_each(?));",
+            (domains_json,),
         )
         all_matched_comp_ids = set(matched_components.keys())
         for row in cursor.fetchall():
@@ -1041,15 +1065,14 @@ def build_tiered_context_slice(
     # 7b. Include invariants declared directly on primary components
     primary_comp_inv_ids: set[str] = set()
     if primary_cids:
-        ph = ",".join("?" for _ in primary_cids)
         cursor.execute(
-            f"""
+            """
             SELECT id, title, data_json FROM entities
             WHERE type = 'invariant' AND id IN (
-                SELECT target_id FROM edges WHERE source_id IN ({ph}) AND rel_type = 'asserts'
+                SELECT target_id FROM edges WHERE source_id IN (SELECT value FROM json_each(?)) AND rel_type = 'asserts'
             );
             """,
-            tuple(primary_cids),
+            (primary_cids_json,),
         )
         for row in cursor.fetchall():
             inv_data = orjson.loads(row["data_json"])
@@ -1060,15 +1083,15 @@ def build_tiered_context_slice(
     # 8. Invariants & Policies expansion from capabilities
     if matched_capabilities:
         cap_ids = list(matched_capabilities.keys())
-        ph = ",".join("?" for _ in cap_ids)
+        cap_ids_json = orjson.dumps(cap_ids).decode("utf-8")
         cursor.execute(
-            f"""
+            """
             SELECT id, title, data_json FROM entities
             WHERE type = 'invariant' AND id IN (
-                SELECT target_id FROM edges WHERE source_id IN ({ph}) AND rel_type = 'asserts'
+                SELECT target_id FROM edges WHERE source_id IN (SELECT value FROM json_each(?)) AND rel_type = 'asserts'
             );
             """,
-            tuple(cap_ids),
+            (cap_ids_json,),
         )
         for row in cursor.fetchall():
             inv_data = orjson.loads(row["data_json"])
@@ -1077,15 +1100,15 @@ def build_tiered_context_slice(
 
         pol_cap_refs: dict[str, set[str]] = {}
         cursor.execute(
-            f"""
+            """
             SELECT ed.source_id, e.id, e.title, e.file_path, e.data_json
             FROM edges ed
             JOIN entities e ON e.id = ed.target_id
             WHERE e.type = 'product/policy'
-              AND ed.source_id IN ({ph})
+              AND ed.source_id IN (SELECT value FROM json_each(?))
               AND ed.rel_type = 'governed_by';
             """,
-            tuple(cap_ids),
+            (cap_ids_json,),
         )
         for row in cursor.fetchall():
             pol_data = orjson.loads(row["data_json"])
@@ -1121,15 +1144,15 @@ def build_tiered_context_slice(
     # 10. Invariants from governing policies
     if matched_policies and tier != "anchor":
         pol_ids = list(matched_policies.keys())
-        ph_pol = ",".join("?" for _ in pol_ids)
+        pol_ids_json = orjson.dumps(pol_ids).decode("utf-8")
         cursor.execute(
-            f"""
+            """
             SELECT id, title, data_json FROM entities
             WHERE type = 'invariant' AND id IN (
-                SELECT target_id FROM edges WHERE source_id IN ({ph_pol}) AND rel_type = 'asserts'
+                SELECT target_id FROM edges WHERE source_id IN (SELECT value FROM json_each(?)) AND rel_type = 'asserts'
             );
             """,
-            tuple(pol_ids),
+            (pol_ids_json,),
         )
         for row in cursor.fetchall():
             inv_data = orjson.loads(row["data_json"])
@@ -1155,10 +1178,10 @@ def build_tiered_context_slice(
     if tier != "anchor" and matched_components:
         domain_path_by_id: dict[str, str] = {}
         if comp_domain_ids:
-            ph_dom = ",".join("?" for _ in comp_domain_ids)
+            comp_dom_json = orjson.dumps(sorted(comp_domain_ids)).decode("utf-8")
             for row in cursor.execute(
-                f"SELECT id, file_path FROM entities WHERE type = 'product/domain' AND id IN ({ph_dom});",
-                tuple(comp_domain_ids),
+                "SELECT id, file_path FROM entities WHERE type = 'product/domain' AND id IN (SELECT value FROM json_each(?));",
+                (comp_dom_json,),
             ).fetchall():
                 if row["file_path"]:
                     domain_path_by_id[row["id"]] = row["file_path"]
@@ -1173,20 +1196,20 @@ def build_tiered_context_slice(
         )
         design_by_scope: dict[str, dict[str, dict[str, str]]] = {}
         if all_scope_ids:
-            ph_sc = ",".join("?" for _ in all_scope_ids)
+            scope_json = orjson.dumps(all_scope_ids).decode("utf-8")
             for r in cursor.execute(
-                f"""
+                """
                 SELECT ed.target_id AS scope_id, e.id, e.type, e.file_path
                 FROM edges ed
                 JOIN entities e ON e.id = ed.source_id
-                WHERE ed.target_id IN ({ph_sc})
+                WHERE ed.target_id IN (SELECT value FROM json_each(?))
                   AND ed.rel_type IN ('implemented_by', 'styled_by', 'styles_container', 'delivered_by')
                   AND e.type IN ('design/client', 'design/system')
                 UNION
                 SELECT ed.source_id AS scope_id, e.id, e.type, e.file_path
                 FROM edges ed
                 JOIN entities e ON e.id = ed.target_id
-                WHERE ed.source_id IN ({ph_sc})
+                WHERE ed.source_id IN (SELECT value FROM json_each(?))
                   AND ed.rel_type IN ('implemented_by', 'styled_by', 'styles_container', 'delivered_by')
                   AND e.type IN ('design/client', 'design/system')
                 UNION
@@ -1194,13 +1217,13 @@ def build_tiered_context_slice(
                 FROM edges ed1
                 JOIN edges ed2 ON ed2.source_id = ed1.source_id
                 JOIN entities e ON e.id = ed2.target_id
-                WHERE ed1.target_id IN ({ph_sc})
+                WHERE ed1.target_id IN (SELECT value FROM json_each(?))
                   AND ed1.rel_type = 'implemented_by'
                   AND ed2.rel_type = 'styled_by'
                   AND e.type IN ('design/client', 'design/system')
                 ORDER BY e.id;
                 """,
-                all_scope_ids * 3,
+                (scope_json, scope_json, scope_json),
             ).fetchall():
                 if r["id"]:
                     design_by_scope.setdefault(r["scope_id"], {})[r["id"]] = {
@@ -1383,14 +1406,14 @@ def build_tiered_context_slice(
             coupling_owner_ids = primary_cmp_ids or list(primary_cids)
             primary_comp_file_set: set[str] = set()
             if coupling_owner_ids:
-                ph_own = ",".join("?" for _ in coupling_owner_ids)
+                own_json = orjson.dumps(coupling_owner_ids).decode("utf-8")
                 for (sym_fp,) in cursor.execute(
-                    f"""
-                    SELECT DISTINCT file_path FROM code_symbols WHERE is_test = 0 AND entity_id IN ({ph_own})
+                    """
+                    SELECT DISTINCT file_path FROM code_symbols WHERE is_test = 0 AND entity_id IN (SELECT value FROM json_each(?))
                     UNION
-                    SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'source_path' AND entity_id IN ({ph_own});
+                    SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'source_path' AND entity_id IN (SELECT value FROM json_each(?));
                     """,
-                    tuple(coupling_owner_ids) * 2,
+                    (own_json, own_json),
                 ).fetchall():
                     if sym_fp and not _has_glob_magic(str(sym_fp)):
                         norm_sf = _normalize_rel_path(str(sym_fp))

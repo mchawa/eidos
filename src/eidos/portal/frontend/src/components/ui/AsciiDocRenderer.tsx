@@ -1,6 +1,6 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { cn } from "@/lib/utils";
+import { cn, safeDecodeURIComponent } from "@/lib/utils";
 import {
   renderAsciiDocCached,
   slugify,
@@ -209,7 +209,7 @@ export function AsciiDocRenderer({
 
     const href = anchor.getAttribute("href") || "";
     if (href.startsWith("#") && href.length > 1) {
-      const el = document.getElementById(decodeURIComponent(href.slice(1)));
+      const el = document.getElementById(safeDecodeURIComponent(href.slice(1)));
       if (el) {
         event.preventDefault();
         el.scrollIntoView({ behavior: "smooth", block: "start" });

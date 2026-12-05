@@ -94,8 +94,10 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
 
         evict_ids = sorted(set(clean_ids) | child_id_set)
         non_inv_entities = {
-            r[0]: (r[1] or "", r[2] or "")
-            for r in conn.execute("SELECT id, file_path, data_json FROM entities WHERE type != 'invariant';").fetchall()
+            r[0]: (r[1] or "", r[2] or "", r[3] or "")
+            for r in conn.execute(
+                "SELECT id, file_path, data_json, type FROM entities WHERE type != 'invariant';"
+            ).fetchall()
             if r[0]
         }
         non_inv_id_set = set(non_inv_entities)
@@ -136,7 +138,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                 for eid in unlinked_evict
                 if eid in non_inv_entities and non_inv_entities[eid][0]
             }
-            for cand_id, (_cand_fp, cand_json) in non_inv_entities.items():
+            for cand_id, (_cand_fp, cand_json, _cand_type) in non_inv_entities.items():
                 if cand_id in scope_set or not cand_json:
                     continue
                 if unlinked_evict.intersection(_SPEC_REF_TOKEN_RE.findall(cand_json)) or any(
@@ -150,6 +152,33 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
         ).fetchall()
         if clt_rows:
             scope_set.update(r[0] for r in clt_rows if r[0])
+
+        # Preserve 2-hop graduated_to edges via archived SpecDeltas when any product/exploration is in scope_set.
+        exp_scope_ids = sorted(
+            eid
+            for eid in scope_set
+            if eid.startswith("EXP-") or (eid in non_inv_entities and non_inv_entities[eid][2] == "product/exploration")
+        )
+        if exp_scope_ids:
+            for exp_chunk in _iter_id_chunks(exp_scope_ids):
+                exp_ph = ",".join("?" for _ in exp_chunk)
+                for (grad_tid,) in conn.execute(
+                    f"SELECT target_id FROM edges WHERE source_id IN ({exp_ph}) AND rel_type = 'graduated_to';",
+                    tuple(exp_chunk),
+                ).fetchall():
+                    if grad_tid and grad_tid in non_inv_id_set:
+                        scope_set.add(grad_tid)
+            for exp_eid in exp_scope_ids:
+                exp_entry = non_inv_entities.get(exp_eid)
+                if not exp_entry or not exp_entry[1]:
+                    continue
+                with contextlib.suppress(TypeError, ValueError):
+                    exp_fm = orjson.loads(exp_entry[1])
+                    if isinstance(exp_fm, dict) and isinstance(exp_fm.get("decision"), dict):
+                        for dlt_ref in exp_fm["decision"].get("resulting_deltas", []) or []:
+                            dlt_id = _resolve_ref(dlt_ref)
+                            if dlt_id and dlt_id in non_inv_id_set:
+                                scope_set.add(dlt_id)
 
         for chunk in _iter_id_chunks(evict_ids):
             evict_ph = ",".join("?" for _ in chunk)
@@ -834,8 +863,7 @@ def _project_ast_code_symbols_into_fts(
                     FROM specs_fts f
                     JOIN entities e ON e.id = f.entity_id
                     WHERE e.type != 'invariant'
-                      AND f.entity_id IN ({ph})
-                      AND (e.type IN ('tech/container', 'tech/component') OR f.entity_id IN (SELECT DISTINCT entity_id FROM code_symbols WHERE is_test = 0));
+                      AND f.entity_id IN ({ph});
                     """,
                     tuple(chunk),
                 ).fetchall()
@@ -856,8 +884,7 @@ def _project_ast_code_symbols_into_fts(
             SELECT f.rowid, f.entity_id, f.title, f.jtbd_or_rule, f.body_text, f.symbols, e.type, e.data_json
             FROM specs_fts f
             JOIN entities e ON e.id = f.entity_id
-            WHERE e.type != 'invariant'
-              AND (e.type IN ('tech/container', 'tech/component') OR f.entity_id IN (SELECT DISTINCT entity_id FROM code_symbols WHERE is_test = 0));
+            WHERE e.type != 'invariant';
             """
         ).fetchall()
 

@@ -19,7 +19,48 @@ from eidos.core.index.ast_diff import (
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.ast_preprocess import _parse_python_ast
 from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
 from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS, expand_brace_globs, is_dotnet_bin_dir
+
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "2"
+
+
+def _safe_glob(base: Path, pattern: str) -> list[Path]:
+    """Safely expand a relative glob pattern against ``base`` without crashing on absolute/invalid patterns."""
+    if not pattern or pattern.startswith(("/", "\\")) or Path(pattern).is_absolute():
+        return []
+    try:
+        matches = sorted(base.glob(pattern))
+    except (NotImplementedError, ValueError, OSError):
+        matches = []
+    if not matches and "[" in pattern and any(ch in pattern for ch in ("*", "?")):
+        escaped_brackets = pattern.replace("[", "[[]")
+        try:
+            matches = sorted(base.glob(escaped_brackets))
+        except (NotImplementedError, ValueError, OSError):
+            matches = []
+    return matches
+
+
+def _iter_module_scope_stmts(stmts: list[ast.stmt]):
+    """Yield module-scope Python AST statements without entering function or class bodies."""
+    for stmt in stmts:
+        if isinstance(stmt, ast.If):
+            yield from _iter_module_scope_stmts(stmt.body)
+            yield from _iter_module_scope_stmts(stmt.orelse)
+        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+            yield from _iter_module_scope_stmts(stmt.body)
+            for handler in stmt.handlers:
+                yield from _iter_module_scope_stmts(handler.body)
+            yield from _iter_module_scope_stmts(stmt.orelse)
+            yield from _iter_module_scope_stmts(stmt.finalbody)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            yield from _iter_module_scope_stmts(stmt.body)
+        elif isinstance(stmt, ast.Match):
+            for m_case in stmt.cases:
+                yield from _iter_module_scope_stmts(m_case.body)
+        else:
+            yield stmt
 
 
 class PublicSurfaceValidator:
@@ -32,15 +73,15 @@ class PublicSurfaceValidator:
         if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc"):
             return None
         for expanded in expand_brace_globs(p):
+            if not any(ch in expanded for ch in ("*", "?")):
+                for base in (repo_root, root_dir):
+                    cand = base / expanded
+                    if cand.exists():
+                        return cand
             if any(ch in expanded for ch in ("*", "?", "[")):
-                matches = sorted(repo_root.glob(expanded)) or sorted(root_dir.glob(expanded))
+                matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
                 if matches:
                     return matches[0]
-                continue
-            for base in (repo_root, root_dir):
-                cand = base / expanded
-                if cand.exists():
-                    return cand
         return None
 
     @staticmethod
@@ -54,7 +95,7 @@ class PublicSurfaceValidator:
         return re.sub(r"^[ \t]*//[^\r\n]*$", "", cleaned, flags=re.MULTILINE)
 
     _PUBLIC_SURFACE_CACHE_MAX_ENTRIES: ClassVar[int] = 8192
-    _PUBLIC_SURFACE_EXTRACTOR_VERSION: ClassVar[str] = "1"
+    _PUBLIC_SURFACE_EXTRACTOR_VERSION: ClassVar[str] = PUBLIC_SURFACE_EXTRACTOR_VERSION
 
     _PUBLIC_SURFACE_SYMBOL_CACHE: ClassVar[
         dict[
@@ -517,7 +558,7 @@ class PublicSurfaceValidator:
                         return False
                     return py_dunder_all is None or name in py_dunder_all
 
-                for node in ast.walk(tree):
+                for node in _iter_module_scope_stmts(tree.body):
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         if _py_top_visible(node.name):
                             cmp_syms.add(node.name)
@@ -759,11 +800,7 @@ class PublicSurfaceValidator:
     @classmethod
     def _iter_public_surface_candidate_spans(cls, section_body: str) -> list[str]:
         """Extract symbol candidate backtick spans from '== Public Surface', filtering narrative prose tokens."""
-        stripped_blocks = re.sub(
-            r"(?ms)^(?:----|```)[^\r\n]*\r?\n.*?^(?:----|```)\s*$",
-            "",
-            section_body,
-        )
+        stripped_blocks = strip_fenced_code_blocks(section_body)
         candidates: list[str] = []
         bt_re = re.compile(r"`([^`]+)`")
 
@@ -982,21 +1019,21 @@ class PublicSurfaceValidator:
             return []
         found: list[Path] = []
         for expanded in expand_brace_globs(p):
+            if not any(ch in expanded for ch in ("*", "?")):
+                resolved = self._resolve_source_path(repo_root, root_dir, expanded)
+                if resolved is not None:
+                    if resolved.is_file() and resolved.suffix.lower() in AST_DIFF_EXTS:
+                        found.append(resolved)
+                    elif resolved.is_dir():
+                        found.extend(self._iter_public_surface_code_files(resolved))
+                    continue
             if any(ch in expanded for ch in ("*", "?", "[")):
-                matches = sorted(repo_root.glob(expanded)) or sorted(root_dir.glob(expanded))
+                matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
                 for m_path in matches:
                     if m_path.is_file() and m_path.suffix.lower() in AST_DIFF_EXTS:
                         found.append(m_path)
                     elif m_path.is_dir():
                         found.extend(self._iter_public_surface_code_files(m_path))
-                continue
-            resolved = self._resolve_source_path(repo_root, root_dir, expanded)
-            if resolved is None:
-                continue
-            if resolved.is_file() and resolved.suffix.lower() in AST_DIFF_EXTS:
-                found.append(resolved)
-            elif resolved.is_dir():
-                found.extend(self._iter_public_surface_code_files(resolved))
         return list(dict.fromkeys(found))
 
     @staticmethod
@@ -1202,6 +1239,8 @@ class PublicSurfaceValidator:
         seen_missing: set[str] = set()
         matched_entries: set[str] = set()
         matched_surface_count = 0
+        has_php_files = any(cf.suffix.lower() == ".php" for cf in code_files)
+        is_php_only = has_php_files and all(cf.suffix.lower() == ".php" for cf in code_files)
         for s in self._iter_public_surface_candidate_spans(sec_m.group(1)):
             # Normalize Go receiver headers: func (s *Server) Start(...) -> Server.Start(...)
             go_m = re.match(
@@ -1221,12 +1260,11 @@ class PublicSurfaceValidator:
                         break
                     s = next_s
             s = self._strip_public_surface_generics(s)
-            if php_symbols:
+            if has_php_files:
                 php_match = re.match(
                     r"^(\\?[A-Za-z_\x80-\xff][\w\x80-\xff\\]*(?:::\$?[\w\x80-\xff]+)?)\s*(?:\(|:(?!:)|=|$)",
                     s,
                 )
-                is_php_only = all(cf.suffix.lower() == ".php" for cf in code_files)
                 if php_match and (is_php_only or "\\" in s or php_match.group(1).lstrip("\\") in php_symbols):
                     ident = php_match.group(1).lstrip("\\")
                     hits = php_symbols.get(ident, set())
@@ -1359,11 +1397,7 @@ class PublicSurfaceValidator:
             clean_body,
             flags=re.MULTILINE | re.DOTALL,
         )
-        stripped = re.sub(
-            r"(?ms)^(?:----|```)[^\r\n]*\r?\n.*?^(?:----|```)\s*$",
-            "",
-            without_ps,
-        )
+        stripped = strip_fenced_code_blocks(without_ps)
         candidates: list[tuple[str, str, str, str, bool]] = []
         seen_display: set[str] = set()
         bt_re = re.compile(r"`([^`]+)`")

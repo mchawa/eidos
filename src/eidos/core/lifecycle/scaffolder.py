@@ -16,8 +16,8 @@ from eidos.core.lifecycle.catalog import (
     find_spec_by_id_or_path,
     normalize_id,
 )
-from eidos.core.lifecycle.design_engine import DESIGN_SPEC_KEYS, build_design_spec
-from eidos.core.spec.parser import parse_spec_file
+from eidos.core.lifecycle.design_engine import DESIGN_SPEC_KEYS, _default_tokens_payload, build_design_spec
+from eidos.core.spec.parser import _parse_spec_content, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
 from eidos.core.workspace.project import (
@@ -56,6 +56,30 @@ def _scan_live_specs_by_id(eidos_dir: Path) -> dict[str, tuple[Path, str, dict[s
         ):
             specs_by_id[doc.doc_id] = (p.resolve(), doc.doc_type, doc.frontmatter)
     return specs_by_id
+
+
+_STRICT_SCAFFOLD_ID_RE = re.compile(r"^[A-Z]+-[A-Z0-9_-]+$")
+
+
+def _validate_scaffold_entity_id(raw_id: str, doc_id: str) -> None:
+    """Reject path traversal, control chars, malformed IDs, and empty post-prefix slugs before computing paths."""
+    raw_str = str(raw_id or "")
+    if (
+        not raw_str.strip()
+        or any(sep in raw_str for sep in ("/", "\\", "\x00"))
+        or ".." in raw_str
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_str)
+    ):
+        raise ValueError(
+            f"Invalid specification identifier '{raw_id}': must not contain path separators, '..', or control characters."
+        )
+    if not _STRICT_SCAFFOLD_ID_RE.fullmatch(doc_id):
+        raise ValueError(
+            f"Invalid specification identifier '{doc_id}': must match '^[A-Z]+-[A-Z0-9_-]+$' with a non-empty post-prefix slug."
+        )
+    post_prefix = doc_id.split("-", 1)[1].strip("_-")
+    if not post_prefix or not re.search(r"[A-Z0-9]", post_prefix):
+        raise ValueError(f"Invalid specification identifier '{doc_id}': post-prefix slug cannot be empty.")
 
 
 def _strip_type_prefix(slug: str, prefix: str) -> str:
@@ -126,10 +150,15 @@ def create_spec(
         raise ValueError(f"Unknown specification type '{doc_type_key}'. Supported types: {supported}")
 
     doc_id = normalize_id(canonical_key, raw_id)
+    _validate_scaffold_entity_id(raw_id, doc_id)
     slug = doc_id.lower().replace("_", "-")
     heading = _single_line(title)
     fm: dict[str, Any]
     body: str
+
+    if eidos_dir.is_symlink():
+        raise ValueError(f"Specification directory '{eidos_dir}' cannot be a symbolic link.")
+    eidos_resolved = eidos_dir.resolve()
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
 
@@ -156,10 +185,6 @@ def create_spec(
         return re.sub(r"[^A-Z0-9]+", "-", raw_name.upper()).strip("-") or "APP"
 
     project_stem = _derive_project_stem()
-
-    tokens_existed = False
-    if canonical_key == "design-system":
-        tokens_existed = (eidos_dir / "design" / "systems" / slug.removeprefix("ds-") / "tokens.json").exists()
 
     if canonical_key == "system":
         dest_dir = eidos_dir
@@ -339,36 +364,78 @@ def create_spec(
             heading=heading,
             design_system=resolved_design_system,
             client=client,
+            write_tokens=False,
         )
 
     else:
         raise ValueError(f"Unsupported canonical key '{canonical_key}'")
 
-    content = _render_spec(fm, body)
+    dest_dir_resolved = dest_dir.resolve()
+    dest_file_resolved = dest_file.resolve()
+    if not dest_file_resolved.is_relative_to(eidos_resolved) or dest_file_resolved == eidos_resolved:
+        raise ValueError(f"Destination file '{dest_file}' escapes '{eidos_dir}'.")
+    if canonical_key == "system":
+        if dest_dir_resolved != eidos_resolved:
+            raise ValueError(f"System specification directory '{dest_dir}' must match '{eidos_dir}'.")
+    else:
+        if not dest_dir_resolved.is_relative_to(eidos_resolved) or dest_dir_resolved == eidos_resolved:
+            raise ValueError(f"Destination directory '{dest_dir}' must be a subdirectory inside '{eidos_dir}'.")
+    if dest_dir.is_symlink() or dest_file.is_symlink():
+        raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link.")
 
     if dest_file.exists():
         raise FileExistsError(f"Specification document already exists at: {dest_file}")
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_file.write_text(content, encoding="utf-8")
+    content = _render_spec(fm, body)
 
-    # Validate immediately to ensure document is syntactically conforming
-    doc = parse_spec_file(dest_file)
+    # Validate rendered specification in-memory BEFORE creating any directories or files on disk
+    in_mem_doc = _parse_spec_content(dest_file, content)
     validator = SpecValidator()
-    errors = validator.validate_document(doc, root_dir=eidos_dir)
+    errors = validator.validate_document(in_mem_doc, root_dir=eidos_dir)
     if errors:
-        # Roll back newly created file
-        dest_file.unlink()
-        if canonical_key == "design-system" and not tokens_existed:
-            tokens_f = dest_dir / "tokens.json"
-            if tokens_f.exists():
-                with contextlib.suppress(OSError):
-                    tokens_f.unlink()
-            if dest_dir.exists() and not any(dest_dir.iterdir()):
-                with contextlib.suppress(OSError):
-                    dest_dir.rmdir()
         err_msg = "; ".join(errors)
         raise ValueError(f"Generated specification failed validation: {err_msg}")
+
+    created_dirs: list[Path] = []
+    cur_d = dest_dir
+    while True:
+        cur_res = cur_d.resolve()
+        if cur_res == eidos_resolved or not cur_res.is_relative_to(eidos_resolved):
+            break
+        if not cur_d.exists():
+            created_dirs.append(cur_d)
+        if cur_d.parent == cur_d:
+            break
+        cur_d = cur_d.parent
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    wrote_tokens = False
+    if canonical_key == "design-system":
+        tokens_file = dest_dir / "tokens.json"
+        if tokens_file.is_symlink():
+            for d_rm in created_dirs:
+                if d_rm.exists() and not any(d_rm.iterdir()):
+                    with contextlib.suppress(OSError):
+                        d_rm.rmdir()
+            raise ValueError(f"Design tokens file '{tokens_file}' cannot be a symbolic link.")
+        if not tokens_file.exists():
+            tokens_file.write_text(
+                orjson.dumps(_default_tokens_payload(heading), option=orjson.OPT_INDENT_2).decode("utf-8"),
+                encoding="utf-8",
+            )
+            wrote_tokens = True
+
+    try:
+        dest_file.write_text(content, encoding="utf-8")
+    except Exception:
+        if wrote_tokens:
+            with contextlib.suppress(OSError):
+                (dest_dir / "tokens.json").unlink()
+        for d_rm in created_dirs:
+            if d_rm.exists() and not any(d_rm.iterdir()):
+                with contextlib.suppress(OSError):
+                    d_rm.rmdir()
+        raise
 
     return dest_file
 
@@ -408,9 +475,16 @@ def delete_spec(eidos_dir: Path, target: str, force: bool = False) -> tuple[bool
 
     file_path.unlink()
 
-    # Clean up empty parent directory if not a top-level dir
+    # Clean up empty parent directory if strictly inside eidos_dir (never eidos_dir itself)
     parent = file_path.parent
-    if parent != eidos_dir and parent.exists() and not any(parent.iterdir()):
+    eidos_resolved = eidos_dir.resolve()
+    parent_resolved = parent.resolve()
+    if (
+        parent_resolved != eidos_resolved
+        and parent_resolved.is_relative_to(eidos_resolved)
+        and parent.exists()
+        and not any(parent.iterdir())
+    ):
         with contextlib.suppress(OSError):
             parent.rmdir()
 
@@ -875,12 +949,17 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
         lower = fn.lower()
         manifest_rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
         full = cur / fn
+        if full.is_symlink() or not full.is_file():
+            continue
 
         if lower.endswith((".csproj", ".fsproj")):
             stem = Path(fn).stem
             if _is_test_dir_segment(stem) or _is_test_dir_segment(cur.name):
                 continue
-            text = full.read_text(encoding="utf-8", errors="ignore")
+            try:
+                text = full.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
             is_web = "microsoft.net.sdk.web" in text.lower() or (cur / "Controllers").is_dir()
             is_exe = "<outputtype>exe</outputtype>" in text.lower()
             ctype = "service" if is_web else ("cli" if is_exe else "library")
@@ -899,7 +978,10 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
         if fn == "pyproject.toml":
             import tomllib
 
-            text = full.read_text(encoding="utf-8", errors="ignore")
+            try:
+                text = full.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
             py_web_deps = {
                 "fastapi",
                 "flask",
@@ -964,7 +1046,7 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
         if fn == "package.json":
             try:
                 pkg = orjson.loads(full.read_bytes())
-            except orjson.JSONDecodeError:
+            except (OSError, orjson.JSONDecodeError):
                 continue
             if not isinstance(pkg, dict):
                 continue
@@ -997,7 +1079,10 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
             continue
 
         if fn == "go.mod":
-            text = full.read_text(encoding="utf-8", errors="ignore")
+            try:
+                text = full.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
             m_mod = re.search(r"^\s*module\s+(\S+)", text, re.MULTILINE)
             title = m_mod.group(1).rstrip("/").split("/")[-1] if m_mod else dir_label
             ctype = "service" if (cur / "cmd").is_dir() else "library"
@@ -1013,7 +1098,10 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
             continue
 
         if fn == "Cargo.toml":
-            text = full.read_text(encoding="utf-8", errors="ignore")
+            try:
+                text = full.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
             if "[package]" not in text:
                 continue
             m_name = re.search(r'^\s*name\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
@@ -1031,7 +1119,10 @@ def _inspect_manifest_container(cur: Path, root: Path, filenames: list[str]) -> 
             continue
 
         if fn in ("pom.xml", "build.gradle", "build.gradle.kts"):
-            text = full.read_text(encoding="utf-8", errors="ignore")
+            try:
+                text = full.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
             lower_txt = text.lower()
             is_kt = fn.endswith(".kts") or (cur / "src" / "main" / "kotlin").is_dir()
             ctype = "service" if any(k in lower_txt for k in ("spring-boot", "quarkus", "micronaut")) else "library"

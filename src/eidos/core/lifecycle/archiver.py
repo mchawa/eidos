@@ -6,8 +6,63 @@ from typing import Any
 
 from eidos.core.index.storage import get_cached_spec_document
 from eidos.core.lifecycle.catalog import _render_spec, _single_line
-from eidos.core.spec.parser import _parse_spec_content
+from eidos.core.spec.parser import _parse_spec_content, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
+
+
+def _resolve_safe_archive_dest(
+    archive_dir: Path,
+    src_name: str,
+    doc_id: str,
+    *,
+    create_dir: bool,
+) -> Path:
+    """Resolve an archive destination inside ``archive_dir``, refusing symlinks and disambiguating ID collisions."""
+    if archive_dir.is_symlink():
+        raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+    if Path(src_name).name != src_name or src_name in ("", ".", ".."):
+        raise ValueError(f"Invalid archive filename '{src_name}'.")
+    if create_dir:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        if archive_dir.is_symlink():
+            raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+
+    arch_root = archive_dir.resolve(strict=False)
+    doc_id_upper = str(doc_id or "").strip().upper()
+
+    def _check_candidate(cand: Path, *, strict_symlink_error: bool) -> Path | None:
+        if cand.is_symlink():
+            if strict_symlink_error:
+                raise ValueError(f"Archive destination '{cand}' cannot be a symbolic link.")
+            return None
+        cand_res = cand.resolve(strict=False)
+        if not cand_res.is_relative_to(arch_root) or cand_res == arch_root:
+            raise ValueError(f"Archive destination '{cand}' resolves outside '{archive_dir}'.")
+        if not cand.exists():
+            return cand
+        existing_doc = parse_spec_file(cand)
+        if str(existing_doc.doc_id or "").strip().upper() == doc_id_upper and doc_id_upper:
+            return cand
+        return None
+
+    primary = _check_candidate(archive_dir / src_name, strict_symlink_error=True)
+    if primary is not None:
+        return primary
+
+    stem = Path(src_name).stem
+    id_slug = re.sub(r"[^a-z0-9_-]+", "-", doc_id_upper.lower()).strip("-_")
+    fallback_names: list[str] = []
+    if id_slug and id_slug != stem.lower():
+        fallback_names.append(f"{id_slug}.adoc")
+        fallback_names.append(f"{stem}-{id_slug}.adoc")
+    fallback_names.extend(f"{stem}-{idx}.adoc" for idx in range(1, 256))
+
+    for fname in fallback_names:
+        alt_ok = _check_candidate(archive_dir / fname, strict_symlink_error=False)
+        if alt_ok is not None:
+            return alt_ok
+
+    raise ValueError(f"Archive destination collision for '{src_name}' ('{doc_id}') under '{archive_dir}'.")
 
 
 def _extract_exploration_section(body: str, heading_pattern: str, inline_label_pattern: str) -> str:
@@ -51,8 +106,15 @@ def archive_explorations(
     if keep_recent < 0:
         raise ValueError("keep_recent must be >= 0")
 
+    eidos_resolved = eidos_dir.resolve()
     exp_dir = eidos_dir / "explorations"
+    if exp_dir.is_symlink():
+        raise ValueError(f"Explorations directory '{exp_dir}' cannot be a symbolic link.")
     archive_dir = exp_dir / "archive"
+    if archive_dir.is_symlink():
+        raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+    if not archive_dir.resolve(strict=False).is_relative_to(eidos_resolved):
+        raise ValueError(f"Archive directory '{archive_dir}' resolves outside '{eidos_dir}'.")
     if not exp_dir.exists():
         return {
             "archived_count": 0,
@@ -97,6 +159,9 @@ def archive_explorations(
     archived_ids: list[str] = []
     validator = SpecValidator()
 
+    if archive_dir.is_symlink():
+        raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+
     for _, p, doc in to_archive:
         fm = dict(doc.frontmatter or {})
         doc_id = str(doc.doc_id or p.stem.upper())
@@ -131,9 +196,8 @@ def archive_explorations(
         slim_content = _render_spec(slim_fm, slim_body)
         slim_size = len(slim_content.encode("utf-8"))
 
-        dest_p = archive_dir / p.name
+        dest_p = _resolve_safe_archive_dest(archive_dir, p.name, doc_id, create_dir=not dry_run)
         if not dry_run:
-            archive_dir.mkdir(parents=True, exist_ok=True)
             slim_doc = _parse_spec_content(dest_p, slim_content)
             errors = validator.validate_document(slim_doc)
             if errors:
@@ -167,8 +231,15 @@ def archive_deltas(
     if keep_recent < 0:
         raise ValueError("keep_recent must be >= 0")
 
+    eidos_resolved = eidos_dir.resolve()
     deltas_dir = eidos_dir / "deltas"
+    if deltas_dir.is_symlink():
+        raise ValueError(f"Deltas directory '{deltas_dir}' cannot be a symbolic link.")
     archive_dir = deltas_dir / "archive"
+    if archive_dir.is_symlink():
+        raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+    if not archive_dir.resolve(strict=False).is_relative_to(eidos_resolved):
+        raise ValueError(f"Archive directory '{archive_dir}' resolves outside '{eidos_dir}'.")
     terminal_items: list[tuple[tuple[int, int, str], Path, Any]] = []
     active_retained_count = 0
 
@@ -200,6 +271,9 @@ def archive_deltas(
     bytes_before = 0
     bytes_after = 0
     archived_ids: list[str] = []
+
+    if archive_dir.is_symlink():
+        raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
 
     if to_archive:
         validator = SpecValidator()
@@ -238,9 +312,8 @@ def archive_deltas(
             slim_content = _render_spec(slim_fm, slim_body)
             slim_size = len(slim_content.encode("utf-8"))
 
-            dest_p = archive_dir / p.name
+            dest_p = _resolve_safe_archive_dest(archive_dir, p.name, doc_id, create_dir=not dry_run)
             if not dry_run:
-                archive_dir.mkdir(parents=True, exist_ok=True)
                 slim_doc = _parse_spec_content(dest_p, slim_content)
                 errors = validator.validate_document(slim_doc)
                 if errors:

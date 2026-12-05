@@ -4644,7 +4644,7 @@ def test_shallow_clone_worktree_and_commit_range_tree_isolation(tmp_path):
 
     sp.run(["git", "branch", "-f", "main", "HEAD"], cwd=single_repo, env=git_env, check=True, capture_output=True)
     fb2_base, fb2_mb, fb2_fell = _resolve_base_and_merge_base(single_repo, None, "main")
-    assert fb2_base == "HEAD~1" and fb2_mb is not None and fb2_fell is False
+    assert fb2_base == "main~1" and fb2_mb is not None and fb2_fell is False
 
     sp.run(["git", "checkout", "unrelated-origin"], cwd=single_repo, env=git_env, check=True, capture_output=True)
     (single_repo / "README.md").write_text("# Unrelated 2\n", encoding="utf-8")
@@ -4659,7 +4659,16 @@ def test_shallow_clone_worktree_and_commit_range_tree_isolation(tmp_path):
     )
     sp.run(["git", "checkout", "feature"], cwd=single_repo, env=git_env, check=True, capture_output=True)
     fb3_base, fb3_mb, fb3_fell = _resolve_base_and_merge_base(single_repo, None, "unrelated-origin")
-    assert fb3_base is None and fb3_mb is None and fb3_fell is True
+    assert fb3_base == "unrelated-origin~1" and fb3_mb is not None and fb3_fell is False
+    sp.run(
+        ["git", "checkout", "--orphan", "lone-orphan"], cwd=single_repo, env=git_env, check=True, capture_output=True
+    )
+    (single_repo / "README.md").write_text("# Lone\n", encoding="utf-8")
+    sp.run(["git", "add", "README.md"], cwd=single_repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "lone orphan"], cwd=single_repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "checkout", "feature"], cwd=single_repo, env=git_env, check=True, capture_output=True)
+    fb4_base, fb4_mb, fb4_fell = _resolve_base_and_merge_base(single_repo, None, "lone-orphan")
+    assert fb4_base is None and fb4_mb is None and fb4_fell is True
 
     # 5. `--base HEAD~1 --head HEAD` (`uncommitted=False`) commit-tree snapshot isolation:
     #    (a) Dirty broken uncommitted working tree MUST NOT contaminate clean `HEAD` evaluation!

@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from eidos.core.workspace.project import match_path_pattern
+
 _GLOB_EXCLUDED_DIRS = frozenset(
     {
         ".git",
@@ -186,40 +188,73 @@ def _expand_single_context_file_pattern(
         dir_segs = segs[:-1]
         leaf_concrete = _concretize_glob_segment(segs[-1])
 
-        def _walk_dirs(cur_dir: Path, idx: int, matched_depth: int, rel_prefix: tuple[str, ...]) -> None:
+        try:
+            root_st = resolved_root.stat()
+            root_visited: frozenset[tuple[int, int]] = frozenset({(root_st.st_dev, root_st.st_ino)})
+        except OSError:
+            root_visited = frozenset()
+
+        def _can_descend_dir(
+            child: Path, visited_dirs: frozenset[tuple[int, int]]
+        ) -> tuple[bool, frozenset[tuple[int, int]]]:
+            if child.name in _GLOB_EXCLUDED_DIRS:
+                return False, visited_dirs
+            try:
+                if not child.is_dir():
+                    return False, visited_dirs
+                resolved_child = child.resolve()
+                if not resolved_child.is_relative_to(resolved_root):
+                    return False, visited_dirs
+                st = resolved_child.stat()
+            except OSError:
+                return False, visited_dirs
+            inode_key = (st.st_dev, st.st_ino)
+            if inode_key in visited_dirs:
+                return False, visited_dirs
+            return True, visited_dirs | {inode_key}
+
+        def _walk_dirs(
+            cur_dir: Path,
+            idx: int,
+            matched_depth: int,
+            rel_prefix: tuple[str, ...],
+            visited_dirs: frozenset[tuple[int, int]],
+        ) -> None:
             if idx >= len(dir_segs):
                 if matched_depth > 0:
                     synthesized.append("/".join((*rel_prefix, leaf_concrete)))
                 return
             seg = dir_segs[idx]
             if seg == "**":
-                _walk_dirs(cur_dir, idx + 1, matched_depth, rel_prefix)
+                _walk_dirs(cur_dir, idx + 1, matched_depth, rel_prefix, visited_dirs)
                 try:
                     children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
                 except OSError:
                     children = []
                 for child in children:
-                    if child.is_dir() and child.name not in _GLOB_EXCLUDED_DIRS:
-                        _walk_dirs(child, idx, matched_depth + 1, (*rel_prefix, child.name))
+                    ok_dir, next_visited = _can_descend_dir(child, visited_dirs)
+                    if ok_dir:
+                        _walk_dirs(child, idx, matched_depth + 1, (*rel_prefix, child.name), next_visited)
                 return
 
             try:
                 children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
             except OSError:
                 children = []
-            matched_dirs = [
-                c
-                for c in children
-                if c.is_dir() and c.name not in _GLOB_EXCLUDED_DIRS and fnmatch.fnmatchcase(c.name, seg)
-            ]
+            matched_dirs: list[tuple[Path, frozenset[tuple[int, int]]]] = []
+            for c in children:
+                if fnmatch.fnmatchcase(c.name, seg):
+                    ok_dir, next_visited = _can_descend_dir(c, visited_dirs)
+                    if ok_dir:
+                        matched_dirs.append((c, next_visited))
             if matched_dirs:
-                for child in matched_dirs:
-                    _walk_dirs(child, idx + 1, matched_depth + 1, (*rel_prefix, child.name))
+                for child, next_visited in matched_dirs:
+                    _walk_dirs(child, idx + 1, matched_depth + 1, (*rel_prefix, child.name), next_visited)
             elif matched_depth > 0 and not _has_glob_magic(seg):
                 rest = tuple(_concretize_glob_segment(s) for s in dir_segs[idx:])
                 synthesized.append("/".join((*rel_prefix, *rest, leaf_concrete)))
 
-        _walk_dirs(resolved_root, 0, 0, ())
+        _walk_dirs(resolved_root, 0, 0, (), root_visited)
 
     # 2) Match indexed symbol_mappings paths and governed source_path / owned_path / package_path prefixes.
     for row in conn.execute(
@@ -229,7 +264,7 @@ def _expand_single_context_file_pattern(
         kind = str(row["kind"] or "")
         if not sym:
             continue
-        if not _has_glob_magic(sym) and fnmatch.fnmatchcase(sym, pat):
+        if not _has_glob_magic(sym) and match_path_pattern(sym, pat) > 0:
             synthesized.append(sym)
             continue
         if kind in ("package_path", "owned_path", "inferred_path", "source_path"):

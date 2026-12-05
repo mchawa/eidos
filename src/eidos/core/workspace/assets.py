@@ -1,5 +1,6 @@
 """Centralized asset locator and loader for Eidos schemas and plugin reference assets."""
 
+import re
 from pathlib import Path
 
 
@@ -129,9 +130,15 @@ def get_spec_template_path(doc_type: str) -> Path:
     return get_v1_schemas_dir() / rel
 
 
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
+
+
 def render_spec_template(doc_type: str, **context: object) -> str:
-    """Load and render the AsciiDoc prose template for doc_type with the given placeholder context."""
+    """Load and render the AsciiDoc prose template for doc_type with single-pass placeholder substitution."""
     template_text = get_spec_template_path(doc_type).read_text(encoding="utf-8")
-    for k, v in context.items():
-        template_text = template_text.replace(f"{{{k}}}", str(v))
-    return template_text
+    if not context:
+        return template_text
+    return _PLACEHOLDER_RE.sub(
+        lambda m: str(context[m.group(1)]) if m.group(1) in context else m.group(0),
+        template_text,
+    )

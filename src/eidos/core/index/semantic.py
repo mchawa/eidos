@@ -1715,7 +1715,7 @@ def query_semantic_embeddings(
 ) -> list[dict[str, Any]]:
     """Scan ``spec_embeddings`` in SQLite via NumPy BLAS (or stdlib fallback) and return top cosine matches."""
     q_blob = query_embedding if isinstance(query_embedding, (bytes, bytearray)) else pack_embedding_f32(query_embedding)
-    if not q_blob:
+    if not q_blob or len(q_blob) % 4 != 0:
         return []
 
     type_clauses: list[str] = ["e.type NOT IN ('delta/mutation', 'product/exploration')"]
@@ -1759,13 +1759,11 @@ def query_semantic_embeddings(
     if has_np:
         import numpy as np
 
-        q_vec = np.frombuffer(q_blob, dtype=np.float32)
+        q_vec = np.frombuffer(q_blob, dtype="<f4")
         q_norm = float(np.linalg.norm(q_vec))
         if q_norm > 1e-12:
             q_vec = q_vec / q_norm
-        matrix = np.frombuffer(b"".join(bytes(r[6]) for r in valid_rows), dtype=np.float32).reshape(
-            len(valid_rows), dim
-        )
+        matrix = np.frombuffer(b"".join(bytes(r[6]) for r in valid_rows), dtype="<f4").reshape(len(valid_rows), dim)
         scores = [float(x) for x in (matrix @ q_vec)]
     else:
         q_tuple = unpack_embedding_f32(bytes(q_blob))

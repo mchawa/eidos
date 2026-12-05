@@ -182,10 +182,11 @@ def _blank_disabled_preproc_blocks(content: str) -> str:
     for line in content.splitlines(keepends=True):
         stripped = line.strip()
         if stripped.startswith("#"):
-            if m := re.match(r"^#\s*if\b(.*)$", stripped):
-                cond = re.split(r"//|/\*", m.group(1), maxsplit=1)[0].strip()
+            if m := re.match(r"^#\s*if(n?def)?\b(.*)$", stripped):
+                is_ifdef = bool(m.group(1))
+                cond = re.split(r"//|/\*", m.group(2), maxsplit=1)[0].strip()
                 parent_dis = stack[-1][0] if stack else False
-                explicit_false = cond in ("false", "0", "(false)", "(0)", "!true", "!1")
+                explicit_false = (not is_ifdef) and cond in ("false", "0", "(false)", "(0)", "!true", "!1")
                 stack.append((parent_dis or explicit_false, explicit_false, parent_dis))
                 out.append(line)
                 continue
@@ -496,11 +497,27 @@ def _strip_leading_decorators_from_signature(sig: str) -> str:
     return s
 
 
-_DUNDER_ALL_ASSIGN_RE = re.compile(r"^[ \t]*__all__\s*(?::[^=\n]+)?\+?=", re.MULTILINE)
+_DUNDER_ALL_ASSIGN_RE = re.compile(r"^[ \t]*__all__\s*(?:(?::[^=\n]+)?\+?=\s*|\.(?:extend|append)\s*\()", re.MULTILINE)
+
+
+def _extract_static_str_collection(node: Any) -> set[str] | None:
+    """Extract string literals from a static list/tuple/set AST node, returning None if any element is dynamic."""
+    if node is None or node.kind() not in ("list", "tuple", "set"):
+        return None
+    items: set[str] = set()
+    for elt in node.children():
+        ek = elt.kind()
+        if ek in ("[", "]", "(", ")", "{", "}", ",", "comment"):
+            continue
+        if ek != "string" or any(c.kind() == "interpolation" for c in elt.children()):
+            return None
+        sc = "".join(c.text() for c in elt.children() if c.kind() == "string_content")
+        items.add(sc)
+    return items
 
 
 def _extract_python_dunder_all_from_source(content: str, py_root: Any = None) -> set[str] | None:
-    """Return explicitly declared __all__ symbol names if defined at Python module top level, else None."""
+    """Return explicitly declared __all__ symbol names if defined statically at module top level, else None."""
     if "__all__" not in content or not _DUNDER_ALL_ASSIGN_RE.search(content):
         return None
     if py_root is None:
@@ -516,13 +533,39 @@ def _extract_python_dunder_all_from_source(content: str, py_root: Any = None) ->
         for assign in assigns:
             left = assign.field("left")
             if left is not None and left.text().strip() == "__all__":
+                static_items = _extract_static_str_collection(assign.field("right"))
+                if static_items is None:
+                    return None
                 found = True
-                right = assign.field("right")
-                if right is not None and right.kind() in ("list", "tuple", "set"):
-                    for elt in right.children():
-                        if elt.kind() == "string":
-                            sc = "".join(c.text() for c in elt.children() if c.kind() == "string_content")
-                            names.add(sc)
+                if assign.kind() == "assignment":
+                    names = set(static_items)
+                else:
+                    names.update(static_items)
+        calls = [stmt] if stmt.kind() == "call" else [c for c in stmt.children() if c.kind() == "call"]
+        for call in calls:
+            fn = call.field("function")
+            fn_txt = fn.text().strip() if fn is not None else ""
+            if fn_txt in ("__all__.extend", "__all__.append"):
+                args_node = call.field("arguments")
+                arg_items = [
+                    c
+                    for c in (args_node.children() if args_node is not None else ())
+                    if c.kind() not in ("(", ")", ",", "comment")
+                ]
+                if len(arg_items) != 1:
+                    return None
+                if fn_txt == "__all__.extend":
+                    ext_items = _extract_static_str_collection(arg_items[0])
+                    if ext_items is None:
+                        return None
+                    found = True
+                    names.update(ext_items)
+                else:
+                    arg0 = arg_items[0]
+                    if arg0.kind() != "string" or any(c.kind() == "interpolation" for c in arg0.children()):
+                        return None
+                    found = True
+                    names.add("".join(c.text() for c in arg0.children() if c.kind() == "string_content"))
     return names if found else None
 
 

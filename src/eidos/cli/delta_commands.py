@@ -624,6 +624,17 @@ def delta_status_cmd(
                 console.print(f"[bold red]Error:[/bold red] SpecDelta '{delta_id}' not found.")
             raise typer.Exit(code=1)
         doc = parse_spec_file(file_path)
+        if doc.doc_type != "delta/mutation":
+            living_id = doc.doc_id or delta_id
+            err_msg = (
+                f"'{living_id}' is a living specification ({doc.doc_type}), not a SpecDelta. "
+                f"Use 'eidos spec show {living_id}' instead."
+            )
+            if json_output:
+                typer.echo(orjson.dumps({"error": err_msg}, option=orjson.OPT_INDENT_2).decode("utf-8"))
+            else:
+                console.print(f"[bold red]Error:[/bold red] {err_msg}")
+            raise typer.Exit(code=1)
         current_status = str(doc.frontmatter.get("status", "proposed")).strip().lower()
         if json_output:
             typer.echo(

@@ -99,7 +99,8 @@ def split_frontmatter_and_body(content: str) -> tuple[str | None, str]:
 def dump_spec_document(frontmatter: dict[str, Any], body: str) -> str:
     """Serialize a frontmatter mapping with safe_dump_yaml and wrap it with an AsciiDoc body."""
     fm_yaml = safe_dump_yaml(frontmatter)
-    return f"---\n{fm_yaml}---\n{body.lstrip(chr(10))}"
+    clean_body = body.lstrip("\r\n")
+    return f"---\n{fm_yaml}---\n{clean_body}"
 
 
 def parse_spec_file(path: Path) -> SpecDocument:

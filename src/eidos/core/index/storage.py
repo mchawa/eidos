@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -432,8 +433,17 @@ def _resolve_conn_db_path(conn: sqlite3.Connection, fallback_db_path: Path | Non
 def _immediate_write_transaction(conn: sqlite3.Connection) -> Generator[None, None, None]:
     """Run SQLite writes inside an explicit ``BEGIN IMMEDIATE`` transaction to avoid deferred-lock deadlocks."""
     if conn.in_transaction:
-        with conn:
+        sp_name = f"eidos_sp_{uuid.uuid4().hex}"
+        conn.execute(f"SAVEPOINT {sp_name};")
+        try:
             yield
+            conn.execute(f"RELEASE SAVEPOINT {sp_name};")
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name};")
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute(f"RELEASE SAVEPOINT {sp_name};")
+            raise
         return
     conn.execute("BEGIN IMMEDIATE;")
     try:
@@ -1208,10 +1218,14 @@ NON_AST_SYMBOL_KINDS: frozenset[str] = frozenset(
 
 def build_spec_path_resolver(conn: sqlite3.Connection) -> Any:
     """Build a callable resolving relative .adoc paths (with or without 'eidos/' prefix) to canonical entity IDs."""
+    import posixpath
+
+    from eidos.core.workspace.project import normalize_rel_path
+
     path_to_id: dict[str, str] = {}
     for p_id, p_fp in conn.execute("SELECT id, file_path FROM entities WHERE type != 'invariant';").fetchall():
         if p_id and p_fp:
-            clean_fp = str(p_fp).replace("\\", "/").strip().lstrip("./").lower()
+            clean_fp = normalize_rel_path(str(p_fp)).lower()
             if clean_fp:
                 path_to_id[clean_fp] = str(p_id)
                 if clean_fp.startswith("eidos/"):
@@ -1219,16 +1233,29 @@ def build_spec_path_resolver(conn: sqlite3.Connection) -> Any:
                 else:
                     path_to_id[f"eidos/{clean_fp}"] = str(p_id)
 
-    def _resolve_ref(raw_val: Any) -> str:
+    def _resolve_ref(raw_val: Any, source_file_path: str | None = None) -> str:
         val = str(raw_val or "").strip()
         if not val:
             return ""
-        norm = val.replace("\\", "/").lstrip("./").lower()
+        norm = normalize_rel_path(val).lower()
+        if source_file_path and ("/" in norm or norm.endswith(".adoc")):
+            base_dir = posixpath.dirname(normalize_rel_path(str(source_file_path)).lower())
+            joined = posixpath.normpath(posixpath.join(base_dir, norm)) if base_dir else posixpath.normpath(norm)
+            if joined in path_to_id:
+                return path_to_id[joined]
         if norm in path_to_id:
             return path_to_id[norm]
-        if "/" in norm or norm.endswith(".adoc"):
+        rel_tail = norm
+        while rel_tail.startswith("../"):
+            rel_tail = rel_tail[3:]
+        if rel_tail and rel_tail in path_to_id:
+            return path_to_id[rel_tail]
+        if rel_tail and ("/" in rel_tail or rel_tail.endswith(".adoc")):
+            matched_ids = {cand_id for cand_path, cand_id in path_to_id.items() if cand_path.endswith(f"/{rel_tail}")}
+            if len(matched_ids) == 1:
+                return next(iter(matched_ids))
             for cand_path, cand_id in path_to_id.items():
-                if cand_path.endswith(f"/{norm}"):
+                if cand_path.endswith(f"/{rel_tail}"):
                     return cand_id
         return val
 

@@ -475,9 +475,15 @@ class AuditEngine:
         if delta_rel_str not in candidate_map and (self.repo_root / delta_rel).is_file():
             candidate_map[delta_rel_str] = "delta/mutation"
 
+        def _norm_allowed_path(raw_val: Any) -> str:
+            cleaned = str(raw_val or "").strip().replace("\\", "/")
+            while cleaned.startswith("./"):
+                cleaned = cleaned[2:]
+            return cleaned.rstrip("/")
+
         for entry in allowed_reasons:
             if isinstance(entry, dict):
-                allowed_p = str(entry.get("path") or "").strip().replace("\\", "/").lstrip("./")
+                allowed_p = _norm_allowed_path(entry.get("path"))
                 if allowed_p and allowed_p not in candidate_map:
                     abs_allowed = self.repo_root / allowed_p
                     if abs_allowed.is_file():
@@ -581,11 +587,18 @@ class AuditEngine:
             )
 
         # 3. Explicit Tombstone declarations in SpecDelta
+        norm_rel = rel_str
+        while norm_rel.startswith("./"):
+            norm_rel = norm_rel[2:]
+        norm_rel = norm_rel.rstrip("/")
         for entry in allowed_reasons:
             if isinstance(entry, dict):
-                allowed_p = entry.get("path", "")
+                allowed_p = str(entry.get("path") or "").strip().replace("\\", "/")
+                while allowed_p.startswith("./"):
+                    allowed_p = allowed_p[2:]
+                allowed_p = allowed_p.rstrip("/")
                 pat = entry.get("pattern")
-                if allowed_p and allowed_p in rel_str:
+                if allowed_p and (norm_rel == allowed_p or norm_rel.startswith(f"{allowed_p}/")):
                     pat_str = str(pat) if pat else ""
                     if not pat_str:
                         pat_matches = True

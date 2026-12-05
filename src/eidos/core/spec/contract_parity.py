@@ -22,11 +22,15 @@ from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import YamlError, safe_load_yaml
 from eidos.core.spec.schema_contract_parity import (
     check_forward_and_reverse_symbols,
+    strip_c_comments,
+    strip_fenced_code_blocks,
     verify_avro_contract,
     verify_sql_ddl_contract,
     verify_wsdl_contract,
 )
 from eidos.core.spec.source_contract_parity import (
+    _extract_brace_body,
+    _extract_decorator_explicit_name,
     verify_code_interface_contract,
     verify_mcp_contract,
     verify_polyglot_cli_contract,
@@ -320,8 +324,7 @@ class ContractParityValidator:
             text = spec_file.read_text(encoding="utf-8")
         except OSError:
             return
-        stripped_text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-        stripped_text = re.sub(r"//[^\r\n]*", "", stripped_text)
+        stripped_text = strip_c_comments(text)
         services = re.findall(r"\bservice\s+([A-Za-z_][A-Za-z0-9_]*)\b", stripped_text)
         rpcs = re.findall(r"\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", stripped_text)
         ordered_syms = list(dict.fromkeys([*services, *rpcs]))
@@ -357,27 +360,94 @@ class ContractParityValidator:
                     f"Contract drift in {doc.file_path.name}: documented Protobuf symbol '{doc_p_sym}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
                 )
 
+    @staticmethod
+    def _strip_graphql_strings_and_comments(text: str) -> str:
+        """Strip GraphQL ``\"\"\"...\"\"\"`` block strings, ``\"...\"`` strings, and ``#`` comments in one pass."""
+        out: list[str] = []
+        i = 0
+        n = len(text)
+        while i < n:
+            if text.startswith('"""', i):
+                i += 3
+                nl_cnt = 0
+                while i < n:
+                    if text.startswith('\\"""', i):
+                        i += 4
+                    elif text.startswith('"""', i):
+                        i += 3
+                        break
+                    else:
+                        if text[i] == "\n":
+                            nl_cnt += 1
+                        i += 1
+                out.append('""' + ("\n" * nl_cnt))
+                continue
+            ch = text[i]
+            if ch == '"':
+                i += 1
+                nl_cnt = 0
+                while i < n:
+                    c = text[i]
+                    if c == "\\" and i + 1 < n:
+                        if text[i + 1] == "\n":
+                            nl_cnt += 1
+                        i += 2
+                    elif c == '"':
+                        i += 1
+                        break
+                    else:
+                        if c == "\n":
+                            nl_cnt += 1
+                        i += 1
+                out.append('""' + ("\n" * nl_cnt))
+                continue
+            if ch == "#":
+                i += 1
+                while i < n and text[i] not in "\r\n":
+                    i += 1
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
     def _verify_graphql_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between root Query/Mutation/Subscription fields in GraphQL specification_file and the contract (DLT-2026-082)."""
         try:
             text = spec_file.read_text(encoding="utf-8")
         except OSError:
             return
+        cleaned_sdl = self._strip_graphql_strings_and_comments(text)
         operations: list[str] = []
-        for block_match in re.finditer(r"\btype\s+(?:Query|Mutation|Subscription)\s*\{([^}]*)\}", text, re.DOTALL):
-            block = block_match.group(1)
+        for hdr_match in re.finditer(
+            r"\b(?:extend\s+)?type\s+(?:Query|Mutation|Subscription)\b[^;{]*\{",
+            cleaned_sdl,
+        ):
+            open_idx = hdr_match.end() - 1
+            block = _extract_brace_body(cleaned_sdl, open_idx)
             paren_depth = 0
+            brace_depth = 0
+            bracket_depth = 0
             for line in block.splitlines():
-                cleaned = line.split("#", 1)[0].strip()
+                cleaned = line.strip()
                 if not cleaned:
                     continue
-                if paren_depth == 0:
+                if paren_depth == 0 and brace_depth == 0 and bracket_depth == 0:
                     m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|:)", cleaned)
                     if m:
                         operations.append(m.group(1))
-                paren_depth += cleaned.count("(") - cleaned.count(")")
-                if paren_depth < 0:
-                    paren_depth = 0
+                for ch in cleaned:
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")" and paren_depth > 0:
+                        paren_depth -= 1
+                    elif ch == "{":
+                        brace_depth += 1
+                    elif ch == "}" and brace_depth > 0:
+                        brace_depth -= 1
+                    elif ch == "[":
+                        bracket_depth += 1
+                    elif ch == "]" and bracket_depth > 0:
+                        bracket_depth -= 1
         operations = list(dict.fromkeys(operations))
         body = self._strip_asciidoc_comments(doc.body or "")
         defined_ops = set(operations)
@@ -408,22 +478,20 @@ class ContractParityValidator:
     @staticmethod
     def _iter_contract_interface_sections(body: str) -> list[str]:
         """Strip fenced code blocks and non-interface/contrastive H2 sections from a contract body."""
-        stripped_for_rev = re.sub(
-            r"(?ms)^(?:----|```)[^\r\n]*\r?\n.*?^(?:----|```)\s*$",
-            "",
-            body,
-        )
+        stripped_for_rev = strip_fenced_code_blocks(body)
         h2_matches = list(re.finditer(r"^==\s+([^\r\n]+)", stripped_for_rev, re.MULTILINE))
         sections_to_scan: list[str] = []
         if not h2_matches:
             sections_to_scan.append(stripped_for_rev)
         else:
             if h2_matches[0].start() > 0:
-                sections_to_scan.append(stripped_for_rev[: h2_matches[0].start()])
+                preamble = stripped_for_rev[: h2_matches[0].start()]
+                if preamble.strip():
+                    sections_to_scan.append(preamble)
             for idx_h, hm in enumerate(h2_matches):
                 sec_end = h2_matches[idx_h + 1].start() if idx_h + 1 < len(h2_matches) else len(stripped_for_rev)
                 heading_txt = hm.group(1).strip()
-                if len(h2_matches) > 1 and _NON_IFACE_HEADING_RE.search(heading_txt):
+                if (len(h2_matches) > 1 or sections_to_scan) and _NON_IFACE_HEADING_RE.search(heading_txt):
                     continue
                 sections_to_scan.append(stripped_for_rev[hm.end() : sec_end])
         return sections_to_scan
@@ -808,12 +876,16 @@ class ContractParityValidator:
             if suffix == ".py":
                 # @mcp.tool("name") / @server.tool(name="name") / @mcp.tool()\nasync def func_name
                 for m_dec in re.finditer(
-                    r"@[A-Za-z_][A-Za-z0-9_.]*\.(?:tool|method|rpc_method)\s*(?:\(([^)]*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
+                    r"@[A-Za-z_][A-Za-z0-9_.]*\.(?:tool|method|rpc_method)\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
                     text,
                 ):
                     args_s, fn_name = m_dec.group(1) or "", m_dec.group(2)
-                    m_explicit = re.search(r"(?:name\s*=\s*)?[\"']([A-Za-z0-9_./:-]+)[\"']", args_s)
-                    defined_methods.append(m_explicit.group(1) if m_explicit else fn_name)
+                    explicit_sym = _extract_decorator_explicit_name(
+                        args_s,
+                        allow_uri=False,
+                        token_re=r"[A-Za-z0-9_./:-]+",
+                    )
+                    defined_methods.append(explicit_sym if explicit_sym else fn_name)
                 for m_reg in re.finditer(
                     r"\.(?:register_method|register_tool|add_tool)\s*\(\s*[\"']([A-Za-z0-9_./:-]+)[\"']",
                     text,

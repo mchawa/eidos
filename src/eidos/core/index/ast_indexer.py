@@ -18,6 +18,7 @@ from eidos.core.index.ast_php import (
     extract_php_test_spans,
 )
 from eidos.core.index.ast_preprocess import (
+    _RUST_LIFETIME_AT_START_RE,
     _RUST_TEST_ATTR_RE,
     _blank_cpp_export_macros,
     _evaluate_boundary_export,
@@ -1174,7 +1175,19 @@ class AstGrepIndexer(BaseAstIndexer):
                 "class",
                 "module",
             ):
-                cls_name = cls._node_name(anc, lang) or ""
+                if k == "impl_item":
+                    impl_type = anc.field("type")
+                    if impl_type is not None:
+                        raw_impl_type = impl_type.text().strip()
+                        while "<" in raw_impl_type and ">" in raw_impl_type:
+                            stripped_type = re.sub(r"<[^<>]*>", "", raw_impl_type)
+                            if stripped_type == raw_impl_type:
+                                break
+                            raw_impl_type = stripped_type
+                        type_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", raw_impl_type)
+                        cls_name = type_tokens[-1] if type_tokens else ""
+                else:
+                    cls_name = cls._node_name(anc, lang) or ""
             anc = anc.parent()
         if cls_name and fn_name:
             return f"{cls_name}.{fn_name}"
@@ -1628,7 +1641,54 @@ class AstGrepIndexer(BaseAstIndexer):
         )
 
 
-def _has_function_level_fixture(fslice: str, inv_pattern: re.Pattern[str] = INVARIANT_PATTERN) -> bool:
+_CALLBACK_HEADER_OPEN_BRACE_RE = re.compile(r"(?:=>|\bfunc(?:tion)?\b|\bfn\s*\().*\{\s*$")
+_RUBY_DO_BLOCK_OPEN_RE = re.compile(r"\bdo(?:\s*\|[^|]*\|)?\s*$")
+
+
+def _strip_header_line_comment(stripped: str, *, is_rust: bool = False) -> str:
+    """Strip trailing `#`/`//` comments and blank string literal interiors while preserving Rust lifetimes/`#[...]`."""
+    in_q: str | None = None
+    out: list[str] = []
+    i = 0
+    n = len(stripped)
+    while i < n:
+        ch = stripped[i]
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n:
+                out.append("  ")
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+                out.append(ch)
+            else:
+                out.append(" ")
+            i += 1
+            continue
+        if is_rust and ch == "'" and _RUST_LIFETIME_AT_START_RE.match(stripped[i : i + 64]):
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and stripped[i + 1] == "/":
+            return "".join(out).rstrip()
+        if ch == "#" and not (i == 0 and stripped.startswith("#[")):
+            return "".join(out).rstrip()
+        out.append(ch)
+        i += 1
+    return "".join(out).rstrip()
+
+
+def _has_function_level_fixture(
+    fslice: str,
+    inv_pattern: re.Pattern[str] = INVARIANT_PATTERN,
+    *,
+    rel_path: str = "",
+) -> bool:
     """Return True if eidos:fixture appears in the function header, docstring, or leading standalone comment."""
     if "eidos:fixture" not in fslice:
         return False
@@ -1636,10 +1696,18 @@ def _has_function_level_fixture(fslice: str, inv_pattern: re.Pattern[str] = INVA
     if not lines:
         return False
 
+    rel_low = rel_path.lower()
+    is_py_file = rel_low.endswith((".py", ".pyi"))
+    is_rust = rel_low.endswith(".rs") or any(
+        ln.lstrip().startswith(("#[", "fn ", "pub fn ", "async fn ", "pub async fn ")) for ln in lines[:6]
+    )
+
     idx = 0
     seen_fn_decl = False
+    is_def_decl = False
     decorator_depth = 0
     sig_paren_depth = 0
+    sig_bracket_depth = 0
     while idx < len(lines):
         line = lines[idx]
         if "eidos:fixture" in line:
@@ -1648,10 +1716,7 @@ def _has_function_level_fixture(fslice: str, inv_pattern: re.Pattern[str] = INVA
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith("#["):
-            comment_free = stripped.split("//", 1)[0].rstrip()
-        else:
-            comment_free = stripped.split("#", 1)[0].split("//", 1)[0].rstrip()
+        comment_free = _strip_header_line_comment(stripped, is_rust=is_rust)
         if not comment_free:
             continue
         if not seen_fn_decl:
@@ -1663,10 +1728,32 @@ def _has_function_level_fixture(fslice: str, inv_pattern: re.Pattern[str] = INVA
                     decorator_depth = 0
                 continue
             seen_fn_decl = True
+            is_def_decl = bool(re.match(r"^(?:async\s+)?def\b", comment_free))
         sig_paren_depth += comment_free.count("(") - comment_free.count(")")
         if sig_paren_depth < 0:
             sig_paren_depth = 0
-        if sig_paren_depth == 0 and (comment_free.endswith(":") or comment_free.endswith("{")):
+        sig_bracket_depth += comment_free.count("[") - comment_free.count("]")
+        if sig_bracket_depth < 0:
+            sig_bracket_depth = 0
+        if (
+            sig_paren_depth == 0
+            and sig_bracket_depth == 0
+            and (
+                comment_free.endswith(":")
+                or comment_free.endswith("{")
+                or (is_def_decl and not is_py_file and "->" not in comment_free and not comment_free.endswith("\\"))
+                or _RUBY_DO_BLOCK_OPEN_RE.search(comment_free) is not None
+            )
+        ):
+            break
+        if (
+            not is_def_decl
+            and sig_paren_depth == 1
+            and sig_bracket_depth == 0
+            and comment_free.endswith("{")
+            and not comment_free.endswith("{}")
+            and _CALLBACK_HEADER_OPEN_BRACE_RE.search(comment_free) is not None
+        ):
             break
 
     while idx < len(lines) and not lines[idx].strip():
@@ -1730,7 +1817,7 @@ def extract_test_file_cache_payload(
     for fname, fslice in raw_funcs.items():
         if not has_fixture:
             fn_tokens = list(dict.fromkeys(INV_OR_POL_TOKEN_RE.findall(fslice)))
-        elif _has_function_level_fixture(fslice, INVARIANT_PATTERN):
+        elif _has_function_level_fixture(fslice, INVARIANT_PATTERN, rel_path=rel_path):
             fn_tokens = list(
                 dict.fromkeys(
                     tok

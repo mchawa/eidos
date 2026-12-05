@@ -45,21 +45,53 @@ function cleanupOrphanMermaidErrorNodes(uniqueId: string): void {
   }
 }
 
+function splitMermaidStatements(line: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let inQuote: string | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuote !== null) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < line.length) {
+        cur += line[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      cur += ch;
+    } else if (ch === ";") {
+      parts.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur);
+  return parts;
+}
+
 export function sanitizeMermaidCode(rawCode: string): string {
   const withoutDirectives = (rawCode || "").replace(/%%\{[\s\S]*?\}%%/g, "");
-  const unsafeClickRe =
-    /(^|;)\s*click\s+[^;\n]*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)[^;\n]*/gi;
+  const unsafeClickStmtRe = /^\s*click\b.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)/i;
   const cleanedLines: string[] = [];
   for (const line of withoutDirectives.split("\n")) {
-    const hadUnsafeClick = unsafeClickRe.test(line);
-    unsafeClickRe.lastIndex = 0;
-    if (!hadUnsafeClick) {
+    const stmts = splitMermaidStatements(line);
+    const kept = stmts.filter((stmt) => !unsafeClickStmtRe.test(stmt));
+    if (kept.length === stmts.length) {
       cleanedLines.push(line);
       continue;
     }
-    const stripped = line.replace(unsafeClickRe, "").trimEnd();
-    if (stripped.trim()) {
-      cleanedLines.push(stripped);
+    const nonEmpty = kept.map((s) => s.trim()).filter(Boolean);
+    if (nonEmpty.length > 0) {
+      const indent = (line.match(/^(\s*)/) || ["", ""])[1];
+      cleanedLines.push(`${indent}${nonEmpty.join("; ")}`);
     }
   }
   return cleanedLines.join("\n").trim();

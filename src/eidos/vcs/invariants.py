@@ -39,6 +39,7 @@ from eidos.core.workspace.project import (
     is_excluded_by_config,
     is_polyglot_test_file,
 )
+from eidos.vcs.diff import _discover_container_package_paths
 
 
 @dataclass
@@ -70,25 +71,31 @@ _EXACT_INV_RE = re.compile(r"(?<![A-Z0-9_-])(INV-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?![A-
 # Numeric-only IDs (e.g. "INV-2026-000123") denote invoice/sequence numbers unless declared in specs.
 _NUMERIC_INVOICE_ID_RE = re.compile(r"^INV-\d+(?:-\d+)*$")
 _TS_JS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_TS_STR_LIT_PAT = r"('(?:\\.|[^'\\\r\n])*'|\"(?:\\.|[^\"\\\r\n])*\"|`(?:\\[\s\S]|[^`\\])*`)"
 _TS_ACTIVE_CALL_RE = re.compile(
     r"(?<![A-Za-z0-9_$.])(?:test|it)"
     r"(?:\s*\.\s*(?:only|concurrent|serial))?"
     r"(?:\s*\.\s*each\s*\([^)]*\))?"
-    r"\s*\(\s*(['\"`])((?:\\.|(?!\1).)*)\1"
+    r"\s*\(\s*" + _TS_STR_LIT_PAT
 )
 _TS_DISABLED_OR_SUITE_CALL_RE = re.compile(
     r"(?<![A-Za-z0-9_$.])(?:"
     r"(?:test|it)\s*\.\s*(?:skip|todo|fixme)(?:\s*\.\s*each\s*\([^)]*\))?"
     r"|x(?:it|test)"
     r"|x?describe(?:\s*\.\s*[A-Za-z_]\w*)?(?:\s*\.\s*each\s*\([^)]*\))?"
-    r")\s*\(\s*(['\"`])((?:\\.|(?!\1).)*)\1"
+    r")\s*\(\s*" + _TS_STR_LIT_PAT
 )
 _TS_DISABLED_CALL_START_RE = re.compile(
-    r"(?<![A-Za-z0-9_$.])(?:(?:test|it)\s*\.\s*(?:skip|todo|fixme)(?:\s*\.\s*each\s*\([^)]*\))?|x(?:it|test))\s*\("
+    r"(?<![A-Za-z0-9_$.])(?:"
+    r"(?:test|it|describe)\s*\.\s*(?:skip|todo|fixme)(?:\s*\.\s*each\s*\([^)]*\))?"
+    r"|x(?:it|test|describe)(?:\s*\.\s*each\s*\([^)]*\))?"
+    r")\s*\("
 )
-_TS_SUITE_HEADER_COMMENT_RE = re.compile(
-    r"(?:^[ \t]*(?://[^\n]*\n|/\*[\s\S]*?\*/[ \t]*\n))+[ \t]*x?describe(?:\s*\.\s*[A-Za-z_]\w*)?\s*\(",
-    re.MULTILINE,
+_TS_DESCRIBE_TITLE_RE = re.compile(
+    r"((?<![A-Za-z0-9_$.])describe"
+    r"(?:\s*\.\s*[A-Za-z_]\w*)?"
+    r"(?:\s*\.\s*each\s*\([^)]*\))?"
+    r"\s*\(\s*)(?:'(?:\\.|[^'\\\r\n])*'|\"(?:\\.|[^\"\\\r\n])*\"|`(?:\\[\s\S]|[^`\\])*`)"
 )
 _TS_LEADING_COMMENTS_RE = re.compile(r"\A(?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)+")
 _TS_SLICE_DISABLED_OR_SUITE_HEAD_RE = re.compile(
@@ -119,62 +126,175 @@ def _is_disabled_or_suite_ts_slice(slice_text: str) -> bool:
     return bool(_TS_SLICE_DISABLED_OR_SUITE_HEAD_RE.match(stripped))
 
 
+def _rewind_ts_attached_comment_lines(text: str, line_start: int, min_pos: int) -> int:
+    """Walk backward across immediately preceding comment-only lines attached to a disabled or suite call."""
+    cur = line_start
+    while cur > min_pos:
+        prev_nl = text.rfind("\n", min_pos, cur - 1)
+        cand_start = min_pos if prev_nl == -1 else prev_nl + 1
+        prev_line = text[cand_start : cur - 1].strip()
+        if prev_line.startswith("//"):
+            cur = cand_start
+            continue
+        if prev_line.endswith("*/"):
+            open_blk = text.rfind("/*", min_pos, cur - 1)
+            if open_blk != -1:
+                blk_line_nl = text.rfind("\n", min_pos, open_blk)
+                blk_line_start = min_pos if blk_line_nl == -1 else blk_line_nl + 1
+                if not text[blk_line_start:open_blk].strip():
+                    cur = blk_line_start
+                    continue
+        break
+    return cur
+
+
+def _scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
+    """Comment/string-aware single-pass TS/JS test scanner returning (stripped_code, active_titles, all_titles)."""
+    if not _TS_DISABLED_CALL_START_RE.search(content) and not _TS_DESCRIBE_TITLE_RE.search(content):
+        return content, set(), set()
+
+    n = len(content)
+    pos = 0
+    last_emit = 0
+    chunks: list[str] = []
+    saw_disabled_or_suite = False
+    active_titles: set[str] = set()
+    all_titles: set[str] = set()
+
+    while pos < n:
+        ch = content[pos]
+        if ch == "/" and pos + 1 < n:
+            nxt = content[pos + 1]
+            if nxt == "/":
+                nl = content.find("\n", pos + 2)
+                pos = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end_blk = content.find("*/", pos + 2)
+                pos = n if end_blk == -1 else end_blk + 2
+                continue
+        if ch in ("'", '"'):
+            q = ch
+            pos += 1
+            while pos < n and content[pos] not in ("\r", "\n"):
+                if content[pos] == "\\" and pos + 1 < n:
+                    pos += 2
+                    continue
+                if content[pos] == q:
+                    pos += 1
+                    break
+                pos += 1
+            continue
+        if ch == "`":
+            pos += 1
+            while pos < n:
+                if content[pos] == "\\" and pos + 1 < n:
+                    pos += 2
+                    continue
+                if content[pos] == "`":
+                    pos += 1
+                    break
+                pos += 1
+            continue
+
+        if ch in ("t", "i", "d", "x") and (pos == 0 or not (content[pos - 1].isalnum() or content[pos - 1] in "_$.")):
+            m_dis = _TS_DISABLED_CALL_START_RE.match(content, pos)
+            if m_dis is not None:
+                saw_disabled_or_suite = True
+                line_start = max(last_emit, content.rfind("\n", 0, pos) + 1)
+                if not content[line_start:pos].strip():
+                    drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
+                else:
+                    drop_start = pos
+                open_paren = m_dis.end() - 1
+                depth = 0
+                idx = open_paren
+                quote: str | None = None
+                while idx < n:
+                    c = content[idx]
+                    if quote is not None:
+                        if c == "\\" and idx + 1 < n:
+                            idx += 2
+                            continue
+                        if c == quote or (quote in ("'", '"') and c in ("\r", "\n")):
+                            quote = None
+                    else:
+                        if c == "/" and idx + 1 < n and content[idx + 1] == "/":
+                            nl = content.find("\n", idx + 2)
+                            idx = n if nl == -1 else nl + 1
+                            continue
+                        if c == "/" and idx + 1 < n and content[idx + 1] == "*":
+                            end_blk = content.find("*/", idx + 2)
+                            idx = n if end_blk == -1 else end_blk + 2
+                            continue
+                        if c in ("'", '"', "`"):
+                            quote = c
+                        elif c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
+                            if depth == 0:
+                                idx += 1
+                                break
+                    idx += 1
+                disabled_span = content[pos:idx]
+                for m_inner in _TS_DISABLED_OR_SUITE_CALL_RE.finditer(disabled_span):
+                    all_titles.add(m_inner.group(1)[1:-1])
+                for m_inner_act in _TS_ACTIVE_CALL_RE.finditer(disabled_span):
+                    all_titles.add(m_inner_act.group(1)[1:-1])
+                chunks.append(content[last_emit:drop_start])
+                last_emit = idx
+                pos = idx
+                continue
+
+            m_desc = _TS_DESCRIBE_TITLE_RE.match(content, pos)
+            if m_desc is not None:
+                saw_disabled_or_suite = True
+                raw_lit = content[pos + len(m_desc.group(1)) : m_desc.end()]
+                all_titles.add(raw_lit[1:-1])
+                line_start = max(last_emit, content.rfind("\n", 0, pos) + 1)
+                if not content[line_start:pos].strip():
+                    drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
+                    indent_ws = content[line_start:pos]
+                else:
+                    drop_start = pos
+                    indent_ws = ""
+                chunks.append(content[last_emit:drop_start])
+                chunks.append(f'{indent_ws}{m_desc.group(1)}""')
+                last_emit = m_desc.end()
+                pos = m_desc.end()
+                continue
+
+            m_act = _TS_ACTIVE_CALL_RE.match(content, pos)
+            if m_act is not None:
+                act_title = m_act.group(1)[1:-1]
+                active_titles.add(act_title)
+                all_titles.add(act_title)
+                pos = m_act.end()
+                continue
+
+        pos += 1
+
+    if not saw_disabled_or_suite:
+        return content, active_titles, set()
+    if not active_titles:
+        return "", set(), all_titles
+    chunks.append(content[last_emit:])
+    return "".join(chunks), active_titles, all_titles
+
+
 def _strip_ts_disabled_and_suite_calls(content: str) -> str:
     """Strip disabled TS/JS test calls (test.skip/todo/fixme, xit, xtest) and suite-only describe blocks for regex fallback."""
-    if not _TS_DISABLED_OR_SUITE_CALL_RE.search(content):
-        return content
-    if not _TS_ACTIVE_CALL_RE.search(content):
-        return ""
-    cleaned = content
-    while True:
-        m = _TS_DISABLED_CALL_START_RE.search(cleaned)
-        if m is None:
-            break
-        start = m.start()
-        line_start = cleaned.rfind("\n", 0, start) + 1
-        # Also remove immediately preceding single-line comments attached to the disabled test call
-        while line_start > 0:
-            prev_nl = cleaned.rfind("\n", 0, line_start - 1)
-            prev_line = cleaned[prev_nl + 1 : line_start - 1].strip()
-            if prev_line.startswith("//"):
-                line_start = prev_nl + 1
-            else:
-                break
-        open_paren = m.end() - 1
-        depth = 0
-        idx = open_paren
-        n = len(cleaned)
-        quote: str | None = None
-        while idx < n:
-            ch = cleaned[idx]
-            if quote is not None:
-                if ch == "\\" and idx + 1 < n:
-                    idx += 2
-                    continue
-                if ch == quote:
-                    quote = None
-            else:
-                if ch in ("'", '"', "`"):
-                    quote = ch
-                elif ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        idx += 1
-                        break
-            idx += 1
-        cleaned = cleaned[:line_start] + cleaned[idx:]
-    cleaned = _TS_SUITE_HEADER_COMMENT_RE.sub("describe(", cleaned)
-    return cleaned
+    stripped, _, _ = _scan_and_strip_ts_calls(content)
+    return stripped
 
 
 def _filter_valid_test_functions(file_path: str, file_content: str, funcs: dict[str, str]) -> dict[str, str]:
-    """Filter out TS/JS disabled modifiers (.skip, .todo, .fixme, xit, xtest) and bare describe(...) wrappers."""
+    """Filter out TS/JS disabled modifiers (.skip, .todo, .fixme, xit, xtest, describe.skip) and bare describe(...) wrappers."""
     if Path(file_path).suffix.lower() not in _TS_JS_EXTS:
         return funcs
-    active_titles = {m.group(2) for m in _TS_ACTIVE_CALL_RE.finditer(file_content)}
-    rejected_titles = {m.group(2) for m in _TS_DISABLED_OR_SUITE_CALL_RE.finditer(file_content)} - active_titles
+    _, active_titles, all_titles = _scan_and_strip_ts_calls(file_content)
+    rejected_titles = (all_titles - active_titles) if all_titles else set()
     return {
         fname: fbody
         for fname, fbody in funcs.items()
@@ -192,10 +312,14 @@ def _build_cached_test_file_entry(
     """Extract test functions and file-level tokens in a single AST pass for caching."""
     raw_functions, raw_file_tokens, _, _ = extract_test_file_cache_payload(rel, tcontent, ast_idx)
     is_ts_js = Path(rel).suffix.lower() in _TS_JS_EXTS
-    rejected_titles: set[str] = set()
     if is_ts_js:
-        active_titles = {m.group(2) for m in _TS_ACTIVE_CALL_RE.finditer(tcontent)}
-        rejected_titles = {m.group(2) for m in _TS_DISABLED_OR_SUITE_CALL_RE.finditer(tcontent)} - active_titles
+        stripped_ts, active_titles, all_titles = _scan_and_strip_ts_calls(tcontent)
+        has_ts_disabled_or_suite = stripped_ts != tcontent
+        rejected_titles = (all_titles - active_titles) if has_ts_disabled_or_suite else set()
+    else:
+        stripped_ts = tcontent
+        has_ts_disabled_or_suite = False
+        rejected_titles = set()
 
     functions: dict[str, list[str]] = {}
     for fname, toks in raw_functions.items():
@@ -205,8 +329,7 @@ def _build_cached_test_file_entry(
         if norm_toks:
             functions[fname] = norm_toks
 
-    if is_ts_js and _TS_DISABLED_OR_SUITE_CALL_RE.search(tcontent):
-        stripped_ts = _strip_ts_disabled_and_suite_calls(tcontent)
+    if has_ts_disabled_or_suite:
         allowed_ts_tokens = set(_EXACT_INV_OR_POL_RE.findall(stripped_ts))
         for fn_toks in functions.values():
             allowed_ts_tokens.update(fn_toks)
@@ -251,6 +374,7 @@ def _load_or_update_test_binding_cache(
         else load_repo_config_with_errors(eidos_dir=effective_eidos, repo_root=root)[0]
     )
     ws_exclude = cfg.workspace.exclude
+    pkg_paths = _discover_container_package_paths(effective_eidos) if effective_eidos.is_dir() else None
 
     cached_rows: dict[str, sqlite3.Row] = {}
     if effective_eidos.exists():
@@ -271,6 +395,7 @@ def _load_or_update_test_binding_cache(
                 if is_polyglot_test_file(
                     Path(rel_norm),
                     repo_root=root,
+                    package_paths=pkg_paths,
                     eidos_dir=effective_eidos,
                     repo_config=cfg,
                 ):
@@ -306,6 +431,7 @@ def _load_or_update_test_binding_cache(
                 if is_polyglot_test_file(
                     Path(rel),
                     repo_root=root,
+                    package_paths=pkg_paths,
                     eidos_dir=effective_eidos,
                     repo_config=cfg,
                 ):
@@ -609,7 +735,7 @@ def detect_orphan_invariants(
         )
         func_invs: dict[str, list[str]] = {}
         for fname, fslice in funcs.items():
-            if has_fixture and _has_function_level_fixture(fslice, _EXACT_INV_RE):
+            if has_fixture and _has_function_level_fixture(fslice, _EXACT_INV_RE, rel_path=tpath):
                 func_invs[fname] = []
                 continue
             invs_in_fn: list[str] = []

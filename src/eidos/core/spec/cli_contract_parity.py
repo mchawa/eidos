@@ -21,22 +21,41 @@ def strip_asciidoc_comments(body: str) -> str:
     return re.sub(r"^[ \t]*//[^\r\n]*$", "", cleaned, flags=re.MULTILINE)
 
 
-def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: ValidationReport) -> None:
-    """Verify bidirectional CLI command parity across Typer (including sub-apps), Click, and argparse entrypoints (DLT-2026-082)."""
+def _extract_python_cli_model(
+    cli_file: Path,
+    body: str,
+) -> tuple[
+    set[str],
+    dict[str, set[str]],
+    dict[tuple[str, str], set[str]],
+    dict[str, list[tuple[str, str | None, bool]]],
+    dict[tuple[str, ...], list[tuple[str, str | None, bool]]],
+    set[Path],
+    set[str],
+]:
+    """Extract (commands, subcommands_by_group, nested_subcommands_by_group, cmd_pos_args, sub_pos_args, consumed_siblings, root_app_vars)."""
+    empty_res: tuple[
+        set[str],
+        dict[str, set[str]],
+        dict[tuple[str, str], set[str]],
+        dict[str, list[tuple[str, str | None, bool]]],
+        dict[tuple[str, ...], list[tuple[str, str | None, bool]]],
+        set[Path],
+        set[str],
+    ] = (set(), {}, {}, {}, {}, set(), set())
     try:
         source = cli_file.read_text(encoding="utf-8")
         tree = _parse_python_ast(source)
     except (OSError, SyntaxError, ValueError):
-        return
+        return empty_res
 
     source_lower = source.lower()
     has_typer = "typer" in source_lower
     has_click = "click" in source_lower
     has_argparse = "argparse" in source_lower
     if not (has_typer or has_click or has_argparse):
-        return
+        return empty_res
 
-    body = doc.body or ""
     _, cli_repo_root = resolve_spec_and_repo_roots(None, cli_file)
 
     typer_module_aliases: set[str] = set()
@@ -134,7 +153,7 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
     # Preserve DLT-2026-049 compatibility: for non-Typer-app files (Click/argparse), only enforce CLI command
     # parity when the contract body declares command sections (===), tables (|===), or backtick command literals.
     if not typer_app_vars and not any(tok in body for tok in ("===", "|===", "`")):
-        return
+        return empty_res
 
     def _extract_command_name_from_call(cmd_call: ast.Call, fallback_func_name: str | None) -> str | None:
         hidden = any(
@@ -192,6 +211,8 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
 
     sibling_module_aliases, imported_symbol_modules = _scan_module_imports(tree)
     sibling_trees: dict[str, ast.Module] = {}
+    consumed_siblings: set[Path] = set()
+    root_app_vars: set[str] = set()
 
     def _get_sibling_tree(mod_ref: str) -> ast.Module | None:
         if not mod_ref:
@@ -221,6 +242,7 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
                 with contextlib.suppress(OSError, SyntaxError, ValueError):
                     parsed = _parse_python_ast(cand_py.read_text(encoding="utf-8"))
                     _register_typer_aliases(parsed)
+                    consumed_siblings.add(cand_py.resolve())
                     sibling_trees[mod_ref] = parsed
                     sibling_trees[mod_leaf] = parsed
                     return parsed
@@ -795,6 +817,28 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
             ):
                 commands.add(node.args[0].value)
 
+    return (
+        commands,
+        subcommands_by_group,
+        nested_subcommands_by_group,
+        cmd_pos_args,
+        sub_pos_args,
+        consumed_siblings,
+        root_app_vars,
+    )
+
+
+def _verify_extracted_cli_model(
+    doc: SpecDocument,
+    cli_label: str,
+    body: str,
+    commands: set[str],
+    subcommands_by_group: dict[str, set[str]],
+    nested_subcommands_by_group: dict[tuple[str, str], set[str]],
+    cmd_pos_args: dict[str, list[tuple[str, str | None, bool]]],
+    sub_pos_args: dict[tuple[str, ...], list[tuple[str, str | None, bool]]],
+    report: ValidationReport,
+) -> None:
     if not commands:
         return
 
@@ -804,7 +848,7 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
     for cmd_name in sorted(commands):
         if not re.search(rf"(?:`|\b){re.escape(cmd_name)}\b", clean_body):
             report.broken_references.append(
-                f"Contract drift in {doc.file_path.name}: CLI command '{cmd_name}' defined in '{cli_file.name}' is not documented in contract '{doc.doc_id}'"
+                f"Contract drift in {doc.file_path.name}: CLI command '{cmd_name}' defined in '{cli_label}' is not documented in contract '{doc.doc_id}'"
             )
 
     def _parse_doc_positional_placeholders(sig_expr: str, cmd_token: str) -> list[tuple[str, bool]]:
@@ -856,7 +900,7 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
         if len(doc_pos) != len(code_pos) or doc_req_cnt != code_req_cnt:
             report.broken_references.append(
                 f"Contract drift in {doc.file_path.name}: CLI command '{cmd_label}' in contract '{doc.doc_id}' documents "
-                f"{len(doc_pos)} positional argument(s) ({doc_req_cnt} required) but '{cli_file.name}' defines {len(code_pos)} ({code_req_cnt} required)"
+                f"{len(doc_pos)} positional argument(s) ({doc_req_cnt} required) but '{cli_label}' defines {len(code_pos)} ({code_req_cnt} required)"
             )
             return
         for (doc_ph, _), (param_name, metavar, _) in zip(doc_pos, code_pos, strict=False):
@@ -874,7 +918,7 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
             if not aligned:
                 report.broken_references.append(
                     f"Contract drift in {doc.file_path.name}: CLI command '{cmd_label}' positional placeholder '{doc_ph}' "
-                    f"in contract '{doc.doc_id}' does not align with parameter '{param_name}' in '{cli_file.name}'"
+                    f"in contract '{doc.doc_id}' does not align with parameter '{param_name}' in '{cli_label}'"
                 )
 
     # 2. Reverse verification (Spec -> Code) & Subcommand verification (DLT-2026-082, DLT-2026-114)
@@ -908,7 +952,7 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
 
         if resolved_cmd and resolved_cmd not in commands:
             report.broken_references.append(
-                f"Contract drift in {doc.file_path.name}: documented CLI command '{resolved_cmd}' in contract '{doc.doc_id}' does not exist in '{cli_file.name}'"
+                f"Contract drift in {doc.file_path.name}: documented CLI command '{resolved_cmd}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
             )
         elif resolved_cmd and resolved_cmd in cmd_pos_args and resolved_cmd not in subcommands_by_group:
             doc_pos_top = _parse_doc_positional_placeholders(matched_cand_expr, resolved_cmd)
@@ -960,12 +1004,12 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
                     nested_leaf = bullet_tokens[rc_idx + 2]
                 if doc_sub not in expected_subs:
                     report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub}' in contract '{doc.doc_id}' does not exist in '{cli_file.name}'"
+                        f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
                     )
                 elif nested_leaf is not None:
                     if nested_leaf not in nested_subcommands_by_group[(resolved_cmd, doc_sub)]:
                         report.broken_references.append(
-                            f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub} {nested_leaf}' in contract '{doc.doc_id}' does not exist in '{cli_file.name}'"
+                            f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub} {nested_leaf}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
                         )
                     elif (resolved_cmd, doc_sub, nested_leaf) in sub_pos_args:
                         doc_pos_nested = _parse_doc_positional_placeholders(raw_bullet_sig, nested_leaf)
@@ -981,3 +1025,169 @@ def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: Vali
                         doc_pos_sub,
                         sub_pos_args[(resolved_cmd, doc_sub)],
                     )
+
+
+def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: ValidationReport) -> None:
+    """Verify bidirectional CLI command parity across Typer (including sub-apps), Click, and argparse entrypoints (DLT-2026-082)."""
+    body = doc.body or ""
+    (
+        commands,
+        subcommands_by_group,
+        nested_subcommands_by_group,
+        cmd_pos_args,
+        sub_pos_args,
+        _consumed,
+        _root_vars,
+    ) = _extract_python_cli_model(cli_file, body)
+    _verify_extracted_cli_model(
+        doc,
+        cli_file.name,
+        body,
+        commands,
+        subcommands_by_group,
+        nested_subcommands_by_group,
+        cmd_pos_args,
+        sub_pos_args,
+        report,
+    )
+
+
+def verify_cli_contract_commands_multi(
+    doc: SpecDocument,
+    py_files: list[Path],
+    report: ValidationReport,
+    *,
+    target_label: str | None = None,
+) -> None:
+    """Verify bidirectional CLI command parity across multiple Python CLI files by resolving root entrypoints and aggregating unconsumed modules."""
+    if not py_files:
+        return
+    if len(py_files) == 1:
+        verify_cli_contract_commands(doc, py_files[0], report)
+        return
+
+    body = doc.body or ""
+    entry_stems = {"__main__", "main", "app", "cli", "__init__"}
+
+    def _entry_priority(p: Path) -> tuple[int, int, str]:
+        try:
+            txt = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            txt = ""
+        mounts_children = 0 if any(tok in txt for tok in (".add_typer(", ".register(", ".add_command(")) else 1
+        is_entry_stem = 0 if p.stem.lower() in entry_stems else 1
+        return (mounts_children, is_entry_stem, p.name)
+
+    ordered_files = sorted(py_files, key=_entry_priority)
+    all_consumed: set[Path] = set()
+    per_file_results: list[
+        tuple[
+            Path,
+            set[str],
+            dict[str, set[str]],
+            dict[tuple[str, str], set[str]],
+            dict[str, list[tuple[str, str | None, bool]]],
+            dict[tuple[str, ...], list[tuple[str, str | None, bool]]],
+            set[Path],
+            set[str],
+        ]
+    ] = []
+
+    for pf in ordered_files:
+        res_pf = pf.resolve()
+        if res_pf in all_consumed:
+            continue
+        cmds, subs, nested, c_pos, s_pos, consumed, root_vars = _extract_python_cli_model(pf, body)
+        all_consumed.update(consumed)
+        per_file_results.append((pf, cmds, subs, nested, c_pos, s_pos, consumed, root_vars))
+
+    agg_commands: set[str] = set()
+    agg_subs: dict[str, set[str]] = {}
+    agg_nested: dict[tuple[str, str], set[str]] = {}
+    agg_cmd_pos: dict[str, list[tuple[str, str | None, bool]]] = {}
+    agg_sub_pos: dict[tuple[str, ...], list[tuple[str, str | None, bool]]] = {}
+    known_root_vars: set[str] = set()
+
+    for pf, cmds, subs, nested, c_pos, s_pos, _consumed, root_vars in per_file_results:
+        if pf.resolve() in all_consumed:
+            continue
+        known_root_vars.update(root_vars)
+        agg_commands.update(cmds)
+        for gk, gv in subs.items():
+            agg_subs.setdefault(gk, set()).update(gv)
+        for nk, nv in nested.items():
+            agg_nested.setdefault(nk, set()).update(nv)
+        for ck, cv in c_pos.items():
+            agg_cmd_pos.setdefault(ck, cv)
+        for sk, sv in s_pos.items():
+            agg_sub_pos.setdefault(sk, sv)
+
+    # Also harvest side-effect `@imported_app.command(...)` decorators in sibling modules that import a root Typer app
+    if known_root_vars:
+        for pf in ordered_files:
+            if pf.resolve() in all_consumed:
+                continue
+            try:
+                src = pf.read_text(encoding="utf-8", errors="replace")
+                mod_tree = _parse_python_ast(src)
+            except (OSError, SyntaxError, ValueError):
+                continue
+            has_local_typer = "Typer(" in src
+            if has_local_typer:
+                continue
+            local_aliases: set[str] = set()
+            for n_i in ast.walk(mod_tree):
+                if isinstance(n_i, ast.ImportFrom):
+                    for al in n_i.names:
+                        if al.name in known_root_vars:
+                            local_aliases.add(al.asname or al.name)
+            if not local_aliases:
+                continue
+            for node in ast.walk(mod_tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for dec in node.decorator_list:
+                        if (
+                            isinstance(dec, ast.Call)
+                            and isinstance(dec.func, ast.Attribute)
+                            and isinstance(dec.func.value, ast.Name)
+                            and dec.func.value.id in local_aliases
+                            and dec.func.attr == "command"
+                        ):
+                            explicit = next(
+                                (
+                                    kw.value.value
+                                    for kw in dec.keywords
+                                    if kw.arg == "name"
+                                    and isinstance(kw.value, ast.Constant)
+                                    and isinstance(kw.value.value, str)
+                                ),
+                                None,
+                            )
+                            if (
+                                not explicit
+                                and dec.args
+                                and isinstance(dec.args[0], ast.Constant)
+                                and isinstance(dec.args[0].value, str)
+                            ):
+                                explicit = dec.args[0].value
+                            agg_commands.add(explicit or node.name.replace("_", "-"))
+                        elif (
+                            isinstance(dec, ast.Attribute)
+                            and isinstance(dec.value, ast.Name)
+                            and dec.value.id in local_aliases
+                            and dec.attr == "command"
+                        ):
+                            agg_commands.add(node.name.replace("_", "-"))
+
+    label = target_label or (py_files[0].name if len(py_files) == 1 else f"{len(py_files)} files")
+    _verify_extracted_cli_model(
+        doc,
+        label,
+        body,
+        agg_commands,
+        agg_subs,
+        agg_nested,
+        agg_cmd_pos,
+        agg_sub_pos,
+        report,
+    )

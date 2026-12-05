@@ -1,6 +1,7 @@
 import { load } from "@asciidoctor/core";
 import DOMPurify from "dompurify";
 import { isSpecDocumentPath, looksLikeSpecId } from "@/lib/specNav";
+import { safeDecodeURIComponent } from "@/lib/utils";
 
 /**
  * Asciidoctor.js-backed rendering pipeline for living specification bodies.
@@ -315,7 +316,7 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
     const href = a.getAttribute("href") || "";
 
     if (href.startsWith("#")) {
-      const frag = decodeURIComponent(href.slice(1));
+      const frag = safeDecodeURIComponent(href.slice(1));
       if (elById.has(frag)) return; // in-page anchor
       const prefixedFrag = `spec-${frag}`;
       const prefixedEl = elById.get(prefixedFrag);

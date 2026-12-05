@@ -44,6 +44,7 @@ from eidos.core.index.code_graph import (
 )
 from eidos.core.index.fts_query import compound_identifier_subtokens, expand_architectural_synonyms
 from eidos.core.index.spec_edges import (
+    _iter_id_chunks,
     _project_ast_code_symbols_into_fts,
     _reconcile_invariant_coverage,
 )
@@ -152,7 +153,7 @@ def _compute_php_composer_manifests_sha256(
     if (root_res / "composer.json").is_file():
         candidate_dirs.add(root_res)
     for rel_php in php_rel_paths:
-        if not rel_php.endswith(".php"):
+        if not rel_php.lower().endswith(".php"):
             continue
         cur = (root_res / rel_php).parent
         while cur != root_res and cur.is_relative_to(root_res):
@@ -398,9 +399,11 @@ def reconcile_code_ownership(
         for r in conn.execute("SELECT rel_path, doc_id FROM indexed_files WHERE doc_type = 'code/source';")
     }
     spec_files = {
-        _normalize_rel_path(r[0])
+        _normalize_rel_path(exp_s)
         for r in conn.execute("SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'specification_file';")
-        if r[0] and not any(ch in str(r[0]) for ch in "*?[")
+        if r[0]
+        for exp_s in expand_brace_globs(str(r[0]))
+        if not any(ch in exp_s for ch in "*?[")
     }
     for rel_code in sorted(set(manifest) | resolver.declared_files() | spec_files):
         if nested_prefixes and rel_code.startswith(nested_prefixes):
@@ -535,8 +538,8 @@ def _discover_sibling_test_dirs(
     for pdir in parent_dirs:
         if not pdir.is_dir():
             continue
-        with contextlib.suppress(OSError):
-            for entry in os.scandir(pdir):
+        with contextlib.suppress(OSError), os.scandir(pdir) as it:
+            for entry in it:
                 if entry.name.startswith(".") or entry.name in STANDARD_EXCLUDED_DIRS:
                     continue
                 try:
@@ -668,25 +671,28 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     for raw_pp in sorted(package_paths):
         if not raw_pp:
             continue
-        pp = raw_pp.replace("\\", "/")
-        if any(ch in pp for ch in "*?["):
-            prefix_parts = []
-            for part in pp.split("/"):
-                if any(ch in part for ch in "*?["):
-                    break
-                if part:
-                    prefix_parts.append(part)
-            pp = "/".join(prefix_parts)
-        if pp:
-            full_pp = os.path.normpath(os.path.join(root_str, pp))
-            if full_pp in nested_dir_strs:
+        for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/")):
+            pp = exp_pp.strip()
+            if not pp:
                 continue
-            if os.path.isdir(full_pp):
-                if ws_exclude and _is_dir_excluded_by_patterns(_rel_path(full_pp), ws_exclude):
+            if any(ch in pp for ch in "*?["):
+                prefix_parts = []
+                for part in pp.split("/"):
+                    if any(ch in part for ch in "*?["):
+                        break
+                    if part:
+                        prefix_parts.append(part)
+                pp = "/".join(prefix_parts)
+            if pp:
+                full_pp = os.path.normpath(os.path.join(root_str, pp))
+                if full_pp in nested_dir_strs:
                     continue
-                tracked_code_dirs.add(full_pp)
-            else:
-                explicit_code_files.append(full_pp)
+                if os.path.isdir(full_pp):
+                    if ws_exclude and _is_dir_excluded_by_patterns(_rel_path(full_pp), ws_exclude):
+                        continue
+                    tracked_code_dirs.add(full_pp)
+                else:
+                    explicit_code_files.append(full_pp)
 
     for sibling_test_dir in _discover_sibling_test_dirs(
         index.root,
@@ -838,7 +844,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     )
     current_composer_sha = _compute_php_composer_manifests_sha256(
         index.root,
-        [p for p in disk_files if p.endswith(".php")],
+        [p for p in disk_files if p.lower().endswith(".php")],
         nested_dir_strs,
         ws_exclude,
     )
@@ -979,29 +985,26 @@ def _sync_index_locked(
         tracked_php_fast = [
             str(r[0])
             for r in conn.execute(
-                "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' AND rel_path LIKE '%.php';"
+                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
             ).fetchall()
             if r[0]
         ]
-        if tracked_php_fast:
-            php_nested_fast = {
-                os.path.normpath(str(p)) for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
-            }
-            cur_comp_fast = _compute_php_composer_manifests_sha256(
-                index.root,
-                tracked_php_fast,
-                php_nested_fast,
-                ws_exclude,
-            )
-            comp_row_fast = conn.execute(
-                "SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';"
-            ).fetchone()
-            stored_comp_fast = str(comp_row_fast[0]) if comp_row_fast is not None else None
-            composer_dirty = (stored_comp_fast is None and cur_comp_fast != "") or (
-                stored_comp_fast is not None and stored_comp_fast != cur_comp_fast
-            )
-        else:
-            composer_dirty = False
+        php_nested_fast = {
+            os.path.normpath(str(p)) for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
+        }
+        cur_comp_fast = _compute_php_composer_manifests_sha256(
+            index.root,
+            tracked_php_fast,
+            php_nested_fast,
+            ws_exclude,
+        )
+        comp_row_fast = conn.execute(
+            "SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';"
+        ).fetchone()
+        stored_comp_fast = str(comp_row_fast[0]) if comp_row_fast is not None else None
+        composer_dirty = (stored_comp_fast is None and cur_comp_fast != "") or (
+            stored_comp_fast is not None and stored_comp_fast != cur_comp_fast
+        )
         cc_cfg = cfg.context.cochange
         if (
             not needs_ti
@@ -1141,6 +1144,9 @@ def _sync_index_locked(
         updated_rel_paths: set[str] = set()
         updated_spec_doc_ids: set[str] = set()
         any_doc_id_renamed = False
+        queued_spec_rel_paths = {rel_p for _, rel_p, _, _, _ in parsed_specs}
+        deleted_rel_paths = {str(d).replace("\\", "/") for d in deleted}
+        requeued_specs: list[tuple[Path, str, float, str, Any]] = []
         for _p, rel_p, _mtime, _sha, doc in parsed_specs:
             new_doc_id = doc.doc_id or _p.stem
             updated_spec_doc_ids.add(new_doc_id)
@@ -1177,6 +1183,29 @@ def _sync_index_locked(
                                 "DELETE FROM edges WHERE source_id = ? OR target_id = ?;",
                                 (old_doc_id, old_doc_id),
                             )
+                            surviving_dup_rows = conn.execute(
+                                "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
+                                (old_doc_id, rel_p),
+                            ).fetchall()
+                            for (surv_rel,) in surviving_dup_rows:
+                                if surv_rel in queued_spec_rel_paths or surv_rel in deleted_rel_paths:
+                                    continue
+                                surv_p = index.root / surv_rel
+                                if not surv_p.is_file() or surv_p.suffix != ".adoc":
+                                    continue
+                                try:
+                                    surv_st = surv_p.stat()
+                                except OSError:
+                                    continue
+                                surv_doc, surv_sha, _ = get_cached_spec_document(
+                                    surv_p,
+                                    mtime_ns=surv_st.st_mtime_ns,
+                                    st_size=surv_st.st_size,
+                                    cached_row=cached_rows.get(surv_rel),
+                                )
+                                if surv_doc is not None and surv_sha:
+                                    queued_spec_rel_paths.add(surv_rel)
+                                    requeued_specs.append((surv_p, surv_rel, surv_st.st_mtime, surv_sha, surv_doc))
                     else:
                         conn.execute(
                             "DELETE FROM specs_fts WHERE entity_id IN (SELECT id FROM entities WHERE file_path = ?);",
@@ -1209,6 +1238,14 @@ def _sync_index_locked(
                             (new_doc_id, rel_p, rel_p),
                         )
                         conn.execute("DELETE FROM memory_freshness_cache WHERE memory_id = ?;", (new_doc_id,))
+
+        for surv_p, surv_rel, surv_mtime, surv_sha, surv_doc in requeued_specs:
+            surv_doc_id = surv_doc.doc_id or surv_p.stem
+            updated_spec_doc_ids.add(surv_doc_id)
+            updated_rel_paths.add(surv_rel)
+            parsed_specs.append((surv_p, surv_rel, surv_mtime, surv_sha, surv_doc))
+            spec_updates.append(surv_p)
+            stats.total_specs_scanned += 1
 
         fresh_base_symbols: dict[str, str] = {}
         for p, rel_p, mtime, sha, doc in parsed_specs:
@@ -1370,9 +1407,12 @@ def _sync_index_locked(
                 conn.execute("INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'owned_path');", (owned_pat, doc_id))
 
             for pkg_item in pkg_list:
-                if any(ch in pkg_item for ch in "*?[") or not (index.root / pkg_item).is_file():
-                    continue
-                conn.execute("INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'source_path');", (pkg_item, doc_id))
+                for exp_pkg in expand_brace_globs(pkg_item):
+                    if any(ch in exp_pkg for ch in "*?[") or not (index.root / exp_pkg).is_file():
+                        continue
+                    conn.execute(
+                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'source_path');", (exp_pkg, doc_id)
+                    )
 
             restore_code_mappings(conn, doc_id)
 
@@ -1534,7 +1574,7 @@ def _sync_index_locked(
         tracked_php_files = [
             str(r[0])
             for r in conn.execute(
-                "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' AND rel_path LIKE '%.php';"
+                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
             ).fetchall()
             if r[0]
         ]
@@ -1639,13 +1679,16 @@ def _sync_index_locked(
             ):
                 fts_target_ids = set(updated_spec_doc_ids)
                 if processed_code:
-                    ph_code = ",".join("?" for _ in processed_code)
-                    for (owner_id,) in conn.execute(
-                        f"SELECT DISTINCT entity_id FROM code_symbols WHERE file_path IN ({ph_code});",
-                        tuple(processed_code),
-                    ).fetchall():
-                        if owner_id:
-                            fts_target_ids.add(owner_id)
+                    for fp in processed_code:
+                        fts_target_ids.update(resolver.owners(fp))
+                    for code_chunk in _iter_id_chunks(sorted(processed_code)):
+                        ph_code = ",".join("?" for _ in code_chunk)
+                        for (owner_id,) in conn.execute(
+                            f"SELECT DISTINCT entity_id FROM code_symbols WHERE file_path IN ({ph_code});",
+                            tuple(code_chunk),
+                        ).fetchall():
+                            if owner_id:
+                                fts_target_ids.add(owner_id)
                 if any(
                     conn.execute(
                         "SELECT 1 FROM entities WHERE id = ? AND type IN ('tech/container', 'tech/component');",
@@ -1740,7 +1783,7 @@ def _sync_index_locked(
 
         for inc_f in inc_test_files:
             tp = Path(inc_f)
-            if tp.suffix in _CODE_EXTS and tp.is_file():
+            if tp.suffix.lower() in _CODE_EXTS and tp.is_file():
                 try:
                     rel_t = str(tp.relative_to(index.root)).replace("\\", "/")
                 except ValueError:
@@ -1781,7 +1824,7 @@ def _sync_index_locked(
                 dirnames[:] = next_tdirs
                 for fn in filenames:
                     tp = Path(dirpath) / fn
-                    if tp.suffix not in _CODE_EXTS:
+                    if tp.suffix.lower() not in _CODE_EXTS:
                         continue
                     try:
                         rel_t = str(tp.relative_to(index.root)).replace("\\", "/")
@@ -1811,7 +1854,7 @@ def _sync_index_locked(
                 rel_tb = abs_tb.relative_to(root_res).as_posix()
             except (OSError, ValueError):
                 continue
-            if abs_tb.is_file() and abs_tb.suffix in _CODE_EXTS:
+            if abs_tb.is_file() and abs_tb.suffix.lower() in _CODE_EXTS:
                 if nested_prefixes and rel_tb.startswith(nested_prefixes):
                     continue
                 if ws_exclude and is_excluded_by_config(rel_tb, ws_exclude):
@@ -1851,6 +1894,32 @@ def _sync_index_locked(
                     conn, ast_idx, tp, rel_t, sha=t_sha, raw_bytes=t_raw_bytes, mtime_ns=stat.st_mtime_ns
                 )
 
+        refreshed_php_files = [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
+            ).fetchall()
+            if r[0]
+        ]
+        refreshed_composer_sha = _compute_php_composer_manifests_sha256(
+            index.root,
+            refreshed_php_files,
+            php_nested_dirs,
+            ws_exclude,
+        )
+        if refreshed_composer_sha != current_composer_sha:
+            current_composer_sha = refreshed_composer_sha
+            if not (
+                force
+                or spec_updates
+                or specs_deleted
+                or processed_code
+                or code_deleted
+                or config_changed
+                or composer_changed
+            ):
+                _derive_ast_import_edges(conn, resolver, repo_root=index.root, repo_config=cfg)
+
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('test_imports_indexed', '1');")
         conn.execute(
             "INSERT OR REPLACE INTO metadata (key, value) VALUES ('repo_config_sha256', ?);",
@@ -1866,10 +1935,16 @@ def _sync_index_locked(
             UPDATE OR IGNORE edges
             SET target_id = (
                 SELECT doc_id FROM indexed_files
-                WHERE rel_path = edges.target_id
-                   OR 'eidos/' || rel_path = edges.target_id
-                   OR rel_path = 'eidos/' || edges.target_id
-                   OR rel_path LIKE '%/' || edges.target_id
+                WHERE doc_type NOT IN ('code/source', 'code/test')
+                  AND (
+                      rel_path = edges.target_id
+                      OR 'eidos/' || rel_path = edges.target_id
+                      OR rel_path = 'eidos/' || edges.target_id
+                      OR (
+                          length(rel_path) > length(edges.target_id)
+                          AND substr(rel_path, -(length(edges.target_id) + 1)) = '/' || edges.target_id
+                      )
+                  )
                 ORDER BY length(rel_path) ASC
                 LIMIT 1
             )
@@ -1888,10 +1963,16 @@ def _sync_index_locked(
             UPDATE OR IGNORE edges
             SET source_id = (
                 SELECT doc_id FROM indexed_files
-                WHERE rel_path = edges.source_id
-                   OR 'eidos/' || rel_path = edges.source_id
-                   OR rel_path = 'eidos/' || edges.source_id
-                   OR rel_path LIKE '%/' || edges.source_id
+                WHERE doc_type NOT IN ('code/source', 'code/test')
+                  AND (
+                      rel_path = edges.source_id
+                      OR 'eidos/' || rel_path = edges.source_id
+                      OR rel_path = 'eidos/' || edges.source_id
+                      OR (
+                          length(rel_path) > length(edges.source_id)
+                          AND substr(rel_path, -(length(edges.source_id) + 1)) = '/' || edges.source_id
+                      )
+                  )
                 ORDER BY length(rel_path) ASC
                 LIMIT 1
             )

@@ -66,63 +66,141 @@ def resolve_entity_prefix_meta(entity_id_or_path: str) -> tuple[str, str, str] |
     return prefix, meta[0], meta[1]
 
 
+_TOP_SPEC_SECTION_DIRS: frozenset[str] = frozenset(
+    {
+        "memory",
+        "domains",
+        "design",
+        "architecture",
+        "policies",
+        "personas",
+        "explorations",
+        "deltas",
+    }
+)
+
+
 def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | None:
     """Infer (prefix, doc_type, inferred_entity_id) from a specification file path."""
-    clean_p = str(rel_path or "").strip().replace("\\", "/").lstrip("./")
+    clean_p = str(rel_path or "").strip().replace("\\", "/")
+    while clean_p.startswith("./"):
+        clean_p = clean_p[2:]
     if not clean_p:
         return None
-    if clean_p.startswith("eidos/"):
-        clean_p = clean_p[len("eidos/") :]
-    path_obj = Path(clean_p)
-    stem_upper = path_obj.stem.upper()
-    parent_upper = path_obj.parent.name.upper()
-    norm_parts = [p.lower() for p in path_obj.parts]
+
+    raw_parts = [p for p in Path(clean_p).parts if p not in ("", "/", "\\", ".")]
+    if not raw_parts:
+        return None
+
+    dir_lowers = [p.lower() for p in raw_parts[:-1]]
+    spec_root_idx = -1
+    for idx, seg in enumerate(dir_lowers):
+        if seg in ("eidos", ".spec") and (idx + 1 == len(dir_lowers) or dir_lowers[idx + 1] in _TOP_SPEC_SECTION_DIRS):
+            spec_root_idx = idx
+            break
+    if spec_root_idx < 0:
+        for idx in range(len(dir_lowers) - 1, -1, -1):
+            if dir_lowers[idx] in ("eidos", ".spec"):
+                spec_root_idx = idx
+                break
+
+    if spec_root_idx >= 0:
+        spec_parts = raw_parts[spec_root_idx + 1 :]
+    else:
+        spec_parts = raw_parts
+        if len(spec_parts) > 1 and spec_parts[0].lower() not in _TOP_SPEC_SECTION_DIRS:
+            for idx in range(len(spec_parts) - 2, -1, -1):
+                if idx > 0 and spec_parts[idx - 1].lower() in ("domains", "systems", "clients"):
+                    continue
+                if spec_parts[idx].lower() in _TOP_SPEC_SECTION_DIRS:
+                    spec_parts = spec_parts[idx:]
+                    break
+
+    if not spec_parts:
+        return None
+
+    stem_upper = Path(spec_parts[-1]).stem.upper()
+    parent_upper = spec_parts[-2].upper() if len(spec_parts) >= 2 else ""
+    dir_parts = [p.lower() for p in spec_parts[:-1]]
 
     def _prefixed(pfx: str, token: str) -> tuple[str, str, str]:
         return pfx, ENTITY_PREFIX_REGISTRY[pfx][1], token if token.startswith(pfx) else f"{pfx}{token}"
 
-    parent_parts = norm_parts[:-1]
-    if parent_parts and (
-        parent_parts[0] == "memory"
-        or (
-            parent_parts[0] != "domains"
-            and any(parent_parts[i] == "memory" and parent_parts[i - 1] == "eidos" for i in range(1, len(parent_parts)))
-        )
-    ):
-        return _prefixed("MEM-", stem_upper)
-    if "design" in norm_parts and "systems" in norm_parts and "components" in norm_parts:
-        return _prefixed("UIC-", stem_upper)
-    if "design" in norm_parts and "systems" in norm_parts:
-        ds_tok = parent_upper if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS" else stem_upper
-        return _prefixed("DS-", ds_tok)
-    if "screens" in norm_parts:
-        return _prefixed("SCR-", stem_upper)
-    if "flows" in norm_parts:
-        return _prefixed("FLOW-", stem_upper)
-    if "clients" in norm_parts:
-        clt_tok = parent_upper if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS" else stem_upper
-        return _prefixed("CLT-", clt_tok)
-    if "architecture" in norm_parts and "components" in norm_parts:
-        return _prefixed("CMP-", stem_upper)
-    if "containers" in norm_parts:
-        return _prefixed("CNT-", stem_upper)
-    if "contracts" in norm_parts:
-        return _prefixed("CTR-", stem_upper)
-    if "architecture" in norm_parts:
-        return _prefixed("ARCH-", stem_upper)
-    if "capabilities" in norm_parts:
-        return _prefixed("CAP-", stem_upper)
-    if "policies" in norm_parts:
-        return _prefixed("POL-", stem_upper)
-    if "personas" in norm_parts:
-        return _prefixed("PER-", stem_upper)
-    if "explorations" in norm_parts:
-        return _prefixed("EXP-", stem_upper)
-    if "deltas" in norm_parts:
-        return _prefixed("DLT-", stem_upper)
-    if "domains" in norm_parts:
-        dom_tok = parent_upper if stem_upper == "DOMAIN" and parent_upper and parent_upper != "DOMAINS" else stem_upper
-        return _prefixed("DOM-", dom_tok)
+    if dir_parts:
+        top = dir_parts[0]
+        sub = dir_parts[1:]
+        if top == "memory":
+            return _prefixed("MEM-", stem_upper)
+        if top == "domains":
+            if "capabilities" in sub:
+                return _prefixed("CAP-", stem_upper)
+            dom_tok = (
+                parent_upper if stem_upper == "DOMAIN" and parent_upper and parent_upper != "DOMAINS" else stem_upper
+            )
+            return _prefixed("DOM-", dom_tok)
+        if top == "design":
+            if "systems" in sub and "components" in sub:
+                return _prefixed("UIC-", stem_upper)
+            if "systems" in sub:
+                ds_tok = (
+                    parent_upper
+                    if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS"
+                    else stem_upper
+                )
+                return _prefixed("DS-", ds_tok)
+            if "screens" in sub:
+                return _prefixed("SCR-", stem_upper)
+            if "flows" in sub:
+                return _prefixed("FLOW-", stem_upper)
+            if "clients" in sub:
+                clt_tok = (
+                    parent_upper
+                    if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS"
+                    else stem_upper
+                )
+                return _prefixed("CLT-", clt_tok)
+        if top == "architecture":
+            if "components" in sub:
+                return _prefixed("CMP-", stem_upper)
+            if "containers" in sub:
+                return _prefixed("CNT-", stem_upper)
+            if "contracts" in sub:
+                return _prefixed("CTR-", stem_upper)
+            return _prefixed("ARCH-", stem_upper)
+        if top == "policies":
+            return _prefixed("POL-", stem_upper)
+        if top == "personas":
+            return _prefixed("PER-", stem_upper)
+        if top == "explorations":
+            return _prefixed("EXP-", stem_upper)
+        if top == "deltas":
+            return _prefixed("DLT-", stem_upper)
+
+        if "systems" in dir_parts and "components" in dir_parts:
+            return _prefixed("UIC-", stem_upper)
+        if "systems" in dir_parts:
+            ds_tok = (
+                parent_upper if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS" else stem_upper
+            )
+            return _prefixed("DS-", ds_tok)
+        if "screens" in dir_parts:
+            return _prefixed("SCR-", stem_upper)
+        if "flows" in dir_parts:
+            return _prefixed("FLOW-", stem_upper)
+        if "clients" in dir_parts:
+            clt_tok = (
+                parent_upper if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS" else stem_upper
+            )
+            return _prefixed("CLT-", clt_tok)
+        if "components" in dir_parts:
+            return _prefixed("CMP-", stem_upper)
+        if "containers" in dir_parts:
+            return _prefixed("CNT-", stem_upper)
+        if "contracts" in dir_parts:
+            return _prefixed("CTR-", stem_upper)
+        if "capabilities" in dir_parts:
+            return _prefixed("CAP-", stem_upper)
+
     if stem_upper == "SYSTEM":
         return ("SYS-", "product/system", "SYS-SYSTEM")
 

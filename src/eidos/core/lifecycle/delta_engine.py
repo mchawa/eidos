@@ -463,7 +463,14 @@ def delete_delta(eidos_dir: Path, target: str, force: bool = False) -> tuple[boo
 
     file_path.unlink()
     parent = file_path.parent
-    if parent != eidos_dir and parent.exists() and not any(parent.iterdir()):
+    eidos_resolved = eidos_dir.resolve()
+    parent_resolved = parent.resolve()
+    if (
+        parent_resolved != eidos_resolved
+        and parent_resolved.is_relative_to(eidos_resolved)
+        and parent.exists()
+        and not any(parent.iterdir())
+    ):
         with contextlib.suppress(OSError):
             parent.rmdir()
 

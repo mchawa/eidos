@@ -6,6 +6,7 @@ import contextlib
 import fnmatch
 import os
 import subprocess
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,8 +105,8 @@ def is_dotnet_bin_dir(dir_path: Path) -> bool:
     parent = dir_path.parent
     if (parent / "obj").is_dir():
         return True
-    with contextlib.suppress(OSError):
-        for entry in os.scandir(parent):
+    with contextlib.suppress(OSError), os.scandir(parent) as it:
+        for entry in it:
             if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")):
                 return True
     return (dir_path / "Debug").is_dir() or (dir_path / "Release").is_dir()
@@ -203,11 +204,23 @@ _GIT_TRACKED_EXCLUDED_DIRS = frozenset(
     }
 )
 _SUBPROJECT_ROOTS_CACHE: dict[Path, tuple[tuple[tuple[tuple[str, int], ...], tuple[str, ...]], list[Path]]] = {}
+_SUBPROJECT_ROOTS_LOCK = threading.Lock()
+
+
+def is_safe_git_ref(ref: str) -> bool:
+    """Return True when ``ref`` is non-empty and free of leading '-', whitespace, and control chars."""
+    return (
+        isinstance(ref, str)
+        and bool(ref)
+        and not ref.startswith("-")
+        and not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref)
+    )
 
 
 def clear_subproject_roots_cache() -> None:
     """Clear the in-memory discover_nested_subproject_roots cache."""
-    _SUBPROJECT_ROOTS_CACHE.clear()
+    with _SUBPROJECT_ROOTS_LOCK:
+        _SUBPROJECT_ROOTS_CACHE.clear()
 
 
 def _infer_enclosing_repo_root_for_plugin_check(resolved_path: Path) -> Path | None:
@@ -286,15 +299,42 @@ def find_git_root(start_dir: Path | None = None) -> Path | None:
 
 
 def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[str, int], ...]:
-    """Build a lightweight directory mtime signature for root and its immediate candidate subdirectories."""
+    """Build a lightweight directory and .gitignore mtime signature across candidate nested subproject levels."""
     sig: list[tuple[str, int]] = []
-    try:
+
+    def _scan_dir(dir_path: Path, rel_prefix: str, depth: int) -> None:
+        try:
+            with os.scandir(dir_path) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name == ".gitignore":
+                with contextlib.suppress(OSError):
+                    key = f"{rel_prefix}/.gitignore" if rel_prefix else ".gitignore"
+                    sig.append((key, entry.stat(follow_symlinks=False).st_mtime_ns))
+                continue
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if not is_dir:
+                continue
+            if entry.name == "eidos" and rel_prefix:
+                with contextlib.suppress(OSError):
+                    sig.append((f"{rel_prefix}/eidos", entry.stat(follow_symlinks=False).st_mtime_ns))
+                continue
+            if entry.name in skip_dirs or entry.name.startswith("."):
+                continue
+            child_rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+            with contextlib.suppress(OSError):
+                sig.append((child_rel, entry.stat(follow_symlinks=False).st_mtime_ns))
+            if depth < 3:
+                _scan_dir(Path(entry.path), child_rel, depth + 1)
+
+    with contextlib.suppress(OSError):
         sig.append((".", root.stat().st_mtime_ns))
-        for entry in sorted(os.scandir(root), key=lambda e: e.name):
-            if entry.is_dir(follow_symlinks=False) and entry.name not in skip_dirs and not entry.name.startswith("."):
-                sig.append((entry.name, entry.stat(follow_symlinks=False).st_mtime_ns))
-    except OSError:
-        pass
+        _scan_dir(root, "", 1)
     return tuple(sig)
 
 
@@ -348,8 +388,14 @@ def _is_dir_excluded_by_patterns(rel_dir: str, patterns: tuple[str, ...] | Itera
     norm = normalize_rel_path(rel_dir)
     if not norm:
         return False
-    probe = f"{norm}/__eidos_dir_probe__"
-    return any(_match_exclude_pattern(norm, pat) and _match_exclude_pattern(probe, pat) for pat in pat_list)
+    probe_alpha = f"{norm}/a"
+    probe_digits = f"{norm}/1/2"
+    return any(
+        _match_exclude_pattern(norm, pat)
+        and _match_exclude_pattern(probe_alpha, pat)
+        and _match_exclude_pattern(probe_digits, pat)
+        for pat in pat_list
+    )
 
 
 def is_excluded_by_config(
@@ -400,8 +446,9 @@ def discover_nested_subproject_roots(
     sub_excl = cfg.workspace.subprojects_exclude
     skip_dirs = STANDARD_EXCLUDED_DIRS | {"eidos", "assets", "docs", "tests", "test", "__tests__"}
     sig = (_subproject_cache_signature(root, skip_dirs), sub_excl)
-    cached = _SUBPROJECT_ROOTS_CACHE.get(root)
-    if cached is not None and cached[0] == sig and all((p / "eidos").is_dir() for p in cached[1]):
+    with _SUBPROJECT_ROOTS_LOCK:
+        cached = _SUBPROJECT_ROOTS_CACHE.get(root)
+    if cached is not None and cached[0] == sig and all(_has_eidos_markers(p / "eidos") for p in cached[1]):
         return list(cached[1])
 
     ignored_dirs = _list_gitignored_dirs(root)
@@ -432,7 +479,8 @@ def discover_nested_subproject_roots(
             next_dirs.append(d)
         dirnames[:] = next_dirs
     result = sorted(nested)
-    _SUBPROJECT_ROOTS_CACHE[root] = (sig, result)
+    with _SUBPROJECT_ROOTS_LOCK:
+        _SUBPROJECT_ROOTS_CACHE[root] = (sig, result)
     return list(result)
 
 
@@ -596,7 +644,11 @@ def load_project(
     """Resolve project root, eidos directory, cache directory, repo configuration, and system metadata."""
     if repo_root is not None:
         root = Path(repo_root).resolve()
-        resolved_eidos = (Path(eidos_dir) if eidos_dir is not None else (root / "eidos")).resolve()
+        if eidos_dir is not None:
+            ed_path = Path(eidos_dir)
+            resolved_eidos = ed_path.resolve() if ed_path.is_absolute() else (root / ed_path).resolve()
+        else:
+            resolved_eidos = (root / "eidos").resolve()
     elif eidos_dir is not None:
         ed = Path(eidos_dir).resolve()
         spec_root, root = resolve_spec_and_repo_roots(ed)
@@ -640,32 +692,76 @@ def load_project(
     )
 
 
-def is_generated_or_vendored(repo_root: Path, rel_paths: list[str] | str | Path) -> set[str]:
+def is_generated_or_vendored(
+    repo_root: Path,
+    rel_paths: Iterable[str] | str | Path,
+    *,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
+) -> set[str]:
     """Return subset of rel_paths marked linguist-generated or linguist-vendored in .gitattributes."""
-    rel_paths = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
+    paths_list = [str(rel_paths)] if isinstance(rel_paths, (str, Path)) else [str(p) for p in rel_paths]
+    if not paths_list:
+        return set()
 
-    if not rel_paths or find_git_root(repo_root) is None:
+    anchor_root = Path(git_repo_root).resolve() if git_repo_root is not None else Path(repo_root).resolve()
+    git_root = find_git_root(anchor_root)
+    if git_root is None:
+        return set()
+
+    if source_ref is not None and not is_safe_git_ref(source_ref):
+        return set()
+
+    use_git_root_cwd = source_ref is not None or git_repo_root is not None
+    sub_prefix = ""
+    if use_git_root_cwd and anchor_root != git_root and anchor_root.is_relative_to(git_root):
+        sub_prefix = str(anchor_root.relative_to(git_root)).replace("\\", "/").strip("/")
+
+    git_to_caller: dict[str, list[str]] = {}
+    for raw_p in paths_list:
+        if "\x00" in raw_p:
+            continue
+        norm_p = raw_p.replace("\\", "/")
+        if not norm_p:
+            continue
+        if use_git_root_cwd:
+            clean_rel = norm_p.lstrip("/")
+            git_rel = f"{sub_prefix}/{clean_rel}" if sub_prefix else clean_rel
+        else:
+            git_rel = norm_p
+        git_to_caller.setdefault(git_rel, []).append(norm_p)
+
+    if not git_to_caller:
         return set()
 
     skipped: set[str] = set()
     try:
-        norm_paths = [p.replace("\\", "/") for p in rel_paths]
-        input_data = "\0".join(norm_paths)
+        input_data = "\0".join(git_to_caller.keys())
+        base_tail = ["--stdin", "-z", "linguist-generated", "linguist-vendored"]
+        cmd = ["git", "-c", "core.quotePath=false", "check-attr"]
+        if source_ref is not None:
+            cmd.append(f"--source={source_ref}")
+        cmd.extend(base_tail)
+        run_cwd = git_root if use_git_root_cwd else anchor_root
         res = subprocess.run(
-            [
-                "git",
-                "check-attr",
-                "--stdin",
-                "-z",
-                "linguist-generated",
-                "linguist-vendored",
-            ],
-            cwd=repo_root,
+            cmd,
+            cwd=run_cwd,
             input=input_data,
             capture_output=True,
             text=True,
             check=False,
         )
+        if source_ref is not None and res.returncode != 0:
+            err_lower = (res.stderr or "").lower()
+            if "unknown option" in err_lower or "usage:" in err_lower:
+                res = subprocess.run(
+                    ["git", "-c", "core.quotePath=false", "check-attr", *base_tail],
+                    cwd=run_cwd,
+                    input=input_data,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
         if res.returncode == 0 and res.stdout:
             tokens = res.stdout.split("\0")
             # Output format with -z: <path>\0<attr>\0<value>\0
@@ -674,7 +770,8 @@ def is_generated_or_vendored(repo_root: Path, rel_paths: list[str] | str | Path)
                 path_str = tokens[idx]
                 val_str = tokens[idx + 2].lower()
                 if val_str in ("true", "set"):
-                    skipped.add(path_str)
+                    for caller_p in git_to_caller.get(path_str, ()):
+                        skipped.add(caller_p)
                 idx += 3
     except OSError:
         pass
@@ -1041,7 +1138,17 @@ def _is_glob_segment_or_pattern(pat: str) -> bool:
     return any(ch in pat for ch in ("*", "?", "[")) or has_brace_glob(pat)
 
 
-def _glob_fragment_to_regex(glob_pat: str) -> str:
+def _escape_regex_char_class_body(cls_body: str) -> str:
+    """Escape nested '[' and set-operator pairs inside '[...]' to prevent Python 3.14 FutureWarnings."""
+    import re
+
+    escaped = re.sub(r"(?<!\\)\[", r"\\[", cls_body)
+    for pair in ("&&", "~~", "||", "--"):
+        escaped = escaped.replace(pair, "\\" + pair)
+    return escaped
+
+
+def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) -> str:
     """Convert a POSIX path glob fragment (supporting **, *, ?, [...], and {a,b}) into an unanchored regex."""
     import re
 
@@ -1052,10 +1159,10 @@ def _glob_fragment_to_regex(glob_pat: str) -> str:
         if glob_pat[i : i + 4] == "/**/":
             out.append("(?:/|/.+/)")
             i += 4
-        elif glob_pat[i : i + 3] == "**/":
+        elif glob_pat[i : i + 3] == "**/" and (i == 0 or glob_pat[i - 1] == "/"):
             out.append("(?:.+/)?")
             i += 3
-        elif glob_pat[i : i + 3] == "/**":
+        elif glob_pat[i : i + 3] == "/**" and i + 3 == n:
             out.append("(?:/.*)?")
             i += 3
         elif glob_pat[i : i + 2] == "**":
@@ -1071,13 +1178,13 @@ def _glob_fragment_to_regex(glob_pat: str) -> str:
             brace = _parse_first_brace_group(glob_pat, i)
             if brace is not None and brace[0] == i:
                 _, close_idx, options = brace
-                alt_regexes = [_glob_fragment_to_regex(opt) for opt in options]
+                alt_regexes = [_glob_fragment_to_regex(opt, literal_brackets=literal_brackets) for opt in options]
                 out.append(f"(?:{'|'.join(alt_regexes)})")
                 i = close_idx + 1
             else:
                 out.append(re.escape("{"))
                 i += 1
-        elif glob_pat[i] == "[":
+        elif glob_pat[i] == "[" and not literal_brackets:
             j = i + 1
             if j < n and glob_pat[j] in ("!", "^"):
                 j += 1
@@ -1087,8 +1194,24 @@ def _glob_fragment_to_regex(glob_pat: str) -> str:
                 j += 1
             if j < n:
                 cls_body = glob_pat[i + 1 : j]
-                if cls_body.startswith("!"):
-                    cls_body = "^" + cls_body[1:]
+                if cls_body.startswith(("!", "^")):
+                    rest = cls_body[1:]
+                    if "/" in rest:
+                        cls_body = "^" + _escape_regex_char_class_body(rest)
+                    elif rest == "-":
+                        cls_body = r"^/\-"
+                    elif rest.startswith(("]", "-")):
+                        first_ch = rest[0]
+                        rem = _escape_regex_char_class_body(rest[1:])
+                        cls_body = (
+                            ("^" + first_ch + rem[:-1] + r"/\-")
+                            if rem.endswith("-") and not rem.endswith(r"\-")
+                            else ("^" + first_ch + rem + "/")
+                        )
+                    else:
+                        cls_body = "^/" + _escape_regex_char_class_body(rest)
+                else:
+                    cls_body = _escape_regex_char_class_body(cls_body)
                 out.append(f"[{cls_body}]")
                 i = j + 1
             else:
@@ -1100,9 +1223,9 @@ def _glob_fragment_to_regex(glob_pat: str) -> str:
     return "".join(out)
 
 
-def _glob_to_anchored_regex(glob_pat: str) -> str:
+def _glob_to_anchored_regex(glob_pat: str, *, literal_brackets: bool = False) -> str:
     """Convert a POSIX path glob pattern into a full-path anchored regex where '*' does not cross '/'."""
-    return f"^{_glob_fragment_to_regex(glob_pat)}$"
+    return f"^{_glob_fragment_to_regex(glob_pat, literal_brackets=literal_brackets)}$"
 
 
 def match_path_pattern(rel_file: str, pattern: str) -> int:
@@ -1120,40 +1243,51 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
     if not norm_file or not norm_pat:
         return 0
 
-    is_glob = _is_glob_segment_or_pattern(norm_pat)
-
-    # 1. Exact file match
-    if not is_glob and norm_file == norm_pat:
-        return 2000 + len(norm_pat)
-
-    # 2. Directory prefix without glob wildcards
-    if not is_glob:
+    # 1. Exact literal path or directory prefix (including Next.js/SvelteKit [id] route segments)
+    if not any(ch in norm_pat for ch in "*?") and not has_brace_glob(norm_pat):
+        if norm_file == norm_pat:
+            return 2000 + len(norm_pat)
         prefix = norm_pat.rstrip("/")
-        if norm_file == prefix or norm_file.startswith(prefix + "/"):
+        if prefix and (norm_file == prefix or norm_file.startswith(prefix + "/")):
             return 500 + len(prefix)
-        return 0
+        if "[" not in norm_pat:
+            return 0
+
+    # 2. Literal 'dir/**' recursive directory prefix before character-class globbing
+    if norm_pat.endswith("/**") and not any(ch in norm_pat[:-3] for ch in "*?") and not has_brace_glob(norm_pat[:-3]):
+        base_dir = norm_pat[:-3].rstrip("/")
+        if base_dir and (norm_file == base_dir or norm_file.startswith(base_dir + "/")):
+            return (500 if "/" in norm_pat else 100) + len(base_dir)
+        if "[" not in base_dir:
+            return 0
 
     # 3. Glob pattern matching: compute literal directory prefix before the first wildcard segment
     parts = [p for p in norm_pat.split("/") if p]
-    leading_parts: list[str] = []
-    for idx, seg in enumerate(parts):
-        if _is_glob_segment_or_pattern(seg):
-            break
-        # A single segment with no '/' has no directory prefix (it's a filename)
-        if idx < len(parts) - 1:
-            leading_parts.append(seg)
-    leading_dir_prefix = "/".join(leading_parts)
-    has_leading_dir = bool(leading_dir_prefix) and "/" in norm_pat
-    tail_segments = parts[len(leading_parts) :]
-    meta_chars = "*?[]{},/" if has_brace_glob(norm_pat) else "*?[]/"
-    tail_literals = "".join(ch for seg in tail_segments for ch in seg if ch not in meta_chars)
 
-    # Handle 'dir/**' recursive directory prefix
-    if norm_pat.endswith("/**") and not _is_glob_segment_or_pattern(norm_pat[:-3]):
-        base_dir = norm_pat[:-3].rstrip("/")
-        if norm_file == base_dir or norm_file.startswith(base_dir + "/"):
-            return (500 if has_leading_dir else 100) + len(base_dir)
-        return 0
+    def _score_glob_segments(literal_brackets: bool) -> int:
+        leading_parts: list[str] = []
+        for idx, seg in enumerate(parts):
+            is_glob = (
+                (any(ch in seg for ch in ("*", "?")) or has_brace_glob(seg))
+                if literal_brackets
+                else _is_glob_segment_or_pattern(seg)
+            )
+            if is_glob:
+                break
+            # A single segment with no '/' has no directory prefix (it's a filename)
+            if idx < len(parts) - 1:
+                leading_parts.append(seg)
+        leading_dir_prefix = "/".join(leading_parts)
+        has_leading_dir = bool(leading_dir_prefix) and "/" in norm_pat
+        tail_segments = parts[len(leading_parts) :]
+        if literal_brackets:
+            meta_chars = "*?{},/" if has_brace_glob(norm_pat) else "*?/"
+        else:
+            meta_chars = "*?[]{},/" if has_brace_glob(norm_pat) else "*?[]/"
+        tail_literals = "".join(ch for seg in tail_segments for ch in seg if ch not in meta_chars)
+        if has_leading_dir:
+            return 500 + len(leading_dir_prefix) + len(tail_literals)
+        return 100 + len(tail_literals)
 
     regex_str = _glob_to_anchored_regex(norm_pat)
     try:
@@ -1162,9 +1296,16 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
         matched = fnmatch.fnmatchcase(norm_file, norm_pat)
 
     if matched:
-        if has_leading_dir:
-            return 500 + len(leading_dir_prefix) + len(tail_literals)
-        return 100 + len(tail_literals)
+        return _score_glob_segments(literal_brackets=False)
+
+    if "[" in norm_pat and "[" in norm_file:
+        lit_regex_str = _glob_to_anchored_regex(norm_pat, literal_brackets=True)
+        try:
+            lit_matched = bool(re.match(lit_regex_str, norm_file))
+        except re.error:
+            lit_matched = False
+        if lit_matched:
+            return _score_glob_segments(literal_brackets=True)
 
     return 0
 

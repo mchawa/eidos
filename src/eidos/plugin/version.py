@@ -98,16 +98,37 @@ def compare_semver(v1: str, v2: str) -> int:
     return 0
 
 
-_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
 _PEP440_PRERELEASE_PATTERN = re.compile(
-    r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.?((?:dev|a|alpha|b|beta|rc)\d+)$",
+    r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
+    r"(?:"
+    r"[._-]?(?P<pre_kind>alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?(?P<pre_num>\d+))?(?P<has_pre_dev>[._-]?dev(?:[._-]?(?P<pre_dev>\d+))?)?"
+    r"|[._-]?dev(?:[._-]?(?P<dev_only>\d+))?"
+    r")$",
     re.IGNORECASE,
 )
+_PEP440_REST_SUFFIX_PATTERN = re.compile(
+    r"^(?:[._-]?(?:alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?\d+)?)?"
+    r"(?:-\d+|[._-]?(?:post|rev|r)(?:[._-]?\d+)?)?"
+    r"(?:[._-]?dev(?:[._-]?\d+)?)?"
+    r"(?:\+[0-9a-zA-Z._-]+)?$",
+    re.IGNORECASE,
+)
+_PEP440_STAGE_MAP: dict[str, tuple[str, str, str]] = {
+    "a": ("pre-a", "pre-0a", "a"),
+    "alpha": ("pre-a", "pre-0a", "alpha"),
+    "b": ("pre-b", "pre-az", "b"),
+    "beta": ("pre-b", "pre-az", "beta"),
+    "c": ("pre-rc", "pre-bz", "rc"),
+    "rc": ("pre-rc", "pre-bz", "rc"),
+    "pre": ("pre-rc", "pre-bz", "rc"),
+    "preview": ("pre-rc", "pre-bz", "rc"),
+}
 _PEP440_POST_TAG_DEV_PATTERN = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)\.dev\d+(?:\+[0-9a-zA-Z._-]+)?$",
     re.IGNORECASE,
 )
-_PEP440_DEV_SUFFIX_PATTERN = re.compile(r"\.dev\d+(?:\+[0-9a-zA-Z._-]+)?$", re.IGNORECASE)
+_PEP440_DEV_SUFFIX_PATTERN = re.compile(r"\.dev\d*(?:\+[0-9a-zA-Z._-]+)?$", re.IGNORECASE)
 
 
 def normalize_to_semver(version: str) -> str | None:
@@ -119,28 +140,72 @@ def normalize_to_semver(version: str) -> str | None:
         return cleaned
     if cleaned.startswith(("v", "V")) and is_valid_semver(cleaned[1:]):
         return cleaned[1:]
+    base_check = cleaned.split("+", 1)[0].lstrip("vV")
+    # Reject leading zeros in plain X.Y.Z without PEP 440 pre/dev/post suffix so strict SemVer rules remain intact
+    m_plain = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base_check)
+    if m_plain and any(len(g) > 1 and g.startswith("0") for g in m_plain.groups()):
+        return None
     m = _PEP440_BASE_SEMVER_PATTERN.match(cleaned)
     if m:
-        return f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+        # Ensure any trailing characters look like a PEP 440 pre/dev/post/local suffix, not '1.0.0.0' or '1.0.0-'
+        rest = cleaned[m.end() :]
+        if not rest or _PEP440_REST_SUFFIX_PATTERN.match(rest):
+            return f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(3))}"
     return None
 
 
+def _pep440_to_release_semver(version: str) -> str | None:
+    """Convert a bare PEP 440 pre-release or dev string into display SemVer (e.g. '0.29.0a1' -> '0.29.0-a.1')."""
+    base_no_local = version.strip().split("+", 1)[0]
+    m_pre = _PEP440_PRERELEASE_PATTERN.match(base_no_local)
+    if not m_pre:
+        return None
+    maj = int(m_pre.group("maj"))
+    minor = int(m_pre.group("min"))
+    pat = int(m_pre.group("pat"))
+    pre_kind = m_pre.group("pre_kind")
+    if pre_kind is not None and m_pre.group("has_pre_dev") is None:
+        pre_n = int(m_pre.group("pre_num") or "0")
+        _comp_stage, _zero_stage, disp_stage = _PEP440_STAGE_MAP[pre_kind.lower()]
+        cand = f"{maj}.{minor}.{pat}-{disp_stage}.{pre_n}"
+    elif pre_kind is None:
+        dev_n = int(m_pre.group("dev_only") or "0")
+        cand = f"{maj}.{minor}.{pat}-dev.{dev_n}"
+    else:
+        return None
+    return cand if is_valid_semver(cand) else None
+
+
 def _to_comparable_semver(version: str) -> str | None:
-    """Convert SemVer 2.0.0 or PEP 440 pre-release/dev strings (e.g. '0.20.2.dev3') into pre-release-preserving SemVer."""
+    """Convert SemVer 2.0.0 or PEP 440 pre-release/dev strings into PEP 440-precedence-preserving SemVer."""
     if not isinstance(version, str):
         return None
     cleaned = version.strip()
+    base_no_local = cleaned.split("+", 1)[0]
+    m_pre = _PEP440_PRERELEASE_PATTERN.match(base_no_local)
+    if m_pre:
+        maj = int(m_pre.group("maj"))
+        minor = int(m_pre.group("min"))
+        pat = int(m_pre.group("pat"))
+        pre_kind = m_pre.group("pre_kind")
+        if pre_kind is not None:
+            pre_n = int(m_pre.group("pre_num") or "0")
+            stage, zero_dev_stage, _disp_stage = _PEP440_STAGE_MAP[pre_kind.lower()]
+            if m_pre.group("has_pre_dev") is not None:
+                dev_n = int(m_pre.group("pre_dev") or "0")
+                tag = f"{zero_dev_stage}.dev.{dev_n}" if pre_n == 0 else f"{stage}.{pre_n - 1}.zdev.{dev_n}"
+            else:
+                tag = f"{stage}.{pre_n}"
+        else:
+            dev_n = int(m_pre.group("dev_only") or "0")
+            tag = f"dev.{dev_n}"
+        cand = f"{maj}.{minor}.{pat}-{tag}"
+        if is_valid_semver(cand):
+            return cand
     if is_valid_semver(cleaned):
         return cleaned
     if cleaned.startswith(("v", "V")) and is_valid_semver(cleaned[1:]):
         return cleaned[1:]
-    base_no_local = cleaned.split("+", 1)[0]
-    m_pre = _PEP440_PRERELEASE_PATTERN.match(base_no_local)
-    if m_pre:
-        tag = re.sub(r"([a-zA-Z]+)(\d+)", lambda m: f"{m.group(1).lower()}.{m.group(2)}", m_pre.group(4))
-        cand = f"{m_pre.group(1)}.{m_pre.group(2)}.{m_pre.group(3)}-{tag}"
-        if is_valid_semver(cand):
-            return cand
     return normalize_to_semver(cleaned)
 
 
@@ -163,16 +228,16 @@ def get_cli_release_semver() -> str:
             if "-" in stripped_dev and is_valid_semver(stripped_dev):
                 return stripped_dev
             if _PEP440_PRERELEASE_PATTERN.fullmatch(stripped_dev):
-                pre_semver = _to_comparable_semver(stripped_dev)
+                pre_semver = _pep440_to_release_semver(stripped_dev) or _to_comparable_semver(stripped_dev)
                 if pre_semver:
                     return pre_semver
-            dev_semver = _to_comparable_semver(cleaned)
+            dev_semver = _pep440_to_release_semver(cleaned) or _to_comparable_semver(cleaned)
             if dev_semver:
                 return dev_semver
         if is_valid_semver(cleaned):
             return cleaned
         if _PEP440_PRERELEASE_PATTERN.fullmatch(cleaned.split("+", 1)[0]):
-            pre_semver = _to_comparable_semver(cleaned)
+            pre_semver = _pep440_to_release_semver(cleaned) or _to_comparable_semver(cleaned)
             if pre_semver:
                 return pre_semver
         normalized_pkg = normalize_to_semver(cleaned)

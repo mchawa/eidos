@@ -12,6 +12,7 @@ import { CommandDialog, type CommandItem } from "@/components/ui/command";
 import type { PortalData, SpecDriftStatus } from "@/types";
 import { SPEC_NAV_EVENT, resolveSpecTarget, type SpecNavDetail } from "@/lib/specNav";
 import { loadSpecChunk, registerSpecChunks } from "@/lib/specChunks";
+import { safeDecodeURIComponent } from "@/lib/utils";
 import {
   EntityLabelProvider,
   buildEntityLabelIndex,
@@ -148,13 +149,13 @@ function hydratePortalData(raw: PortalData): PortalData {
   };
 }
 
-function parseRouteHash(hash: string): { tab: TabKey; entityId?: string } | null {
+export function parseRouteHash(hash: string): { tab: TabKey; entityId?: string } | null {
   const cleaned = (hash || "").replace(/^#\/?/, "").trim();
   if (!cleaned) return null;
   const parts = cleaned.split("/").filter(Boolean);
   const first = parts[0]?.toLowerCase() as TabKey;
   if (!VALID_TABS.has(first)) return null;
-  const entityId = parts[1] ? decodeURIComponent(parts[1]) : undefined;
+  const entityId = parts[1] ? safeDecodeURIComponent(parts[1]) : undefined;
   return { tab: first, entityId };
 }
 
@@ -272,6 +273,7 @@ export function App() {
     const applyHash = () => {
       const parsed = parseRouteHash(window.location.hash);
       if (!parsed) return;
+      clearOtherSelections();
       setActiveTabState(parsed.tab);
       if (parsed.entityId) {
         const nonce = Date.now();
@@ -295,7 +297,7 @@ export function App() {
     applyHash();
     window.addEventListener("hashchange", applyHash);
     return () => window.removeEventListener("hashchange", applyHash);
-  }, []);
+  }, [clearOtherSelections]);
 
   // Sync theme to <html> element
   React.useEffect(() => {
@@ -739,13 +741,16 @@ export function App() {
   }, [data]);
 
   const handleCommandSelect = (item: CommandItem) => {
+    if (item.category === "decisions") {
+      const srcId = item.raw?.source_id || item.id;
+      routeToEntity(srcId);
+      return;
+    }
     const nonce = Date.now();
+    clearOtherSelections();
     if (item.category === "components" || item.category === "contracts") {
       setSelectedComponent({ id: item.id, nonce });
       setActiveTab("architecture", item.id);
-    } else if (item.category === "decisions") {
-      const srcId = item.raw?.source_id || item.id;
-      routeToEntity(srcId);
     } else if (item.category === "deltas") {
       setSelectedDelta({ id: item.id, nonce });
       setActiveTab("deltas", item.id);
@@ -790,7 +795,10 @@ export function App() {
       {/* Sidebar Rail (UIC-PORTAL-SIDEBAR) */}
       <NavigationRail
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={(t) => {
+          clearOtherSelections();
+          setActiveTab(t);
+        }}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         darkMode={darkMode}
@@ -820,7 +828,10 @@ export function App() {
             {(data.validation?.warnings?.length || 0) > 0 && (
               <button
                 type="button"
-                onClick={() => setActiveTab("home")}
+                onClick={() => {
+                  clearOtherSelections();
+                  setActiveTab("home");
+                }}
                 className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-amber-500/10 text-amber-500 border-amber-500/25 hover:bg-amber-500/20 cursor-pointer"
                 title="View advisory validation warnings on the Home dashboard"
               >
@@ -868,8 +879,12 @@ export function App() {
                 data={data}
                 driftStatus={driftStatus}
                 isLiveMode={!isStaticBundle}
-                onNavigateTab={(t: TabKey) => setActiveTab(t)}
+                onNavigateTab={(t: TabKey) => {
+                  clearOtherSelections();
+                  setActiveTab(t);
+                }}
                 onInspectSpec={(spec: any) => {
+                  clearOtherSelections();
                   if (spec?.id) {
                     setFocusSpec({ id: spec.id, nonce: Date.now() });
                     setActiveTab("catalog", spec.id);
@@ -903,6 +918,7 @@ export function App() {
                 initialSelectedNonce={selectedExploration?.nonce}
                 onClearSelected={() => setSelectedExploration(null)}
                 onNavigateDelta={(deltaId) => {
+                  clearOtherSelections();
                   setSelectedDelta({ id: deltaId, nonce: Date.now() });
                   setActiveTab("deltas", deltaId);
                 }}
@@ -914,6 +930,7 @@ export function App() {
                 initialSelectedId={selectedMemory?.id}
                 initialSelectedNonce={selectedMemory?.nonce}
                 onSelectMemory={(id) => {
+                  clearOtherSelections();
                   setSelectedMemory(id ? { id, nonce: Date.now() } : null);
                   setActiveTab("memory", id || undefined);
                 }}

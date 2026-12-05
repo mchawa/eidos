@@ -1,0 +1,167 @@
+---
+type: delta/mutation
+id: DLT-2026-198-HARDEN-SPEC-VALIDATION-CONTRACT-E202
+title: "Harden Spec Validation, Contract Parity, Lifecycle Paths, and Plugin Config Editing"
+status: applied
+intent:
+  kind: bug
+  bug_classification: spec_gap
+  severity: critical
+  motivation: "Eliminate exponential SignalR ReDoS, Python PublicSurfaceValidator ast.walk scope leaks, multi-file Python cli_args false positives, string-corrupting comment stripping, literal [id] and absolute glob crashes, doc-relative import-boundary bypasses, YAML plain-scalar apostrophe frontmatter wipes, scaffolder/archive path traversal and symlink escapes, SpecDelta INV-*/0-byte/empty-expect verification gaps, and plugin .aider.conf.yml/CLAUDE.md/SemVer edge cases."
+mutations:
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Eliminate exponential backtracking in C# SignalR regexes, preserve string literals when stripping C/Protobuf/GraphQL comments, aggregate multi-file Python cli_args contracts before reverse verification, unify H2 fence-stripping contract section extraction, and fix GraphQL/Avro/MCP/code_interface/SignalR auth parity edge cases."
+    expect:
+      body:
+        contains:
+          - "string-preserving comment"
+          - "multi-file Python"
+  - operation: modify
+    target: CMP-ARCHITECTURE-BOUNDARY-VALIDATOR
+    details: "Restrict Python PublicSurfaceValidator top-level extraction to module-scope statements (bumping PUBLIC_SURFACE_EXTRACTOR_VERSION), resolve doc-relative .adoc paths in boundary_validator.py, match exact fence lengths in fenced-block stripping, check literal bracket paths before globbing, and gate PHP surface checks on .php file presence."
+    expect:
+      body:
+        contains:
+          - "module-scope"
+          - "doc-relative"
+  - operation: modify
+    target: CMP-SPEC-VALIDATOR
+    details: "Resolve literal bracket paths ([id]) before glob expansion and guard Path.glob against absolute/invalid patterns without uncaught NotImplementedError."
+    expect:
+      body:
+        contains:
+          - "literal bracket"
+  - operation: modify
+    target: CMP-MERMAID-VALIDATOR
+    details: "Align resolve_adoc_line_offset with split_frontmatter_and_body (without double-counting blank lines or mis-splitting BOM/indented rules) and support Mermaid YAML frontmatter, single-quoted init directives, and stateDiagram-v2 end note blocks in structural fallback."
+    expect:
+      body:
+        contains:
+          - "split_frontmatter_and_body"
+          - "stateDiagram-v2"
+  - operation: modify
+    target: CMP-LIFECYCLE-SCAFFOLDER
+    details: "Harden _set_frontmatter_scalar against plain-scalar apostrophes/quotes, enforce strict entity ID and eidos_dir containment checks before disk writes in create_spec, sort active specs ahead of archived specs with relative archive-part checks in find_spec_by_id_or_path, resolve parent != eidos_dir in delete_spec, and skip broken symlink manifests in blueprint discovery."
+    expect:
+      body:
+        contains:
+          - "plain-scalar"
+          - "is_relative_to"
+  - operation: modify
+    target: CMP-DESIGN-ENGINE
+    details: "Add write_tokens: bool = True flag to build_design_spec so create_spec validates titles and symlink guards before bootstrapping tokens.json, and reject path traversal and empty post-prefix design identifiers."
+    expect:
+      body:
+        contains:
+          - "write_tokens"
+  - operation: modify
+    target: CMP-DELTA-ENGINE
+    details: "Normalize baseline INV-* dicts via InvariantModel in _resolve_git_baseline_sha, preserve 0-byte Git blobs, treat empty expect sub-blocks as non-assertions, match pure /{4,} AsciiDoc block-comment delimiters, guard archive_deltas/archive_explorations against symlinks and overwrites, and resolve parent != eidos_dir in delete_delta."
+    expect:
+      body:
+        contains:
+          - "InvariantModel"
+          - "0-byte"
+  - operation: modify
+    target: CMP-MEMORY-ENGINE
+    details: "Check is_symlink before resolve and enforce archive-root containment in _unique_archive_dest, and stop symlink-ancestor walks at eidos/memory regardless of relative vs absolute eidos_dir."
+    expect:
+      body:
+        contains:
+          - "_unique_archive_dest"
+          - "is_symlink"
+  - operation: modify
+    target: CMP-PLUGIN-INSTALLER
+    details: "Preserve 0-indented YAML items and missing trailing newlines in _update_project_aider_conf, catch malformed CLAUDE.md block errors cleanly while masking fenced code blocks, run custom-target symlink/edit guards and --copy reconciliation around external skills install, and order PEP 440 pre-release/dev versions accurately in _to_comparable_semver."
+    expect:
+      body:
+        contains:
+          - ".aider.conf.yml"
+          - "PEP 440"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE to 1.25.2 and bind INV-SPEC-VALIDATION-AND-PARITY-HARDENING."
+    expect:
+      frontmatter:
+        version: "1.25.2"
+        technical.invariants.id:
+          - "INV-SPEC-VALIDATION-AND-PARITY-HARDENING"
+      body:
+        contains:
+          - "INV-SPEC-VALIDATION-AND-PARITY-HARDENING"
+  - operation: add
+    target: INV-SPEC-VALIDATION-AND-PARITY-HARDENING
+    details: "Enforce linear-time SignalR parity regexes, module-scoped Python Public Surface extraction, string-preserving comment stripping, multi-file Python cli_args aggregation, literal [id] and safe glob resolution, doc-relative import-boundary resolution, accurate Mermaid line offsets/fallbacks, CRLF-clean spec serialization, and spec-root-anchored entity type inference."
+    expect:
+      frontmatter:
+        rule: "SpecValidator, PublicSurfaceValidator, ArchitectureBoundaryValidator, MermaidValidator, ContractParityValidator, SpecParser, and DomainModels must execute SignalR attribute matching in linear time, restrict Python top-level Public Surface symbols to module-scope statements (never function locals or private-class methods), strip comments without truncating URLs inside string literals, aggregate multi-file Python cli_args contracts before reverse verification, resolve literal bracket paths ([id]) and reject absolute Path.glob patterns without crashing, resolve doc-relative .adoc import_boundary references, compute exact AsciiDoc line offsets in MermaidValidator, strip CRLF newlines cleanly in dump_spec_document, and anchor infer_entity_type_from_path to spec-root-relative segments."
+        test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_spec_validation_and_parity_hardening"
+  - operation: modify
+    target: CAP-SPEC-DELTA-MUTATIONS
+    details: "Bump CAP-SPEC-DELTA-MUTATIONS to 2.5.1 and bind INV-LIFECYCLE-AND-DELTA-HARDENING."
+    expect:
+      frontmatter:
+        version: "2.5.1"
+        technical.invariants.id:
+          - "INV-LIFECYCLE-AND-DELTA-HARDENING"
+      body:
+        contains:
+          - "INV-LIFECYCLE-AND-DELTA-HARDENING"
+  - operation: add
+    target: INV-LIFECYCLE-AND-DELTA-HARDENING
+    details: "Enforce plain-scalar apostrophe safety in _set_frontmatter_scalar, strict path/symlink containment across create_spec, memory/delta/exploration archiving, and spec deletion, normalized INV-* and 0-byte blob SpecDelta verification, pure /{4,} comment stripping, non-vacuous expect post-conditions, and anchored tombstone path matching."
+    expect:
+      frontmatter:
+        rule: "Lifecycle catalog, scaffolder, design, memory, audit, and SpecDelta engines must preserve YAML keys when plain scalars contain apostrophes or quotes in _set_frontmatter_scalar, reject path traversal and symlinks outside eidos_dir in create_spec and archive helpers while protecting root directories on rollback/delete, normalize baseline INV-* dicts via InvariantModel and preserve 0-byte Git blobs in _resolve_git_baseline_sha, require non-empty expect assertions and pure /{4,} AsciiDoc block-comment delimiters in verify_delta_mutations, resolve active specs ahead of archived specs using relative paths, and match normalized tombstone allowed_reasons paths on exact or directory boundaries."
+        test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_lifecycle_and_delta_hardening"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: "Bump CAP-AGENT-ADAPTER to 2.0.1 and bind INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING."
+    expect:
+      frontmatter:
+        version: "2.0.1"
+        technical.invariants.id:
+          - "INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING"
+      body:
+        contains:
+          - "INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING"
+  - operation: add
+    target: INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING
+    details: "Enforce 0-indent and missing-newline safety in .aider.conf.yml updates, graceful malformed-marker handling and fence masking in CLAUDE.md projection, custom-target pre-guards and --copy reconciliation around external skills install, and PEP 440 pre-release/dev precedence in _to_comparable_semver."
+    expect:
+      frontmatter:
+        rule: "CMP-PLUGIN-INSTALLER and version helpers must preserve 0-indented YAML list items and missing trailing newlines when updating .aider.conf.yml, handle malformed CLAUDE.md managed blocks without unhandled ValueError while ignoring fenced @AGENTS.md examples, enforce custom-target symlink/local-edit guards before external skills installation with --copy custom-target reconciliation, and order PEP 440 dev/alpha/beta/rc and compound pre-release versions accurately in _to_comparable_semver."
+        test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_plugin_installer_and_semver_hardening"
+vcs:
+  branch: main
+  base_commit: 21454958c11d727699958a425756e66d2b368629
+---
+= SpecDelta: Harden Spec Validation, Contract Parity, Lifecycle Paths, and Plugin Config Editing
+:toc: left
+
+== Problem Statement
+
+Adversarial auditing of `CNT-EIDOS-CORE` (`core/spec/*`, `core/lifecycle/*`) and `CNT-EIDOS-PLUGIN` (`plugin/*`) uncovered concrete security, correctness, and data-integrity defects:
+1. **Exponential ReDoS & String-Truncating Comment Stripping**: Stacked C# attributes in `_CS_SIGNALR_CLASS_RE`/`_CS_HUB_METHOD_RE` trigger $O(6^n)$ backtracking, while naive `//[^\r\n]*` comment stripping truncates `"https://..."` string literals across Protobuf, SignalR, tRPC, and Clap contracts.
+2. **Validator & Parity Scope Errors**: Python `PublicSurfaceValidator` uses `ast.walk(tree)`, leaking local variables, nested helpers, and private `_Class` methods into public surfaces; multi-file Python `cli_args` contracts verify each sub-module in isolation; literal `[id]` route files and absolute globs fail or crash `Path.glob`; doc-relative `.adoc` paths bypass `boundary_validator.py`; and Mermaid line offsets, code fences, GraphQL, Avro, MCP, `code_interface`, PHP 0-symbol files, CRLF dumps, and `infer_entity_type_from_path` mishandle edge inputs.
+3. **Lifecycle & Plugin Corruption / Path Escapes**: `_set_frontmatter_scalar` wipes or duplicates YAML keys when plain scalars contain apostrophes; `create_spec` and archive helpers permit path traversal or dangling-symlink escapes; `verify_delta_mutations` false-passes block-scalar `INV-*` rules, drops 0-byte Git blobs, swallows text after single-line `////` comments, and accepts empty `expect` blocks; and plugin helpers corrupt 0-indented `.aider.conf.yml` files, crash on malformed `CLAUDE.md` markers, skip custom-target `--copy` reconciliation, and invert PEP 440 `.dev` vs `a`/`b` ordering.
+
+== Proposed Specification Changes
+
+* Harden `CMP-CONTRACT-PARITY-VALIDATOR`, `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, `CMP-SPEC-VALIDATOR`, and `CMP-MERMAID-VALIDATOR` across `CNT-EIDOS-CORE`, bumping `CAP-LIVING-SPEC-ENGINE` to `1.25.2` with `INV-SPEC-VALIDATION-AND-PARITY-HARDENING`.
+* Harden `CMP-LIFECYCLE-SCAFFOLDER`, `CMP-DESIGN-ENGINE`, `CMP-DELTA-ENGINE`, and `CMP-MEMORY-ENGINE`, bumping `CAP-SPEC-DELTA-MUTATIONS` to `2.5.1` with `INV-LIFECYCLE-AND-DELTA-HARDENING`.
+* Harden `CMP-PLUGIN-INSTALLER`, bumping `CAP-AGENT-ADAPTER` to `2.0.1` with `INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING`.
+
+== Implementation Plan
+
+1. **Spec & Contract Parity Fixes**:
+   * `src/eidos/core/spec/source_contract_parity.py`, `src/eidos/core/spec/cli_contract_parity.py`, `src/eidos/core/spec/contract_parity.py`, `src/eidos/core/spec/schema_contract_parity.py` (`CMP-CONTRACT-PARITY-VALIDATOR`) — Fix SignalR regex backtracking, add string-preserving comment stripping, aggregate multi-file Python `cli_args` contracts, unify H2 fence-stripping section extraction, and fix GraphQL, Avro, MCP/JSON-RPC, `code_interface`, and SignalR `[Authorize]` parity checks.
+   * `src/eidos/core/spec/surface_validator.py`, `src/eidos/core/spec/boundary_validator.py` (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`) — Restrict Python top-level AST walk to module-level statements (bumping `PUBLIC_SURFACE_EXTRACTOR_VERSION`), resolve doc-relative `.adoc` paths in `boundary_validator.py`, match exact opening fences, check literal `[id]` paths before globbing, and gate PHP surface checks on `.php` files.
+   * `src/eidos/core/spec/validator.py` (`CMP-SPEC-VALIDATOR`), `src/eidos/core/spec/mermaid_validator.py` (`CMP-MERMAID-VALIDATOR`), `src/eidos/core/spec/models.py` (body-only; no spec mutation), `src/eidos/core/spec/parser.py` (body-only; no spec mutation) — Guard literal `[id]` and absolute globs, align Mermaid line offsets and structural fallback, anchor `infer_entity_type_from_path`, and strip `\r\n` in `dump_spec_document`.
+2. **Lifecycle & Plugin Fixes**:
+   * `src/eidos/core/lifecycle/catalog.py`, `src/eidos/core/lifecycle/scaffolder.py` (`CMP-LIFECYCLE-SCAFFOLDER`), `src/eidos/core/lifecycle/design_engine.py` (`CMP-DESIGN-ENGINE`) — Fix token-start quote tracking in `_set_frontmatter_scalar`, enforce strict ID and `eidos_dir` containment before writes, gate `tokens.json` creation on `write_tokens`, fix relative `"archive"` checks and active-first ordering, fix `parent.resolve() != eidos_dir.resolve()`, and guard broken symlink manifests.
+   * `src/eidos/core/lifecycle/delta_verifier.py`, `src/eidos/core/lifecycle/delta_engine.py`, `src/eidos/core/lifecycle/archiver.py` (`CMP-DELTA-ENGINE`), `src/eidos/core/lifecycle/audit.py` (body-only; no spec mutation), `src/eidos/core/lifecycle/memory_engine.py` (`CMP-MEMORY-ENGINE`) — Normalize baseline `INV-*` dicts, preserve 0-byte Git blobs, reject empty `expect` sub-blocks as non-assertions, match pure `/{4,}` comment delimiters, prevent symlink/collision overwrites on archive, normalize anchored `allowed_reasons` paths, and fix relative `eidos_dir` symlink-ancestor checks.
+   * `src/eidos/plugin/installer.py`, `src/eidos/plugin/version.py` (`CMP-PLUGIN-INSTALLER`) — Fix `.aider.conf.yml` 0-indent and missing trailing newline handling, guard `read_managed_block` and fenced examples in `CLAUDE.md`, run custom-target guards and `--copy` reconciliation around external skills install, and fix PEP 440 `.dev`/`a`/`b`/`rc` SemVer mapping.
+3. **Verification & Tests**:
+   * Add `tests/test_bug_hunt_wave1_spec_lifecycle.py` covering `INV-SPEC-VALIDATION-AND-PARITY-HARDENING`, `INV-LIFECYCLE-AND-DELTA-HARDENING`, and `INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING`, update living specs, and verify via `eidos delta verify` and `eidos delta apply`.

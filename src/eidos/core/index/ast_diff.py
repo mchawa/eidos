@@ -182,6 +182,7 @@ def _build_overload_safe_symbol_map(
             out[base_key] = entries[0][1]
             continue
 
+        entries.sort(key=lambda item: (item[0], item[1]))
         for idx, (psuffix, sig) in enumerate(entries):
             if idx == 0:
                 out[base_key] = sig

@@ -8,7 +8,7 @@ from typing import Any
 import orjson
 
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import load_project
+from eidos.core.workspace.project import load_project, resolve_spec_and_repo_roots
 from eidos.portal.mermaid import (
     GENERIC_TIERS as GENERIC_TIERS,
 )
@@ -24,6 +24,24 @@ from eidos.portal.mermaid import (
 from eidos.portal.mermaid import (
     _sanitize_mermaid_block as _sanitize_mermaid_block,
 )
+
+
+def _resolve_portal_roots(eidos_dir: Path) -> tuple[Path, Path]:
+    """Resolve canonical ``(spec_root, repo_root)`` for standard, subdirectory, or custom ``-p`` spec paths."""
+    raw_resolved = eidos_dir.resolve()
+    spec_root, repo_root = resolve_spec_and_repo_roots(raw_resolved)
+    eidos_path = spec_root.resolve() if spec_root.exists() else raw_resolved
+    if eidos_path.name == "eidos":
+        return eidos_path, eidos_path.parent.resolve()
+    repo_root_resolved = repo_root.resolve()
+    if repo_root_resolved == eidos_path.parent and not (
+        (repo_root_resolved / ".git").exists() or (repo_root_resolved / "src").is_dir()
+    ):
+        for anc in eidos_path.parents:
+            if (anc / ".git").exists() or (anc / "src").is_dir() or (anc / "pyproject.toml").is_file():
+                repo_root_resolved = anc.resolve()
+                break
+    return eidos_path, repo_root_resolved
 
 
 def _to_repo_rel_posix(raw_path: str | Path, repo_root_resolved: Path) -> str:
@@ -176,8 +194,7 @@ def _extract_exploration_fields(
 
 def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     """Inspect and extract all living specifications into a structured portal payload."""
-    eidos_path = eidos_dir.resolve()
-    repo_root_resolved = eidos_path.parent.resolve()
+    eidos_path, repo_root_resolved = _resolve_portal_roots(eidos_dir)
     project = load_project(repo_root_resolved)
     validator = SpecValidator()
     report = validator.validate_directory(eidos_path)
@@ -187,11 +204,14 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
 
     for doc in report.documents:
         rel_path = _to_repo_rel_posix(doc.file_path, repo_root_resolved)
+        doc_fm = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
         doc_body = doc.body
         if doc.doc_type == "delta/mutation":
-            doc_status = str(doc.frontmatter.get("status", "proposed")).strip().lower()
+            doc_status = str(doc_fm.get("status", "proposed")).strip().lower()
             if doc_status in ("applied", "rejected"):
-                mot = str((doc.frontmatter.get("intent") or {}).get("motivation") or "").strip()
+                raw_intent = doc_fm.get("intent")
+                intent_dict = raw_intent if isinstance(raw_intent, dict) else {}
+                mot = str(intent_dict.get("motivation") or "").strip()
                 doc_body = (
                     f"= SpecDelta: {doc.title or doc.doc_id}\n\n{mot}\n"
                     if mot
@@ -204,7 +224,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "schema": doc.schema_ref,
             "path": rel_path,
             "filename": doc.file_path.name,
-            "frontmatter": doc.frontmatter,
+            "frontmatter": doc_fm,
             "body": doc_body,
             "is_valid": doc.is_valid,
             "errors": doc.errors,
@@ -228,7 +248,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     from eidos.core.index.sync import build_spec_path_resolver
     from eidos.core.index.traversal import compute_governance_health
 
-    arch_idx = get_architectural_index(eidos_dir=eidos_path, repo_root=eidos_path.parent)
+    arch_idx = get_architectural_index(eidos_dir=eidos_path, repo_root=repo_root_resolved)
     now_mono = time.monotonic()
     if arch_idx._last_synced_check <= 0.0 or (now_mono - arch_idx._last_synced_check) >= 0.05:
         pre_dv_row = arch_idx._get_connection().execute("PRAGMA data_version;").fetchone()
@@ -375,7 +395,10 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             re.MULTILINE,
         )
         c["summary"] = m_jtbd.group(1).strip() if m_jtbd else ""
-        c["invariants"] = c.get("technical", {}).get("invariants", [])
+        raw_tech = c.get("technical")
+        tech_dict = raw_tech if isinstance(raw_tech, dict) else {}
+        raw_cap_invs = tech_dict.get("invariants")
+        c["invariants"] = raw_cap_invs if isinstance(raw_cap_invs, list) else []
         capabilities.append(c)
 
     personas: list[dict[str, Any]] = []
@@ -384,13 +407,29 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         p["title"] = p.get("title") or s.get("title") or p.get("id", "Persona")
         p["body"] = s.get("body", "")
         p["path"] = s.get("path", "")
-        p["role"] = p.get("role_type", "").replace("_", " ").title() if p.get("role_type") else "Actor Persona"
-        p["archetype"] = p.get("role_type", "persona")
+        raw_role = p.get("role_type")
+        p["role"] = str(raw_role).replace("_", " ").title() if raw_role else "Actor Persona"
+        p["archetype"] = str(raw_role) if raw_role else "persona"
         personas.append(p)
 
     policies: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/policy", []):
         pol = dict(s["frontmatter"])
+        pol["id"] = str(pol.get("id") or s.get("id") or "")
+        pol["title"] = str(pol.get("title") or s.get("title") or pol["id"])
+        pol["category"] = str(pol.get("category") or "governance")
+        raw_pol_invs = pol.get("invariants")
+        if isinstance(raw_pol_invs, list):
+            norm_pol_invs: list[dict[str, Any]] = []
+            for inv_item in raw_pol_invs:
+                if isinstance(inv_item, dict):
+                    inv_copy = dict(inv_item)
+                    inv_copy["id"] = str(inv_copy.get("id") or "")
+                    inv_copy["rule"] = str(inv_copy.get("rule") or "")
+                    norm_pol_invs.append(inv_copy)
+            pol["invariants"] = norm_pol_invs
+        else:
+            pol["invariants"] = []
         pol["body"] = s.get("body", "")
         pol["path"] = s.get("path", "")
         policies.append(pol)
@@ -428,7 +467,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
                 {
                     "id": iid,
                     "title": inv_title,
-                    "rule": rule,
+                    "rule": str(rule or ""),
                     "category": "capability",
                     "source_type": f"capability ({src_id})",
                     "source_title": src_title,
@@ -516,6 +555,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         specs_by_type,
         _resolve_ref_id,
         conn=arch_idx._get_connection(),
+        repo_root=repo_root_resolved,
     )
     design_systems = design_data.get("systems", [])
     screens = design_data.get("screens", [])
@@ -547,12 +587,14 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             sync=False,
         )
 
+        raw_d_intent = fm.get("intent")
+        d_intent = raw_d_intent if isinstance(raw_d_intent, dict) else {}
         delta_item = {
             "id": d["id"],
             "title": d["title"],
             "status": status,
-            "kind": fm.get("intent", {}).get("kind", "feature"),
-            "motivation": fm.get("intent", {}).get("motivation", ""),
+            "kind": str(d_intent.get("kind") or "feature"),
+            "motivation": str(d_intent.get("motivation") or ""),
             "mutations": muts,
             "affects": derived_affects,
             "blast_radius": derived_blast_radius,
@@ -726,9 +768,12 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             logging.getLogger("eidos.portal").warning("Skipping malformed team memory audit in portal payload: %s", exc)
 
     # 6. Dynamic Mermaid Diagrams
-    ext_systems = (
-        arch_doc.get("frontmatter", {}).get("c4_context", {}).get("external_systems", []) if arch_doc else []
-    ) or []
+    raw_arch_fm = arch_doc.get("frontmatter") if arch_doc else None
+    arch_fm = raw_arch_fm if isinstance(raw_arch_fm, dict) else {}
+    c4_ctx_raw = arch_fm.get("c4_context")
+    c4_ctx_dict = c4_ctx_raw if isinstance(c4_ctx_raw, dict) else {}
+    ext_raw = c4_ctx_dict.get("external_systems")
+    ext_systems = ext_raw if isinstance(ext_raw, list) else []
     c4_context_mermaid = _generate_c4_context_mermaid(personas, system_id, system_title, external_systems=ext_systems)
     c4_containers_mermaid = _generate_c4_containers_mermaid(
         components,
@@ -865,6 +910,7 @@ def _extract_design_systems(
     specs_by_type: dict[str, list[dict[str, Any]]],
     resolve_ref: Any = None,
     conn: Any = None,
+    repo_root: Path | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Scan and parse multi-design systems, W3C tokens.json, UI components, clients, flows, and screens."""
 
@@ -903,13 +949,13 @@ def _extract_design_systems(
 
     systems: list[dict[str, Any]] = []
     design_specs = specs_by_type.get("design/system", [])
-    repo_root_resolved = eidos_path.parent.resolve()
+    repo_root_resolved = repo_root.resolve() if repo_root is not None else _resolve_portal_roots(eidos_path)[1]
 
     for ds in design_specs:
         fm = ds["frontmatter"]
         sys_id = ds["id"]
         ds_rel_path = ds.get("path", "")
-        ds_file_path = (eidos_path.parent / ds_rel_path) if ds_rel_path else Path()
+        ds_file_path = (repo_root_resolved / ds_rel_path) if ds_rel_path else Path()
         sys_dir = (
             ds_file_path.parent
             if ds_file_path.exists()
@@ -927,7 +973,7 @@ def _extract_design_systems(
                 if cand_path.is_absolute()
                 else (
                     sys_dir / cand_rel,
-                    eidos_path.parent / cand_rel,
+                    repo_root_resolved / cand_rel,
                     eidos_path / cand_rel,
                 )
             )
@@ -959,7 +1005,8 @@ def _extract_design_systems(
         tokens_data: dict[str, Any] = {}
         if tokens_file is not None and tokens_file.is_file():
             try:
-                tokens_data = orjson.loads(tokens_file.read_text(encoding="utf-8"))
+                parsed_tok = orjson.loads(tokens_file.read_text(encoding="utf-8"))
+                tokens_data = parsed_tok if isinstance(parsed_tok, dict) else {}
             except (orjson.JSONDecodeError, ValueError, OSError):
                 tokens_data = {}
 

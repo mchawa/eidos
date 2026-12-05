@@ -22,6 +22,7 @@ from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _is_test_dir_segment,
     discover_nested_subproject_roots,
+    expand_brace_globs,
     extract_entity_paths,
     is_dotnet_bin_dir,
     is_excluded_by_config,
@@ -82,20 +83,21 @@ class _CodeOwnershipResolver:
             raw = fm.get("source_path")
             paths = raw if isinstance(raw, list) else ([raw] if raw else [])
             cid = str(row["id"] or "")
-            for sp in paths:
-                norm = _normalize_rel_path(str(sp))
-                if not norm:
-                    continue
-                if any(ch in norm for ch in "*?["):
-                    if cid:
+            for raw_sp in paths:
+                for sp in expand_brace_globs(str(raw_sp)):
+                    norm = _normalize_rel_path(str(sp))
+                    if not norm:
+                        continue
+                    if any(ch in norm for ch in "*?["):
+                        if cid:
+                            self._component_patterns.append((norm, cid))
+                        continue
+                    if cid and "." not in norm.rsplit("/", 1)[-1]:
                         self._component_patterns.append((norm, cid))
-                    continue
-                if cid and "." not in norm.rsplit("/", 1)[-1]:
-                    self._component_patterns.append((norm, cid))
-                self._component_sources.setdefault(norm, cid)
-                self._declared_by.setdefault(norm, set()).add(cid)
+                    self._component_sources.setdefault(norm, cid)
+                    self._declared_by.setdefault(norm, set()).add(cid)
 
-        self._owned: list[tuple[str, str]] = [
+        raw_owned: list[tuple[str, str]] = [
             (r["symbol"], r["entity_id"])
             for r in conn.execute(
                 """
@@ -107,23 +109,26 @@ class _CodeOwnershipResolver:
                 """
             )
         ]
+        self._owned: list[tuple[str, str]] = []
         self._scan_dirs: set[str] = set()
-        for sym, ent_id in self._owned:
-            norm = _normalize_rel_path(sym)
-            if not norm:
-                continue
-            if any(ch in norm for ch in "*?["):
-                prefix_parts = []
-                for part in norm.split("/"):
-                    if any(ch in part for ch in "*?["):
-                        break
-                    prefix_parts.append(part)
-                if prefix_parts:
-                    self._scan_dirs.add("/".join(prefix_parts))
-            else:
-                self._scan_dirs.add(norm)
-                if "." in norm.rsplit("/", 1)[-1]:
-                    self._declared_by.setdefault(norm, set()).add(ent_id)
+        for raw_sym, ent_id in raw_owned:
+            for sym in expand_brace_globs(str(raw_sym)):
+                norm = _normalize_rel_path(sym)
+                if not norm:
+                    continue
+                self._owned.append((norm, ent_id))
+                if any(ch in norm for ch in "*?["):
+                    prefix_parts = []
+                    for part in norm.split("/"):
+                        if any(ch in part for ch in "*?["):
+                            break
+                        prefix_parts.append(part)
+                    if prefix_parts:
+                        self._scan_dirs.add("/".join(prefix_parts))
+                else:
+                    self._scan_dirs.add(norm)
+                    if "." in norm.rsplit("/", 1)[-1]:
+                        self._declared_by.setdefault(norm, set()).add(ent_id)
         self._packages: list[tuple[str, str]] = []
         for r in conn.execute(
             """
@@ -134,22 +139,23 @@ class _CodeOwnershipResolver:
             ORDER BY CASE WHEN e.type = 'tech/component' THEN 0 ELSE 1 END, s.entity_id, s.symbol;
             """
         ):
-            norm = _normalize_rel_path(r["symbol"])
-            if not norm:
-                continue
-            if any(ch in norm for ch in "*?["):
-                prefix_parts = []
-                for part in norm.split("/"):
-                    if any(ch in part for ch in "*?["):
-                        break
-                    prefix_parts.append(part)
-                if prefix_parts:
-                    self._scan_dirs.add("/".join(prefix_parts))
-                continue
-            self._packages.append((norm, r["entity_id"]))
-            self._scan_dirs.add(norm)
-            if "." in norm.rsplit("/", 1)[-1]:  # literal file declared as package_path
-                self._declared_by.setdefault(norm, set()).add(r["entity_id"])
+            for exp_pkg in expand_brace_globs(str(r["symbol"])):
+                norm = _normalize_rel_path(exp_pkg)
+                if not norm:
+                    continue
+                if any(ch in norm for ch in "*?["):
+                    prefix_parts = []
+                    for part in norm.split("/"):
+                        if any(ch in part for ch in "*?["):
+                            break
+                        prefix_parts.append(part)
+                    if prefix_parts:
+                        self._scan_dirs.add("/".join(prefix_parts))
+                    continue
+                self._packages.append((norm, r["entity_id"]))
+                self._scan_dirs.add(norm)
+                if "." in norm.rsplit("/", 1)[-1]:  # literal file declared as package_path
+                    self._declared_by.setdefault(norm, set()).add(r["entity_id"])
 
     def package_dirs(self) -> set[str]:
         """All literal ``package_path`` entries and non-glob ``owned_path`` prefixes (callers filter for existing directories)."""
@@ -1224,27 +1230,32 @@ def _derive_ast_import_edges(
                         if cp not in seen_csproj:
                             seen_csproj.add(cp)
                             csproj_files.append(cp)
-        with contextlib.suppress(OSError):
-            for entry in os.scandir(eff_root):
-                if entry.is_file() and entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")):
-                    cp = Path(entry.path).resolve()
-                    if cp not in seen_csproj:
-                        seen_csproj.add(cp)
-                        csproj_files.append(cp)
-                elif (
-                    entry.is_dir(follow_symlinks=False)
-                    and not entry.name.startswith(".")
-                    and entry.name not in STANDARD_EXCLUDED_DIRS
-                ):
-                    ep = Path(entry.path).resolve()
-                    if ep not in nested_roots:
-                        with contextlib.suppress(OSError):
-                            for sub in os.scandir(ep):
-                                if sub.is_file() and sub.name.lower().endswith((".csproj", ".fsproj", ".vbproj")):
-                                    cp = Path(sub.path).resolve()
-                                    if cp not in seen_csproj:
-                                        seen_csproj.add(cp)
-                                        csproj_files.append(cp)
+        with contextlib.suppress(OSError), os.scandir(eff_root) as it:
+            for entry in it:
+                with contextlib.suppress(OSError):
+                    if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")) and entry.is_file():
+                        cp = Path(entry.path).resolve()
+                        if cp not in seen_csproj:
+                            seen_csproj.add(cp)
+                            csproj_files.append(cp)
+                    elif (
+                        entry.is_dir(follow_symlinks=False)
+                        and not entry.name.startswith(".")
+                        and entry.name not in STANDARD_EXCLUDED_DIRS
+                    ):
+                        ep = Path(entry.path).resolve()
+                        if ep not in nested_roots:
+                            with contextlib.suppress(OSError), os.scandir(ep) as sub_it:
+                                for sub in sub_it:
+                                    with contextlib.suppress(OSError):
+                                        if (
+                                            sub.name.lower().endswith((".csproj", ".fsproj", ".vbproj"))
+                                            and sub.is_file()
+                                        ):
+                                            cp = Path(sub.path).resolve()
+                                            if cp not in seen_csproj:
+                                                seen_csproj.add(cp)
+                                                csproj_files.append(cp)
 
         def _resolve_csproj_owner(proj_file: Path) -> tuple[str, str]:
             try:

@@ -14,16 +14,13 @@ def validate_import_boundary_declarations(
     schema_error_key_fn: Any,
 ) -> None:
     """Validate disjoint allow/deny sets and resolved tier slugs on import_boundary / import_boundaries."""
-    _, repo_root = resolve_spec_and_repo_roots(root_dir)
-    path_to_id = _build_doc_path_to_id_map(report.documents, repo_root)
+    spec_root, repo_root = resolve_spec_and_repo_roots(root_dir)
+    path_to_id = _build_doc_path_to_id_map(report.documents, repo_root, spec_root=spec_root)
+    resolved_doc_map = _build_resolved_doc_path_to_id_map(report.documents)
     valid_tiers: set[str] = {"presentation", "service", "core", "persistence", "extensibility"}
     for doc in report.documents:
         if doc.doc_type == "tech/container" and doc.model.tier:
             valid_tiers.add(doc.model.tier.strip())
-
-    def _norm_ref(ref: str) -> str:
-        clean = ref.strip().replace("\\", "/").lstrip("./")
-        return path_to_id.get(clean, clean)
 
     declared_rule_tiers: set[str] = set()
     for doc in report.documents:
@@ -38,8 +35,30 @@ def validate_import_boundary_declarations(
 
         ib = doc.model.import_boundary
         if ib is not None and doc.doc_type in ("tech/container", "tech/component"):
-            allow_set = {_norm_ref(x) for x in ib.allow if x}
-            deny_set = {_norm_ref(x) for x in ib.deny if x}
+            allow_set = {
+                _resolve_boundary_ref(
+                    x,
+                    declaring_doc_path=doc.file_path,
+                    spec_root=spec_root,
+                    repo_root=repo_root,
+                    resolved_map=resolved_doc_map,
+                    string_map=path_to_id,
+                )
+                for x in ib.allow
+                if x
+            }
+            deny_set = {
+                _resolve_boundary_ref(
+                    x,
+                    declaring_doc_path=doc.file_path,
+                    spec_root=spec_root,
+                    repo_root=repo_root,
+                    resolved_map=resolved_doc_map,
+                    string_map=path_to_id,
+                )
+                for x in ib.deny
+                if x
+            }
             overlap = sorted(allow_set & deny_set)
             if overlap:
                 _record_decl_err(f"import_boundary has overlapping allow and deny targets: {', '.join(overlap)}")
@@ -82,18 +101,76 @@ def validate_import_boundary_declarations(
                     report.warnings.append(warn)
 
 
-def _build_doc_path_to_id_map(documents: list[SpecDocument], repo_root: Path) -> dict[str, str]:
+def _strip_dot_slash_prefix(ref: str) -> str:
+    clean = ref.strip().replace("\\", "/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
+
+
+def _build_resolved_doc_path_to_id_map(documents: list[SpecDocument]) -> dict[Path, str]:
+    resolved_map: dict[Path, str] = {}
+    for doc in documents:
+        if not doc.doc_id:
+            continue
+        with contextlib.suppress(OSError):
+            resolved_map[doc.file_path.resolve()] = doc.doc_id
+    return resolved_map
+
+
+def _build_doc_path_to_id_map(
+    documents: list[SpecDocument],
+    repo_root: Path,
+    *,
+    spec_root: Path | None = None,
+) -> dict[str, str]:
     mapping: dict[str, str] = {}
+    res_repo = repo_root.resolve()
+    res_spec = spec_root.resolve() if spec_root is not None else None
     for doc in documents:
         if not doc.doc_id:
             continue
         mapping[doc.doc_id] = doc.doc_id
         with contextlib.suppress(ValueError, OSError):
-            rel_repo = doc.file_path.resolve().relative_to(repo_root.resolve()).as_posix()
+            res_fp = doc.file_path.resolve()
+            rel_repo = res_fp.relative_to(res_repo).as_posix()
             mapping[rel_repo] = doc.doc_id
             if rel_repo.startswith("eidos/"):
                 mapping[rel_repo.removeprefix("eidos/")] = doc.doc_id
+        if res_spec is not None:
+            with contextlib.suppress(ValueError, OSError):
+                rel_spec = doc.file_path.resolve().relative_to(res_spec).as_posix()
+                mapping[rel_spec] = doc.doc_id
     return mapping
+
+
+def _resolve_boundary_ref(
+    raw_ref: str,
+    *,
+    declaring_doc_path: Path | None,
+    spec_root: Path,
+    repo_root: Path,
+    resolved_map: dict[Path, str],
+    string_map: dict[str, str],
+) -> str:
+    raw_clean = (raw_ref or "").strip()
+    if not raw_clean:
+        return ""
+    if raw_clean in string_map:
+        return string_map[raw_clean]
+    posix_ref = raw_clean.replace("\\", "/")
+    if posix_ref.endswith(".adoc") or "/" in posix_ref:
+        bases: list[Path] = []
+        if declaring_doc_path is not None:
+            bases.append(declaring_doc_path.parent)
+        bases.extend([spec_root, repo_root])
+        for base in bases:
+            with contextlib.suppress(OSError):
+                cand = (base / posix_ref).resolve()
+                if cand in resolved_map:
+                    return resolved_map[cand]
+    norm = _strip_dot_slash_prefix(posix_ref)
+    return string_map.get(norm, norm)
 
 
 def _rel_doc_path(fp: Path, spec_root: Path, repo_root: Path) -> str:
@@ -129,15 +206,22 @@ def evaluate_import_boundaries(
                 docs_loaded.append(doc)
         documents = docs_loaded
 
-    path_to_id = _build_doc_path_to_id_map(documents, eff_repo)
+    path_to_id = _build_doc_path_to_id_map(documents, eff_repo, spec_root=eff_spec)
+    resolved_doc_map = _build_resolved_doc_path_to_id_map(documents)
 
-    def _res_id(raw_ref: str) -> str:
-        clean = (raw_ref or "").strip().replace("\\", "/").lstrip("./")
-        return path_to_id.get(clean, clean)
+    def _res_id(raw_ref: str, declaring_doc_path: Path | None = None) -> str:
+        return _resolve_boundary_ref(
+            raw_ref,
+            declaring_doc_path=declaring_doc_path,
+            spec_root=eff_spec,
+            repo_root=eff_repo,
+            resolved_map=resolved_doc_map,
+            string_map=path_to_id,
+        )
 
-    arch_specs: list[tuple[str, str, Any]] = []
-    cnt_bounds: dict[str, tuple[str, Any]] = {}
-    cmp_bounds: dict[str, tuple[str, Any]] = {}
+    arch_specs: list[tuple[str, str, Path, Any]] = []
+    cnt_bounds: dict[str, tuple[str, Path, Any]] = {}
+    cmp_bounds: dict[str, tuple[str, Path, Any]] = {}
     cnt_tiers: dict[str, str] = {}
     cnt_rel_paths: dict[str, str] = {}
     cmp_rel_paths: dict[str, str] = {}
@@ -151,7 +235,7 @@ def evaluate_import_boundaries(
         if doc.doc_type == "tech/architecture" and doc.model.import_boundaries is not None:
             ibs = doc.model.import_boundaries
             if ibs.tier_rules or ibs.enforce_declared_containers or ibs.ratchet_baseline:
-                arch_specs.append((doc.doc_id, rel_p, ibs))
+                arch_specs.append((doc.doc_id, rel_p, doc.file_path, ibs))
         elif doc.doc_type == "tech/container":
             cnt_rel_paths[doc.doc_id] = rel_p
             if doc.model.tier:
@@ -159,15 +243,15 @@ def evaluate_import_boundaries(
             if doc.model.import_boundary is not None and (
                 doc.model.import_boundary.allow or doc.model.import_boundary.deny
             ):
-                cnt_bounds[doc.doc_id] = (rel_p, doc.model.import_boundary)
+                cnt_bounds[doc.doc_id] = (rel_p, doc.file_path, doc.model.import_boundary)
         elif doc.doc_type == "tech/component":
             cmp_rel_paths[doc.doc_id] = rel_p
             if doc.model.container:
-                cmp_to_cnt[doc.doc_id] = _res_id(doc.model.container)
+                cmp_to_cnt[doc.doc_id] = _res_id(doc.model.container, doc.file_path)
             if doc.model.import_boundary is not None and (
                 doc.model.import_boundary.allow or doc.model.import_boundary.deny
             ):
-                cmp_bounds[doc.doc_id] = (rel_p, doc.model.import_boundary)
+                cmp_bounds[doc.doc_id] = (rel_p, doc.file_path, doc.model.import_boundary)
 
     if not arch_specs and not cnt_bounds and not cmp_bounds:
         return [], []
@@ -218,9 +302,9 @@ def evaluate_import_boundaries(
     ).fetchall()
 
     ratchet_map: dict[tuple[str, str], tuple[int, str, str]] = {}
-    for _arch_id, arch_rel, ibs in arch_specs:
+    for _arch_id, arch_rel, arch_fp, ibs in arch_specs:
         for rb in ibs.ratchet_baseline:
-            r_src, r_dst = _res_id(rb.source), _res_id(rb.target)
+            r_src, r_dst = _res_id(rb.source, arch_fp), _res_id(rb.target, arch_fp)
             if r_src and r_dst:
                 ratchet_map[(r_src, r_dst)] = (int(rb.max_imports), str(rb.reason or ""), arch_rel)
 
@@ -281,9 +365,9 @@ def evaluate_import_boundaries(
             )
 
     # (a) Component-level CMP-*.import_boundary rules
-    for src_cmp, (cmp_rel, ib) in sorted(cmp_bounds.items()):
-        allow_ids = {_res_id(x) for x in ib.allow if x}
-        deny_ids = {_res_id(x) for x in ib.deny if x}
+    for src_cmp, (cmp_rel, cmp_fp, ib) in sorted(cmp_bounds.items()):
+        allow_ids = {_res_id(x, cmp_fp) for x in ib.allow if x}
+        deny_ids = {_res_id(x, cmp_fp) for x in ib.deny if x}
         allow_has_cmp = any(x.startswith("CMP-") for x in allow_ids)
         src_parent_cnt = cmp_to_cnt.get(src_cmp, "")
         grouped_cmp: dict[tuple[str, str], list[str]] = {}
@@ -327,9 +411,9 @@ def evaluate_import_boundaries(
         violated_rule = ""
         violated_spec = ""
         if s_cnt in cnt_bounds:
-            c_rel, c_ib = cnt_bounds[s_cnt]
-            c_allow = {_res_id(x) for x in c_ib.allow if x}
-            c_deny = {_res_id(x) for x in c_ib.deny if x}
+            c_rel, c_fp, c_ib = cnt_bounds[s_cnt]
+            c_allow = {_res_id(x, c_fp) for x in c_ib.allow if x}
+            c_deny = {_res_id(x, c_fp) for x in c_ib.deny if x}
             if d_cnt in c_deny:
                 violated_rule = f"{s_cnt}.import_boundary.deny"
                 violated_spec = c_rel
@@ -340,7 +424,7 @@ def evaluate_import_boundaries(
         if not violated_rule:
             s_tier = cnt_tiers.get(s_cnt, "")
             d_tier = cnt_tiers.get(d_cnt, "")
-            for arch_id, arch_rel, ibs in arch_specs:
+            for arch_id, arch_rel, _arch_fp, ibs in arch_specs:
                 if s_tier and d_tier and s_tier in ibs.tier_rules:
                     t_rule = ibs.tier_rules[s_tier]
                     if d_tier in t_rule.deny:

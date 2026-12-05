@@ -25,11 +25,10 @@ from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     discover_nested_subproject_roots,
     extract_entity_paths,
-    find_repo_root,
     is_dotnet_bin_dir,
 )
 from eidos.portal.assets import _get_portal_html_bundle_bytes, get_portal_favicon_svg
-from eidos.portal.generator import _to_repo_rel_posix, get_portal_data
+from eidos.portal.generator import _resolve_portal_roots, _to_repo_rel_posix, get_portal_data
 
 logger = logging.getLogger("eidos.portal")
 
@@ -140,9 +139,7 @@ def _discover_governed_roots(eidos_path: Path, repo_root: Path) -> list[Path]:
 
 def _resolve_portal_repo_root(eidos_resolved: Path) -> Path:
     """Resolve the governing repository root for a resolved eidos/ directory."""
-    if eidos_resolved.name == "eidos":
-        return eidos_resolved.parent.resolve()
-    return find_repo_root(eidos_resolved)
+    return _resolve_portal_roots(eidos_resolved)[1]
 
 
 def _compute_eidos_mtime_snapshot_timed(eidos_dir: Path) -> tuple[tuple[int, int, int], float]:
@@ -225,6 +222,17 @@ class PortalThreadingHTTPServer(ThreadingHTTPServer):
     portal_bound_host: str = "127.0.0.1"
     _portal_shutting_down: bool = False
 
+    def __init__(
+        self, server_address: tuple[Any, ...], RequestHandlerClass: Any, bind_and_activate: bool = True
+    ) -> None:
+        raw_host = str(server_address[0] if server_address else "127.0.0.1").strip()
+        bind_host = raw_host[1:-1].strip() if (raw_host.startswith("[") and raw_host.endswith("]")) else raw_host
+        if ":" in bind_host:
+            self.address_family = socket.AF_INET6
+        norm_addr = (bind_host, int(server_address[1]), *server_address[2:])
+        self.portal_bound_host = bind_host
+        super().__init__(norm_addr, RequestHandlerClass, bind_and_activate=bind_and_activate)
+
     def server_close(self) -> None:
         self._portal_shutting_down = True
         super().server_close()
@@ -301,15 +309,18 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         explicit_host = str(getattr(self.server, "portal_bound_host", "") or "").strip().lower()
 
         if bound_host in _LOOPBACK_HOSTS or explicit_host in _LOOPBACK_HOSTS:
-            allowed_hosts = {"127.0.0.1", "localhost", "[::1]"}
-        elif bound_host in ("0.0.0.0", "::", ""):
-            allowed_hosts = {"127.0.0.1", "localhost", "[::1]", bound_host}
-            if explicit_host and explicit_host not in ("0.0.0.0", "::"):
-                allowed_hosts.add(explicit_host)
+            allowed_hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
+        elif bound_host in ("0.0.0.0", "::", "[::]", ""):
+            allowed_hosts = {"127.0.0.1", "localhost", "::1", "[::1]", "::", "[::]", bound_host}
+            if explicit_host and explicit_host not in ("0.0.0.0", "::", "[::]"):
+                exp_bare = explicit_host.strip("[]")
+                allowed_hosts.update({exp_bare, f"[{exp_bare}]"})
         else:
-            allowed_hosts = {bound_host, f"[{bound_host}]"}
+            bound_bare = bound_host.strip("[]")
+            allowed_hosts = {bound_bare, f"[{bound_bare}]"}
             if explicit_host:
-                allowed_hosts.add(explicit_host)
+                exp_bare = explicit_host.strip("[]")
+                allowed_hosts.update({exp_bare, f"[{exp_bare}]"})
 
         if req_host not in allowed_hosts:
             return False
@@ -501,18 +512,29 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 poll_interval = (
                     max(base_interval, min(5.0, scan_elapsed * 4.0)) if base_interval >= 0.5 else base_interval
                 )
-                try:
-                    readable, _, _ = select.select([self.connection], [], [], poll_interval)
+                deadline = time.monotonic() + poll_interval
+                eof_closed = False
+                while not getattr(self.server, "_portal_shutting_down", False):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        readable, _, _ = select.select([self.connection], [], [], remaining)
+                    except (OSError, ValueError, TypeError):
+                        sleep_rem = deadline - time.monotonic()
+                        if sleep_rem > 0:
+                            time.sleep(sleep_rem)
+                        break
                     if readable:
-                        peek = self.connection.recv(1, socket.MSG_PEEK)
-                        if not peek:
+                        try:
+                            chunk = self.connection.recv(4096)
+                        except BlockingIOError:
+                            continue
+                        if not chunk:
+                            eof_closed = True
                             break
-                except BlockingIOError:
-                    pass
-                except (OSError, ValueError, TypeError):
-                    time.sleep(poll_interval)
 
-                if getattr(self.server, "_portal_shutting_down", False):
+                if eof_closed or getattr(self.server, "_portal_shutting_down", False):
                     break
 
                 curr_snap, scan_elapsed = _compute_eidos_mtime_snapshot_timed(self.eidos_dir)
@@ -533,6 +555,9 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed_url.path)
         if not self._check_request_isolation(path):
+            return
+        if "\x00" in path or "\x00" in self.path:
+            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid request path.")
             return
 
         if path in ("/", "/index.html"):
@@ -561,10 +586,14 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         elif self.static_dir is not None:
             import mimetypes
 
-            static_root = self.static_dir.resolve()
-            rel_path = path.lstrip("/")
-            full_path = (static_root / rel_path).resolve()
-            if not full_path.resolve().is_relative_to(static_root):
+            try:
+                static_root = self.static_dir.resolve()
+                rel_path = path.lstrip("/")
+                full_path = (static_root / rel_path).resolve()
+            except (ValueError, OSError):
+                self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid static asset path.")
+                return
+            if not full_path.is_relative_to(static_root):
                 self._safe_send_error(HTTPStatus.FORBIDDEN, "Access denied.")
                 return
             if full_path.is_file():
@@ -580,6 +609,9 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed_url.path)
         if not self._check_request_isolation(path):
+            return
+        if "\x00" in path or "\x00" in self.path:
+            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid request path.")
             return
 
         if path != "/api/validate":
@@ -607,10 +639,14 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
 
         resolved_eidos = self.eidos_dir.resolve()
         target_dir_str = str(payload.get("dir") or resolved_eidos.name)
-        raw_target = Path(target_dir_str)
-        target_dir = (
-            raw_target.resolve() if raw_target.is_absolute() else (resolved_eidos.parent / raw_target).resolve()
-        )
+        try:
+            raw_target = Path(target_dir_str)
+            target_dir = (
+                raw_target.resolve() if raw_target.is_absolute() else (resolved_eidos.parent / raw_target).resolve()
+            )
+        except (ValueError, OSError):
+            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid target directory path.")
+            return
         if target_dir != resolved_eidos:
             self._safe_send_error(HTTPStatus.FORBIDDEN, "Validation is restricted to the active eidos directory.")
             return
@@ -701,7 +737,7 @@ def run_portal_server(
     open_browser: bool = False,
 ) -> None:
     """Launch the Eidos Living Web Portal HTTP server."""
-    target_dir = eidos_dir.resolve()
+    target_dir, _ = _resolve_portal_roots(eidos_dir)
     if EidosPortalHandler.eidos_dir != target_dir:
         EidosPortalHandler._cache_key = None
         EidosPortalHandler._cached_portal_data = None
@@ -713,9 +749,10 @@ def run_portal_server(
         EidosPortalHandler._cached_drift_res = None
     EidosPortalHandler.eidos_dir = target_dir
 
-    server_address = (host, port)
-    httpd = PortalThreadingHTTPServer(server_address, EidosPortalHandler)
-    httpd.portal_bound_host = host
+    raw_host = str(host or "127.0.0.1").strip()
+    bind_host = raw_host[1:-1].strip() if (raw_host.startswith("[") and raw_host.endswith("]")) else raw_host
+    httpd = PortalThreadingHTTPServer((bind_host, port), EidosPortalHandler)
+    httpd.portal_bound_host = bind_host
 
     def _warm_portal_caches() -> None:
         try:
@@ -735,7 +772,9 @@ def run_portal_server(
 
     threading.Thread(target=_warm_portal_caches, name="eidos-portal-warmup", daemon=True).start()
 
-    url = f"http://{host}:{port}"
+    bound_port = int(httpd.server_address[1])
+    url_host = f"[{bind_host}]" if ":" in bind_host else bind_host
+    url = f"http://{url_host}:{bound_port}"
     print(f"\n⚡ Eidos Living Web Portal serving at: {url}")
     print(f"   Root directory: {target_dir}")
     print("   Press Ctrl+C to terminate.")

@@ -31,9 +31,12 @@ def _resolve_design_entity_ref(
             rel_path,
         ]
         parsed_id = ""
+        eidos_resolved = eidos_dir.resolve()
         for cf in candidate_files:
-            if cf.exists() and cf.is_file():
+            if not cf.is_symlink() and cf.exists() and cf.is_file():
                 try:
+                    if not cf.resolve().is_relative_to(eidos_resolved):
+                        continue
                     from eidos.core.spec.parser import parse_spec_file
 
                     doc = parse_spec_file(cf)
@@ -58,16 +61,45 @@ def _resolve_design_entity_ref(
 
 
 _DS_ID_RE = re.compile(r"^DS-[A-Z0-9_-]+$")
+_STRICT_DESIGN_ID_RE = re.compile(r"^[A-Z]+-[A-Z0-9_-]+$")
+
+
+def _validate_design_doc_id(doc_id: str) -> None:
+    if (
+        not doc_id
+        or any(sep in doc_id for sep in ("/", "\\", "\x00"))
+        or ".." in doc_id
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in doc_id)
+        or not _STRICT_DESIGN_ID_RE.fullmatch(doc_id)
+    ):
+        raise ValueError(f"Invalid design specification identifier '{doc_id}'.")
+    post_prefix = doc_id.split("-", 1)[1].strip("_-")
+    if not post_prefix or not re.search(r"[A-Z0-9]", post_prefix):
+        raise ValueError(f"Invalid design specification identifier '{doc_id}': post-prefix slug cannot be empty.")
+
+
+def _default_tokens_payload(heading: str) -> dict[str, Any]:
+    return {
+        "color": {
+            "brand": {
+                "primary": {
+                    "$value": "#0052cc",
+                    "$type": "color",
+                    "$description": f"Primary brand color for {heading}",
+                }
+            }
+        }
+    }
 
 
 def _resolve_and_validate_design_system(raw_ds: str, eidos_dir: Path) -> tuple[str, str]:
     """Resolve and validate a design system ID, slug, or .adoc path, rejecting path traversal and empty/malformed slugs."""
     cleaned = (raw_ds or "").strip()
-    if not cleaned:
-        raise ValueError("Invalid --design-system value: must be a non-empty DS-* ID, path, or slug.")
+    if not cleaned or ".." in cleaned or "\x00" in cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Invalid --design-system value: must be a safe non-empty DS-* ID, path, or slug.")
     resolved_ds_id, raw_sys_slug = _resolve_design_entity_ref(cleaned, "DS-", "system.adoc", eidos_dir)
     sys_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_sys_slug.lower()).strip("-_")
-    if not sys_slug or not _DS_ID_RE.fullmatch(resolved_ds_id):
+    if not sys_slug or not re.search(r"[a-z0-9]", sys_slug) or not _DS_ID_RE.fullmatch(resolved_ds_id):
         raise ValueError(
             f"Invalid --design-system value '{raw_ds}': could not resolve a valid DS-* identifier and slug."
         )
@@ -84,34 +116,31 @@ def build_design_spec(
     heading: str,
     design_system: str = "DS-CORE",
     client: str | None = None,
+    write_tokens: bool = True,
 ) -> tuple[Path, Path, dict[str, Any], str]:
     """Build (dest_dir, dest_file, frontmatter, body) for a minimal design-layer specification blueprint."""
+    _validate_design_doc_id(doc_id)
+    eidos_resolved = eidos_dir.resolve()
     dest_dir: Path
     dest_file: Path
     fm: dict[str, Any]
     body: str
 
     if canonical_key == "design-system":
-        clean_sys = slug.removeprefix("ds-")
+        clean_sys = slug.removeprefix("ds-").strip("-_")
+        if not clean_sys or not re.fullmatch(r"[a-z0-9_-]+", clean_sys):
+            raise ValueError(f"Invalid design-system slug derived from '{doc_id}'.")
         dest_dir = eidos_dir / "design" / "systems" / clean_sys
         dest_file = dest_dir / "system.adoc"
+        if not dest_dir.resolve().is_relative_to(eidos_resolved) or dest_dir.resolve() == eidos_resolved:
+            raise ValueError(f"Destination directory '{dest_dir}' escapes '{eidos_dir}'.")
 
-        # Ensure baseline W3C tokens.json exists in dest_dir only when dest_file does not already exist
-        if not dest_file.exists():
+        # Ensure baseline W3C tokens.json exists in dest_dir only when write_tokens is enabled and dest_file does not exist
+        if write_tokens and not dest_file.exists():
             dest_dir.mkdir(parents=True, exist_ok=True)
             tokens_file = dest_dir / "tokens.json"
-            if not tokens_file.exists():
-                base_tokens = {
-                    "color": {
-                        "brand": {
-                            "primary": {
-                                "$value": "#0052cc",
-                                "$type": "color",
-                                "$description": f"Primary brand color for {heading}",
-                            }
-                        }
-                    }
-                }
+            if not tokens_file.is_symlink() and not tokens_file.exists():
+                base_tokens = _default_tokens_payload(heading)
                 tokens_file.write_text(
                     orjson.dumps(base_tokens, option=orjson.OPT_INDENT_2).decode("utf-8"),
                     encoding="utf-8",
@@ -147,9 +176,13 @@ def build_design_spec(
                 "Creating a 'design/screen' specification requires --client <CLT-ID|path|slug> "
                 "so the screen is placed under eidos/design/clients/<client>/screens/<screen>.adoc."
             )
+        if ".." in raw_client or "\x00" in raw_client or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_client):
+            raise ValueError(
+                f"Invalid --client value '{raw_client}': path traversal and control characters are forbidden."
+            )
         _, raw_client_slug = _resolve_design_entity_ref(raw_client, "CLT-", "client.adoc", eidos_dir)
         client_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_client_slug.lower()).strip("-_")
-        if not client_slug:
+        if not client_slug or not re.search(r"[a-z0-9]", client_slug):
             raise ValueError(f"Invalid --client value '{raw_client}': could not resolve a valid client slug.")
         clean_screen = slug.removeprefix("scr-")
         dest_dir = eidos_dir / "design" / "clients" / client_slug / "screens"
@@ -193,5 +226,10 @@ def build_design_spec(
 
     else:
         raise ValueError(f"Unsupported design specification key '{canonical_key}'")
+
+    if not dest_dir.resolve().is_relative_to(eidos_resolved) or dest_dir.resolve() == eidos_resolved:
+        raise ValueError(f"Destination directory '{dest_dir}' escapes '{eidos_dir}'.")
+    if not dest_file.resolve().is_relative_to(dest_dir.resolve()):
+        raise ValueError(f"Destination file '{dest_file}' escapes '{dest_dir}'.")
 
     return dest_dir, dest_file, fm, body

@@ -15,6 +15,7 @@ from eidos.core.workspace.assets import get_plugin_reference_dir
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
+    _mask_fenced_code_blocks,
     read_managed_block,
     remove_managed_block,
     upsert_managed_block,
@@ -383,7 +384,9 @@ def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
 
         if item_positions:
             last_pos, last_indent, _ = item_positions[-1]
-            use_indent = last_indent if last_indent else "  "
+            use_indent = last_indent
+            if not lines[last_pos].endswith(("\n", "\r\n")):
+                lines[last_pos] += nl
             lines.insert(last_pos + 1, f"{use_indent}- {conventions_path}{nl}")
         else:
             lines[idx] = f"read:{inline_comment}{nl}"
@@ -695,7 +698,11 @@ def project_claude_import_block(root: Path, force: bool = False) -> BlockResult 
         )
     if claude_md.is_file():
         text = claude_md.read_text(encoding="utf-8", errors="replace")
-        if read_managed_block(claude_md, CLAUDE_IMPORT_BLOCK) is None and _CLAUDE_AGENTS_IMPORT_RE.search(text):
+        try:
+            existing_block = read_managed_block(claude_md, CLAUDE_IMPORT_BLOCK)
+        except ValueError as exc:
+            return BlockResult(BlockStatus.MALFORMED, claude_md, detail=str(exc))
+        if existing_block is None and _CLAUDE_AGENTS_IMPORT_RE.search(_mask_fenced_code_blocks(text)):
             return None
     try:
         return upsert_managed_block(claude_md, CLAUDE_IMPORT_BLOCK, "@AGENTS.md\n", force=force, root=root)
@@ -1091,6 +1098,31 @@ def _normalize_install_targets(
     return deduped, (len(deduped) > 1)
 
 
+def _reconcile_skill_dir_with_bundle(source_dir: Path, target_skills_dir: Path, bundled_skill_dir: Path) -> None:
+    """Reconcile an externally populated skill directory with ``bundled_skill_dir``, pruning any stale upstream files."""
+    dest_skill_dir = target_skills_dir / EIDOS_SKILL_NAME
+    if dest_skill_dir.is_dir() and not dest_skill_dir.is_symlink() and bundled_skill_dir.is_dir():
+        bundled_rels = {
+            p.relative_to(bundled_skill_dir)
+            for p in bundled_skill_dir.rglob("*")
+            if p.is_file() and not p.name.startswith(".")
+        }
+        for existing_file in sorted(dest_skill_dir.rglob("*"), reverse=True):
+            if existing_file.is_symlink():
+                with contextlib.suppress(OSError):
+                    existing_file.unlink()
+            elif existing_file.is_file():
+                rel = existing_file.relative_to(dest_skill_dir)
+                if rel not in bundled_rels:
+                    with contextlib.suppress(OSError):
+                        existing_file.unlink()
+        for existing_dir in sorted((d for d in dest_skill_dir.rglob("*") if d.is_dir()), reverse=True):
+            if not any(existing_dir.iterdir()):
+                with contextlib.suppress(OSError):
+                    existing_dir.rmdir()
+    _copy_skills_flat(source_dir, target_skills_dir, force=True)
+
+
 def _maybe_run_external_skills_install(
     root: Path,
     source_dir: Path,
@@ -1111,6 +1143,30 @@ def _maybe_run_external_skills_install(
     if not force and _has_local_skill_modifications(canonical_skill_dir, bundled_skill_dir):
         return False
 
+    custom_target_skills_dirs: list[Path] = []
+    for slug in targets_to_run:
+        adapter = _get_adapter_for_target(slug)
+        try:
+            if adapter.plugin_subdir is not None:
+                _check_not_symlink(root / adapter.plugin_subdir, root=root)
+            if adapter.skills_subdir is not None:
+                t_skills_dir = root / adapter.skills_subdir
+                _check_not_symlink(t_skills_dir, root=root)
+                if adapter.skills_subdir != ".agents/skills":
+                    dest_skill_dir = t_skills_dir / EIDOS_SKILL_NAME
+                    if dest_skill_dir.is_symlink() and not _is_canonical_skill_symlink(dest_skill_dir, root):
+                        return False
+                    if (
+                        not force
+                        and not dest_skill_dir.is_symlink()
+                        and _has_local_skill_modifications(dest_skill_dir, bundled_skill_dir)
+                    ):
+                        return False
+                    if t_skills_dir not in custom_target_skills_dirs:
+                        custom_target_skills_dirs.append(t_skills_dir)
+        except FileExistsError:
+            return False
+
     used = run_external_skills_add(
         root,
         targets_to_run,
@@ -1122,8 +1178,18 @@ def _maybe_run_external_skills_install(
 
     bundled_ver = get_bundled_plugin_version(bundle_dir=source_dir)
     if not _canonical_matches_bundle(canonical_skill_dir, bundled_skill_dir, bundled_ver):
-        _copy_skills_flat(source_dir, root / ".agents" / "skills", force=True)
+        _reconcile_skill_dir_with_bundle(source_dir, root / ".agents" / "skills", bundled_skill_dir)
         upsert_skills_lock_entry(root, canonical_skill_dir)
+
+    if copy or custom_target_skills_dirs:
+        for t_skills_dir in custom_target_skills_dirs:
+            dest_skill_dir = t_skills_dir / EIDOS_SKILL_NAME
+            if (
+                dest_skill_dir.is_dir()
+                and not dest_skill_dir.is_symlink()
+                and not _canonical_matches_bundle(dest_skill_dir, bundled_skill_dir, bundled_ver)
+            ):
+                _reconcile_skill_dir_with_bundle(source_dir, t_skills_dir, bundled_skill_dir)
     return True
 
 

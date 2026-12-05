@@ -34,6 +34,17 @@ PANEL_PLUGINS = "Agent Ecosystem & Plugins"
 console = Console()
 
 
+def echo_json(payload: Any) -> None:
+    """Emit machine-readable UTF-8 JSON to stdout without Rich ANSI formatting."""
+    typer.echo(
+        orjson.dumps(
+            payload,
+            option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS,
+            default=str,
+        ).decode("utf-8")
+    )
+
+
 def has_eidos_markers(cand: Path) -> bool:
     """Return True when ``cand`` looks like an ``eidos/`` specification root directory (ignoring cache-only dirs)."""
     return _has_eidos_markers(cand)
@@ -81,12 +92,7 @@ def load_cli_repo_config_with_sources(
         return load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=effective_root)
     except ConfigValidationError as exc:
         if json_output:
-            typer.echo(
-                orjson.dumps(
-                    {"error": str(exc), "errors": list(exc.errors)},
-                    option=orjson.OPT_INDENT_2,
-                ).decode("utf-8")
-            )
+            echo_json({"error": str(exc), "errors": list(exc.errors)})
         else:
             console.print(f"[bold red]Configuration Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -433,12 +439,7 @@ def require_cli_eidos_dir(
                 f"Re-run with '--path <subproject>/eidos' (or run from the target sub-project directory)."
             )
             if json_output:
-                typer.echo(
-                    orjson.dumps(
-                        {"error": msg, "discovered_subprojects": rel_list},
-                        option=orjson.OPT_INDENT_2,
-                    ).decode("utf-8")
-                )
+                echo_json({"error": msg, "discovered_subprojects": rel_list})
             else:
                 console.print(f"[bold red]Error:[/bold red] {msg}", soft_wrap=True)
             raise typer.Exit(code=1)

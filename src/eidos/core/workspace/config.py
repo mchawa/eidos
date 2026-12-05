@@ -552,9 +552,15 @@ def _resolve_config_candidate_and_root(
     """Resolve the canonical (config_candidate_path, inferred_repo_root) strictly inside <eidos_dir>."""
     if eidos_dir is not None:
         ed = Path(eidos_dir)
-        resolved_ed = ed.resolve()
-        inferred_root = Path(repo_root).resolve() if repo_root is not None else resolved_ed.parent
-        return ed / CONFIG_FILENAME, inferred_root
+        if repo_root is not None:
+            inferred_root = Path(repo_root).resolve()
+            anchored_ed = ed if ed.is_absolute() else (inferred_root / ed)
+            if not anchored_ed.is_symlink():
+                anchored_ed = anchored_ed.resolve()
+        else:
+            anchored_ed = ed
+            inferred_root = ed.resolve().parent
+        return anchored_ed / CONFIG_FILENAME, inferred_root
     if repo_root is not None:
         root = Path(repo_root).resolve()
         return root / "eidos" / CONFIG_FILENAME, root

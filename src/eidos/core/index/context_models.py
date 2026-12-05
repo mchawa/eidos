@@ -8,6 +8,8 @@ from typing import Any
 
 import orjson
 
+from eidos.core.workspace.project import normalize_rel_path
+
 STOP_WORDS = {
     "a",
     "about",
@@ -861,7 +863,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
         single_exact = (
             isinstance(q_files, list)
             and len(q_files) == 1
-            and str(q_files[0]).replace("\\", "/").lstrip("./") == src_file
+            and normalize_rel_path(str(q_files[0])) == normalize_rel_path(src_file)
         )
         if src_file and not single_exact:
             out["source_file"] = src_file
@@ -993,26 +995,51 @@ class TieredContextSlice(ArchitecturalContextSlice):
             return id_len + title_len + prot_len + cnt_len + path_len + 60, (
                 id_len + title_len + prot_len + cnt_len + path_len + 125
             )
+        invs_len = 0
+        raw_invs = item.get("invariants")
+        if isinstance(raw_invs, list) and raw_invs:
+            invs_len = 56
+            for inv in raw_invs:
+                if isinstance(inv, dict):
+                    irule = str(inv.get("rule", "") or "")
+                    irule_len = min(len(irule), 123) if self._compact_prose else len(irule)
+                    invs_len += len(str(inv.get("id", "") or "")) + irule_len + 16
         if self._compact_decisions and (idx > 0 or (idx < 0 and len(lst) >= 1)):
             title_len = len(str(item.get("title", "") or cid))
-            sp_len = len(str(item.get("source_path", "") or ""))
+            raw_sp = item.get("source_path", "")
+            sp_len = sum(len(str(x)) + 2 for x in raw_sp) if isinstance(raw_sp, list) else len(str(raw_sp or ""))
             fp_len = len(str(item.get("file_path", "") or ""))
             dom_len = len(str(item.get("domain", "") or ""))
             dom_path_len = len(str(item.get("domain_path", "") or ""))
-            design_len = len(str(item.get("design", "") or ""))
-            base_ub = id_len + title_len + sp_len + fp_len + dom_len + dom_path_len + design_len
-            return base_ub + 160, base_ub + 280
+            cnt_meta_len = (
+                len(str(item.get("container", "") or ""))
+                + len(str(item.get("container_type", "") or ""))
+                + len(str(item.get("runtime", "") or ""))
+                + len(str(item.get("status", "") or ""))
+            )
+            raw_design = item.get("design")
+            design_len = len(orjson.dumps(raw_design)) + 32 if raw_design else 0
+            raw_ctrs = item.get("contracts")
+            ctrs_len = len(orjson.dumps(raw_ctrs)) + 80 if raw_ctrs else 0
+            base_ub = id_len + title_len + sp_len + fp_len + dom_len + dom_path_len + cnt_meta_len + design_len
+            return base_ub + ctrs_len + invs_len + 180, base_ub + ctrs_len + invs_len + 280
         proj = self._project_component(item, idx if idx >= 0 else len(lst))
         comp_ub = len(orjson.dumps(proj, option=orjson.OPT_INDENT_2)) + 64
-        return comp_ub, comp_ub
+        extra_md_invs = invs_len if ("invariants" not in proj and invs_len > 0) else 0
+        return comp_ub + extra_md_invs, comp_ub
 
     def _pop_item(self, lst: list[dict[str, Any]], idx: int = -1) -> None:
+        norm_idx = len(lst) + idx if idx < 0 else idx
         item = lst.pop(idx)
         if lst is self.memories and not self.memories:
             self._invalidate_budget_cache()
             return
+        if lst is self.capabilities and norm_idx == 0 and self.capabilities:
+            self._invalidate_budget_cache()
+            return
         if lst is self.components and (
-            (len(self.components) == 4 and not self._compact_decisions)
+            (0 <= norm_idx < 2 and norm_idx < len(self.components))
+            or (len(self.components) == 4 and self.tier != "deep")
             or (
                 len(self.components) == 3
                 and any(self._is_secondary_dependency(c.get("id", "")) for c in self.components)
@@ -1167,10 +1194,12 @@ class TieredContextSlice(ArchitecturalContextSlice):
             self.capabilities = []
             self.invariants = []
             self.policies = []
+            self._prune_matched_reasons()
             self._invalidate_budget_cache()
             _prune_memories_first()
             if self._exceeds_budget(budget) and primary_cids:
                 self.components = [c for c in self.components if c.get("id") in primary_cids] or self.components[:1]
+                self._prune_matched_reasons()
                 self._invalidate_budget_cache()
             while len(self.contracts) > 1 and self._exceeds_budget(budget):
                 self._pop_item(self.contracts)
@@ -1184,6 +1213,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
                 self._pop_item(self.contracts)
             if self._exceeds_budget(budget) and not self._compact_decisions:
                 self._compact_decisions = True
+                self._prune_matched_reasons()
                 self._invalidate_budget_cache()
             if self._exceeds_budget(budget) and not self._drop_anchor_decisions:
                 self._drop_anchor_decisions = True
@@ -1231,6 +1261,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
             _pop_non_direct(self.policies, direct_pols, min_len=1)
             if self._exceeds_budget(budget) and not self._compact_decisions:
                 self._compact_decisions = True
+                self._prune_matched_reasons()
                 self._invalidate_budget_cache()
             _pop_non_direct(self.invariants, direct_invs, min_len=1)
             while len(self.contracts) > 1 and self._exceeds_budget(budget):

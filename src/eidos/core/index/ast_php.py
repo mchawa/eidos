@@ -227,7 +227,7 @@ def _php_literal(node: Any) -> str | None:
         return None
     body = text[1:-1]
     escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "$": "$"}
-    if re.search(r"\\[^nrt\\\"$]", body):
+    if not re.fullmatch(r'(?:[^\\]+|\\[nrt\\"$])*', body):
         return None
     return re.sub(r'\\([nrt\\"$])', lambda m: escapes[m.group(1)], body)
 
@@ -249,15 +249,15 @@ def _php_build_use_alias_table(root: Any) -> dict[tuple[str, int, str], dict[str
         scope_idx = _php_scope_index(declaration, root)
         prefix = next((c.text().strip() for c in declaration.children() if c.kind() == "namespace_name"), "")
         default_cat = next(
-            (c.kind() for c in declaration.children() if c.kind() in {"function", "const"}),
+            (c.kind().lower() for c in declaration.children() if c.kind().lower() in {"function", "const"}),
             "class",
         )
         for clause in declaration.find_all(kind="namespace_use_clause"):
             clause_cat = next(
-                (c.kind() for c in clause.children() if c.kind() in {"function", "const"}),
+                (c.kind().lower() for c in clause.children() if c.kind().lower() in {"function", "const"}),
                 default_cat,
             )
-            text = re.sub(r"^(?:function|const)\s+", "", clause.text().strip()).strip()
+            text = re.sub(r"^(?:function|const)\s+", "", clause.text().strip(), flags=re.IGNORECASE).strip()
             parts = re.split(r"\s+as\s+", text, flags=re.IGNORECASE)
             raw_target = parts[0].strip().strip("\\")
             target = "\\".join(filter(None, (prefix.strip("\\"), raw_target))).strip("\\")

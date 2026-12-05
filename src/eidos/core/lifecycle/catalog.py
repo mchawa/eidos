@@ -1,6 +1,7 @@
 """Shared low-level helpers for the lifecycle components: spec lookup, ID normalization, YAML frontmatter
 surgery, and catalog indexes. This module sits at the bottom of the core import graph (DLT-2026-038)."""
 
+import contextlib
 import re
 from pathlib import Path
 from typing import Any
@@ -84,53 +85,18 @@ def _format_yaml_scalar_value(value: str) -> str:
 
 
 def _split_yaml_inline_comment(val_and_comment: str) -> tuple[str, str]:
-    """Split a single-line YAML scalar value from a trailing '# ...' comment while respecting quotes."""
+    """Split a single-line YAML scalar value from a trailing '# ...' comment while respecting YAML node-start quotes."""
     in_single = False
     in_double = False
-    escaped = False
-    for idx, ch in enumerate(val_and_comment):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and in_double:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or val_and_comment[idx - 1] in (" ", "\t")):
-            ws_start = idx
-            while ws_start > 0 and val_and_comment[ws_start - 1] in (" ", "\t"):
-                ws_start -= 1
-            return val_and_comment[:ws_start], val_and_comment[ws_start:]
-    return val_and_comment.rstrip(" \t"), ""
-
-
-def _advance_yaml_line_state(
-    line: str,
-    in_single: bool,
-    in_double: bool,
-    flow_depth: int,
-    block_scalar_indent: int | None,
-) -> tuple[bool, bool, int, int | None]:
-    """Advance top-level YAML scalar/flow parser state across a single line."""
-    stripped = line.strip()
-    indent = len(line) - len(line.lstrip(" \t"))
-    if block_scalar_indent is not None:
-        if not stripped or indent > block_scalar_indent:
-            return in_single, in_double, flow_depth, block_scalar_indent
-        block_scalar_indent = None
-
-    n_chars = len(line)
+    flow_depth = 0
+    at_node_start = True
     idx = 0
-    started_unquoted = not in_single and not in_double
-    unquoted_tail_chars: list[str] = []
-    while idx < n_chars:
-        ch = line[idx]
+    n = len(val_and_comment)
+    while idx < n:
+        ch = val_and_comment[idx]
         if in_single:
             if ch == "'":
-                if idx + 1 < n_chars and line[idx + 1] == "'":
+                if idx + 1 < n and val_and_comment[idx + 1] == "'":
                     idx += 2
                     continue
                 in_single = False
@@ -144,21 +110,196 @@ def _advance_yaml_line_state(
                 in_double = False
             idx += 1
             continue
+        if ch == "#" and (idx == 0 or val_and_comment[idx - 1] in (" ", "\t")):
+            ws_start = idx
+            while ws_start > 0 and val_and_comment[ws_start - 1] in (" ", "\t"):
+                ws_start -= 1
+            return val_and_comment[:ws_start], val_and_comment[ws_start:]
+        if at_node_start:
+            if ch in (" ", "\t"):
+                idx += 1
+                continue
+            if ch in ("&", "!"):
+                idx += 1
+                while idx < n and val_and_comment[idx] not in (" ", "\t", ",", "]", "}"):
+                    idx += 1
+                continue
+            if ch == "'":
+                in_single = True
+                at_node_start = False
+            elif ch == '"':
+                in_double = True
+                at_node_start = False
+            elif ch in ("{", "["):
+                flow_depth += 1
+                at_node_start = True
+            else:
+                at_node_start = False
+        else:
+            if flow_depth > 0:
+                if ch in ("{", "["):
+                    flow_depth += 1
+                    at_node_start = True
+                elif ch in ("}", "]"):
+                    flow_depth = max(0, flow_depth - 1)
+                    at_node_start = False
+                elif ch == "," or (
+                    ch == ":"
+                    and (
+                        idx + 1 == n
+                        or val_and_comment[idx + 1] in (" ", "\t")
+                        or val_and_comment[idx - 1] in ("'", '"')
+                    )
+                ):
+                    at_node_start = True
+        idx += 1
+    return val_and_comment.rstrip(" \t"), ""
+
+
+_YAML_BLOCK_ITEM_OR_KEY_RE = re.compile(
+    r"^(?:[-?](?:[ \t]|$)|(?:[A-Za-z0-9_.-]+|'(?:''|[^'])*'|\"(?:\\.|[^\"\\])*\")[ \t]*:(?:[ \t]|$))"
+)
+
+
+def _advance_yaml_line_state(
+    line: str,
+    in_single: bool,
+    in_double: bool,
+    flow_depth: int,
+    block_scalar_indent: int | None,
+    plain_scalar_indent: int | None = None,
+) -> tuple[bool, bool, int, int | None, int | None]:
+    """Advance top-level YAML scalar/flow parser state across a single line (respecting node-start boundaries)."""
+    stripped = line.strip()
+    indent = len(line) - len(line.lstrip(" \t"))
+    if block_scalar_indent is not None:
+        if not stripped or indent > block_scalar_indent:
+            return in_single, in_double, flow_depth, block_scalar_indent, None
+        block_scalar_indent = None
+    if plain_scalar_indent is not None and stripped and indent <= plain_scalar_indent:
+        plain_scalar_indent = None
+
+    if not stripped and not in_single and not in_double and flow_depth == 0:
+        return in_single, in_double, flow_depth, block_scalar_indent, plain_scalar_indent
+
+    is_plain_continuation = (
+        not in_single
+        and not in_double
+        and flow_depth == 0
+        and indent > 0
+        and plain_scalar_indent is not None
+        and indent > plain_scalar_indent
+        and not _YAML_BLOCK_ITEM_OR_KEY_RE.match(stripped)
+    )
+
+    n_chars = len(line)
+    idx = 0
+    started_unquoted = not in_single and not in_double
+    unquoted_tail_chars: list[str] = []
+    at_node_start = not in_single and not in_double and not is_plain_continuation
+    in_plain_scalar = is_plain_continuation
+    prev_closed_quote = False
+    while idx < n_chars:
+        ch = line[idx]
+        if in_single:
+            if ch == "'":
+                if idx + 1 < n_chars and line[idx + 1] == "'":
+                    idx += 2
+                    continue
+                in_single = False
+                prev_closed_quote = True
+            idx += 1
+            continue
+        if in_double:
+            if ch == "\\":
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+                prev_closed_quote = True
+            idx += 1
+            continue
         if ch == "#" and (idx == 0 or line[idx - 1] in (" ", "\t")):
             break
-        if ch == "'":
-            in_single = True
-            unquoted_tail_chars.clear()
-        elif ch == '"':
-            in_double = True
-            unquoted_tail_chars.clear()
-        elif ch in ("{", "["):
-            flow_depth += 1
+
+        if at_node_start:
+            if ch in (" ", "\t"):
+                unquoted_tail_chars.append(ch)
+                idx += 1
+                continue
+            if ch in ("-", "?") and (idx + 1 == n_chars or line[idx + 1] in (" ", "\t")) and flow_depth == 0:
+                unquoted_tail_chars.append(ch)
+                idx += 1
+                continue
+            if ch in ("&", "!"):
+                start_prop = idx
+                idx += 1
+                while idx < n_chars and line[idx] not in (" ", "\t", ",", "]", "}"):
+                    idx += 1
+                unquoted_tail_chars.append(line[start_prop:idx])
+                continue
+            if ch == "'":
+                in_single = True
+                at_node_start = False
+                in_plain_scalar = False
+                prev_closed_quote = False
+                unquoted_tail_chars.clear()
+                idx += 1
+                continue
+            if ch == '"':
+                in_double = True
+                at_node_start = False
+                in_plain_scalar = False
+                prev_closed_quote = False
+                unquoted_tail_chars.clear()
+                idx += 1
+                continue
+            if ch in ("{", "["):
+                flow_depth += 1
+                at_node_start = True
+                in_plain_scalar = False
+                prev_closed_quote = False
+                unquoted_tail_chars.append(ch)
+                idx += 1
+                continue
+            if ch in ("}", "]") and flow_depth > 0:
+                flow_depth = max(0, flow_depth - 1)
+                at_node_start = False
+                in_plain_scalar = False
+                prev_closed_quote = False
+                unquoted_tail_chars.append(ch)
+                idx += 1
+                continue
+            at_node_start = False
+            in_plain_scalar = flow_depth == 0
+            prev_closed_quote = False
             unquoted_tail_chars.append(ch)
-        elif ch in ("}", "]"):
+            idx += 1
+            continue
+
+        # Inside a plain scalar or after a closed quote / flow item
+        if (
+            ch == ":" and (idx + 1 == n_chars or line[idx + 1] in (" ", "\t") or (flow_depth > 0 and prev_closed_quote))
+        ) or (flow_depth > 0 and ch == ","):
+            at_node_start = True
+            in_plain_scalar = False
+            prev_closed_quote = False
+            unquoted_tail_chars.append(ch)
+        elif flow_depth > 0 and ch in ("{", "["):
+            flow_depth += 1
+            at_node_start = True
+            in_plain_scalar = False
+            prev_closed_quote = False
+            unquoted_tail_chars.append(ch)
+        elif flow_depth > 0 and ch in ("}", "]"):
             flow_depth = max(0, flow_depth - 1)
+            at_node_start = False
+            in_plain_scalar = False
+            prev_closed_quote = False
             unquoted_tail_chars.append(ch)
         else:
+            if ch not in (" ", "\t"):
+                prev_closed_quote = False
             unquoted_tail_chars.append(ch)
         idx += 1
 
@@ -166,7 +307,48 @@ def _advance_yaml_line_state(
         unquoted_tail = "".join(unquoted_tail_chars).strip()
         if re.search(r"(?:^|:[ \t]+|-[ \t]+)[|>][0-9+-]*$", unquoted_tail):
             block_scalar_indent = indent
-    return in_single, in_double, flow_depth, block_scalar_indent
+            in_plain_scalar = False
+
+    next_plain_indent: int | None = None
+    if block_scalar_indent is None and in_plain_scalar and not in_single and not in_double and flow_depth == 0:
+        next_plain_indent = plain_scalar_indent if plain_scalar_indent is not None else indent
+    return in_single, in_double, flow_depth, block_scalar_indent, next_plain_indent
+
+
+def _has_duplicate_top_level_yaml_key(yaml_text: str, key: str) -> bool:
+    """Return True if ``yaml_text`` declares more than one top-level unquoted or quoted ``key`` entry."""
+    sq_key = key.replace("'", "''")
+    dq_key = key.replace("\\", "\\\\").replace('"', '\\"')
+    top_key_re = re.compile(rf"^(?:{re.escape(key)}|'{re.escape(sq_key)}'|\"{re.escape(dq_key)}\")[ \t]*:(?:[ \t]|$)")
+    in_s = False
+    in_d = False
+    f_depth = 0
+    blk_indent: int | None = None
+    pln_indent: int | None = None
+    matches = 0
+    for line in yaml_text.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" \t"))
+        if blk_indent is not None and stripped and indent <= blk_indent:
+            blk_indent = None
+        if pln_indent is not None and stripped and indent <= pln_indent:
+            pln_indent = None
+        if (
+            not in_s
+            and not in_d
+            and f_depth == 0
+            and blk_indent is None
+            and pln_indent is None
+            and indent == 0
+            and top_key_re.match(line)
+        ):
+            matches += 1
+            if matches > 1:
+                return True
+        in_s, in_d, f_depth, blk_indent, pln_indent = _advance_yaml_line_state(
+            line, in_s, in_d, f_depth, blk_indent, pln_indent
+        )
+    return False
 
 
 def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
@@ -184,6 +366,7 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
     in_double = False
     flow_depth = 0
     block_scalar_indent: int | None = None
+    plain_scalar_indent: int | None = None
     i = 0
     n = len(lines)
     while i < n:
@@ -192,15 +375,24 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
         indent = len(line) - len(line.lstrip(" \t"))
         if block_scalar_indent is not None and stripped and indent <= block_scalar_indent:
             block_scalar_indent = None
+        if plain_scalar_indent is not None and stripped and indent <= plain_scalar_indent:
+            plain_scalar_indent = None
 
         at_top_level = (
-            not in_single and not in_double and flow_depth == 0 and block_scalar_indent is None and indent == 0
+            not in_single
+            and not in_double
+            and flow_depth == 0
+            and block_scalar_indent is None
+            and plain_scalar_indent is None
+            and indent == 0
         )
         m = key_re.match(line) if (at_top_level and not found) else None
         if m is not None:
             found = True
             _old_val, trailing_comment = _split_yaml_inline_comment(m.group(2))
-            val_single, val_double, val_flow, val_block = _advance_yaml_line_state(line, False, False, 0, None)
+            val_single, val_double, val_flow, val_block, val_plain = _advance_yaml_line_state(
+                line, False, False, 0, None, None
+            )
             prefix = m.group(1) if m.group(1).endswith((" ", "\t")) else f"{m.group(1)} "
             out_lines.append(f"{prefix}{safe_val}{trailing_comment if not (val_single or val_double) else ''}")
             i += 1
@@ -208,8 +400,8 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
             while i < n:
                 nxt = lines[i]
                 if val_single or val_double or val_flow > 0:
-                    val_single, val_double, val_flow, val_block = _advance_yaml_line_state(
-                        nxt, val_single, val_double, val_flow, val_block
+                    val_single, val_double, val_flow, val_block, val_plain = _advance_yaml_line_state(
+                        nxt, val_single, val_double, val_flow, val_block, val_plain
                     )
                     trailing_blanks.clear()
                     i += 1
@@ -231,25 +423,36 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
             continue
 
         out_lines.append(line)
-        in_single, in_double, flow_depth, block_scalar_indent = _advance_yaml_line_state(
-            line, in_single, in_double, flow_depth, block_scalar_indent
+        in_single, in_double, flow_depth, block_scalar_indent, plain_scalar_indent = _advance_yaml_line_state(
+            line, in_single, in_double, flow_depth, block_scalar_indent, plain_scalar_indent
         )
         i += 1
+
+    parsed_orig: dict[str, Any] | None = None
+    with contextlib.suppress(YamlError):
+        loaded_orig = safe_load_yaml(raw_yaml)
+        if isinstance(loaded_orig, dict):
+            parsed_orig = loaded_orig
 
     new_yaml = "\n".join(out_lines) if found else f"{raw_yaml.rstrip()}\n{key}: {safe_val}"
     try:
         parsed_new = safe_load_yaml(new_yaml)
-        if isinstance(parsed_new, dict):
+        if (
+            isinstance(parsed_new, dict)
+            and (
+                parsed_orig is None
+                or ((found or key not in parsed_orig) and set(parsed_new.keys()) == (set(parsed_orig.keys()) | {key}))
+            )
+            and not _has_duplicate_top_level_yaml_key(new_yaml, key)
+        ):
             return f"---\n{new_yaml}\n---\n{body}"
     except YamlError:
         pass
-    try:
-        parsed_orig = safe_load_yaml(raw_yaml)
-        if isinstance(parsed_orig, dict):
-            parsed_orig[key] = safe_load_yaml(safe_val)
-            return dump_spec_document(parsed_orig, body)
-    except YamlError:
-        pass
+    if parsed_orig is not None:
+        with contextlib.suppress(YamlError):
+            parsed_copy = dict(parsed_orig)
+            parsed_copy[key] = safe_load_yaml(safe_val)
+            return dump_spec_document(parsed_copy, body)
     return f"---\n{new_yaml}\n---\n{body}"
 
 
@@ -270,14 +473,16 @@ def find_spec_by_id_or_path(
         return None
     eidos_resolved = eidos_dir.resolve()
 
-    def _allowed_archive(cand: Path) -> bool:
-        if include_archived:
-            return True
+    def _is_archived_path(cand: Path) -> bool:
+        res = cand.resolve()
         try:
-            rel_parts = cand.relative_to(eidos_resolved).parts
+            rel_parts = res.relative_to(eidos_resolved).parts
         except ValueError:
             rel_parts = cand.parts
-        return "archive" not in rel_parts
+        return any(pt.lower() == "archive" for pt in rel_parts)
+
+    def _allowed_archive(cand: Path) -> bool:
+        return include_archived or not _is_archived_path(cand)
 
     # 1. Exact path or relative path (must be a .adoc file inside eidos_dir)
     direct_path = Path(target_clean)
@@ -313,7 +518,11 @@ def find_spec_by_id_or_path(
         return None
     prefix_needle = f"{stem_only}-" if stem_only.startswith("dlt-") else ""
     prefix_candidates: list[tuple[Path, str]] = []
-    for p in sorted(eidos_dir.rglob("*.adoc")):
+    adoc_candidates = sorted(
+        eidos_dir.rglob("*.adoc"),
+        key=lambda cand_p: (0 if cand_p.is_symlink() else (1 if _is_archived_path(cand_p) else 0), cand_p.as_posix()),
+    )
+    for p in adoc_candidates:
         if p.is_symlink():
             continue
         resolved_p = p.resolve()
@@ -340,7 +549,7 @@ def find_spec_by_id_or_path(
     if len(prefix_candidates) == 1:
         return prefix_candidates[0][0]
     if len(prefix_candidates) > 1:
-        active_candidates = [(c, lbl) for c, lbl in prefix_candidates if "archive" not in c.parts]
+        active_candidates = [(c, lbl) for c, lbl in prefix_candidates if not _is_archived_path(c)]
         if len(active_candidates) == 1:
             return active_candidates[0][0]
         colliding = active_candidates if len(active_candidates) > 1 else prefix_candidates

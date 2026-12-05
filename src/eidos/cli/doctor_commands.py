@@ -407,7 +407,7 @@ def doctor_cmd(
             sem_raw = st.get("semantic")
             if isinstance(sem_raw, dict):
                 semantic_info = sem_raw
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, sqlite3.Error):
             index_ok = False
 
     plugin_root = find_git_root(repo_root) or repo_root

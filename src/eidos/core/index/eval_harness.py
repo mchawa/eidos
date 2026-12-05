@@ -518,7 +518,7 @@ def evaluate_retrieval_from_git_history(
             duration_ms=(time.perf_counter() - t0) * 1000,
         )
 
-    if len(raw_commits) < DEFAULT_EVAL_MIN_HISTORY:
+    if len(raw_commits) < min(DEFAULT_EVAL_MIN_HISTORY, window_commits):
         return RetrievalEvalReport(
             status="insufficient_history",
             window_commits=window_commits,

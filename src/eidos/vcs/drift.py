@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.context_globs import expand_brace_globs
 from eidos.core.index.context_memories import (
     _extract_target_lists,
     _normalize_target_path,
@@ -24,7 +23,7 @@ from eidos.core.spec.boundary_validator import evaluate_import_boundaries
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator, ValidationReport
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
-from eidos.core.workspace.project import find_git_root, is_generated_or_vendored, match_path_pattern
+from eidos.core.workspace.project import expand_brace_globs, find_git_root, is_generated_or_vendored, match_path_pattern
 from eidos.vcs.consumers import find_untouched_consumers
 from eidos.vcs.diff import (
     POLYGLOT_TEST_PATTERNS,
@@ -231,7 +230,7 @@ def find_affected_memories(
                     batch = spec_changed[start : start + 400]
                     ph = ",".join("?" for _ in batch)
                     for row in conn.execute(
-                        f"SELECT id FROM entities WHERE replace(file_path, '\\\\', '/') IN ({ph}) AND type NOT IN ('agent/memory', 'delta/mutation', 'invariant');",
+                        f"SELECT id FROM entities WHERE replace(file_path, '\\', '/') IN ({ph}) AND type NOT IN ('agent/memory', 'delta/mutation', 'invariant');",
                         tuple(batch),
                     ).fetchall():
                         sid = str(row["id"] or "").strip().upper()
@@ -434,6 +433,8 @@ def detect_drift(
             eidos_dir=eval_eidos,
             package_paths=head_pkg_paths,
             repo_config=eval_config,
+            git_repo_root=root if snap_root is not None else None,
+            source_ref=head_ref if snap_root is not None else None,
         )
 
         prefetched_versions: dict[str, tuple[str | None, str | None]] = {}
@@ -1145,8 +1146,6 @@ def detect_drift(
             for doc in validation_report.documents:
                 if doc.doc_type != "delta/mutation":
                     continue
-                if "archive" in doc.file_path.parts:
-                    continue
                 d_status = str(doc.frontmatter.get("status") or "proposed").strip().lower()
                 if d_status not in ("proposed", "in_review", "approved"):
                     continue
@@ -1164,6 +1163,8 @@ def detect_drift(
                         d_rel = resolved_fp.relative_to(root).as_posix()
                     else:
                         d_rel = _remap_snapshot_str(str(doc_fp), snap_root).replace("\\", "/")
+                if "archive" in Path(d_rel).parts:
+                    continue
                 d_id = str(doc.doc_id or d_rel).strip()
                 norm_path_key = normalize_rel_path(d_rel).lower()
                 id_key = d_id.lower()

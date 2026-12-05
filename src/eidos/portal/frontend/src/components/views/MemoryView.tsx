@@ -493,7 +493,7 @@ export function MemoryView({
             </div>
             <pre className="text-xs font-mono text-foreground overflow-x-auto whitespace-pre-wrap break-words">
               <code>
-                eidos memory add "Use real temporary databases in integration tests" --category feedback --summary "Avoid mocking storage queries in test suites."
+                eidos memory add --title "Use real temporary databases in integration tests" --category feedback --summary "Avoid mocking storage queries in test suites."
               </code>
             </pre>
           </div>

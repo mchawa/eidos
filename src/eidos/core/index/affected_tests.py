@@ -645,6 +645,17 @@ def compute_affected_tests(
                     entity_id=sib_owner or None,
                     triggered_by=sib_file,
                 )
+            if sib_file.endswith(".go") and not sib_file.endswith("_test.go"):
+                for go_tf in sorted(go_tests_by_dir.get(posixpath.dirname(sib_file), ())):
+                    _add_record(
+                        target=go_tf,
+                        file_path=go_tf,
+                        test_name=None,
+                        tier=TIER_GIT_COCHANGE_SIBLING_TESTS,
+                        reason=f"Same-package Go test for co-changed production sibling {sib_file}",
+                        entity_id=sib_owner or None,
+                        triggered_by=sib_file,
+                    )
 
     ordered = sorted(
         records.values(),

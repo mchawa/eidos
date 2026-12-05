@@ -442,7 +442,7 @@ def _generate_c4_containers_mermaid(
 
     containers_by_tier: dict[str, list[dict[str, Any]]] = {}
     for c in components:
-        t_id = c.get("tier") or _classify_container_tier(c)[0]
+        t_id = str(c.get("tier") or _classify_container_tier(c)[0])
         containers_by_tier.setdefault(t_id, []).append(c)
 
     active_tier_ids = sorted(
@@ -450,6 +450,7 @@ def _generate_c4_containers_mermaid(
         key=lambda t: GENERIC_TIERS.get(t, {}).get("order", 99),
     )
 
+    used_subgraph_keys: set[str] = set()
     for idx, t_id in enumerate(active_tier_ids, start=1):
         tier_containers = containers_by_tier[t_id]
         if t_id in GENERIC_TIERS:
@@ -457,11 +458,21 @@ def _generate_c4_containers_mermaid(
             tier_title = f"{meta['icon']} Tier {idx}: {html.escape(meta['name'])}"
             style_class = meta["style_class"]
         else:
-            clean_slug = t_id.replace("tier_", "").replace("_", " ").title()
+            raw_slug = str(t_id).replace("tier_", "").replace("_", " ").replace("-", " ").title()
+            clean_slug = (
+                html.escape(raw_slug.replace('"', "'"), quote=True)
+                .replace("&#x27;", "'")
+                .replace("[", "(")
+                .replace("]", ")")
+            )
             tier_title = f"📦 Tier {idx}: {clean_slug} Layer"
             style_class = "customContainer"
 
-        subgraph_key = f"SUB_{t_id.upper()}"
+        safe_tier_key = re.sub(r"[^A-Za-z0-9_]", "_", str(t_id).upper()).strip("_") or "CUSTOM"
+        subgraph_key = f"SUB_{safe_tier_key}"
+        if subgraph_key in used_subgraph_keys:
+            subgraph_key = f"{subgraph_key}_{idx}"
+        used_subgraph_keys.add(subgraph_key)
         lines.append(f'    subgraph {subgraph_key} ["{tier_title}"]')
         for c in tier_containers:
             cid = c["id"]
@@ -790,18 +801,59 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
     return "\n".join(lines)
 
 
+_UNSAFE_MERMAID_CLICK_STMT_RE = re.compile(
+    r"^\s*click\b.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)",
+    flags=re.IGNORECASE,
+)
+
+
+def _split_mermaid_statements(line: str) -> list[str]:
+    """Split a Mermaid line on unquoted ';' delimiters while preserving quoted strings."""
+    parts: list[str] = []
+    cur: list[str] = []
+    in_q: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_q is not None:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < n:
+                cur.append(line[i + 1])
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            cur.append(ch)
+        elif ch == ";":
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
 def _sanitize_mermaid_block(raw_code: str) -> str:
-    """Strip unsafe Mermaid directives (`%%{init:...}%%`) and inline JS/URI click callbacks."""
+    """Strip unsafe Mermaid directives (`%%{init:...}%%`) and inline/semicolon-chained JS/URI click callbacks."""
     cleaned = re.sub(r"%%\{.*?\}%%", "", raw_code or "", flags=re.DOTALL)
     safe_lines: list[str] = []
     for line in cleaned.splitlines():
-        if re.match(
-            r"^\s*click\s+.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)",
-            line,
-            flags=re.IGNORECASE,
-        ):
+        stmts = _split_mermaid_statements(line)
+        kept = [s for s in stmts if not _UNSAFE_MERMAID_CLICK_STMT_RE.search(s)]
+        if len(kept) == len(stmts):
+            safe_lines.append(line)
             continue
-        safe_lines.append(line)
+        non_empty = [s.strip() for s in kept if s.strip()]
+        if non_empty:
+            indent_match = re.match(r"^(\s*)", line)
+            indent = indent_match.group(1) if indent_match else ""
+            safe_lines.append(f"{indent}{'; '.join(non_empty)}")
     return "\n".join(safe_lines).strip()
 
 

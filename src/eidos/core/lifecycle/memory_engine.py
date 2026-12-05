@@ -9,6 +9,7 @@ formal ``DEC-*``, ``INV-*``, or ``POL-*`` specifications.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import secrets
@@ -140,11 +141,25 @@ def _safe_target_lists(fm: dict[str, Any]) -> tuple[list[str], list[str]]:
 
 def _has_symlink_component(path: Path, stop_at: Path) -> bool:
     """Return True if ``path`` or any ancestor up to ``stop_at`` is a symbolic link."""
+    if stop_at.is_symlink():
+        return True
+    stop_set = {stop_at, stop_at.absolute()}
+    try:
+        stop_resolved: Path | None = stop_at.resolve()
+        stop_set.add(stop_resolved)
+    except OSError:
+        stop_resolved = None
     cur = path
     while True:
         if cur.is_symlink():
             return True
-        if cur == stop_at or cur.parent == cur:
+        if cur in stop_set:
+            return False
+        if stop_resolved is not None:
+            with contextlib.suppress(OSError):
+                if cur.resolve() == stop_resolved:
+                    return False
+        if cur.parent == cur:
             return False
         cur = cur.parent
 
@@ -1525,22 +1540,36 @@ def show_memory(eidos_dir: Path, target: str, *, today: date | None = None) -> d
 
 
 def _unique_archive_dest(arch_dir: Path, mem_path: Path) -> Path:
-    """Resolve an archive destination path inside ``arch_dir`` without overwriting a distinct file."""
+    """Resolve an archive destination path inside ``arch_dir`` without overwriting a distinct file or following symlinks."""
     if arch_dir.is_symlink():
         raise ValueError(f"Archive directory '{arch_dir}' cannot be a symlink.")
+    if Path(mem_path.name).name != mem_path.name or mem_path.name in ("", ".", ".."):
+        raise ValueError(f"Invalid memory filename '{mem_path.name}'.")
     arch_dir.mkdir(parents=True, exist_ok=True)
+    if arch_dir.is_symlink():
+        raise ValueError(f"Archive directory '{arch_dir}' cannot be a symlink.")
     arch_root = arch_dir.resolve()
-    cand = (arch_dir / mem_path.name).resolve()
-    if cand == mem_path.resolve():
-        return cand
-    if not cand.exists() and not cand.is_symlink():
-        return cand
-    for _ in range(32):
-        alt = arch_dir / f"{mem_path.stem}-{secrets.token_hex(2)}.adoc"
-        if not alt.exists() and not alt.is_symlink():
-            alt_res = alt.resolve()
-            if alt_res.is_relative_to(arch_root):
-                return alt_res
+
+    raw_cand = arch_dir / mem_path.name
+    if not raw_cand.is_symlink():
+        cand = raw_cand.resolve()
+        if not cand.is_relative_to(arch_root):
+            raise ValueError(f"Archive destination '{raw_cand}' resolves outside '{arch_dir}'.")
+        if not mem_path.is_symlink() and cand == mem_path.resolve():
+            return cand
+        if not raw_cand.exists() and not cand.exists():
+            return cand
+
+    for idx in range(1, 65):
+        suffix = str(idx) if idx <= 32 else secrets.token_hex(2)
+        alt = arch_dir / f"{mem_path.stem}-{suffix}.adoc"
+        if alt.is_symlink() or alt.exists():
+            continue
+        alt_res = alt.resolve()
+        if not alt_res.is_relative_to(arch_root):
+            raise ValueError(f"Archive destination '{alt}' resolves outside '{arch_dir}'.")
+        if not alt_res.exists():
+            return alt_res
     raise ValueError(f"Archive destination collision for '{mem_path.name}' under '{arch_dir}'.")
 
 

@@ -1,0 +1,96 @@
+---
+type: delta/mutation
+id: DLT-2026-201-HARDEN-CLI-JSON-OUTPUT-9557
+title: "Harden CLI JSON Output Purity, Portal SSE/IPv6 Server, and SPA Navigation Resilience"
+status: applied
+intent:
+  kind: bug
+  bug_classification: spec_gap
+  severity: critical
+  motivation: "Eliminate ANSI escape corruption in CLI --json outputs under FORCE_COLOR/PTY, fix the permanent 100% CPU SSE socket spin loop, IPv6 binding crash, and %00 NUL-byte ValueError in eidos portal serve, harden PortalGenerator/Mermaid sanitization and -p spec-root resolution, and fix CatalogView 'ALL' filter wipeout, malformed-% URIError crashes, stale chunk-hydration shadowing, BusinessView search guards, and MemoryView quickstart syntax in the Portal SPA."
+mutations:
+  - operation: modify
+    target: CMP-CLI-APP
+    details: "Expose echo_json(payload: Any) -> None in src/eidos/cli/_shared.py (emitting pure UTF-8 orjson output free of ANSI escape codes) for shared use across CLI commands."
+    expect:
+      body:
+        contains:
+          - "echo_json"
+  - operation: modify
+    target: CMP-PORTAL-SERVER
+    details: "Drain readable client bytes and wait until a monotonic deadline in _handle_sse_events (preventing MSG_PEEK 100% CPU spin loops), support IPv6 AF_INET6 binding with bracketed URLs and resolved ephemeral ports, and return HTTP 400 on %00 NUL-byte paths."
+    expect:
+      body:
+        contains:
+          - "AF_INET6"
+          - "deadline"
+  - operation: modify
+    target: CMP-PORTAL-GENERATOR
+    details: "Guard null/non-dict frontmatter sub-objects (technical, intent, c4_context) and default policy fields in get_portal_data, resolve repo_root via resolve_spec_and_repo_roots, strip semicolon-chained unsafe Mermaid click directives, and sanitize/escape custom C4 Level 2 tier IDs and titles."
+    expect:
+      body:
+        contains:
+          - "resolve_spec_and_repo_roots"
+          - "semicolon"
+  - operation: modify
+    target: CMP-PORTAL-ASSETS
+    details: "Reset CatalogView selectedType to lowercase 'all' on cross-type navigation, guard decodeURIComponent against URIError across App.tsx/asciidoc.ts/AsciiDocRenderer.tsx, clear stale selections in handleCommandSelect and applyHash so static chunk hydration never stalls, guard BusinessView search fields, fix MemoryView --title quickstart syntax, and recompile assets/portal/bundle.html.gz."
+    expect:
+      body:
+        contains:
+          - "safeDecodeURIComponent"
+          - "bundle.html.gz"
+  - operation: modify
+    target: CLT-WEB-PORTAL
+    details: "Document percent-encoding-safe hash routing (parseRouteHash, safeDecodeURIComponent) and stale-selection clearing across views in CLT-WEB-PORTAL."
+    expect:
+      body:
+        contains:
+          - "safeDecodeURIComponent"
+  - operation: modify
+    target: CAP-LIVING-WEB-PORTAL
+    details: "Bump CAP-LIVING-WEB-PORTAL to 1.8.1 and bind INV-PORTAL-AND-CLI-RESILIENCE-HARDENING."
+    expect:
+      frontmatter:
+        version: "1.8.1"
+        technical.invariants.id:
+          - "INV-PORTAL-AND-CLI-RESILIENCE-HARDENING"
+      body:
+        contains:
+          - "INV-PORTAL-AND-CLI-RESILIENCE-HARDENING"
+  - operation: add
+    target: INV-PORTAL-AND-CLI-RESILIENCE-HARDENING
+    details: "Enforce ANSI-free CLI --json output, non-spinning SSE socket draining, IPv6 and %00 NUL-byte server safety, null-safe PortalGenerator payloads, semicolon-safe Mermaid click sanitization, custom C4 tier escaping, subdirectory/custom -p spec-root resolution, and resilient SPA routing/filtering compiled into bundle.html.gz."
+    expect:
+      frontmatter:
+        rule: "CLI --json commands must emit pure ANSI-free UTF-8 JSON via echo_json even under FORCE_COLOR=1, 'eidos doctor' must handle sqlite3.Error gracefully, 'eidos delta status' must reject non-delta specs, 'eidos portal serve' and 'eidos portal build' must resolve subdirectory/custom -p spec roots accurately, PortalServer must drain unexpected client bytes in /api/events without CPU spin loops while supporting IPv6 (--host ::1) and rejecting %00 NUL bytes with HTTP 400, PortalGenerator and mermaid.py must tolerate null/malformed frontmatter dicts, strip semicolon-chained unsafe click directives, and sanitize custom C4 tier IDs/titles, and the compiled Portal SPA bundle (bundle.html.gz) must preserve lowercase 'all' CatalogView filtering, tolerate malformed '%' URL/fragment encodings without URIError, and clear stale entity selections on hash/command navigation."
+        test_binding: "tests/test_bug_hunt_wave4_cli_portal.py::test_inv_portal_and_cli_resilience_hardening"
+vcs:
+  branch: main
+  base_commit: 21454958c11d727699958a425756e66d2b368629
+---
+= SpecDelta: Harden CLI JSON Output Purity, Portal SSE/IPv6 Server, and SPA Navigation Resilience
+:toc: left
+
+== Problem Statement
+
+Auditing `CNT-EIDOS-CLI` (`src/eidos/cli/*`) and `CNT-EIDOS-PORTAL` (`src/eidos/portal/*` and `portal/frontend/src/*`) uncovered critical and high-severity operational, security, and UI defects:
+1. **CLI `--json` ANSI Corruption & Subcommand Guards**: 18 `--json` paths in `drift_commands.py` and `index_commands.py` call `console.print_json()`, injecting ANSI escape codes when `FORCE_COLOR=1` or under PTY shells; `doctor_commands.py` crashes on `sqlite3.Error`; `delta_commands.py` (`delta status`) accepts non-delta living specs; and `portal_commands.py` passes raw `target` instead of resolved `spec_root`.
+2. **Portal Server DoS, IPv6 & NUL-Byte Handling**: `_handle_sse_events` peeks with `MSG_PEEK` without draining client bytes, spinning at 100% CPU scanning the entire repo when 1 trailing byte arrives; `PortalThreadingHTTPServer` hardcodes `AF_INET` (crashing on `--host ::1` despite `_LOOPBACK_HOSTS` listing `::1`); and `%00` NUL bytes raise uncaught `ValueError`.
+3. **Portal Generator, Mermaid & Frontend SPA Regressions**: `get_portal_data` crashes on `null`/non-dict `technical`/`intent`/`c4_context` blocks and hardcodes `eidos_path.parent` as `repo_root`; `_sanitize_mermaid_block` misses `; click ...` directives and `_generate_c4_containers_mermaid` emits unsanitized custom `tier` IDs/titles; `CatalogView.tsx` sets `selectedType("ALL")` instead of `"all"` (wiping the catalog tree on cross-type navigation); `decodeURIComponent` crashes on `%` in URL hashes and AsciiDoc fragment links; `handleCommandSelect`/`applyHash` leave stale selections shadowing lazy chunk hydration; `BusinessView.tsx` calls `.toLowerCase()` on undefined policy/invariant fields; and `MemoryView.tsx` omits `--title` in its quickstart command.
+
+== Proposed Specification Changes
+
+* Add `echo_json` to `CMP-CLI-APP` (`src/eidos/cli/_shared.py`), harden `CMP-PORTAL-SERVER`, `CMP-PORTAL-GENERATOR`, and `CMP-PORTAL-ASSETS` (rebuilding `assets/portal/bundle.html.gz`), and bump `CAP-LIVING-WEB-PORTAL` to `1.8.1` with `INV-PORTAL-AND-CLI-RESILIENCE-HARDENING`.
+
+== Implementation Plan
+
+1. **CLI JSON Purity & Subcommand Guards**:
+   * `src/eidos/cli/_shared.py` (`CMP-CLI-APP`), `src/eidos/cli/drift_commands.py` (body-only; no spec mutation), `src/eidos/cli/index_commands.py` (body-only; no spec mutation), `src/eidos/cli/doctor_commands.py` (body-only; no spec mutation), `src/eidos/cli/portal_commands.py` (body-only; no spec mutation), `src/eidos/cli/delta_commands.py` (body-only; no spec mutation) — Add `echo_json(data)` and replace all `console.print_json` calls, catch `sqlite3.Error` in `doctor_cmd`, pass `spec_root` in `serve_cmd`/`build_site_cmd`, and enforce `doc.doc_type == "delta/mutation"` in `delta_status_cmd`.
+2. **Portal Backend Server, Generator & Mermaid Hardening**:
+   * `src/eidos/portal/server.py` (`CMP-PORTAL-SERVER`) — Drain readable socket bytes with monotonic deadline waiting in `_handle_sse_events`, support IPv6 (`AF_INET6`, bracketed URL, `bound_port`), and catch `(ValueError, OSError)` on NUL bytes returning HTTP 400.
+   * `src/eidos/portal/generator.py`, `src/eidos/portal/mermaid.py` (`CMP-PORTAL-GENERATOR`) — Guard nested frontmatter dicts and policy defaults, resolve `repo_root` via `resolve_spec_and_repo_roots`, strip semicolon-chained unsafe `click` directives, and sanitize/escape custom C4 `tier` IDs and titles.
+3. **Portal Frontend SPA & Bundle Rebuild**:
+   * `src/eidos/portal/frontend/src/components/views/CatalogView.tsx`, `src/eidos/portal/frontend/src/App.tsx`, `src/eidos/portal/frontend/src/lib/asciidoc.ts`, `src/eidos/portal/frontend/src/components/ui/AsciiDocRenderer.tsx`, `src/eidos/portal/frontend/src/components/views/BusinessView.tsx`, `src/eidos/portal/frontend/src/components/views/MemoryView.tsx`, `assets/portal/bundle.html.gz` (`CMP-PORTAL-ASSETS`) — Fix `"all"` reset, add `safeDecodeURIComponent`, call `clearOtherSelections()` in `handleCommandSelect`/`applyHash`, guard `.toLowerCase()`, fix `--title` quickstart snippet, add Vitest unit tests (using generic non-Eidos IDs per `INV-ENGINE-GENERICITY`), and rebuild `assets/portal/bundle.html.gz`.
+4. **Verification & Tests**:
+   * Add `tests/test_bug_hunt_wave4_cli_portal.py` bound to `INV-PORTAL-AND-CLI-RESILIENCE-HARDENING`, run `pnpm test`, `pnpm build`, and `python3 scripts/build_assets.py --check`, update living specs, and verify via `eidos delta verify` and `eidos delta apply`.

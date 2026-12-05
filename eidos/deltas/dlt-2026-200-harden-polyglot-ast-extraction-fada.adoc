@@ -1,0 +1,113 @@
+---
+type: delta/mutation
+id: DLT-2026-200-HARDEN-POLYGLOT-AST-EXTRACTION-FADA
+title: "Harden Polyglot AST Extraction, Incremental Index Sync, Traversal, and Context Budgets"
+status: applied
+intent:
+  kind: bug
+  bug_classification: spec_gap
+  severity: high
+  motivation: "Eliminate crashes and silent data loss across OpenAPI YAML parsing, PHP composer.json dirty loops, archived-delta graduated_to incremental edge rebuilds,stale specs_fts AST symbols, brace-glob code indexing, polyglot AST/HTTP/fixture extraction, nested SQLite write transactions, SQLite compound-SELECT/parameter/LIKE limits, symlink glob walks, and TieredContextSlice budget-cache accounting."
+mutations:
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Stop _has_function_level_fixture header scans at callback opening '{' and Ruby def lines, fail open on dynamic Python __all__ expressions, push #ifdef/#ifndef onto C/C++ #if 0 stack, exclude negated Rust #[cfg(not(test))], resolve Ruby require_relative './' prefixes, accept escaped backslashes in PHP _php_literal and case-insensitive use function/const, and read impl_item.field('type') in Rust _enclosing_caller_symbol."
+    expect:
+      body:
+        contains:
+          - "eidos:fixture"
+          - "require_relative"
+  - operation: modify
+    target: CMP-HTTP-TOPOLOGY-LINKER
+    details: "Catch yaml.YAMLError on malformed OpenAPI YAML, deduplicate HTTP suffix route owners at container granularity, preserve Spring/NestJS {...} auth/decorator lines, resolve axios( { ... } ) paren offsets with whitespace, ignore Rust lifetimes in _blank_comments_outside_strings, and compute CRLF-accurate byte offsets."
+    expect:
+      body:
+        contains:
+          - "yaml.YAMLError"
+          - "container granularity"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: "Use SQLite SAVEPOINT / ROLLBACK TO SAVEPOINT when _immediate_write_transaction is entered on an already-open transaction so inner exits never prematurely commit outer writes."
+    expect:
+      body:
+        contains:
+          - "SAVEPOINT"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Align PHP composer.json file scope across check_index_dirty and _sync_index_locked, preserve archived-delta graduated_to edges on incremental spec_edges rebuilds, clear stale AST symbols from specs_fts when files are emptied or last non-C4 files are deleted, expand brace globs in code_graph.py and sync.py, re-queue surviving colliding specs on ID rename, chunk processed_code SQLite queries, use exact suffix matching on dangling edges, and normalize .suffix.lower()."
+    expect:
+      body:
+        contains:
+          - "graduated_to"
+          - "expand_brace_globs"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: "Seed execute_k_hop_traversal via json_each(?) without hitting SQLITE_MAX_COMPOUND_SELECT, replace LIKE cycle detection with exact instr(...) = 0, preserve hidden-dir paths via normalize_rel_path, include same-package Go *_test.go whitebox tests in Tier 4 co-change selection, and guard int(max_imports) in compute_governance_health."
+    expect:
+      body:
+        contains:
+          - "json_each"
+          - "instr"
+  - operation: modify
+    target: CMP-FTS-QUERY-ENGINE
+    details: "Compile _ENTITY_ID_TOKEN_RE with re.IGNORECASE, escape LIKE wildcards on exact-ID keyword lookup, and bind large and_matched_ids sets via json_each(?) without overflowing SQLite variable limits."
+    expect:
+      body:
+        contains:
+          - "re.IGNORECASE"
+          - "json_each"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Invalidate budget cache on 5->4 component transitions regardless of _compact_decisions, include invariants/contracts in compact component upper bounds, prune orphaned matched_reasons in anchor tier before evicting contracts/decisions, prevent symlink cycles and workspace escapes in _walk_dirs with segment-aware glob fallback, guard --component whitespace/exact-match/LIKE escaping, chunk large IN (...) queries, and normalize dotfile co-change paths."
+    expect:
+      body:
+        contains:
+          - "_prune_matched_reasons"
+          - "symlink"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH to 1.19.1 and bind INV-INDEX-SYNC-AND-CONTEXT-HARDENING."
+    expect:
+      frontmatter:
+        version: "1.19.1"
+        technical.invariants.id:
+          - "INV-INDEX-SYNC-AND-CONTEXT-HARDENING"
+      body:
+        contains:
+          - "INV-INDEX-SYNC-AND-CONTEXT-HARDENING"
+  - operation: add
+    target: INV-INDEX-SYNC-AND-CONTEXT-HARDENING
+    details: "Enforce SAVEPOINT-safe nested SQLite transactions, consistent PHP composer dirty checks, archived-delta graduated_to preservation, stale specs_fts AST symbol cleanup, brace-glob code indexing, polyglot AST/HTTP/fixture accuracy, json_each/instr SQLite scalability and underscore safety, symlink-safe glob resolution, and exact TieredContextSlice budget accounting."
+    expect:
+      frontmatter:
+        rule: "CNT-EIDOS-INDEX components (CMP-AST-SYMBOL-INDEXER, CMP-AST-DIFF-CLASSIFIER, CMP-HTTP-TOPOLOGY-LINKER, CMP-GRAPH-STORAGE, CMP-INCREMENTAL-SYNC-ENGINE, CMP-GRAPH-TRAVERSAL-ENGINE, CMP-FTS-QUERY-ENGINE, CMP-TIERED-CONTEXT-COMPRESSOR, CMP-RETRIEVAL-EVAL-HARNESS, and CMP-SEMANTIC-EMBEDDING-ENGINE) must isolate nested _immediate_write_transaction scopes via SAVEPOINT, tolerate malformed OpenAPI YAML, maintain identical PHP composer.json dirty-check scopes, preserve archived-delta graduated_to edges and clear emptied/deleted AST symbols in specs_fts during incremental sync, expand brace globs in code ownership scanning, preserve callback/Ruby INV-* test bindings across inline eidos:fixture comments, avoid SQLite compound-SELECT/variable limits and LIKE '_' wildcard false matches via json_each/chunking/instr, prevent symlink loops or root escapes in planned-glob walks, maintain sound _exceeds_budget bounds and anchor matched_reasons pruning in TieredContextSlice, honor window_commits < 5 in retrieval eval, and reject misaligned query_embedding byte buffers cleanly."
+        test_binding: "tests/test_bug_hunt_wave3_index_context.py::test_inv_index_sync_and_context_hardening"
+vcs:
+  branch: main
+  base_commit: 21454958c11d727699958a425756e66d2b368629
+---
+= SpecDelta: Harden Polyglot AST Extraction, Incremental Index Sync, Traversal, and Context Budgets
+:toc: left
+
+== Problem Statement
+
+Auditing all 23 modules in `CNT-EIDOS-INDEX` (`src/eidos/core/index/*`) identified critical and high-impact indexing, sync, SQLite, and context-compression bugs:
+1. **Sync, Storage & Edge Integrity**: Malformed OpenAPI `.yaml` crashes `sync()` with uncaught `yaml.YAMLError`; PHP repos with `tests/composer.json` loop forever on `is_dirty() == True`; incremental `rebuild_spec_edges` permanently drops archived-delta `graduated_to` edges; emptied source files or deleted last files on non-C4 specs leave stale AST symbols in `specs_fts`; `{a,b}` brace globs in `source_path` index 0 files; renaming one of two colliding spec IDs orphans the survivor; unescaped `LIKE '%/' || ...` rewires underscore links; and nested `_immediate_write_transaction` commits outer transactions prematurely.
+2. **Polyglot AST, HTTP & Diff Accuracy**: `_has_function_level_fixture` strips `INV-*` bindings from JS/TS `it()`, Go `t.Run()`, PHP Pest, and Ruby `def` tests with inline `eidos:fixture`; HTTP suffix linking drops routes shared by a `CMP-*` and `CTR-*` in the same container; `ast_http.py` drops Spring `@Secured({...})`, `axios(\n { ... })`, commented-out routes after Rust `'a` lifetimes, and NestJS/Spring prefixes on CRLF files; `ast_preprocess.py`/`ast_imports.py`/`ast_php.py`/`ast_indexer.py`/`ast_diff.py` mishandle dynamic `__all__`, `#ifdef` inside `#if 0`, `#[cfg(not(test))]`, Ruby `require_relative`, PHP `"App\\Service"`, Rust `impl Trait for Struct` caller symbols, and reordered overloads.
+3. **Traversal, FTS, Eval, Semantic & Context Slicing**: `TieredContextSlice` suffers both silent budget violations (5->4 component transition with `_compact_decisions`) and false over-eviction (omitting invariants/contracts from compact `md_ub`, plus unpruned `matched_reasons` in `anchor` tier); `_walk_dirs` follows symlinks into infinite loops or outside the workspace and `fnmatchcase` crosses `/`; `execute_k_hop_traversal` drops `_`-containing neighbors via `LIKE` and crashes past 500 seeds via `UNION ALL`; `fts_query.py` misses lowercase entity IDs and unchunked `IN (...)` limits; `context.py` matches the entire catalog on `--component "   "`; `eval_harness.py` fails when `--commits < 5`; `affected_tests.py` Tier 4 misses Go whitebox tests; and `semantic.py` crashes on misaligned `bytes` embeddings.
+
+== Proposed Specification Changes
+
+* Harden `CMP-AST-SYMBOL-INDEXER`, `CMP-HTTP-TOPOLOGY-LINKER`, `CMP-GRAPH-STORAGE`, `CMP-INCREMENTAL-SYNC-ENGINE`, `CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-FTS-QUERY-ENGINE`, and `CMP-TIERED-CONTEXT-COMPRESSOR`, and bump `CAP-AST-CODE-GRAPH` to `1.19.1` with `INV-INDEX-SYNC-AND-CONTEXT-HARDENING`.
+
+== Implementation Plan
+
+1. **Storage, Incremental Sync & Spec Edges**:
+   * `src/eidos/core/index/storage.py` (`CMP-GRAPH-STORAGE`) — Use `SAVEPOINT` inside nested `_immediate_write_transaction`.
+   * `src/eidos/core/index/sync.py`, `src/eidos/core/index/spec_edges.py`, `src/eidos/core/index/code_graph.py` (`CMP-INCREMENTAL-SYNC-ENGINE`) — Align PHP `composer.json` scope and cochange fast-path check, include `graduated_to` targets of `product/exploration` in incremental `scope_set`, resolve owners via `resolver.owners(fp)` and re-project cleared `specs_fts.symbols`, expand `{a,b}` brace globs, re-queue surviving colliding specs on ID rename, chunk `processed_code` SQLite queries, replace `LIKE '%/' || ...` with exact suffix check + `doc_type` filter, and normalize `.suffix.lower()`.
+2. **Polyglot AST, HTTP & Diff Modules**:
+   * `src/eidos/core/index/ast_indexer.py`, `src/eidos/core/index/ast_preprocess.py`, `src/eidos/core/index/ast_imports.py`, `src/eidos/core/index/ast_php.py` (`CMP-AST-SYMBOL-INDEXER`), `src/eidos/core/index/ast_diff.py` (body-only; no spec mutation), `src/eidos/core/index/ast_http.py`, `src/eidos/core/index/http_linker.py` (`CMP-HTTP-TOPOLOGY-LINKER`) — Fix fixture header termination, dynamic `__all__`, `#ifdef` inside `#if 0`, `#[cfg(not(test))]`, `require_relative`, `_php_literal` `\\` & case-insensitive `use function`, Rust `impl_item` caller symbol, canonical overload sort, `yaml.YAMLError` suppression, container-scoped `cand_owners`, `@Secured({...})`, `axios( { ... } )`, Rust lifetime comment blanking, and CRLF offsets.
+3. **Traversal, FTS, Context, Eval & Semantic Modules**:
+   * `src/eidos/core/index/traversal.py`, `src/eidos/core/index/affected_tests.py` (`CMP-GRAPH-TRAVERSAL-ENGINE`), `src/eidos/core/index/fts_query.py` (`CMP-FTS-QUERY-ENGINE`), `src/eidos/core/index/context.py`, `src/eidos/core/index/context_globs.py`, `src/eidos/core/index/context_models.py` (`CMP-TIERED-CONTEXT-COMPRESSOR`), `src/eidos/core/index/eval_harness.py` (body-only; no spec mutation), `src/eidos/core/index/semantic.py` (body-only; no spec mutation) — Switch to `json_each(?)` / chunking and `instr(...) = 0`, add `re.IGNORECASE` and `ESCAPE '\\'`, fix `TieredContextSlice` budget cache and `anchor` `matched_reasons` pruning, guard symlinks and `/` boundaries in `context_globs.py`, fix `--component` lookup and dotfile normalization, add Tier 4 Go whitebox tests, guard `max_imports`, honor `window_commits < 5`, and validate 4-byte `<f4` `query_embedding` buffers.
+4. **Verification & Tests**:
+   * Add `tests/test_bug_hunt_wave3_index_context.py` bound to `INV-INDEX-SYNC-AND-CONTEXT-HARDENING`, update living specs, and verify via `eidos delta verify` and `eidos delta apply`.

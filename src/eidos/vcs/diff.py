@@ -27,12 +27,22 @@ from eidos.core.workspace.project import (
     is_excluded_by_config,
     is_generated_or_vendored,
     is_polyglot_test_file,
+    is_safe_git_ref,
     matches_owned_paths,
 )
 
 
 class GitResolutionError(RuntimeError):
     """Raised when an explicit base Git reference cannot be resolved or has no merge base."""
+
+
+def _validate_git_ref(ref: str, *, label: str = "Git reference") -> str:
+    """Validate that a Git revision argument is non-empty and free of leading '-', whitespace, and control chars."""
+    if not is_safe_git_ref(ref):
+        raise GitResolutionError(
+            f"Invalid {label} '{ref}': must be non-empty without leading '-', whitespace, or control characters."
+        )
+    return ref
 
 
 @dataclass
@@ -54,6 +64,7 @@ class ChangedFilesClassification:
             len(self.code_files)
             + len(self.spec_files)
             + len(self.delta_files)
+            + len(self.memory_files)
             + len(self.test_files)
             + len(self.doc_files)
             + len(self.other_files)
@@ -133,9 +144,11 @@ def _is_shallow_repository(git_root: Path) -> bool:
 
 def _git_commit_count(repo: Path, rev: str = "HEAD") -> int | None:
     """Return reachable commit count for rev via `git rev-list --count`, or None on failure."""
+    if not is_safe_git_ref(rev):
+        return None
     try:
         res = subprocess.run(
-            ["git", "rev-list", "--count", rev],
+            ["git", "rev-list", "--count", "--end-of-options", rev, "--"],
             cwd=repo,
             capture_output=True,
             check=False,
@@ -151,9 +164,11 @@ def _git_commit_count(repo: Path, rev: str = "HEAD") -> int | None:
 
 def _query_merge_base(repo: Path, base_ref: str, head_ref: str = "HEAD") -> str | None:
     """Run git merge-base query for base_ref and head_ref."""
+    if not is_safe_git_ref(base_ref) or not is_safe_git_ref(head_ref):
+        return None
     try:
         check = subprocess.run(
-            ["git", "merge-base", base_ref, head_ref],
+            ["git", "merge-base", "--end-of-options", base_ref, head_ref],
             cwd=repo,
             capture_output=True,
             text=True,
@@ -170,6 +185,11 @@ def _query_merge_base(repo: Path, base_ref: str, head_ref: str = "HEAD") -> str 
 
 def _resolve_merge_base(repo: Path, base_ref: str, head_ref: str = "HEAD", fail_loudly: bool = False) -> str | None:
     """Resolve the merge-base commit SHA between base_ref and head_ref (DLT-2026-053)."""
+    if fail_loudly:
+        _validate_git_ref(base_ref, label="base Git reference")
+        _validate_git_ref(head_ref, label="head Git reference")
+    elif not is_safe_git_ref(base_ref) or not is_safe_git_ref(head_ref):
+        return None
     sha = _query_merge_base(repo, base_ref, head_ref)
     if sha:
         return sha
@@ -199,14 +219,17 @@ def _resolve_base_ref(
     repo: Path,
     base_ref: str | None = None,
     *,
+    head_ref: str = "HEAD",
     candidate_refs: tuple[str, ...] | None = None,
     repo_config: EidosConfig | None = None,
     eidos_dir: Path | None = None,
 ) -> str | None:
     """Resolve the candidate base Git commit reference once per drift run (DLT-2026-052, DLT-2026-053)."""
-    if base_ref:
+    _validate_git_ref(head_ref, label="head Git reference")
+    if base_ref is not None:
+        _validate_git_ref(base_ref, label="base Git reference")
         check = subprocess.run(
-            ["git", "rev-parse", "--verify", base_ref],
+            ["git", "rev-parse", "--verify", "--end-of-options", base_ref],
             cwd=repo,
             capture_output=True,
             check=False,
@@ -218,44 +241,47 @@ def _resolve_base_ref(
         )
 
     head_check = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"],
+        ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
         cwd=repo,
         capture_output=True,
         check=False,
     )
     head_sha = _stdout_str(head_check) if head_check.returncode == 0 else ""
-    eff_candidates = (
+    parent_ref = f"{head_ref}~1" if head_ref != "HEAD" else "HEAD~1"
+    raw_candidates = (
         candidate_refs
         if candidate_refs is not None
         else _candidate_base_refs(repo, repo_config=repo_config, eidos_dir=eidos_dir)
     )
+    eff_candidates = tuple(dict.fromkeys(parent_ref if c == "HEAD~1" else c for c in raw_candidates))
 
     for candidate in eff_candidates:
+        _validate_git_ref(candidate, label="base Git reference")
         check = subprocess.run(
-            ["git", "rev-parse", "--verify", candidate],
+            ["git", "rev-parse", "--verify", "--end-of-options", candidate],
             cwd=repo,
             capture_output=True,
             check=False,
         )
         if check.returncode == 0:
             cand_sha = _stdout_str(check)
-            if candidate != "HEAD~1" and head_sha and cand_sha == head_sha:
+            if candidate != parent_ref and head_sha and cand_sha == head_sha:
                 prev_check = subprocess.run(
-                    ["git", "rev-parse", "--verify", "HEAD~1"],
+                    ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
                     cwd=repo,
                     capture_output=True,
                     check=False,
                 )
-                if prev_check.returncode == 0 and _resolve_merge_base(repo, "HEAD~1", "HEAD", fail_loudly=False):
+                if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
                     continue
                 git_root = find_git_root(repo) or repo
                 if _is_shallow_repository(git_root):
                     raise GitResolutionError(
                         "Cannot resolve base Git reference in a shallow clone (--is-shallow-repository detected; "
-                        f"'{candidate}' points to HEAD with fetch-depth: 1). "
+                        f"'{candidate}' points to '{head_ref}' with fetch-depth: 1). "
                         "Fetch full history (fetch-depth: 0) or pass --uncommitted."
                     )
-                if _git_commit_count(repo, "HEAD") != 1:
+                if _git_commit_count(repo, head_ref) != 1:
                     continue
             return candidate
     return None
@@ -270,8 +296,10 @@ def _resolve_base_and_merge_base(
     eidos_dir: Path | None = None,
 ) -> tuple[str | None, str | None, bool]:
     """Resolve (resolved_base, resolved_merge_base, fell_back_to_uncommitted) in a single pass."""
+    _validate_git_ref(head_ref, label="head Git reference")
     git_root = find_git_root(repo) or repo
     if base_ref is not None:
+        _validate_git_ref(base_ref, label="base Git reference")
         resolved_base = _resolve_base_ref(repo, base_ref)
         if not resolved_base:
             raise GitResolutionError(
@@ -279,7 +307,7 @@ def _resolve_base_and_merge_base(
             )
         if head_ref != "HEAD":
             head_check = subprocess.run(
-                ["git", "rev-parse", "--verify", head_ref],
+                ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
                 cwd=repo,
                 capture_output=True,
                 check=False,
@@ -294,7 +322,7 @@ def _resolve_base_and_merge_base(
     head_sha = ""
     if head_ref != "HEAD":
         head_check = subprocess.run(
-            ["git", "rev-parse", "--verify", head_ref],
+            ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
             cwd=repo,
             capture_output=True,
             check=False,
@@ -305,8 +333,13 @@ def _resolve_base_and_merge_base(
             )
         head_sha = _stdout_str(head_check)
 
-    eff_candidates = _candidate_base_refs(repo, repo_config=repo_config, eidos_dir=eidos_dir)
-    if "candidate_refs" in inspect.signature(_resolve_base_ref).parameters:
+    parent_ref = f"{head_ref}~1" if head_ref != "HEAD" else "HEAD~1"
+    raw_candidates = _candidate_base_refs(repo, repo_config=repo_config, eidos_dir=eidos_dir)
+    eff_candidates = tuple(dict.fromkeys(parent_ref if c == "HEAD~1" else c for c in raw_candidates))
+    resolve_params = inspect.signature(_resolve_base_ref).parameters
+    if "candidate_refs" in resolve_params and "head_ref" in resolve_params:
+        candidate = _resolve_base_ref(repo, None, head_ref=head_ref, candidate_refs=eff_candidates)
+    elif "candidate_refs" in resolve_params:
         candidate = _resolve_base_ref(repo, None, candidate_refs=eff_candidates)
     else:
         candidate = _resolve_base_ref(repo, None)
@@ -320,15 +353,14 @@ def _resolve_base_and_merge_base(
 
     mb = _resolve_merge_base(repo, candidate, head_ref, fail_loudly=False)
     if mb:
-        if head_ref != "HEAD" and head_sha and mb == head_sha and candidate != "HEAD~1":
-            prev_ref = f"{head_ref}~1"
+        if head_ref != "HEAD" and head_sha and mb == head_sha and candidate != parent_ref:
             prev_check = subprocess.run(
-                ["git", "rev-parse", "--verify", prev_ref],
+                ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
                 cwd=repo,
                 capture_output=True,
                 check=False,
             )
-            if prev_check.returncode == 0 and _resolve_merge_base(repo, prev_ref, head_ref, fail_loudly=False):
+            if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
                 mb = None
             elif _is_shallow_repository(git_root):
                 raise GitResolutionError(
@@ -344,7 +376,7 @@ def _resolve_base_and_merge_base(
     # Fallback scan if the initial candidate had no common ancestor with head_ref
     if not head_sha:
         head_check = subprocess.run(
-            ["git", "rev-parse", "--verify", head_ref],
+            ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
             cwd=repo,
             capture_output=True,
             check=False,
@@ -352,23 +384,23 @@ def _resolve_base_and_merge_base(
         head_sha = _stdout_str(head_check) if head_check.returncode == 0 else ""
     start_idx = eff_candidates.index(candidate) + 1 if candidate in eff_candidates else 0
     for rem_cand in eff_candidates[start_idx:]:
+        _validate_git_ref(rem_cand, label="base Git reference")
         check = subprocess.run(
-            ["git", "rev-parse", "--verify", rem_cand],
+            ["git", "rev-parse", "--verify", "--end-of-options", rem_cand],
             cwd=repo,
             capture_output=True,
             check=False,
         )
         if check.returncode == 0:
             cand_sha = _stdout_str(check)
-            if rem_cand != "HEAD~1" and head_sha and cand_sha == head_sha:
-                prev_ref = f"{head_ref}~1" if head_ref != "HEAD" else "HEAD~1"
+            if rem_cand != parent_ref and head_sha and cand_sha == head_sha:
                 prev_check = subprocess.run(
-                    ["git", "rev-parse", "--verify", prev_ref],
+                    ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
                     cwd=repo,
                     capture_output=True,
                     check=False,
                 )
-                if prev_check.returncode == 0 and _resolve_merge_base(repo, prev_ref, head_ref, fail_loudly=False):
+                if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
                     continue
                 if _is_shallow_repository(git_root):
                     raise GitResolutionError(
@@ -405,7 +437,7 @@ def _scope_git_paths_to_subproject(
 
     scoped: set[str] = set()
     for raw in raw_paths:
-        norm = raw.strip().replace("\\", "/")
+        norm = raw.strip("\r\n").replace("\\", "/")
         if not norm:
             continue
         if prefix_with_slash:
@@ -505,7 +537,12 @@ def get_git_diff_files(
             pass
         return _scope_git_paths_to_subproject(files, repo, git_root, nested_prefixes)
 
+    _validate_git_ref(head_ref, label="head Git reference")
+    if base_ref is not None:
+        _validate_git_ref(base_ref, label="base Git reference")
     if merge_base is not None:
+        if merge_base != "" or base_ref is None:
+            _validate_git_ref(merge_base, label="merge-base Git reference")
         resolved_mb: str | None = merge_base
         resolved_base: str | None = base_ref or merge_base
     else:
@@ -530,10 +567,13 @@ def get_git_diff_files(
                 "--name-only",
                 "-z",
                 "--no-renames",
+                "--end-of-options",
                 resolved_mb,
                 head_ref,
+                "--",
             ]
         else:
+            _validate_git_ref(resolved_base, label="base Git reference")
             cmd = [
                 "git",
                 "-c",
@@ -542,7 +582,9 @@ def get_git_diff_files(
                 "--name-only",
                 "-z",
                 "--no-renames",
+                "--end-of-options",
                 f"{resolved_base}...{head_ref}",
+                "--",
             ]
 
         res = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=False)
@@ -735,6 +777,8 @@ def classify_changed_files(
     package_paths: Iterable[str] | None = None,
     *,
     repo_config: EidosConfig | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> ChangedFilesClassification:
     """Classify file paths into code, living specs, deltas, tests, docs, and other."""
     classification = ChangedFilesClassification()
@@ -849,7 +893,18 @@ def classify_changed_files(
         ):
             candidate_code_paths.append(rel_str_norm)
 
-    vendored_paths = is_generated_or_vendored(effective_root, candidate_code_paths) if candidate_code_paths else set()
+    if candidate_code_paths:
+        if git_repo_root is not None or source_ref is not None:
+            vendored_paths = is_generated_or_vendored(
+                effective_root,
+                candidate_code_paths,
+                git_repo_root=git_repo_root,
+                source_ref=source_ref,
+            )
+        else:
+            vendored_paths = is_generated_or_vendored(effective_root, candidate_code_paths)
+    else:
+        vendored_paths = set()
 
     for f_str, f, rel_f, parts, is_in_eidos, sub_parts, is_repo_config, is_ws_excluded, is_test, is_doc in parsed_files:
         sfx = f.suffix.lower()
@@ -947,21 +1002,28 @@ def batch_read_git_blobs(
 
     unique_specs: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
+    results: dict[tuple[str, str], str | None] = {}
     for ref, raw_path in object_specs:
-        norm_rel = raw_path.replace("\\", "/").strip("\r\n")
-        key = (ref.strip("\r\n"), norm_rel)
-        if key[0] and norm_rel and key not in seen:
+        if not isinstance(ref, str) or not isinstance(raw_path, str):
+            continue
+        if not is_safe_git_ref(ref) or any(ch in raw_path for ch in ("\n", "\r", "\x00")):
+            results[(ref, raw_path)] = None
+            continue
+        norm_rel = raw_path.replace("\\", "/")
+        key = (ref, norm_rel)
+        results.setdefault(key, None)
+        if norm_rel and key not in seen:
             seen.add(key)
             unique_specs.append(key)
 
-    results: dict[tuple[str, str], str | None] = dict.fromkeys(unique_specs)
     if not unique_specs:
         return results
 
     def _to_git_rel(rel: str) -> str:
-        if rel_prefix and not rel.startswith(f"{rel_prefix}/"):
-            return f"{rel_prefix}/{rel.lstrip('/')}"
-        return rel
+        clean = rel.lstrip("/")
+        if rel_prefix:
+            return f"{rel_prefix}/{clean}"
+        return clean
 
     stdin_bytes = "".join(f"{ref}:{_to_git_rel(rel)}\n" for ref, rel in unique_specs).encode("utf-8")
     try:
@@ -1028,6 +1090,12 @@ def _get_files_versions_batch(
                     new_content = abs_p.read_text(encoding="utf-8", errors="replace")
             out[rp] = (old_content, new_content)
         return out
+
+    _validate_git_ref(head_ref, label="head Git reference")
+    if base_ref is not None:
+        _validate_git_ref(base_ref, label="base Git reference")
+    if merge_base is not None and (merge_base != "" or base_ref is None):
+        _validate_git_ref(merge_base, label="merge-base Git reference")
 
     baseline_ref = merge_base
     if not baseline_ref:

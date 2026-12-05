@@ -310,20 +310,14 @@ def resolve_adoc_line_offset(file_path: Path | None, body_line: int) -> int:
     except OSError:
         return body_line
 
-    raw_lines = raw_text.splitlines()
-    if not raw_lines or raw_lines[0].strip() != "---":
+    from eidos.core.spec.parser import split_frontmatter_and_body
+
+    raw_yaml, body = split_frontmatter_and_body(raw_text)
+    if raw_yaml is None:
         return body_line
 
-    # Walk YAML frontmatter identically to parser.py until closing `---` or `...`
-    for i in range(1, len(raw_lines)):
-        if raw_lines[i].strip() in ("---", "..."):
-            # `parse_spec_file` strips leading blank lines after frontmatter? Let's check exact offset.
-            body_start_idx = i + 1
-            while body_start_idx < len(raw_lines) and raw_lines[body_start_idx] == "":
-                # Only advance if parser strips leading newlines; parser uses `raw[end:].lstrip('\r\n')`
-                body_start_idx += 1
-            return body_start_idx + body_line
-    return body_line
+    prefix = raw_text[: len(raw_text) - len(body)]
+    return len(prefix.splitlines()) + body_line
 
 
 def _is_quickjs_available() -> bool:
@@ -350,19 +344,117 @@ def get_mermaid_engine_version() -> str:
     return f"quickjs-mermaid-{MERMAID_BUNDLE_VERSION}-{_bundle_digest_hex()[:12]}"
 
 
+def _normalize_js_directive_json(raw_payload: str) -> str:
+    """Convert JS-style single-quoted / unquoted-key Mermaid directives into strict JSON."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_payload)
+    after_obj_delim = False
+    while i < n:
+        ch = raw_payload[i]
+        if ch == '"':
+            after_obj_delim = False
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = raw_payload[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(raw_payload[i : i + 2])
+                    i += 2
+                elif c == '"':
+                    out.append(c)
+                    i += 1
+                    break
+                else:
+                    out.append(c)
+                    i += 1
+        elif ch == "'":
+            after_obj_delim = False
+            out.append('"')
+            i += 1
+            while i < n:
+                c = raw_payload[i]
+                if c == "\\" and i + 1 < n:
+                    nxt = raw_payload[i + 1]
+                    if nxt == "'":
+                        out.append("'")
+                    else:
+                        out.append(raw_payload[i : i + 2])
+                    i += 2
+                elif c == '"':
+                    out.append('\\"')
+                    i += 1
+                elif c == "'":
+                    out.append('"')
+                    i += 1
+                    break
+                else:
+                    out.append(c)
+                    i += 1
+        elif ch == ",":
+            j = i + 1
+            while j < n and raw_payload[j].isspace():
+                j += 1
+            if j < n and raw_payload[j] in ("}", "]"):
+                i += 1
+                continue
+            out.append(ch)
+            after_obj_delim = True
+            i += 1
+        elif ch == "{":
+            out.append(ch)
+            after_obj_delim = True
+            i += 1
+        elif ch.isspace():
+            out.append(ch)
+            i += 1
+        elif after_obj_delim and (ch.isalpha() or ch in ("_", "$")):
+            j = i + 1
+            while j < n and (raw_payload[j].isalnum() or raw_payload[j] in ("_", "$")):
+                j += 1
+            k = j
+            while k < n and raw_payload[k].isspace():
+                k += 1
+            ident = raw_payload[i:j]
+            if k < n and raw_payload[k] == ":":
+                out.append(f'"{ident}"')
+            else:
+                out.append(ident)
+            after_obj_delim = False
+            i = j
+        else:
+            after_obj_delim = False
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
     """Conservative pure-Python structural Mermaid fallback when `quickjs-ng` is unavailable."""
     stripped = code.strip()
     if not stripped:
         return False, "Mermaid diagram block is empty."
 
-    # Validate any %%{...}%% JSON init directives
+    # Strip optional Mermaid v10+ leading YAML frontmatter (`---\n...\n---`)
+    m_fm = re.match(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", stripped, flags=re.DOTALL)
+    if m_fm:
+        stripped = stripped[m_fm.end() :].strip()
+        if not stripped:
+            return False, "Mermaid diagram block contains no diagram declaration."
+
+    # Validate any %%{...}%% JSON / JS-object init directives
     for m_dir in re.finditer(r"%%(\{[\s\S]*?\})%%", stripped):
-        payload = re.sub(r"^\{\s*init\s*:", '{"init":', m_dir.group(1).strip())
+        raw_dir = m_dir.group(1).strip()
+        payload = re.sub(r"^\{\s*init\s*:", '{"init":', raw_dir)
         try:
             json.loads(payload)
         except json.JSONDecodeError as exc:
-            return False, f"Invalid Mermaid directive JSON: {exc.msg}"
+            try:
+                parsed_dir = json.loads(_normalize_js_directive_json(raw_dir))
+                if not isinstance(parsed_dir, dict):
+                    return False, f"Invalid Mermaid directive JSON: {exc.msg}"
+            except json.JSONDecodeError:
+                return False, f"Invalid Mermaid directive JSON: {exc.msg}"
 
     # Find first non-comment, non-directive header token
     cleaned_no_dir = re.sub(r"%%\{[\s\S]*?\}%%", "", stripped)
@@ -397,21 +489,25 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
         if in_quote:
             return False, f"Unclosed double quote on diagram line {line_no}."
 
-    # Check block nesting balance (`subgraph` / sequence `alt`/`opt`/`loop`/`par`/`critical`/`break`/`rect`/`box` vs `end`)
-    open_blocks = 0
-    for line in effective_lines[1:]:
-        first_tok = line.split()[0].lower()
-        if (header in ("flowchart", "graph") and first_tok == "subgraph") or (
-            header == "sequencediagram"
-            and first_tok in ("alt", "opt", "loop", "par", "critical", "break", "rect", "box")
-        ):
-            open_blocks += 1
-        elif first_tok == "end":
-            if open_blocks == 0:
-                return False, "Unexpected 'end' without matching opening block."
-            open_blocks -= 1
-    if open_blocks > 0:
-        return False, f"Unclosed Mermaid block: missing {open_blocks} 'end' terminator(s)."
+    # Check block nesting balance (`subgraph` / sequence `alt`/`opt`/`loop`/`par`/`critical`/`break`/`rect`/`box` vs standalone `end`)
+    if header in ("flowchart", "graph", "sequencediagram"):
+        open_blocks = 0
+        for line in effective_lines[1:]:
+            line_no_comment = re.sub(r"\s*%%.*$", "", line).strip()
+            if not line_no_comment:
+                continue
+            first_tok = line_no_comment.split()[0].lower()
+            if (header in ("flowchart", "graph") and first_tok == "subgraph") or (
+                header == "sequencediagram"
+                and first_tok in ("alt", "opt", "loop", "par", "critical", "break", "rect", "box")
+            ):
+                open_blocks += 1
+            elif line_no_comment.lower() == "end":
+                if open_blocks == 0:
+                    return False, "Unexpected 'end' without matching opening block."
+                open_blocks -= 1
+        if open_blocks > 0:
+            return False, f"Unclosed Mermaid block: missing {open_blocks} 'end' terminator(s)."
 
     return True, ""
 

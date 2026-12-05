@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
+import posixpath
 import sqlite3
 import subprocess
 import tarfile
@@ -14,6 +14,7 @@ from typing import Any
 
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import extract_frontmatter
+from eidos.core.workspace.project import is_safe_git_ref
 
 
 def _safe_extract_member(tf: tarfile.TarFile, member: tarfile.TarInfo, snap_root: Path, snap_res: Path) -> None:
@@ -37,6 +38,65 @@ def _safe_extract_member(tf: tarfile.TarFile, member: tarfile.TarInfo, snap_root
         os.symlink("__eidos_outside_symlink__", dest)
 
 
+def _resolve_safe_snapshot_dest(rel_path: str, snap_res: Path) -> tuple[Path, list[str]] | None:
+    """Resolve a relative entry path strictly inside ``snap_res`` without traversing symlinked parents."""
+    norm_name = rel_path.replace("\\", "/")
+    raw_parts = [seg for seg in norm_name.split("/") if seg and seg != "."]
+    if not raw_parts or norm_name.startswith("/") or any(seg == ".." for seg in raw_parts):
+        return None
+    cur = snap_res
+    for parent_seg in raw_parts[:-1]:
+        cur = cur / parent_seg
+        if cur.is_symlink():
+            return None
+        cur.mkdir(exist_ok=True)
+    return cur / raw_parts[-1], raw_parts
+
+
+def _materialize_snapshot_symlink(
+    git_root: Path,
+    blob_sha: str,
+    rel_path: str,
+    snap_res: Path,
+) -> Path | None:
+    """Materialize a Git mode 120000 symlink inside snap_res, replacing outside-pointing targets safely."""
+    resolved = _resolve_safe_snapshot_dest(rel_path, snap_res)
+    if resolved is None:
+        return None
+    dest, raw_parts = resolved
+    if dest.exists() or dest.is_symlink():
+        return None
+
+    target = "__eidos_outside_symlink__"
+    if blob_sha and all(ch in "0123456789abcdefABCDEF" for ch in blob_sha):
+        with contextlib.suppress(OSError):
+            res = subprocess.run(
+                ["git", "cat-file", "blob", blob_sha],
+                cwd=git_root,
+                capture_output=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout is not None:
+                raw_target = res.stdout.decode("utf-8", errors="replace")
+                if (
+                    raw_target
+                    and "\x00" not in raw_target
+                    and not os.path.isabs(raw_target)
+                    and not raw_target.startswith("/")
+                ):
+                    norm_joined = posixpath.normpath(
+                        posixpath.join(posixpath.dirname("/".join(raw_parts)), raw_target.replace("\\", "/"))
+                    )
+                    if (
+                        norm_joined != ".."
+                        and not norm_joined.startswith("../")
+                        and (dest.parent / raw_target).resolve().is_relative_to(snap_res)
+                    ):
+                        target = raw_target
+    os.symlink(target, dest)
+    return dest
+
+
 def _materialize_head_snapshot(
     git_root: Path,
     repo_root: Path,
@@ -44,54 +104,165 @@ def _materialize_head_snapshot(
     eidos_rel_prefix: str,
     head_ref: str,
 ) -> tempfile.TemporaryDirectory[str] | None:
-    """Materialize `--head` Git commit tree into an isolated TemporaryDirectory for clean commit-range drift checks."""
+    """Materialize `--head` Git commit tree into an isolated TemporaryDirectory without export-ignore omissions."""
+    if not is_safe_git_ref(head_ref):
+        return None
     if not repo_root.is_relative_to(git_root) or not target_eidos.is_relative_to(repo_root):
         return None
-    tree_spec = head_ref
+    sub_rel = ""
     if repo_root != git_root:
         sub_rel = str(repo_root.relative_to(git_root)).replace("\\", "/").strip("/")
-        if sub_rel:
-            tree_spec = f"{head_ref}:{sub_rel}"
+        if any(ch in sub_rel for ch in ("\x00", "\r", "\n")):
+            return None
+    tree_spec = f"{head_ref}:{sub_rel}" if sub_rel else f"{head_ref}^{{tree}}"
+
+    try:
+        rev_res = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", tree_spec],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        tree_sha = rev_res.stdout.strip() if rev_res.returncode == 0 else ""
+        if not tree_sha or not all(ch in "0123456789abcdefABCDEF" for ch in tree_sha):
+            return None
+
+        ls_res = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--end-of-options", tree_sha],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ls_res.returncode != 0:
+            return None
+    except OSError:
+        return None
+
+    symlinks: list[tuple[str, str]] = []
+    gitlinks: list[str] = []
+    special_paths: list[str] = []
+    for rec in ls_res.stdout.split("\0"):
+        if not rec or "\t" not in rec:
+            continue
+        meta, entry_path = rec.split("\t", 1)
+        meta_parts = meta.split()
+        if len(meta_parts) >= 3:
+            mode, osha = meta_parts[0], meta_parts[2]
+            if mode == "120000":
+                symlinks.append((osha, entry_path))
+                special_paths.append(entry_path)
+            elif mode == "160000":
+                gitlinks.append(entry_path)
+                special_paths.append(entry_path)
 
     tmp_dir = tempfile.TemporaryDirectory(prefix="eidos_head_")
     snap_root = Path(tmp_dir.name)
     snap_res = snap_root.resolve()
     try:
-        proc = subprocess.Popen(
-            ["git", "archive", "--format=tar", tree_spec],
-            cwd=git_root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        assert proc.stdout is not None
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
-            for member in tf:
-                _safe_extract_member(tf, member, snap_root, snap_res)
-        proc.stdout.close()
-        if proc.stderr is not None:
-            proc.stderr.close()
-        if proc.wait() != 0:
-            tmp_dir.cleanup()
-            return None
-    except (OSError, tarfile.TarError):
+        with tempfile.TemporaryDirectory(prefix="eidos_gitidx_") as idx_tmp:
+            idx_env = {
+                **os.environ,
+                "GIT_INDEX_FILE": str(Path(idx_tmp) / "index"),
+                "GIT_LFS_SKIP_SMUDGE": "1",
+            }
+            cmds: list[tuple[list[str], bytes | None]] = [
+                (["git", "read-tree", "--end-of-options", tree_sha], None),
+            ]
+            if special_paths:
+                cmds.append(
+                    (
+                        ["git", "update-index", "--force-remove", "-z", "--stdin"],
+                        "".join(f"{p}\0" for p in special_paths).encode("utf-8"),
+                    )
+                )
+            cmds.append(
+                (
+                    [
+                        "git",
+                        "-c",
+                        "core.autocrlf=false",
+                        "-c",
+                        "filter.lfs.smudge=cat",
+                        "-c",
+                        "filter.lfs.required=false",
+                        "checkout-index",
+                        "-a",
+                        "-f",
+                        f"--prefix={snap_res.as_posix()}/",
+                    ],
+                    None,
+                )
+            )
+            for cmd, stdin_payload in cmds:
+                step_res = subprocess.run(
+                    cmd,
+                    cwd=git_root,
+                    env=idx_env,
+                    input=stdin_payload,
+                    capture_output=True,
+                    check=False,
+                )
+                if step_res.returncode != 0:
+                    tmp_dir.cleanup()
+                    return None
+
+        for gl_path in gitlinks:
+            resolved_gl = _resolve_safe_snapshot_dest(gl_path, snap_res)
+            if resolved_gl is not None and not resolved_gl[0].is_symlink():
+                resolved_gl[0].mkdir(parents=True, exist_ok=True)
+
+        created_symlinks: list[Path] = []
+        for blob_sha, sym_path in symlinks:
+            sym_dest = _materialize_snapshot_symlink(git_root, blob_sha, sym_path, snap_res)
+            if sym_dest is not None:
+                created_symlinks.append(sym_dest)
+
+        # Post-verification pass to neutralize multi-hop symlink chains and ELOOP cycles
+        for _ in range(len(created_symlinks) + 1):
+            replaced_any = False
+            for sym_dest in created_symlinks:
+                if not sym_dest.is_symlink():
+                    continue
+                escaped = False
+                try:
+                    if not sym_dest.resolve().is_relative_to(snap_res):
+                        escaped = True
+                except OSError:
+                    escaped = True
+                if escaped:
+                    sym_dest.unlink(missing_ok=True)
+                    sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
+                    replaced_any = True
+            if not replaced_any:
+                break
+    except OSError:
         tmp_dir.cleanup()
         return None
 
     src_cache_db = target_eidos / ".cache" / "index.db"
     snap_eidos = snap_root / eidos_rel_prefix
     if src_cache_db.is_file() and snap_eidos.is_dir():
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, sqlite3.Error):
             dst_cache_dir = snap_eidos / ".cache"
             dst_cache_dir.mkdir(parents=True, exist_ok=True)
             dst_db = dst_cache_dir / "index.db"
-            shutil.copy2(src_cache_db, dst_db)
-            with contextlib.suppress(sqlite3.Error), sqlite3.connect(dst_db) as snap_conn:
-                snap_conn.execute("UPDATE indexed_files SET mtime = -1.0;")
+            src_uri = f"{src_cache_db.resolve().as_uri()}?mode=ro"
+            with (
+                contextlib.closing(sqlite3.connect(src_uri, uri=True)) as src_conn,
+                contextlib.closing(sqlite3.connect(dst_db)) as dst_conn,
+            ):
+                src_conn.backup(dst_conn)
+                dst_conn.execute("UPDATE indexed_files SET mtime = -1.0;")
+                dst_conn.commit()
     return tmp_dir
 
 
 def _head_tree_has_symlink(git_root: Path, head_ref: str, sub_prefix: str, rel_target: str) -> bool:
     """Return True if any path segment of ``rel_target`` is a Git symlink (mode 120000) in ``head_ref``."""
+    if not is_safe_git_ref(head_ref):
+        return False
     parts = [seg for seg in rel_target.replace("\\", "/").split("/") if seg and seg != "."]
     if not parts:
         return False
@@ -100,9 +271,12 @@ def _head_tree_has_symlink(git_root: Path, head_ref: str, sub_prefix: str, rel_t
     for seg in parts:
         acc.append(seg)
         check_paths.append("/".join(acc))
+    if any(any(ch in p for ch in ("\x00", "\r", "\n")) for p in check_paths):
+        return False
+    check_set = set(check_paths)
     try:
         res = subprocess.run(
-            ["git", "ls-tree", head_ref, "--", *check_paths],
+            ["git", "-c", "core.quotePath=false", "ls-tree", "-z", "--end-of-options", head_ref, "--", *check_paths],
             cwd=git_root,
             capture_output=True,
             text=True,
@@ -110,9 +284,16 @@ def _head_tree_has_symlink(git_root: Path, head_ref: str, sub_prefix: str, rel_t
         )
     except OSError:
         return False
-    if res.returncode != 0:
+    if res.returncode != 0 or not res.stdout:
         return False
-    return any(line.startswith("120000 ") for line in res.stdout.splitlines())
+    for record in res.stdout.split("\0"):
+        if not record or "\t" not in record:
+            continue
+        meta, path = record.split("\t", 1)
+        mode = meta.split(" ", 1)[0]
+        if mode == "120000" and path in check_set:
+            return True
+    return False
 
 
 def _load_head_commit_config(
@@ -124,30 +305,38 @@ def _load_head_commit_config(
     """Load optional <eidos_dir>/eidos.yaml strictly from head_ref via git show (zero working-tree leakage)."""
     from eidos.core.workspace.config import CONFIG_FILENAME, parse_config_yaml_text
 
+    if not is_safe_git_ref(head_ref):
+        cfg_env_only, _errs, _sources = parse_config_yaml_text("", repo_root=None)
+        return cfg_env_only
+
     sub_prefix = ""
     if repo_root != git_root and repo_root.is_relative_to(git_root):
         sub_prefix = str(repo_root.relative_to(git_root)).replace("\\", "/").strip("/")
     clean_eidos_rel = eidos_rel_prefix.replace("\\", "/").strip("/")
     parts = [p for p in (sub_prefix, clean_eidos_rel, CONFIG_FILENAME) if p]
     rel_config = "/".join(parts)
+    if any(ch in rel_config for ch in ("\x00", "\r", "\n")):
+        cfg_env_only, _errs, _sources = parse_config_yaml_text("", repo_root=None)
+        return cfg_env_only
     obj_spec = f"{head_ref}:{rel_config}"
     raw_text = ""
     is_regular_blob = True
     try:
         ls_res = subprocess.run(
-            ["git", "ls-tree", head_ref, "--", rel_config],
+            ["git", "-c", "core.quotePath=false", "ls-tree", "-z", "--end-of-options", head_ref, "--", rel_config],
             cwd=git_root,
             capture_output=True,
             text=True,
             check=False,
         )
         if ls_res.returncode == 0:
-            ls_line = ls_res.stdout.strip().splitlines()[0] if ls_res.stdout.strip() else ""
-            if ls_line and not ls_line.startswith(("100644 ", "100755 ")):
+            records = [r for r in ls_res.stdout.split("\0") if r]
+            matched_rec = next((r for r in records if r.split("\t", 1)[-1] == rel_config), "")
+            if matched_rec and not matched_rec.startswith(("100644 ", "100755 ")):
                 is_regular_blob = False
-            elif ls_line:
+            elif matched_rec:
                 res = subprocess.run(
-                    ["git", "show", obj_spec],
+                    ["git", "show", "--end-of-options", obj_spec, "--"],
                     cwd=git_root,
                     capture_output=True,
                     text=True,

@@ -38,6 +38,183 @@ _AVDL_MESSAGE_RE = re.compile(
 )
 
 
+_DASH_FENCE_RE = re.compile(r"^[ \t]*(-{4,})[ \t]*$")
+_TICK_FENCE_RE = re.compile(r"^[ \t]*(`{3,})[^`\r\n]*$")
+_AVRO_BUILTIN_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "null",
+        "boolean",
+        "int",
+        "long",
+        "float",
+        "double",
+        "bytes",
+        "string",
+        "record",
+        "enum",
+        "array",
+        "map",
+        "fixed",
+        "union",
+        "error",
+        "protocol",
+    }
+)
+
+
+def strip_fenced_code_blocks(text: str) -> str:
+    """Strip fenced code blocks matching exact opening delimiter length (``-{4,}`` or `` `{3,} ``)."""
+    if not text or ("----" not in text and "```" not in text):
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        raw_line = lines[idx]
+        line_no_nl = raw_line.rstrip("\r\n")
+        m_fence = _DASH_FENCE_RE.match(line_no_nl) or _TICK_FENCE_RE.match(line_no_nl)
+        if m_fence:
+            fence = m_fence.group(1)
+            close_idx = idx + 1
+            while close_idx < total and lines[close_idx].strip() != fence:
+                close_idx += 1
+            if close_idx < total:
+                idx = close_idx + 1
+                continue
+        out.append(raw_line)
+        idx += 1
+    return "".join(out)
+
+
+def strip_c_comments(text: str, *, is_rust: bool = False) -> str:
+    """Single-pass comment stripper preserving string literals (``"..."``, ``'...'``, C# ``@"..."``, `` `...` ``, Rust raw strings)."""
+    if not text or ("//" not in text and "/*" not in text):
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                i += 2
+                while i < n and text[i] not in "\r\n":
+                    i += 1
+                continue
+            if nxt == "*":
+                end_c = text.find("*/", i + 2)
+                if end_c == -1:
+                    nl_cnt = text[i + 2 :].count("\n")
+                    if nl_cnt:
+                        out.append("\n" * nl_cnt)
+                    break
+                nl_cnt = text[i + 2 : end_c].count("\n")
+                if nl_cnt:
+                    out.append("\n" * nl_cnt)
+                else:
+                    out.append(" ")
+                i = end_c + 2
+                continue
+        # C# verbatim / verbatim-interpolated string (@"...", $@"...", @$"...")
+        if ch in ("@", "$"):
+            j = i
+            saw_at = False
+            while j < n and text[j] in ("@", "$"):
+                if text[j] == "@":
+                    saw_at = True
+                j += 1
+            if saw_at and j < n and text[j] == '"':
+                out.append(text[i : j + 1])
+                i = j + 1
+                while i < n:
+                    if text[i] == '"':
+                        if i + 1 < n and text[i + 1] == '"':
+                            out.append('""')
+                            i += 2
+                        else:
+                            out.append('"')
+                            i += 1
+                            break
+                    else:
+                        out.append(text[i])
+                        i += 1
+                continue
+        # Rust raw string r"..." / r#"..."#
+        if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            j = i + 1
+            while j < n and text[j] == "#":
+                j += 1
+            if j < n and text[j] == '"':
+                closing = '"' + ("#" * (j - i - 1))
+                end_r = text.find(closing, j + 1)
+                if end_r != -1:
+                    out.append(text[i : end_r + len(closing)])
+                    i = end_r + len(closing)
+                else:
+                    out.append(text[i:])
+                    break
+                continue
+        if ch == '"':
+            out.append('"')
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                elif c == '"':
+                    out.append('"')
+                    i += 1
+                    break
+                else:
+                    out.append(c)
+                    i += 1
+            continue
+        if ch == "`":
+            out.append("`")
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                elif c == "`":
+                    out.append("`")
+                    i += 1
+                    break
+                else:
+                    out.append(c)
+                    i += 1
+            continue
+        if ch == "'":
+            if is_rust:
+                m_char = re.match(r"^'(?:\\(?:'|[^'\r\n]+)|[^'\\\r\n])'", text[i:])
+                if m_char:
+                    out.append(m_char.group(0))
+                    i += m_char.end()
+                    continue
+            else:
+                j = i + 1
+                closed_sq = -1
+                while j < n and text[j] not in "\r\n":
+                    if text[j] == "\\" and j + 1 < n and text[j + 1] not in "\r\n":
+                        j += 2
+                    elif text[j] == "'":
+                        closed_sq = j
+                        break
+                    else:
+                        j += 1
+                if closed_sq != -1:
+                    out.append(text[i : closed_sq + 1])
+                    i = closed_sq + 1
+                    continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def strip_asciidoc_comments(body: str) -> str:
     """Strip AsciiDoc block comments (//// ... ////) and single-line comments (// ...) from contract body."""
     cleaned = re.sub(
@@ -50,17 +227,22 @@ def strip_asciidoc_comments(body: str) -> str:
 
 
 def iter_contract_interface_sections(body: str) -> list[str]:
-    """Return body sections eligible for reverse phantom-entry checks (excluding boundary/non-goal/out-of-scope sections)."""
-    heading_matches = list(re.finditer(r"(?m)^(==+)\s+(.+)$", body))
-    if not heading_matches:
-        return [body]
+    """Return body sections eligible for reverse phantom-entry checks (excluding boundary/non-goal/out-of-scope H2 sections)."""
+    stripped = strip_fenced_code_blocks(body)
+    h2_matches = list(re.finditer(r"(?m)^==\s+([^\r\n]+)$", stripped))
+    if not h2_matches:
+        return [stripped]
     sections: list[str] = []
-    for idx, hm in enumerate(heading_matches):
-        if NON_IFACE_HEADING_RE.search(hm.group(2)):
+    if h2_matches[0].start() > 0:
+        preamble = stripped[: h2_matches[0].start()]
+        if preamble.strip():
+            sections.append(preamble)
+    for idx, hm in enumerate(h2_matches):
+        if NON_IFACE_HEADING_RE.search(hm.group(1).strip()):
             continue
         start = hm.end()
-        end = heading_matches[idx + 1].start() if idx + 1 < len(heading_matches) else len(body)
-        sections.append(body[start:end])
+        end = h2_matches[idx + 1].start() if idx + 1 < len(h2_matches) else len(stripped)
+        sections.append(stripped[start:end])
     return sections
 
 
@@ -119,6 +301,7 @@ def check_forward_and_reverse_symbols(
     allowed_symbols: set[str] | None = None,
     entity_label: str,
     table_header_re: str,
+    fallback_table_header_re: str | None = None,
     backtick_prefixes: tuple[str, ...],
     token_pattern: str = r"[A-Za-z_][A-Za-z0-9_.:/-]*",
     case_insensitive: bool = False,
@@ -140,6 +323,7 @@ def check_forward_and_reverse_symbols(
     backtick_re = re.compile(rf"`\s*(?:{prefix_alt})\s+({token_pattern})(?:\s*\([^`]*\))?\s*`", re.IGNORECASE)
     cell_re = re.compile(rf"^{token_pattern}$")
     header_re = re.compile(table_header_re, re.IGNORECASE)
+    fallback_header_re = re.compile(fallback_table_header_re, re.IGNORECASE) if fallback_table_header_re else None
 
     seen_phantom: set[str] = set()
 
@@ -173,6 +357,11 @@ def check_forward_and_reverse_symbols(
                         if header_re.search(c):
                             target_col_idx = idx
                             break
+                    if target_col_idx is None and fallback_header_re is not None:
+                        for idx, c in enumerate(cells):
+                            if fallback_header_re.search(c):
+                                target_col_idx = idx
+                                break
                     continue
                 if target_col_idx is not None and target_col_idx < len(cells):
                     raw_cell = cells[target_col_idx].strip()
@@ -296,8 +485,7 @@ def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
             return
         _collect_avro_json_symbols(data, defined_types, defined_members)
     elif suffix == ".avdl":
-        stripped = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-        stripped = re.sub(r"//[^\r\n]*", "", stripped)
+        stripped = strip_c_comments(text)
         for m in _AVDL_TYPE_RE.finditer(stripped):
             defined_types.append(m.group(2))
         for m_msg in _AVDL_MESSAGE_RE.finditer(stripped):
@@ -317,8 +505,10 @@ def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
         spec_file.name,
         body,
         forward,
+        allowed_symbols=set(forward) | set(_AVRO_BUILTIN_KEYWORDS),
         entity_label="Avro symbol",
-        table_header_re=r"\b(?:record|enum|fixed|error|message|field|type|symbol)\b",
+        table_header_re=r"\b(?:name|symbol|record|enum|fixed|error|message|field)\b",
+        fallback_table_header_re=r"\btype\b",
         backtick_prefixes=("record", "enum", "fixed", "error", "message"),
         report=report,
     )
@@ -339,8 +529,7 @@ def verify_sql_ddl_contract(doc: SpecDocument, spec_file: Path | list[Path], rep
         except OSError:
             continue
         if path.suffix.lower() == ".prisma":
-            cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-            cleaned = re.sub(r"//[^\r\n]*", "", cleaned)
+            cleaned = strip_c_comments(text)
             for m in _PRISMA_DECL_RE.finditer(cleaned):
                 obj_name = m.group(2)
                 forward_objects.append(obj_name)

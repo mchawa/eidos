@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.ast_preprocess import (
+    _RUST_LIFETIME_AT_START_RE,
     CodeSymbol,
     _extract_sfc_script_blocks,
 )
@@ -36,13 +37,19 @@ class HttpEndpointMeta:
     auth_roles: tuple[str, ...] = ()
 
 
-def _blank_comments_outside_strings(content: str, *, hash_comments: bool) -> str:
+def _blank_comments_outside_strings(
+    content: str,
+    *,
+    hash_comments: bool,
+    rust_lifetimes: bool | None = None,
+) -> str:
     """Blank line/block comments outside quoted strings while preserving exact 1-based line offsets."""
     out: list[str] = []
     n = len(content)
     i = 0
     in_q: str | None = None
     triple_q: str | None = None
+    check_rust_lt = (not hash_comments) if rust_lifetimes is None else rust_lifetimes
     while i < n:
         ch = content[i]
         if triple_q is not None:
@@ -70,6 +77,12 @@ def _blank_comments_outside_strings(content: str, *, hash_comments: bool) -> str
             i += 3
             continue
         if ch in ("'", '"', "`"):
+            if check_rust_lt and ch == "'":
+                m_lt = _RUST_LIFETIME_AT_START_RE.match(content[i : i + 64])
+                if m_lt is not None and not content.startswith("://", i + m_lt.end()):
+                    out.append(ch)
+                    i += 1
+                    continue
             in_q = ch
             out.append(ch)
             i += 1
@@ -461,7 +474,11 @@ def _extract_polyglot_http_endpoints(
         if suffix == ".cs" and "Http" not in content and ".Map" not in content:
             return []
 
-    cleaned = _blank_comments_outside_strings(content, hash_comments=(suffix == ".py"))
+    cleaned = _blank_comments_outside_strings(
+        content,
+        hash_comments=(suffix == ".py"),
+        rust_lifetimes=(suffix == ".rs"),
+    )
     consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
     struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
     results: list[CodeSymbol] = []
@@ -601,7 +618,7 @@ def _extract_polyglot_http_endpoints(
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
         class_prefixes: dict[str, str] = {}
         for cls_sym in [s for s in struct_syms if s.kind == "class"]:
-            cls_start_idx = sum(len(ln) + 1 for ln in cleaned.splitlines()[: max(0, cls_sym.line_start - 1)])
+            cls_start_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
             window = cleaned[max(0, cls_start_idx - 240) : cls_start_idx + 180]
             m_ctrl = re.search(r"@Controller\s*\(\s*([^)]*)\)", window)
             if m_ctrl is not None:
@@ -711,7 +728,7 @@ def _extract_polyglot_http_endpoints(
     if suffix in (".java", ".kt", ".kts"):
         cls_prefixes: dict[str, str] = {}
         for cls_sym in [s for s in struct_syms if s.kind == "class"]:
-            cls_idx = sum(len(ln) + 1 for ln in cleaned.splitlines()[: max(0, cls_sym.line_start - 1)])
+            cls_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
             win = cleaned[max(0, cls_idx - 260) : cls_idx + 200]
             m_rm = re.search(r"@RequestMapping\s*\(([^)]*)\)", win)
             if m_rm:
@@ -1058,7 +1075,7 @@ def collect_aspnet_core_controller_bases(
     for _fp, content in cs_files_content:
         if not content or "class " not in content:
             continue
-        cleaned = _blank_comments_outside_strings(content, hash_comments=False)
+        cleaned = _blank_comments_outside_strings(content, hash_comments=False, rust_lifetimes=False)
         for cname, info in _collect_cs_class_metadata(cleaned).items():
             existing = merged.get(cname)
             if existing is None:
@@ -1339,7 +1356,9 @@ def _enrich_spring_endpoint_auth(
     for cls_sym in [s for s in struct_syms if s.kind == "class"]:
         start_ln = max(0, cls_sym.line_start - 1)
         end_ln = start_ln + 1
-        while end_ln < min(len(lines), start_ln + 12) and "{" not in lines[end_ln - 1]:
+        while end_ln < min(len(lines), start_ln + 12) and (
+            lines[end_ln - 1].lstrip().startswith("@") or "{" not in lines[end_ln - 1]
+        ):
             end_ln += 1
         win = "\n".join(lines[max(0, start_ln - 8) : end_ln])
         has_anon, has_auth, pols, roles = _parse_spring_auth_annotations(win)
@@ -1355,7 +1374,7 @@ def _enrich_spring_endpoint_auth(
         win_lines: list[str] = []
         for idx in range(ep_idx, max(-1, ep_idx - 10), -1):
             ln = lines[idx] if idx < len(lines) else ""
-            if idx < ep_idx and ("{" in ln or "}" in ln or ";" in ln):
+            if idx < ep_idx and (";" in ln or (not ln.lstrip().startswith("@") and ("{" in ln or "}" in ln))):
                 break
             win_lines.append(ln)
         for idx in range(ep_idx + 1, min(len(lines), ep_idx + 4)):
@@ -1425,7 +1444,9 @@ def _enrich_nestjs_endpoint_auth(
     for cls_sym in [s for s in struct_syms if s.kind == "class"]:
         start_ln = max(0, cls_sym.line_start - 1)
         end_ln = start_ln + 1
-        while end_ln < min(len(lines), start_ln + 12) and "{" not in lines[end_ln - 1]:
+        while end_ln < min(len(lines), start_ln + 12) and (
+            lines[end_ln - 1].lstrip().startswith("@") or "{" not in lines[end_ln - 1]
+        ):
             end_ln += 1
         win = "\n".join(lines[max(0, start_ln - 8) : end_ln])
         if "@Controller" not in win:
@@ -1446,7 +1467,7 @@ def _enrich_nestjs_endpoint_auth(
         win_lines: list[str] = []
         for idx in range(ep_idx, max(-1, ep_idx - 10), -1):
             ln = lines[idx] if idx < len(lines) else ""
-            if idx < ep_idx and ("{" in ln or "}" in ln or ";" in ln):
+            if idx < ep_idx and (";" in ln or (not ln.lstrip().startswith("@") and ("{" in ln or "}" in ln))):
                 break
             win_lines.append(ln)
         for idx in range(ep_idx + 1, min(len(lines), ep_idx + 4)):
@@ -1588,7 +1609,7 @@ def extract_http_endpoints_with_metadata(
     if suffix == ".cs":
         if "Http" not in content and ".Map" not in content:
             return []
-        cleaned = _blank_comments_outside_strings(content, hash_comments=False)
+        cleaned = _blank_comments_outside_strings(content, hash_comments=False, rust_lifetimes=False)
         struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
         return _extract_aspnet_core_endpoints(cleaned, struct_syms, base_controllers=base_controllers)
 
@@ -1611,7 +1632,11 @@ def extract_http_endpoints_with_metadata(
         )
     if not out:
         return out
-    cleaned = _blank_comments_outside_strings(content, hash_comments=(suffix == ".py"))
+    cleaned = _blank_comments_outside_strings(
+        content,
+        hash_comments=(suffix == ".py"),
+        rust_lifetimes=(suffix == ".rs"),
+    )
     if suffix in (".java", ".kt", ".kts"):
         return _enrich_spring_endpoint_auth(cleaned, struct_syms, out)
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
@@ -1645,7 +1670,11 @@ def _extract_polyglot_http_requests(
     seen: set[tuple[str, int]] = set()
 
     for block_text, line_offset in blocks:
-        cleaned = _blank_comments_outside_strings(block_text, hash_comments=(suffix == ".py"))
+        cleaned = _blank_comments_outside_strings(
+            block_text,
+            hash_comments=(suffix == ".py"),
+            rust_lifetimes=False,
+        )
         consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
 
         def _emit_req(
@@ -1731,7 +1760,8 @@ def _extract_polyglot_http_requests(
                     _emit_req("GET", norm_p, args[0], m_es.start(), close_idx)
 
         for m_ax_cfg in re.finditer(r"(?<![.\w$])axios\s*\(\s*\{", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_ax_cfg.end() - 2)
+            open_paren = cleaned.find("(", m_ax_cfg.start())
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, open_paren)
             m_url = re.search(r"\burl\s*:\s*([^,\n}]+)", args_txt)
             if m_url:
                 m_meth = re.search(r"\bmethod\s*:\s*[\"']([A-Za-z]+)[\"']", args_txt)

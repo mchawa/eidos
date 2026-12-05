@@ -230,9 +230,9 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
       const matchesSearch =
         !q ||
         (specSearchMap.get(s.id)?.includes(q) ?? false) ||
-        s.id.toLowerCase().includes(q) ||
-        s.title.toLowerCase().includes(q) ||
-        s.path.toLowerCase().includes(q);
+        (s.id || "").toLowerCase().includes(q) ||
+        (s.title || "").toLowerCase().includes(q) ||
+        (s.path || "").toLowerCase().includes(q);
       return matchesType && matchesSearch;
     });
   }, [data.specs, searchQuery, selectedType, specSearchMap]);
@@ -598,8 +598,8 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         }));
       } else {
         if (searchQuery) setSearchQuery("");
-        if (selectedType !== "ALL" && target.type !== selectedType) {
-          setSelectedType("ALL");
+        if (selectedType !== "all" && target.type !== selectedType) {
+          setSelectedType("all");
         }
       }
     }
@@ -664,8 +664,8 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         }));
       } else {
         if (searchQuery) setSearchQuery("");
-        if (selectedType !== "ALL" && matchedSpec.type !== selectedType) {
-          setSelectedType("ALL");
+        if (selectedType !== "all" && matchedSpec.type !== selectedType) {
+          setSelectedType("all");
         }
       }
       if (readerPaneRef.current) {

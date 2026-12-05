@@ -37,7 +37,7 @@ from eidos.core.spec.models import (
     resolve_entity_prefix_meta,
 )
 from eidos.core.spec.parser import YamlError, safe_load_yaml
-from eidos.core.spec.surface_validator import PublicSurfaceValidator
+from eidos.core.spec.surface_validator import PublicSurfaceValidator, _safe_glob
 from eidos.core.workspace.assets import get_v1_schemas_dir
 from eidos.core.workspace.config import (
     CONFIG_FILENAME,
@@ -1221,20 +1221,24 @@ class SpecValidator:
         resolved: list[Path] = []
         seen: set[Path] = set()
         for expanded in expand_brace_globs(p):
+            if not any(ch in expanded for ch in ("*", "?")):
+                matched_literal = False
+                for base in (repo_root, root_dir):
+                    cand = base / expanded
+                    if cand.exists():
+                        if cand not in seen:
+                            seen.add(cand)
+                            resolved.append(cand)
+                        matched_literal = True
+                        break
+                if matched_literal:
+                    continue
             if any(ch in expanded for ch in ("*", "?", "[")):
-                matches = sorted(repo_root.glob(expanded)) or sorted(root_dir.glob(expanded))
+                matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
                 for m in matches:
                     if m not in seen:
                         seen.add(m)
                         resolved.append(m)
-                continue
-            for base in (repo_root, root_dir):
-                cand = base / expanded
-                if cand.exists():
-                    if cand not in seen:
-                        seen.add(cand)
-                        resolved.append(cand)
-                    break
         return resolved
 
     def _resolve_source_path(self, repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:

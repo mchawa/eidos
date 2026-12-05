@@ -540,9 +540,10 @@ def find_untouched_consumers(
     except sqlite3.OperationalError:
         refs_by_file = {}
 
-    _ast_ident_cache: dict[str, set[str] | None] = {}
+    _ast_ident_cache: dict[str, tuple[set[str], set[str]] | None] = {}
     _IDENT_NODE_KINDS = (
         "identifier",
+        "simple_identifier",
         "property_identifier",
         "field_identifier",
         "type_identifier",
@@ -557,6 +558,8 @@ def find_untouched_consumers(
             "block_comment",
             "string",
             "string_literal",
+            "line_string_literal",
+            "multi_line_string_literal",
             "template_string",
             "interpreted_string_literal",
             "raw_string_literal",
@@ -565,11 +568,14 @@ def find_untouched_consumers(
         }
     )
 
-    def _collect_ast_non_comment_idents(src_file: str) -> set[str] | None:
-        """Return all identifier tokens outside comments and string literals using Tree-sitter (None if unreadable/unsupported)."""
+    def _collect_ast_non_comment_idents(src_file: str) -> tuple[set[str], set[str]] | None:
+        """Return ``(idents, idents_lower)`` outside comments/strings using Tree-sitter (None if unreadable/unsupported)."""
         if src_file in _ast_ident_cache:
             return _ast_ident_cache[src_file]
-        full_path = idx.root / src_file
+        if idx_root is None:
+            _ast_ident_cache[src_file] = None
+            return None
+        full_path = idx_root / src_file
         lang = AstGrepIndexer.LANGUAGE_MAP.get(full_path.suffix.lower())
         if not lang:
             _ast_ident_cache[src_file] = None
@@ -614,31 +620,37 @@ def find_untouched_consumers(
                         txt = nd.text().strip()
                         if txt:
                             idents.add(txt)
-        _ast_ident_cache[src_file] = idents
-        return idents
+        pair = (idents, {ident.lower() for ident in idents})
+        _ast_ident_cache[src_file] = pair
+        return pair
 
-    def _has_non_comment_ident(src_file: str, sym_name: str) -> bool:
-        """Return True if ``sym_name`` leaf appears as a real AST identifier outside comments/strings."""
+    def _has_non_comment_ident(src_file: str, sym_name: str, sym_tok: str) -> bool:
+        """Return True if ``sym_name`` leaf or resolved ``sym_tok`` appears as a real AST identifier outside comments/strings."""
         leaf = sym_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
         if not leaf:
             return False
-        idents = _collect_ast_non_comment_idents(src_file)
-        if idents is None:
+        cached_idents = _collect_ast_non_comment_idents(src_file)
+        if cached_idents is None:
             return True  # Fallback safely when unreadable or unsupported extension
-        return leaf in idents
+        idents, idents_lower = cached_idents
+        return leaf in idents or (bool(sym_tok) and sym_tok in idents_lower)
 
     def _match_symbol_in_file(
         src_file: str, sym_name: str, sym_tok: str, src_tokens: set[str]
     ) -> tuple[bool, list[int]]:
         """Check ``symbol_references`` first for exact call lines; fall back safely to non-comment tokens."""
         leaf_low = sym_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1].lower()
-        ref_lines = sorted(set(refs_by_file.get(src_file, {}).get(leaf_low, ())))
+        file_refs = refs_by_file.get(src_file, {})
+        raw_lines = list(file_refs.get(leaf_low, ()))
+        if sym_tok and sym_tok != leaf_low:
+            raw_lines.extend(file_refs.get(sym_tok, ()))
+        ref_lines = sorted(set(raw_lines))
         if ref_lines:
             return True, ref_lines
         if sym_tok not in src_tokens:
             return False, []
-        # Suppress comment/string-only token false positives while preserving constants and bare callbacks
-        if not _has_non_comment_ident(src_file, sym_name):
+        # Suppress comment/string-only token false positives while preserving constants, constructors, and bare callbacks
+        if not _has_non_comment_ident(src_file, sym_name, sym_tok):
             return False, []
         return True, []
 
@@ -731,12 +743,13 @@ def find_untouched_consumers(
 
         # Follow 1-hop re-export barrels / same-package facades (including wildcard barrels) for non-deleted targets.
         for mid_file, _mid_line, _mid_ent in facade_candidates.get(target_file, ()):
-            mid_tokens = tokens_by_file.get(mid_file, set())
-            reexported_syms = [
-                (sym_name, sym_tok) for sym_name, sym_tok in summary.symbol_tokens.items() if sym_tok in mid_tokens
-            ]
-            if not reexported_syms and _is_wildcard_barrel(idx, mid_file):
+            if _is_wildcard_barrel(idx, mid_file):
                 reexported_syms = list(summary.symbol_tokens.items())
+            else:
+                mid_tokens = tokens_by_file.get(mid_file, set())
+                reexported_syms = [
+                    (sym_name, sym_tok) for sym_name, sym_tok in summary.symbol_tokens.items() if sym_tok in mid_tokens
+                ]
             if not reexported_syms:
                 continue
             for hop2_file, (hop2_line, hop2_ent, _hop2_ns) in importers_by_target.get(mid_file, {}).items():

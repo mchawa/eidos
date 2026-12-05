@@ -17,7 +17,7 @@ from typing import Any
 import orjson
 
 from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
-from eidos.core.workspace.project import match_path_pattern
+from eidos.core.workspace.project import has_brace_glob, match_path_pattern
 from eidos.vcs.diff import _get_file_versions
 
 _logger = logging.getLogger(__name__)
@@ -419,7 +419,9 @@ class _SpecDiffInspector:
         cf_norm = cf.replace("\\", "/").strip("/")
         for p in _declared_source_patterns(_spec_frontmatter(old)):
             p_norm = p.replace("\\", "/").strip("/")
-            if (any(ch in p_norm for ch in "*?[") or p_norm == cf_norm) and match_path_pattern(cf, p) > 0:
+            if (
+                any(ch in p_norm for ch in "*?[") or has_brace_glob(p_norm) or p_norm == cf_norm
+            ) and match_path_pattern(cf, p) > 0:
                 return True
         return False
 

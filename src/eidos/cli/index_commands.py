@@ -11,6 +11,7 @@ from rich.table import Table
 from eidos.cli._shared import (
     _looks_like_path_hint,
     console,
+    echo_json,
     format_rel_eidos_paths,
     is_explicit_cli_path,
     load_cli_repo_config,
@@ -68,7 +69,7 @@ def index_status_cmd(
     status = idx.get_index_status()
 
     if json_output:
-        console.print_json(data=status)
+        echo_json(status)
         return
 
     grid = Table.grid(padding=(0, 2))
@@ -287,8 +288,8 @@ def index_sync_cmd(
 
         if json_output:
             sync_status = "clean" if (stats.was_clean and not force) else ("rebuilt" if force else "synchronized")
-            console.print_json(
-                data={
+            echo_json(
+                {
                     "status": sync_status,
                     "was_clean": stats.was_clean,
                     "forced": force,
@@ -409,7 +410,7 @@ def index_blast_radius_cmd(
         norm_confidence = normalize_confidence_level(min_confidence)
     except ValueError as exc:
         if json_output:
-            console.print_json(data={"error": str(exc)})
+            echo_json({"error": str(exc)})
         else:
             console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -438,8 +439,8 @@ def index_blast_radius_cmd(
     primary_entity_id = resolved_ids[0] if resolved_ids else symbol_or_path
 
     if json_output:
-        console.print_json(
-            data={
+        echo_json(
+            {
                 "entity_id": primary_entity_id,
                 "query": symbol_or_path,
                 "resolved_entities": resolved_ids,
@@ -517,7 +518,7 @@ def index_repo_map_cmd(
         }
         if nested_hints:
             payload["nested_subprojects"] = nested_hints
-        console.print_json(data=payload)
+        echo_json(payload)
     else:
         console.print(repo_map)
         if nested_hints:
@@ -562,7 +563,7 @@ def index_find_symbol_cmd(
         payload: dict[str, object] = {"query": query, "count": len(matches), "matches": matches}
         if nested_hints:
             payload["nested_subprojects"] = nested_hints
-        console.print_json(data=payload)
+        echo_json(payload)
         return
 
     if not matches:
@@ -639,7 +640,7 @@ def index_find_references_cmd(
         }
         if nested_hints:
             payload["nested_subprojects"] = nested_hints
-        console.print_json(data=payload)
+        echo_json(payload)
         return
 
     if not refs:
@@ -712,7 +713,7 @@ def index_semantic_cmd(
     if act == "status":
         status = idx.get_semantic_status()
         if json_output:
-            console.print_json(data=status)
+            echo_json(status)
             return
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="bold cyan", justify="right")
@@ -754,12 +755,12 @@ def index_semantic_cmd(
                 res = idx.setup_semantic(variant=eff_model, force=force)
         except Exception as exc:
             if json_output:
-                console.print_json(data={"error": str(exc)})
+                echo_json({"error": str(exc)})
             else:
                 console.print(f"[bold red]Error:[/bold red] {exc}")
             raise typer.Exit(code=1) from exc
         if json_output:
-            console.print_json(data=res)
+            echo_json(res)
         else:
             console.print(
                 f"[bold green]✓ Provisioned Harrier ONNX ({res['variant']}) in {res['model_dir']}.[/bold green] "
@@ -775,12 +776,12 @@ def index_semantic_cmd(
                 res = idx.sync_semantic(force=force)
         except Exception as exc:
             if json_output:
-                console.print_json(data={"error": str(exc)})
+                echo_json({"error": str(exc)})
             else:
                 console.print(f"[bold red]Error:[/bold red] {exc}")
             raise typer.Exit(code=1) from exc
         if json_output:
-            console.print_json(data=res)
+            echo_json(res)
         else:
             console.print(
                 f"[bold green]✓ Synchronized semantic embeddings in {res['duration_ms']:.2f}ms.[/bold green] "
@@ -790,7 +791,7 @@ def index_semantic_cmd(
 
     msg = f"Unknown semantic action '{action}'. Expected one of: status, setup, sync."
     if json_output:
-        console.print_json(data={"error": msg})
+        echo_json({"error": msg})
     else:
         console.print(f"[bold red]Error:[/bold red] {msg}")
     raise typer.Exit(code=1)
@@ -999,7 +1000,7 @@ def index_eval_cmd(
     if tier_norm not in ("anchor", "guardrails", "deep"):
         msg = f"Invalid --tier '{tier}'. Expected one of: anchor, guardrails, deep."
         if json_output:
-            console.print_json(data={"error": msg})
+            echo_json({"error": msg})
         else:
             console.print(f"[bold red]Error:[/bold red] {msg}")
         raise typer.Exit(code=1)

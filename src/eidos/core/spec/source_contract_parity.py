@@ -7,7 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from eidos.core.index.ast_http import _parse_cs_authorize_args
-from eidos.core.spec.cli_contract_parity import verify_cli_contract_commands
+from eidos.core.spec.cli_contract_parity import (
+    verify_cli_contract_commands,
+    verify_cli_contract_commands_multi,
+)
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import YamlError, safe_load_yaml
 from eidos.core.spec.schema_contract_parity import (
@@ -17,6 +20,7 @@ from eidos.core.spec.schema_contract_parity import (
     format_spec_target_label,
     iter_contract_interface_sections,
     strip_asciidoc_comments,
+    strip_c_comments,
 )
 
 _CODE_IFACE_EXTS = frozenset({".ts", ".tsx", ".d.ts", ".mts", ".cts", ".cs", ".go", ".rs", ".java", ".kt", ".kts"})
@@ -56,10 +60,10 @@ _TRPC_PROC_RE = re.compile(
 _TRPC_ROUTER_HINT_RE = re.compile(r"\b(?:createTRPCRouter|router)\s*\(\s*\{")
 
 _CS_SIGNALR_CLASS_RE = re.compile(
-    r"((?:\s*\[[^\]]+\]\s*)*)\bpublic\s+(?:partial\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*Hub(?:<[^>]+>)?\b"
+    r"((?:\[[^\]]+\]\s*)*)\bpublic\s+(?:partial\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*Hub(?:<[^>]+>)?\b"
 )
 _CS_HUB_METHOD_RE = re.compile(
-    r"((?:\s*\[[^\]]+\]\s*)*)\bpublic\s+(?:async\s+)?(?:virtual\s+|override\s+)?[A-Za-z0-9_<>,?\[\].\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
+    r"((?:\[[^\]]+\]\s*)*)\bpublic\s+(?:async\s+)?(?:virtual\s+|override\s+)?[A-Za-z0-9_<>,?\[\].\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
 _CS_SIGNALR_LIFECYCLE = frozenset({"OnConnectedAsync", "OnDisconnectedAsync", "Dispose"})
 _NEST_SUB_MSG_RE = re.compile(r"@SubscribeMessage\s*\(\s*[\"']([^\"']+)[\"']\s*\)")
@@ -79,9 +83,50 @@ _CS_CLI_CMD_RE = re.compile(r'\bnew\s+(?:Root)?Command\s*\(\s*"([A-Za-z0-9_:-]+)
 _CS_CLI_OPT_RE = re.compile(r'\bnew\s+Option(?:<[^>]+>)?\s*\(\s*"(--?[A-Za-z0-9_-]+)"')
 
 
-def _strip_c_comments(text: str) -> str:
-    cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    return re.sub(r"//[^\r\n]*", "", cleaned)
+def _strip_c_comments(text: str, *, is_rust: bool = False) -> str:
+    return strip_c_comments(text, is_rust=is_rust)
+
+
+def _strip_cs_or_jvm_member_metadata(chunk: str, lang: str) -> str:
+    """Strip C# ``[...]`` attributes or Java/Kotlin ``@Annotation(...)`` metadata before method scanning."""
+    if lang == "cs":
+        out: list[str] = []
+        depth = 0
+        for ch in chunk:
+            if ch == "[":
+                depth += 1
+            elif ch == "]" and depth > 0:
+                depth -= 1
+            elif depth == 0:
+                out.append(ch)
+        return "".join(out)
+    if lang == "jvm":
+        out_jvm: list[str] = []
+        i = 0
+        n = len(chunk)
+        while i < n:
+            if chunk[i] == "@":
+                m_ann = re.match(r"^@[A-Za-z_][A-Za-z0-9_.]*", chunk[i:])
+                if m_ann:
+                    i += m_ann.end()
+                    while i < n and chunk[i] in " \t":
+                        i += 1
+                    if i < n and chunk[i] == "(":
+                        pdepth = 0
+                        while i < n:
+                            if chunk[i] == "(":
+                                pdepth += 1
+                            elif chunk[i] == ")":
+                                pdepth -= 1
+                                if pdepth == 0:
+                                    i += 1
+                                    break
+                            i += 1
+                    continue
+            out_jvm.append(chunk[i])
+            i += 1
+        return "".join(out_jvm)
+    return chunk
 
 
 def _extract_brace_body(text: str, open_brace_idx: int) -> str:
@@ -117,11 +162,16 @@ def _extract_interface_methods(body_chunk: str, lang: str) -> list[str]:
             if m.group(1) not in _METHOD_STOPWORDS:
                 methods.append(m.group(1))
     else:
-        for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(", body_chunk):
+        cleaned_chunk = _strip_member_metadata_and_bodies(body_chunk, lang)
+        for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(", cleaned_chunk):
             cand = m.group(1)
             if cand not in _METHOD_STOPWORDS and not cand.startswith("_"):
                 methods.append(cand)
     return methods
+
+
+def _strip_member_metadata_and_bodies(body_chunk: str, lang: str) -> str:
+    return _strip_cs_or_jvm_member_metadata(body_chunk, lang)
 
 
 def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
@@ -132,11 +182,14 @@ def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Pat
 
     defined_symbols: list[str] = []
     for path in source_files:
+        low = path.name.lower()
         try:
-            text = _strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+            text = _strip_c_comments(
+                path.read_text(encoding="utf-8", errors="replace"),
+                is_rust=low.endswith(".rs"),
+            )
         except OSError:
             continue
-        low = path.name.lower()
         if low.endswith((".ts", ".tsx", ".d.ts", ".mts", ".cts")):
             pattern, lang = _TS_IFACE_RE, "ts"
         elif low.endswith(".cs"):
@@ -151,8 +204,9 @@ def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Pat
         for m in pattern.finditer(text):
             iface_name = m.group(1)
             defined_symbols.append(iface_name)
-            brace_pos = text.find("{", m.end() - 1)
-            if brace_pos != -1 and brace_pos - m.end() < 120:
+            search_start = m.end() - 1 if m.end() > 0 and text[m.end() - 1] == "{" else m.end()
+            brace_pos = text.find("{", search_start)
+            if brace_pos != -1 and brace_pos - search_start < 120 and ";" not in text[search_start:brace_pos]:
                 brace_body = _extract_brace_body(text, brace_pos)
                 defined_symbols.extend(_extract_interface_methods(brace_body, lang))
 
@@ -334,17 +388,29 @@ def verify_websocket_contract(
                         )
                     elif doc_mode == "authorize" and code_mode == "authorize":
                         for pol in doc_pols:
-                            if code_pols and pol not in code_pols:
+                            if pol not in code_pols:
                                 report.broken_references.append(
                                     f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents policy '{pol}' "
                                     f"not present on [Authorize] in '{target_label}'"
                                 )
                         for role in doc_roles:
-                            if code_roles and role not in code_roles:
+                            if role not in code_roles:
                                 report.broken_references.append(
                                     f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents role '{role}' "
                                     f"not present on [Authorize] in '{target_label}'"
                                 )
+
+
+def _extract_decorator_explicit_name(args_s: str, *, allow_uri: bool, token_re: str) -> str | None:
+    """Extract explicit ``name=`` (or ``uri=``) keyword arg, falling back only to a leading positional string arg."""
+    kw_pat = r"\b(?:name|uri)\s*=\s*" if allow_uri else r"\bname\s*=\s*"
+    m_kw = re.search(rf"{kw_pat}[\"']({token_re})[\"']", args_s)
+    if m_kw:
+        return m_kw.group(1)
+    m_pos = re.match(rf"^\s*[\"']({token_re})[\"'](?:\s*,|\s*$)", args_s)
+    if m_pos:
+        return m_pos.group(1)
+    return None
 
 
 def extract_mcp_symbols_from_text(suffix: str, text: str) -> tuple[list[str], list[str], list[str]]:
@@ -354,12 +420,16 @@ def extract_mcp_symbols_from_text(suffix: str, text: str) -> tuple[list[str], li
     prompts: list[str] = []
     if suffix == ".py":
         for m_dec in re.finditer(
-            r"@[A-Za-z_][A-Za-z0-9_.]*\.(tool|resource|prompt)\s*(?:\(([^)]*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
+            r"@[A-Za-z_][A-Za-z0-9_.]*\.(tool|resource|prompt)\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
             text,
         ):
             kind, args_s, fn_name = m_dec.group(1), m_dec.group(2) or "", m_dec.group(3)
-            m_explicit = re.search(r"(?:(?:name|uri)\s*=\s*)?[\"']([A-Za-z0-9_./:{}-]+)[\"']", args_s)
-            sym = m_explicit.group(1) if m_explicit else fn_name
+            explicit_sym = _extract_decorator_explicit_name(
+                args_s,
+                allow_uri=True,
+                token_re=r"[A-Za-z0-9_./:{}-]+",
+            )
+            sym = explicit_sym if explicit_sym else fn_name
             {"tool": tools, "resource": resources, "prompt": prompts}[kind].append(sym)
         for m_reg in re.finditer(
             r"\.(add_tool|register_tool|add_resource|register_resource|add_prompt|register_prompt)\s*\(\s*[\"']([A-Za-z0-9_./:{}-]+)[\"']",
@@ -459,8 +529,15 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
     other_files = [p for p in source_files if p.suffix.lower() != ".py"]
 
     # Safely delegate Python CLI entrypoints without ever calling read_text on a directory
-    for py_file in py_files:
-        verify_cli_contract_commands(doc, py_file, report)
+    if len(py_files) == 1:
+        verify_cli_contract_commands(doc, py_files[0], report)
+    elif len(py_files) > 1:
+        verify_cli_contract_commands_multi(
+            doc,
+            py_files,
+            report,
+            target_label=format_spec_target_label(spec_file),
+        )
 
     if not other_files:
         return
@@ -469,11 +546,14 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
     flags: list[str] = []
 
     for path in other_files:
+        suffix = path.suffix.lower()
         try:
-            text = _strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+            text = _strip_c_comments(
+                path.read_text(encoding="utf-8", errors="replace"),
+                is_rust=(suffix == ".rs"),
+            )
         except OSError:
             continue
-        suffix = path.suffix.lower()
         if suffix == ".go":
             for m in _COBRA_USE_RE.finditer(text):
                 commands.append(m.group(1))

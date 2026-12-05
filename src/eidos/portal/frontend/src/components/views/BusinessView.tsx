@@ -131,14 +131,14 @@ export function BusinessView({
     if (!query) return policies;
     return policies.filter(
       (p) =>
-        p.id.toLowerCase().includes(query) ||
-        p.title.toLowerCase().includes(query) ||
-        p.category.toLowerCase().includes(query) ||
-        p.severity?.toLowerCase().includes(query) ||
+        (p.id || "").toLowerCase().includes(query) ||
+        (p.title || "").toLowerCase().includes(query) ||
+        (p.category || "").toLowerCase().includes(query) ||
+        (p.severity || "").toLowerCase().includes(query) ||
         p.invariants?.some(
           (inv) =>
-            inv.id.toLowerCase().includes(query) ||
-            inv.rule.toLowerCase().includes(query)
+            (inv.id || "").toLowerCase().includes(query) ||
+            (inv.rule || "").toLowerCase().includes(query)
         )
     );
   }, [policies, query]);
@@ -147,11 +147,11 @@ export function BusinessView({
     if (!query) return domains;
     return domains.filter(
       (d) =>
-        d.id.toLowerCase().includes(query) ||
-        d.title.toLowerCase().includes(query) ||
-        d.mission?.toLowerCase().includes(query) ||
-        d.classification?.toLowerCase().includes(query) ||
-        d.boundaries?.responsibilities?.some((r) => r.toLowerCase().includes(query))
+        (d.id || "").toLowerCase().includes(query) ||
+        (d.title || "").toLowerCase().includes(query) ||
+        (d.mission || "").toLowerCase().includes(query) ||
+        (d.classification || "").toLowerCase().includes(query) ||
+        d.boundaries?.responsibilities?.some((r) => (r || "").toLowerCase().includes(query))
     );
   }, [domains, query]);
 
@@ -159,11 +159,11 @@ export function BusinessView({
     if (!query) return personas;
     return personas.filter(
       (p) =>
-        p.id.toLowerCase().includes(query) ||
-        p.title.toLowerCase().includes(query) ||
-        p.role?.toLowerCase().includes(query) ||
-        p.archetype?.toLowerCase().includes(query) ||
-        p.goals?.some((g) => g.toLowerCase().includes(query))
+        (p.id || "").toLowerCase().includes(query) ||
+        (p.title || "").toLowerCase().includes(query) ||
+        (p.role || "").toLowerCase().includes(query) ||
+        (p.archetype || "").toLowerCase().includes(query) ||
+        p.goals?.some((g) => (g || "").toLowerCase().includes(query))
     );
   }, [personas, query]);
 
@@ -172,11 +172,11 @@ export function BusinessView({
     if (!query) return list;
     return list.filter(
       (inv) =>
-        inv.id.toLowerCase().includes(query) ||
+        (inv.id || "").toLowerCase().includes(query) ||
         humanizeInvariantTitle(inv).toLowerCase().includes(query) ||
-        inv.rule.toLowerCase().includes(query) ||
-        (inv.category && inv.category.toLowerCase().includes(query)) ||
-        (inv.test_binding && inv.test_binding.toLowerCase().includes(query))
+        (inv.rule || "").toLowerCase().includes(query) ||
+        (inv.category || "").toLowerCase().includes(query) ||
+        (inv.test_binding || "").toLowerCase().includes(query)
     );
   }, [invariants, query]);
 
