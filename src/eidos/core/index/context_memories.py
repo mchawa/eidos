@@ -495,6 +495,8 @@ def attach_context_memories(
     today: date | None = None,
     tier_caps: dict[str, tuple[int, int]] | None = None,
     commit_drift_threshold: int | None = None,
+    query_embedding: Any | None = None,
+    freshness_cache: dict[str, tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Select, rank, and freshness-annotate active team operational memories for a context slice."""
     rows = conn.execute(
@@ -584,6 +586,7 @@ def attach_context_memories(
             include_types=("agent/memory",),
             use_semantic=use_semantic,
             eidos_dir=eidos_dir,
+            query_embedding=query_embedding,
         )
         for rank_idx, hit in enumerate(fts_hits):
             mid = str(hit.get("id") or "")
@@ -618,17 +621,34 @@ def attach_context_memories(
     if not batch_inputs:
         return []
 
-    catalog_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall()}
-    freshness_map = resolve_memory_freshness_batch(
-        repo_root,
-        batch_inputs,
-        catalog_ids,
-        conn=conn,
-        db_path=db_path,
-        today=today,
-        commit_drift_threshold=effective_threshold,
-        eidos_dir=eidos_dir,
-    )
+    if freshness_cache is not None:
+        missing_inputs = [(mid, fm) for mid, fm in batch_inputs if mid not in freshness_cache]
+        if missing_inputs:
+            catalog_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall()}
+            computed = resolve_memory_freshness_batch(
+                repo_root,
+                missing_inputs,
+                catalog_ids,
+                conn=conn,
+                db_path=db_path,
+                today=today,
+                commit_drift_threshold=effective_threshold,
+                eidos_dir=eidos_dir,
+            )
+            freshness_cache.update(computed)
+        freshness_map = {mid: freshness_cache[mid] for mid, _ in batch_inputs if mid in freshness_cache}
+    else:
+        catalog_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall()}
+        freshness_map = resolve_memory_freshness_batch(
+            repo_root,
+            batch_inputs,
+            catalog_ids,
+            conn=conn,
+            db_path=db_path,
+            today=today,
+            commit_drift_threshold=effective_threshold,
+            eidos_dir=eidos_dir,
+        )
 
     ranked_anchored = sorted(
         anchored_pool,

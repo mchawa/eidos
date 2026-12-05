@@ -796,3 +796,147 @@ def index_health_cmd(
         preview = ", ".join(src["unowned_files"][:10])
         suffix = f" (+{len(src['unowned_files']) - 10} more)" if len(src["unowned_files"]) > 10 else ""
         console.print(f"\n[bold yellow]Unowned Code Files:[/bold yellow] {preview}{suffix}")
+
+
+@index_app.command("eval")
+def index_eval_cmd(
+    commits: int = typer.Option(
+        100,
+        "--commits",
+        min=1,
+        help="Maximum number of recent non-merge Git commits to replay.",
+    ),
+    max_files: int = typer.Option(
+        15,
+        "--max-files",
+        min=1,
+        help="Skip bulk commits touching more than this many files.",
+    ),
+    top_k: int = typer.Option(
+        5,
+        "--top-k",
+        min=1,
+        help="Rank cutoff K for search Recall@K and MRR evaluation.",
+    ),
+    tier: str = typer.Option(
+        "guardrails",
+        "--tier",
+        help="Context slicing tier to evaluate: anchor, guardrails, or deep.",
+    ),
+    semantic: bool = typer.Option(
+        True,
+        "--semantic/--no-semantic",
+        help="Enable or disable Harrier ONNX Hybrid RRF during retrieval evaluation when provisioned.",
+    ),
+    compare_semantic: bool = typer.Option(
+        False,
+        "--compare-semantic",
+        help="Run both lexical BM25 and Harrier Hybrid RRF passes side-by-side when embeddings are ready.",
+    ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        "-p",
+        help="Path to eidos directory (defaults to ./eidos).",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Output retrieval evaluation metrics as machine-readable JSON.",
+    ),
+):
+    """Evaluate retrieval localization quality (Recall@K, MRR, Hit@Budget, blind spots) by replaying local Git commit history."""
+    tier_norm = tier.strip().lower()
+    if tier_norm not in ("anchor", "guardrails", "deep"):
+        msg = f"Invalid --tier '{tier}'. Expected one of: anchor, guardrails, deep."
+        if json_output:
+            console.print_json(data={"error": msg})
+        else:
+            console.print(f"[bold red]Error:[/bold red] {msg}")
+        raise typer.Exit(code=1)
+
+    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
+    idx = get_architectural_index(eidos_dir=eidos_dir)
+    result = idx.evaluate_retrieval(
+        window_commits=commits,
+        max_files_per_commit=max_files,
+        top_k=top_k,
+        tier=tier_norm,
+        use_semantic=eff_semantic,
+        compare_semantic=compare_semantic,
+    )
+
+    if json_output:
+        typer.echo(orjson.dumps(result, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        return
+
+    status = str(result.get("status") or "")
+    if status != "ok":
+        console.print(
+            f"[bold yellow]Retrieval eval skipped ({escape(status)}):[/bold yellow] "
+            f"scanned {result.get('commits_scanned', 0)} commit(s)."
+        )
+        return
+
+    table = Table(
+        title=f"Eidos Git-History Retrieval Evaluation ({result['mode']}, tier={result['tier']})",
+        show_header=True,
+        header_style="bold magenta",
+    )
+    table.add_column("Metric", style="bold cyan")
+    table.add_column("Value", justify="right", style="bold white")
+    table.add_row("Commits Evaluated", f"{result['commits_evaluated']} / {result['commits_scanned']} scanned")
+    table.add_row(f"Search Recall@{result['top_k']}", f"{result['search_recall_at_k'] * 100:.1f}%")
+    table.add_row(f"Search MRR@{result['top_k']}", f"{result['search_mrr']:.3f}")
+    table.add_row("Context Hit@Budget", f"{result['context_hit_rate'] * 100:.1f}%")
+    table.add_row("Context Component Recall", f"{result['context_component_recall'] * 100:.1f}%")
+    table.add_row("Context File Recall", f"{result['context_file_recall'] * 100:.1f}%")
+    table.add_row("Mean Context Tokens", f"{result['mean_context_tokens']:.1f}")
+    table.add_row("Elapsed", f"{result['duration_ms']:.1f} ms")
+    console.print(table)
+
+    sem_cmp = result.get("semantic_comparison")
+    if isinstance(sem_cmp, dict):
+        if sem_cmp.get("status") == "ok":
+            cmp_tbl = Table(title="Lexical BM25 vs. Hybrid RRF Comparison", show_header=True)
+            cmp_tbl.add_column("Metric", style="bold cyan")
+            cmp_tbl.add_column("Lexical", justify="right")
+            cmp_tbl.add_column("Hybrid RRF", justify="right")
+            cmp_tbl.add_column("Delta", justify="right")
+            for key, label in (
+                ("search_recall_at_k", f"Search Recall@{result['top_k']}"),
+                ("search_mrr", f"Search MRR@{result['top_k']}"),
+                ("context_hit_rate", "Context Hit@Budget"),
+                ("context_component_recall", "Context Component Recall"),
+            ):
+                lv = float(sem_cmp["lexical"][key])
+                hv = float(sem_cmp["hybrid_rrf"][key])
+                dv = float(sem_cmp["delta"][key])
+                delta_style = "bold green" if dv > 0 else ("bold red" if dv < 0 else "dim")
+                cmp_tbl.add_row(label, f"{lv:.3f}", f"{hv:.3f}", f"[{delta_style}]{dv:+.3f}[/{delta_style}]")
+            console.print(cmp_tbl)
+        else:
+            console.print(
+                f"[dim]Semantic comparison unavailable: {escape(str(sem_cmp.get('reason') or sem_cmp.get('status')))}[/dim]"
+            )
+
+    blind_spots = result.get("blind_spot_components") or []
+    if blind_spots:
+        bs_tbl = Table(title="Blind-Spot Components (Lowest Context Recall)", show_header=True)
+        bs_tbl.add_column("Component", style="bold yellow")
+        bs_tbl.add_column("Commits", justify="right")
+        bs_tbl.add_column("Recall", justify="right")
+        bs_tbl.add_column("Sample Missed Subject", style="dim")
+        for bs in blind_spots[:8]:
+            sample = (bs.get("sample_missed_subjects") or [""])[0]
+            bs_tbl.add_row(
+                f"{escape(str(bs['component_id']))} ({escape(str(bs['title']))})",
+                str(bs["commits"]),
+                f"{float(bs['context_recall']) * 100:.1f}%",
+                escape(str(sample)[:72]),
+            )
+        console.print(bs_tbl)
+
+    console.print(f"[dim]Note: {escape(str(result.get('note') or ''))}[/dim]")

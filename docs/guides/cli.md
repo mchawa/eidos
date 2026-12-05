@@ -466,6 +466,26 @@ Options:
 * `--json`: Output governance health scorecard metrics as machine-readable JSON.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
+#### `eidos index eval`
+Deterministically evaluate spec-to-code retrieval localization quality (`Recall@K`, `MRR`, `Context Hit@Budget`, component/file recall, and `blind_spot_components`) by replaying recent local non-merge Git commit subjects against the synced SQLite index over a strictly read-only connection (`PRAGMA query_only = ON`) with zero external AI calls. Single-index replay measures upper-bound vocabulary alignment against the current synced specs.
+
+```bash
+eidos index eval
+eidos index eval --commits 100 --max-files 15 --top-k 5 --tier guardrails
+eidos index eval --no-semantic --json
+eidos index eval --compare-semantic
+```
+
+Options:
+* `--commits INTEGER`: Maximum number of recent non-merge Git commits to replay (default: `100`).
+* `--max-files INTEGER`: Skip bulk commits touching more than this many files (default: `15`).
+* `--top-k INTEGER`: Rank cutoff `K` for search Recall@K and MRR (default: `5`).
+* `--tier TEXT`: Context slicing tier to evaluate (`anchor`, `guardrails`, or `deep`; default: `guardrails`).
+* `--semantic / --no-semantic`: Enable or disable Harrier ONNX Hybrid RRF during evaluation when provisioned (defaults to `context.semantic.enabled`).
+* `--compare-semantic`: Run both lexical BM25 and Harrier Hybrid RRF passes side-by-side when embeddings are ready.
+* `--json`: Output retrieval evaluation metrics as machine-readable JSON.
+* `-p, --path PATH`: Path to specifications directory (default: `eidos`).
+
 ---
 
 ### `eidos memory`

@@ -1,0 +1,176 @@
+---
+type: delta/mutation
+id: DLT-2026-193-ADD-DETERMINISTIC-4F6F
+title: Add Deterministic Git-History Retrieval Evaluation Harness
+status: applied
+intent:
+  kind: feature
+  motivation: Provide a 100% local, zero-AI-call retrieval evaluation harness (`eidos index eval`) that replays recent Git commits against the current synced SQLite index as a vocabulary-alignment and upper-bound localization diagnostic—feeding commit subjects into `eidos index search` (excluding `delta/mutation`, `agent/memory`, and `product/exploration`) and `eidos context -t` (lexical BM25 and optional Harrier Hybrid RRF) and scoring Recall@K, MRR, and budget hit-rate against the components and files edited in each commit—so teams can objectively detect blind-spot components and tune retrieval settings in seconds.
+mutations:
+  - operation: add
+    target: CMP-RETRIEVAL-EVAL-HARNESS
+    details: "Introduce standalone C4 Level 3 component CMP-RETRIEVAL-EVAL-HARNESS (src/eidos/core/index/eval_harness.py) under CNT-EIDOS-INDEX implementing deterministic Git-history commit replay evaluation (evaluate_retrieval_from_git_history) over a strictly read-only SQLite connection (PRAGMA query_only = ON), monorepo-safe git log mining (-c diff.relative=false with subproject_prefix stripping and nested sub-project exclusion mirroring cochange.py), commit filtering (excluding merge commits, bulk refactors exceeding max_files_per_commit, spec-only/test-only commits, and trivial commit subjects), Recall@K / MRR / Hit@Budget scoring across component and file targets (excluding delta/mutation, agent/memory, and product/exploration from FTS search so SpecDelta titles cannot contaminate metrics), single-pass query embedding reuse for --compare-semantic, and blind-spot component ranking."
+    expect:
+      frontmatter:
+        type: tech/component
+        id: CMP-RETRIEVAL-EVAL-HARNESS
+        container: CNT-EIDOS-INDEX
+        status: active
+        source_path: src/eidos/core/index/eval_harness.py
+      body:
+        contains:
+          - "evaluate_retrieval_from_git_history"
+          - "Recall@K"
+          - "MRR"
+          - "blind_spot_components"
+          - "query_only"
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: Record DEC-INDEX-GIT-REPLAY-RETRIEVAL-EVAL in CNT-EIDOS-INDEX.decisions documenting why commit-history replay runs read-only (PRAGMA query_only = ON, zero ONNX worker spawning, zero memory_freshness_cache writes) against the synced SQLite index with zero external LLM calls (POL-ZERO-AI-CALL-DEPENDENCY), why hindsight vocabulary in the current index makes replay an upper-bound vocabulary-alignment diagnostic rather than leak-free pre-commit forecasting, why delta/mutation/agent/memory/product/exploration are excluded from search scoring, and rejected alternatives (requiring LLM judges or checked-in synthetic golden datasets), and list CMP-RETRIEVAL-EVAL-HARNESS in Internal Structure prose.
+    expect:
+      frontmatter:
+        status: active
+        decisions.id:
+          - "DEC-INDEX-GIT-REPLAY-RETRIEVAL-EVAL"
+      body:
+        contains:
+          - "DEC-INDEX-GIT-REPLAY-RETRIEVAL-EVAL"
+          - "CMP-RETRIEVAL-EVAL-HARNESS"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: Expose ArchitecturalIndex.evaluate_retrieval(window_commits=100, max_files_per_commit=15, top_k=5, tier='guardrails', use_semantic=None, compare_semantic=False, sync=True) in src/eidos/core/index/graph_index.py performing any requested initial structural sync up front (without force_new=True per MEM-AVOID-FORCE-NEW-TRUE-AND-STALE-8A15) before delegating read-only replay to CMP-RETRIEVAL-EVAL-HARNESS, and update graph-storage.adoc Public Surface.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/storage.py
+          - src/eidos/core/index/graph_index.py
+      body:
+        contains:
+          - "evaluate_retrieval"
+          - "CMP-RETRIEVAL-EVAL-HARNESS"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Extend `build_tiered_context_slice` in src/eidos/core/index/context.py with optional `query_embedding: Any | None = None` (forwarded into both `execute_fts_query` passes so `--compare-semantic` encodes each commit subject once rather than 3x) and `persist_memory_freshness: bool = True` (passing `db_path=None` into `attach_context_memories` when `False` so read-only replay never writes to `memory_freshness_cache` or spawns semantic catch-up workers via `eidos_dir=None`), and update tiered-context-compressor.adoc Public Surface."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/context.py
+          - src/eidos/core/index/context_globs.py
+          - src/eidos/core/index/context_models.py
+          - src/eidos/core/index/context_memories.py
+      body:
+        contains:
+          - "query_embedding"
+          - "persist_memory_freshness"
+  - operation: modify
+    target: CMP-CLI-INDEX-COMMANDS
+    details: Add `index_eval_cmd` (`eidos index eval`) in src/eidos/cli/index_commands.py with --commits, --max-files, --top-k, --tier, --semantic/--no-semantic, --compare-semantic, --path, and --json options (honoring monorepo sub-project scoping via require_cli_eidos_dir), render Rich summary + blind-spot component table or machine-readable orjson output, regenerate tests/fixtures/cli_command_tree.json (MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B), and update cli-index-commands.adoc Public Surface.
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/index_commands.py
+      body:
+        contains:
+          - "index_eval_cmd"
+          - "eval"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: "Bump CTR-EIDOS-CLI version to 3.3.0 documenting `eidos index eval` (`- eval [OPTIONS]: ...` with literal `eidos index eval` in prose) and its flags (--commits, --max-files, --top-k, --tier, --semantic/--no-semantic, --compare-semantic, --path, --json)."
+    expect:
+      frontmatter:
+        version: "3.3.0"
+        status: active
+      body:
+        contains:
+          - "eidos index eval"
+          - "--compare-semantic"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: Bump CAP-AST-CODE-GRAPH version to 1.16.0, append CMP-RETRIEVAL-EVAL-HARNESS to technical.components, and register INV-INDEX-GIT-REPLAY-EVAL.
+    expect:
+      frontmatter:
+        version: "1.16.0"
+        technical.components:
+          - "CMP-RETRIEVAL-EVAL-HARNESS"
+        technical.invariants.id:
+          - "INV-INDEX-GIT-REPLAY-EVAL"
+      body:
+        contains:
+          - "INV-INDEX-GIT-REPLAY-EVAL"
+          - "CMP-RETRIEVAL-EVAL-HARNESS"
+  - operation: add
+    target: INV-INDEX-GIT-REPLAY-EVAL
+    details: Bind INV-INDEX-GIT-REPLAY-EVAL to tests/test_eval_harness.py::test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks verifying deterministic Recall@K, MRR, and Hit@Budget calculation on synthetic Git history (including nested monorepo sub-project path stripping), exclusion of delta/mutation/agent/memory/product/exploration from search scoring, blind-spot component ranking, single-pass query embedding reuse and graceful fallback on --compare-semantic when embeddings are unavailable, and strictly read-only replay execution (PRAGMA query_only = ON, zero index.db writes, zero background ONNX worker spawns, and zero working-tree mutations during replay).
+    expect:
+      frontmatter:
+        rule: "evaluate_retrieval"
+        test_binding: "tests/test_eval_harness.py::test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: Document `eidos index eval` usage, flags, blind-spot interpretation, hindsight-bias framing, and lexical vs. semantic comparison workflow in docs/guides/cli.md (using `|` or separate examples—never `/`-joined `--semantic/--no-semantic`—inside bash fences per tests/test_docs_sync.py and MEM-AVOID-NESTED-FLAG-TOKENS-INSIDE-1C5E) and update docs-user-guides.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/guides
+      body:
+        contains:
+          - "eidos index eval"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: Document deterministic Git-history retrieval evaluation (Recall@K, MRR, Hit@Budget, blind-spot diagnostics, and upper-bound hindsight framing) and CMP-RETRIEVAL-EVAL-HARNESS in docs/concepts/architectural-index.md and update docs-core-concepts.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/concepts
+      body:
+        contains:
+          - "CMP-RETRIEVAL-EVAL-HARNESS"
+vcs:
+  branch: main
+  base_commit: a8119e84f6b57e5feb1a249b6cee574b39e1630a
+---
+= SpecDelta: Add Deterministic Git-History Retrieval Evaluation Harness
+:toc: left
+
+== Problem Statement
+Teams adopting Eidos—and Eidos maintainers tuning FTS5 BM25 weights, synonyms, Harrier Hybrid RRF embeddings, or context budgets—currently have no fast, deterministic way to measure whether their living specifications actually localize real engineering tasks. Empirical evaluations such as `EXP-2026-010` and `EXP-2026-011` required manual multi-agent A/B benchmarks taking hours.
+
+Every Git repository already contains a domain-specific evaluation corpus: recent commit subjects paired with the exact source files (and owning `CMP-*` / `CNT-*` entities) modified in each commit. Replaying local `git log` deterministically against `eidos index search` and `eidos context -t` requires zero external LLM calls (`POL-ZERO-AI-CALL-DEPENDENCY`), zero SQLite schema migrations (remains on `SCHEMA_VERSION` `2.25.0`), and immediately exposes "blind-spot components" whose spec prose and ubiquitous language fail to match real developer vocabulary.
+
+This SpecDelta is **Stage 1** of the four-part intelligence sequence (`DLT-2026-193` -> `DLT-2026-194` -> `DLT-2026-195` -> `DLT-2026-196`) and executes first against `CTR-EIDOS-CLI` `3.2.0` and `CAP-AST-CODE-GRAPH` `1.15.0`. Implement and commit each stage cleanly before starting the next (refreshing `vcs.base_commit` on downstream deltas) so concurrent untracked deltas do not mask Planned-Mode `eidos drift` checks.
+
+== Proposed Specification Changes
+* **`CMP-RETRIEVAL-EVAL-HARNESS` (New Component under `CNT-EIDOS-INDEX`)**: Add `src/eidos/core/index/eval_harness.py` providing `evaluate_retrieval_from_git_history(...)`:
+  * Mines up to `window_commits` (default `100`) non-merge local commits via `git -C <repo_root> -c core.quotepath=false -c diff.relative=false log --no-merges --name-only ... -- .`, stripping `subproject_prefix` in nested monorepo sub-projects and excluding nested child sub-projects (mirroring `src/eidos/core/index/cochange.py`).
+  * Filters out non-evaluative commits deterministically: commits touching `> max_files_per_commit` (default `15`), commits with zero currently-owned governed non-test source files (e.g., spec-only, docs-only, or deleted-file commits), and trivial subjects (`< 12` non-whitespace chars or matching revert/merge/release bump patterns such as `bump version`, `Merge branch`).
+  * Maps each commit's touched governed source files to ground-truth owning `CMP-*` (falling back to `CNT-*`) entities via the indexed ownership map.
+  * Opens a dedicated read-only SQLite connection (`PRAGMA query_only = ON`) for the entire replay phase (strictly after any initial structural `sync()` requested by `ArchitecturalIndex.evaluate_retrieval(..., sync=True)`). During replay, passes `eidos_dir=None` (preventing `_maybe_trigger_semantic_catchup_for_query` background ONNX spawns and `_refresh_stale_embeddings_for_query` inline mutations) and `persist_memory_freshness=False` (preventing `save_memory_freshness_cache` writes).
+  * Evaluates each commit subject (stripping conventional-commit prefixes like `feat(scope):` while preserving scope tokens) against:
+    . `execute_fts_query` with `exclude_types=("delta/mutation", "agent/memory", "product/exploration")` so historical SpecDelta titles never contaminate `search` Recall@K or MRR; maps `CAP-*`/`INV-*` hits back to their bound `CMP-*`/`CNT-*` entities deterministically so `search` scores component recall consistently.
+    . `build_tiered_context_slice(..., persist_memory_freshness=False, query_embedding=...)` measuring `context` Hit@Budget (at least one ground-truth component surfaced within the tier budget) and Component Recall (`|matched_gt_components| / |gt_components|`), plus file-ownership recall.
+  * Aggregates macro metrics (`commits_evaluated`, `commits_skipped_by_reason`, `search_recall_at_k`, `search_mrr`, `context_hit_rate`, `context_component_recall`, `mean_context_tokens`) and ranks `blind_spot_components` (components with `>= 2` ground-truth commits and lowest recall, including sample missed commit subjects).
+  * When `compare_semantic=True`, checks `is_semantic_index_complete(conn)` up front; when ready, encodes each commit subject **once** via `CMP-SEMANTIC-EMBEDDING-ENGINE` and passes the precomputed `query_embedding` into both `execute_fts_query` and `build_tiered_context_slice` (avoiding 3x redundant ONNX forward passes), reporting side-by-side `lexical` vs `hybrid_rrf` deltas (or graceful `semantic_unavailable` status with zero crash when ONNX/embeddings are absent).
+  * Handles shallow clones (`< 5` commits) and non-Git directories gracefully with explicit `status: "insufficient_history" | "not_git_repo"` and exit code `0`.
+* **`CNT-EIDOS-INDEX`, `CMP-GRAPH-STORAGE` & `CMP-TIERED-CONTEXT-COMPRESSOR`**:
+  * Record `DEC-INDEX-GIT-REPLAY-RETRIEVAL-EVAL` in `CNT-EIDOS-INDEX.decisions` explicitly documenting that single-index replay against current `specs_fts` / `spec_embeddings` is an **upper-bound vocabulary-alignment diagnostic** (subject to hindsight vocabulary from post-commit symbols and prose), not leak-free pre-commit forecasting.
+  * Expose `ArchitecturalIndex.evaluate_retrieval(..., sync=True)` in `src/eidos/core/index/graph_index.py` (never calling `force_new=True` per `MEM-AVOID-FORCE-NEW-TRUE-AND-STALE-8A15`).
+  * Add `query_embedding: Any | None = None` and `persist_memory_freshness: bool = True` to `build_tiered_context_slice` in `src/eidos/core/index/context.py`.
+* **`CMP-CLI-INDEX-COMMANDS` & `CTR-EIDOS-CLI` (`3.2.0 -> 3.3.0`)**: Add `eidos index eval [--commits N] [--max-files N] [--top-k K] [--tier anchor|guardrails|deep] [--semantic/--no-semantic] [--compare-semantic] [--path PATH] [--json]`, regenerate `tests/fixtures/cli_command_tree.json` (`MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B`), and update `CTR-EIDOS-CLI` (`- eval [OPTIONS]: ...` with literal `eidos index eval` in description prose).
+* **`CAP-AST-CODE-GRAPH` (`1.15.0 -> 1.16.0`), `INV-INDEX-GIT-REPLAY-EVAL`, `CMP-DOCS-USER-GUIDES` & `CMP-DOCS-CORE-CONCEPTS`**: Append `CMP-RETRIEVAL-EVAL-HARNESS` to `CAP-AST-CODE-GRAPH.technical.components`, register and bind `INV-INDEX-GIT-REPLAY-EVAL` (`>90%` statement coverage per `POL-STATEMENT-TEST-COVERAGE`), and document `eidos index eval` and `CMP-RETRIEVAL-EVAL-HARNESS` in `docs/guides/cli.md` (using `|` or separate command examples—never `/`-joined `--flag/--no-flag`—inside bash fences per `tests/test_docs_sync.py` and `MEM-AVOID-NESTED-FLAG-TOKENS-INSIDE-1C5E`) and `docs/concepts/architectural-index.md`.
+
+== Implementation Plan
+1. **Core Evaluation Harness & Read-Only Context Passthrough (`CMP-RETRIEVAL-EVAL-HARNESS`, `CNT-EIDOS-INDEX`, `CMP-GRAPH-STORAGE`, `CMP-TIERED-CONTEXT-COMPRESSOR`)**:
+   * Add `query_embedding: Any | None = None` and `persist_memory_freshness: bool = True` to `build_tiered_context_slice` in `src/eidos/core/index/context.py`, updating `eidos/architecture/components/tiered-context-compressor.adoc`.
+   * Create `src/eidos/core/index/eval_harness.py` implementing `RetrievalEvalReport`, `evaluate_retrieval_from_git_history`, monorepo-safe `-c diff.relative=false` + `subproject_prefix` git-log parsing, `PRAGMA query_only = ON` replay isolation, `exclude_types` search scoping, single-pass `query_embedding` reuse, Recall@K / MRR / Hit@Budget computation, and blind-spot component ranking.
+   * Wire `ArchitecturalIndex.evaluate_retrieval(..., sync=True)` in `src/eidos/core/index/graph_index.py`.
+   * Scaffold and populate `eidos/architecture/components/retrieval-eval-harness.adoc` (`CMP-RETRIEVAL-EVAL-HARNESS`), update `eidos/architecture/components/graph-storage.adoc`, and record `DEC-INDEX-GIT-REPLAY-RETRIEVAL-EVAL` in `eidos/architecture/containers/index.adoc`.
+2. **CLI Command, Snapshot & Contract (`CMP-CLI-INDEX-COMMANDS`, `CTR-EIDOS-CLI`)**:
+   * Add `index_eval_cmd` (`eidos index eval`) to `src/eidos/cli/index_commands.py` (`CNT-EIDOS-CLI` covered via `CMP-CLI-INDEX-COMMANDS`).
+   * Regenerate `tests/fixtures/cli_command_tree.json` (`MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B`).
+   * Update `eidos/architecture/components/cli-index-commands.adoc` and bump `eidos/architecture/contracts/cli.adoc` to `3.3.0`.
+3. **Documentation, Invariants & Verification (`CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`, `CAP-AST-CODE-GRAPH`, `INV-INDEX-GIT-REPLAY-EVAL`)**:
+   * Update `docs/guides/cli.md` (with `|` or separate bash fence examples per `tests/test_docs_sync.py`) and `docs/concepts/architectural-index.md` plus `eidos/architecture/components/docs-user-guides.adoc` and `eidos/architecture/components/docs-core-concepts.adoc` (`CNT-EIDOS-DOCS` covered via both components).
+   * Bump `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc` to `1.16.0` appending `CMP-RETRIEVAL-EVAL-HARNESS` to `technical.components` and adding `INV-INDEX-GIT-REPLAY-EVAL`.
+   * Add `tests/test_eval_harness.py::test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks` (achieving `>90%` statement coverage on `eval_harness.py` per `POL-STATEMENT-TEST-COVERAGE`), run `uv run pytest --no-cov tests/test_eval_harness.py tests/test_docs_sync.py`, `python tests/check_diff_coverage.py`, `eidos delta verify DLT-2026-193`, and `eidos drift --uncommitted --json`.

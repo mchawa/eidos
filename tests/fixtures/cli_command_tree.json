@@ -1862,7 +1862,8 @@
       "repo-map",
       "find-symbol",
       "semantic",
-      "health"
+      "health",
+      "eval"
     ],
     "panel": "Knowledge Graph & AI Context",
     "params": [],
@@ -2403,6 +2404,133 @@
     "path": [
       "index",
       "health"
+    ]
+  },
+  {
+    "help": "Evaluate retrieval localization quality (Recall@K, MRR, Hit@Budget, blind spots) by replaying local Git commit history.",
+    "hidden": false,
+    "order": [],
+    "panel": null,
+    "params": [
+      {
+        "default": "100",
+        "envvar": "None",
+        "help": "Maximum number of recent non-merge Git commits to replay.",
+        "kind": "TyperOption",
+        "name": "commits",
+        "opts": [
+          "--commits"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "INT"
+      },
+      {
+        "default": "15",
+        "envvar": "None",
+        "help": "Skip bulk commits touching more than this many files.",
+        "kind": "TyperOption",
+        "name": "max_files",
+        "opts": [
+          "--max-files"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "INT"
+      },
+      {
+        "default": "5",
+        "envvar": "None",
+        "help": "Rank cutoff K for search Recall@K and MRR evaluation.",
+        "kind": "TyperOption",
+        "name": "top_k",
+        "opts": [
+          "--top-k"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "INT"
+      },
+      {
+        "default": "guardrails",
+        "envvar": "None",
+        "help": "Context slicing tier to evaluate: anchor, guardrails, or deep.",
+        "kind": "TyperOption",
+        "name": "tier",
+        "opts": [
+          "--tier"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "STRING"
+      },
+      {
+        "default": "True",
+        "envvar": "None",
+        "help": "Enable or disable Harrier ONNX Hybrid RRF during retrieval evaluation when provisioned.",
+        "kind": "TyperOption",
+        "name": "semantic",
+        "opts": [
+          "--semantic"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [
+          "--no-semantic"
+        ],
+        "type": "BOOL"
+      },
+      {
+        "default": "False",
+        "envvar": "None",
+        "help": "Run both lexical BM25 and Harrier Hybrid RRF passes side-by-side when embeddings are ready.",
+        "kind": "TyperOption",
+        "name": "compare_semantic",
+        "opts": [
+          "--compare-semantic"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "BOOL"
+      },
+      {
+        "default": "None",
+        "envvar": "None",
+        "help": "Path to eidos directory (defaults to ./eidos).",
+        "kind": "TyperOption",
+        "name": "path",
+        "opts": [
+          "--path",
+          "-p"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "<typer.models.TyperPath object>"
+      },
+      {
+        "default": "False",
+        "envvar": "None",
+        "help": "Output retrieval evaluation metrics as machine-readable JSON.",
+        "kind": "TyperOption",
+        "name": "json_output",
+        "opts": [
+          "--json"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "BOOL"
+      }
+    ],
+    "path": [
+      "index",
+      "eval"
     ]
   },
   {

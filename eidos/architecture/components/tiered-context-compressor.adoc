@@ -58,7 +58,7 @@ Extracts rank-ordered, token-budgeted architectural subgraph slices (`Architectu
 
 == Public Surface
 * `ArchitecturalContextSlice`, `TieredContextSlice`, `COCHANGE_TIER_CAPS`
-* `build_tiered_context_slice(index: ArchitecturalIndex, files: list[str] | str | None = None, component: str | None = None, task: str | None = None, tier: str | None = None, use_semantic: bool | None = None, include_cochange: bool | None = None) -> TieredContextSlice`
+* `build_tiered_context_slice(index: ArchitecturalIndex, files: list[str] | str | None = None, component: str | None = None, task: str | None = None, tier: str | None = None, use_semantic: bool | None = None, include_cochange: bool | None = None, *, query_embedding: Any | None = None, persist_memory_freshness: bool = True, conn: sqlite3.Connection | None = None, freshness_cache: dict[str, tuple[str, str]] | None = None) -> TieredContextSlice`
 * `expand_brace_globs(pattern: str) -> list[str]`, `split_brace_aware_csv(raw: str) -> list[str]`
 * `get_context_slice(..., include_cochange: bool | None = None) -> ArchitecturalContextSlice`
 * `collect_component_decisions(comp: dict) -> list[dict]`, `format_decisions_markdown(...) -> list[str]`

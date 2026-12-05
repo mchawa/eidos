@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,15 @@ def get_context_slice(
     )
 
 
+def _is_conn_read_only(conn: sqlite3.Connection) -> bool:
+    """Return True when the SQLite connection has ``PRAGMA query_only = ON``."""
+    try:
+        row = conn.execute("PRAGMA query_only;").fetchone()
+        return bool(row and int(row[0]) == 1)
+    except sqlite3.Error:
+        return False
+
+
 def build_tiered_context_slice(
     index: Any,
     files: list[str] | str | None = None,
@@ -116,10 +126,16 @@ def build_tiered_context_slice(
     tier: str | None = None,
     use_semantic: bool | None = None,
     include_cochange: bool | None = None,
+    *,
+    query_embedding: Any | None = None,
+    persist_memory_freshness: bool = True,
+    conn: sqlite3.Connection | None = None,
+    freshness_cache: dict[str, tuple[str, str]] | None = None,
 ) -> TieredContextSlice:
     """Extract a token-budgeted architectural context slice using hybrid indexed retrieval."""
     t0 = time.perf_counter()
-    index._ensure_synced()
+    if conn is None:
+        index._ensure_synced()
 
     repo_cfg, _ = load_repo_config_with_errors(
         eidos_dir=getattr(index, "eidos_dir", None),
@@ -167,7 +183,9 @@ def build_tiered_context_slice(
             entry["evidence"] = evidence
         provenance_tags[eid] = entry
 
-    conn = index._get_connection()
+    if conn is None:
+        conn = index._get_connection()
+    allow_cache_writes = bool(persist_memory_freshness) and not _is_conn_read_only(conn)
     cursor = conn.cursor()
 
     def _expand_cap_to_components(cap_ids: list[str], member_reason: str, member_ids: list[str] | None = None) -> None:
@@ -518,13 +536,15 @@ def build_tiered_context_slice(
     #    retaining up to 8 primary structural matches and up to 4 secondary persona/design matches so secondary entities
     #    never displace primary C4/capability/invariant candidates)
     if task and task.strip():
+        fts_eidos_dir = getattr(index, "eidos_dir", None) if allow_cache_writes else None
         raw_matches = execute_fts_query(
             conn,
             text=task,
             limit=12,
             include_types=TASK_SLICE_ENTITY_TYPES,
             use_semantic=use_semantic,
-            eidos_dir=getattr(index, "eidos_dir", None),
+            eidos_dir=fts_eidos_dir,
+            query_embedding=query_embedding,
         )
         primary_hits = [m for m in raw_matches if m["type"] in PRIMARY_TASK_SLICE_ENTITY_TYPES][:8]
         if len(primary_hits) < 8 and len(raw_matches) >= 12:
@@ -535,7 +555,8 @@ def build_tiered_context_slice(
                 limit=8,
                 include_types=PRIMARY_TASK_SLICE_ENTITY_TYPES,
                 use_semantic=use_semantic,
-                eidos_dir=getattr(index, "eidos_dir", None),
+                eidos_dir=fts_eidos_dir,
+                query_embedding=query_embedding,
             ):
                 if m["id"] not in seen_primary:
                     primary_hits.append(m)
@@ -1328,10 +1349,12 @@ def build_tiered_context_slice(
         has_explicit_query=has_explicit_query,
         has_architectural_matches=has_arch_matches,
         use_semantic=use_semantic,
-        eidos_dir=getattr(index, "eidos_dir", None),
-        db_path=getattr(index, "db_path", None),
+        eidos_dir=getattr(index, "eidos_dir", None) if allow_cache_writes else None,
+        db_path=getattr(index, "db_path", None) if allow_cache_writes else None,
         tier_caps=repo_cfg.memory.tier_caps.as_dict(),
         commit_drift_threshold=repo_cfg.memory.commit_drift_threshold,
+        query_embedding=query_embedding,
+        freshness_cache=freshness_cache,
     )
 
     eff_include_cochange = repo_cfg.context.cochange.enabled if include_cochange is None else bool(include_cochange)

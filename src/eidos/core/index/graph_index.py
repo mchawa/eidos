@@ -579,6 +579,35 @@ class ArchitecturalIndex:
             validation_report=validation_report,
         )
 
+    def evaluate_retrieval(
+        self,
+        *,
+        window_commits: int = 100,
+        max_files_per_commit: int = 15,
+        top_k: int = 5,
+        tier: str = "guardrails",
+        use_semantic: bool | None = None,
+        compare_semantic: bool = False,
+        sync: bool = True,
+        encode_fn: Any | None = None,
+    ) -> dict[str, Any]:
+        """Replay local Git commit history in read-only mode to score retrieval localization quality."""
+        from eidos.core.index.eval_harness import evaluate_retrieval_from_git_history
+
+        if sync:
+            self._ensure_synced()
+        report = evaluate_retrieval_from_git_history(
+            self,
+            window_commits=window_commits,
+            max_files_per_commit=max_files_per_commit,
+            top_k=top_k,
+            tier=tier,
+            use_semantic=use_semantic,
+            compare_semantic=compare_semantic,
+            encode_fn=encode_fn,
+        )
+        return report.to_dict()
+
 
 # Thread-safe registry keyed by resolved eidos_dir so secondary worktrees never close active instances
 _INDEX_INSTANCES: dict[Path, ArchitecturalIndex] = {}
