@@ -1,0 +1,104 @@
+name: Dependabot Portal Bundle
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/eidos/portal/frontend/package.json"
+      - "src/eidos/portal/frontend/pnpm-lock.yaml"
+
+concurrency:
+  group: dependabot-portal-bundle-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild-portal-bundle:
+    name: Rebuild Portal Bundle for Dependabot PR
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/npm_and_yarn/src/eidos/portal/frontend/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify PR only modifies portal dependency manifests
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          mapfile -t changed_files < <(git diff --name-only "origin/${BASE_REF}...HEAD")
+          if [ "${#changed_files[@]}" -eq 0 ]; then
+            echo "No changed files detected; skipping."
+            exit 0
+          fi
+          for f in "${changed_files[@]}"; do
+            case "$f" in
+              src/eidos/portal/frontend/package.json|src/eidos/portal/frontend/pnpm-lock.yaml|assets/portal/bundle.html.gz)
+                ;;
+              *)
+                echo "::error::Unexpected modified file in Dependabot portal PR: ${f}"
+                exit 1
+                ;;
+            esac
+          done
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: "12.11.2"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: "pnpm"
+          cache-dependency-path: src/eidos/portal/frontend/pnpm-lock.yaml
+
+      - name: Rebuild and verify portal bundle
+        id: build
+        run: |
+          set -euo pipefail
+          cd src/eidos/portal/frontend
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm test
+          pnpm build
+          if python3 scripts/build_assets.py --check; then
+            echo "bundle_changed=false" >> "$GITHUB_OUTPUT"
+            echo "Portal bundle is already up to date."
+          else
+            python3 scripts/build_assets.py
+            python3 scripts/build_assets.py --check
+            echo "bundle_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit, push rebuilt bundle, and dispatch CI
+        if: steps.build.outputs.bundle_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- assets/portal/bundle.html.gz; then
+            echo "No diff in assets/portal/bundle.html.gz after rebuild; skipping commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/portal/bundle.html.gz
+          git commit -m "chore(portal): rebuild bundle.html.gz for dependabot update"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth_header}" push origin "HEAD:refs/heads/${HEAD_REF}"
+          gh workflow run ci.yml --ref "$HEAD_REF"
