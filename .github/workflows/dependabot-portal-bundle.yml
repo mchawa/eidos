@@ -102,3 +102,4 @@ jobs:
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=${auth_header}" push origin "HEAD:refs/heads/${HEAD_REF}"
           gh workflow run ci.yml --ref "$HEAD_REF"
+          gh workflow run dependabot-auto-merge.yml --ref "$HEAD_REF"
