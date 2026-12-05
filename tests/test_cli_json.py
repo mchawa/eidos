@@ -128,6 +128,23 @@ def test_cli_index_blast_radius_json_output():
     assert any(n["id"] == "CNT-EIDOS-CORE" for n in data["neighbors"])
 
 
+_TYPER_29_TYPE_MAP: dict[str, str] = {
+    "bool": "BOOL",
+    "int": "INT",
+    "str": "STRING",
+    "list[str]": "STRING",
+    "Path": "<typer.models.TyperPath object>",
+}
+
+
+def _param_type_str(param) -> str:
+    """Return canonical parameter type string across Typer <0.29 (Click ParamType) and >=0.29 (bare_type)."""
+    if hasattr(param, "type"):
+        return str(param.type)
+    bare = param.bare_type()
+    return _TYPER_29_TYPE_MAP.get(bare, bare)
+
+
 def _walk_command_tree(cmd, path: list[str]) -> list[dict]:
     """Flatten a click/Typer command tree into JSON-friendly rows, preserving command registration order."""
     import re
@@ -154,7 +171,7 @@ def _walk_command_tree(cmd, path: list[str]) -> list[dict]:
             "help": getattr(p, "help", None),
             "panel": getattr(p, "rich_help_panel", None),
             "envvar": str(getattr(p, "envvar", None)),
-            "type": str(p.type),
+            "type": _param_type_str(p),
         }
         for p in cmd.params
     ]

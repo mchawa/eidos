@@ -41,14 +41,17 @@ function escapeInlineHeadClose(): Plugin {
   return {
     name: "eidos:escape-inline-head-close",
     enforce: "post",
-    generateBundle(_options, bundle) {
-      for (const file of Object.values(bundle)) {
-        if (file.type !== "asset" || !file.fileName.endsWith(".html")) continue;
-        const html = String(file.source);
-        const realEnd = html.lastIndexOf("</head>");
-        if (realEnd < 0) continue;
-        file.source = html.slice(0, realEnd).replaceAll("</head>", "<\\/head>") + html.slice(realEnd);
-      }
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        for (const file of Object.values(bundle)) {
+          if (file.type !== "asset" || !file.fileName.endsWith(".html")) continue;
+          const html = String(file.source);
+          const realEnd = html.lastIndexOf("</head>");
+          if (realEnd < 0) continue;
+          file.source = html.slice(0, realEnd).replaceAll("</head>", "<\\/head>") + html.slice(realEnd);
+        }
+      },
     },
   };
 }
