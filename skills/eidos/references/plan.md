@@ -81,8 +81,9 @@ eidos delta status DLT-2026-015 in_review
 eidos context -f "apps/*/Dockerfile" --tier guardrails --json
 eidos context -f src/billing/verifier.py,src/billing/routes.py --tier guardrails --json
 
-# 5. Implement code, update living specs in eidos/, bind tests, run adversarial `git diff` review, then verify, apply, and audit
+# 5. Implement code, update specs, run affected tests & adversarial diff review, then verify/apply/audit
 git diff
+eidos index affected-tests --uncommitted --json
 eidos delta verify DLT-2026-015 --json
 eidos delta apply DLT-2026-015
 eidos delta audit DLT-2026-015 --strict --json
@@ -176,14 +177,15 @@ Every entity supports `operation: add | modify | deprecate | remove`, except `SY
 
 ## 3. Staff Systems Architect 5-Dimension Review (`eidos-review`)
 
-Run this 5-dimension audit **autonomously** both (a) **before presenting any authored or updated SpecDelta** and (b) **after implementing a SpecDelta** (inspecting `git diff` directly — or via a read-only reviewer subagent if your harness supports subagents — to catch heuristic false positives, sibling-caller side effects, batch/scale limits, and hierarchy edge cases before `eidos delta apply`), fixing every `[BLOCKER]`, `[WARNING]`, and `[NIT]` first:
+Run this 5-dimension audit **autonomously** before presenting a SpecDelta and after implementing it (inspect `git diff` directly or via a read-only subagent to catch false positives, sibling-caller side effects, batch limits, and hierarchy edge cases before `eidos delta apply`), fixing every finding first:
 
 ```bash
 eidos drift --uncommitted --json
 eidos context -f "<PLANNED_FILE_OR_QUOTED_GLOB>" --tier guardrails --json
 eidos context -c <TARGET_ENTITY_ID> --tier deep --json
 eidos index blast-radius <TARGET_ENTITY_ID> --depth 2 --json
-eidos index find-symbol <MODIFIED_SYMBOL> --json
+eidos index find-references <MODIFIED_SYMBOL> --json
+eidos index health --json
 eidos delta verify <DLT-ID> --json
 eidos delta audit <DLT-ID> --strict --json
 ```

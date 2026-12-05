@@ -61,17 +61,19 @@ When introducing Eidos into an **existing codebase**, never invent speculative a
 
 ---
 
-## 3. Knowledge Graph & Opt-In Semantic Index Operations (`eidos index`)
+## 3. Knowledge Graph, Governance Health & Semantic Index Operations (`eidos index`)
 
 ```bash
-# Inspect SQLite knowledge graph health, AST parser telemetry, entity/edge counts, and dirty status
+# Inspect index health, AST telemetry, entity/edge counts, co-change stats, and dirty status
 eidos index status --json
 
-# Force-rebuild the FTS5 + AST knowledge graph (preserves cached spec_embeddings)
+# Governance health scorecard: ownership, invariants, ratchet debt, advisory hotspots & shadow boundary violations
+eidos index health --json
+
+# Force-rebuild FTS5 + AST graph (preserves cached spec_embeddings)
 eidos index sync --force
 
-# Optional: Inspect, provision, and synchronize local Harrier-OSS-v1-0.6B ONNX semantic embeddings
-# (Requires optional dependency group: pip install "eidos-ai[semantic]")
+# Optional: local Harrier ONNX embeddings (requires pip install "eidos-ai[semantic]")
 eidos index semantic status --json
 eidos index semantic setup --model quantized
 eidos index semantic sync
@@ -81,24 +83,22 @@ eidos index semantic sync
 
 ## 4. Living Web Portal & Static Site Operations (`eidos portal`)
 
-### 4.1 Serve the Interactive Portal Locally
+Includes interactive C4 topology with an optional C4 Risk Heatmap overlay (`hotspots` and `shadow_boundary_violations`).
+
+### 4.1 Serve Locally
 
 ```bash
-# Serve the interactive portal locally (defaults to http://127.0.0.1:3000)
+# Serve locally (default http://127.0.0.1:3000)
 eidos portal serve
-
-# Custom host/port or auto-open browser:
 eidos portal serve --host 127.0.0.1 --port 8420 --open
 ```
 
-### 4.2 Build a Self-Contained Static Portal Bundle
+### 4.2 Build Static Portal Bundle
 
-Export the living specification catalog and interactive topology viewer into a static directory (no backend required) for GitHub Pages, GitLab Pages, Cloudflare Pages, or S3:
+Export a self-contained static bundle (no backend required) for GitHub/GitLab/Cloudflare Pages or S3:
 
 ```bash
-# Export static portal bundle (defaults to ./site)
+# Defaults to ./site
 eidos portal build --out dist/portal
-
-# Or export into a subdirectory alongside an existing static documentation site:
 eidos portal build --out site/portal
 ```

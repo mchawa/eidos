@@ -65,6 +65,7 @@ Key sections in `eidos/eidos.yaml` (`eidos config schema` shows every key and `E
 * `drift.ignore_paths`: Paths ignored by `eidos drift`.
 * `plugin.targets`: Default install targets for `eidos plugin install` / `update`.
 * `context.semantic.enabled`: Enable/disable local Harrier semantic retrieval.
+* `context.cochange`: Tune or disable Git co-change coupling (`enabled`, `window_commits`, `max_files_per_commit`, `half_life_days`; override via `EIDOS_COCHANGE_ENABLED`).
 
 ---
 
