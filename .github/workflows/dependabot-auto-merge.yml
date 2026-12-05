@@ -28,18 +28,82 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - name: Wait for CI and squash-merge green Dependabot PR
+      - name: Verify Dependabot PR, wait for CI, and squash-merge
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           HEAD_REF: ${{ github.head_ref || github.ref_name }}
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
 
-          # 1. Wait for CI (ci.yml) on this exact commit SHA to complete.
+          # 1. Pre-flight: resolve and verify PR & HEAD commit author BEFORE waiting on CI.
+          target_pr_number="$PR_NUMBER"
+          if [ -z "$target_pr_number" ]; then
+            prs_json=$(gh api -X GET "repos/${GH_REPO}/pulls" \
+              -f state=open \
+              -f base=main \
+              -f "head=${REPO_OWNER}:${HEAD_REF}" \
+              -f per_page=5)
+            target_pr_number=$(jq -r '.[0].number // empty' <<< "$prs_json")
+            if [ -z "$target_pr_number" ]; then
+              echo "No open PR found for branch ${HEAD_REF} targeting main; skipping auto-merge."
+              exit 0
+            fi
+          fi
+
+          verify_pr_state() {
+            local json state draft base head_repo head_sha user_login user_type
+            json="$1"
+            state=$(jq -r '.state // empty' <<< "$json")
+            draft=$(jq -r '.draft // false' <<< "$json")
+            base=$(jq -r '.base.ref // empty' <<< "$json")
+            head_repo=$(jq -r '.head.repo.full_name // empty' <<< "$json")
+            head_sha=$(jq -r '.head.sha // empty' <<< "$json")
+            user_login=$(jq -r '.user.login // empty' <<< "$json")
+            user_type=$(jq -r '.user.type // empty' <<< "$json")
+
+            if [ "$state" != "open" ]; then
+              echo "PR #${target_pr_number} is '${state}'; skipping auto-merge."
+              return 1
+            fi
+            if [ "$draft" = "true" ]; then
+              echo "PR #${target_pr_number} is a draft; skipping auto-merge."
+              return 1
+            fi
+            if [ "$base" != "main" ] || [ "$head_repo" != "$GH_REPO" ]; then
+              echo "PR #${target_pr_number} does not match same-repo base=main policy; skipping auto-merge."
+              return 1
+            fi
+            if [ "$user_login" != "dependabot[bot]" ] || [ "$user_type" != "Bot" ]; then
+              echo "PR #${target_pr_number} author '${user_login}' (${user_type}) is not dependabot[bot]; skipping auto-merge."
+              return 1
+            fi
+            if [ "$head_sha" != "$HEAD_SHA" ]; then
+              echo "PR #${target_pr_number} HEAD moved to ${head_sha} (expected ${HEAD_SHA}); skipping stale auto-merge."
+              return 1
+            fi
+            return 0
+          }
+
+          pr_json=$(gh api "repos/${GH_REPO}/pulls/${target_pr_number}")
+          if ! verify_pr_state "$pr_json"; then
+            exit 0
+          fi
+
+          # Ensure HEAD commit itself was authored by dependabot[bot] or github-actions[bot] (never silently auto-merge manual human commits).
+          commit_json=$(gh api "repos/${GH_REPO}/commits/${HEAD_SHA}")
+          commit_author=$(jq -r '.author.login // empty' <<< "$commit_json")
+          commit_author_type=$(jq -r '.author.type // empty' <<< "$commit_json")
+          if [ "$commit_author_type" != "Bot" ] || { [ "$commit_author" != "dependabot[bot]" ] && [ "$commit_author" != "github-actions[bot]" ]; }; then
+            echo "HEAD commit ${HEAD_SHA} author '${commit_author}' (${commit_author_type}) is not dependabot[bot] or github-actions[bot]; skipping auto-merge."
+            exit 0
+          fi
+
+          # 2. Wait for CI (ci.yml) on this exact commit SHA to complete.
           ci_passed="false"
           for attempt in 1 2 3 4 5 6; do
             runs_json=$(gh api -X GET "repos/${GH_REPO}/actions/workflows/ci.yml/runs" \
@@ -73,14 +137,19 @@ jobs:
                 ci_passed="true"
                 break
               fi
+              if [ "$conclusion" = "cancelled" ]; then
+                echo "CI run ${active_id} was cancelled; checking for replacement run..."
+                sleep 10
+                continue
+              fi
 
               echo "CI run ${active_id} concluded '${conclusion:-unknown}'; skipping auto-merge."
               exit 0
             fi
 
-            failed_id=$(jq -r '[.workflow_runs[] | select((.event == "pull_request" or .event == "workflow_dispatch") and .status == "completed" and .conclusion != "success")] | .[0].id // empty' <<< "$runs_json")
+            failed_id=$(jq -r '[.workflow_runs[] | select((.event == "pull_request" or .event == "workflow_dispatch") and .status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "action_required" or .conclusion == "startup_failure"))] | .[0].id // empty' <<< "$runs_json")
             if [ -n "$failed_id" ]; then
-              echo "CI run ${failed_id} did not succeed for ${HEAD_SHA}; skipping auto-merge."
+              echo "CI run ${failed_id} failed for ${HEAD_SHA}; skipping auto-merge."
               exit 0
             fi
 
@@ -95,59 +164,38 @@ jobs:
             exit 0
           fi
 
-          # 2. Resolve and verify the target PR directly from the GitHub API.
-          target_pr_number="$PR_NUMBER"
-          if [ -z "$target_pr_number" ]; then
-            prs_json=$(gh api -X GET "repos/${GH_REPO}/pulls" \
-              -f state=open \
-              -f base=main \
-              -f "head=${REPO_OWNER}:${HEAD_REF}" \
-              -f per_page=5)
-            target_pr_number=$(jq -r '.[0].number // empty' <<< "$prs_json")
-            if [ -z "$target_pr_number" ]; then
-              echo "No open PR found for branch ${HEAD_REF} targeting main; skipping auto-merge."
+          # 3. Post-CI re-verification (including lazy mergeable_state retry and base freshness on workflow_dispatch).
+          pr_mergeable_state=""
+          for merge_attempt in 1 2 3; do
+            pr_json=$(gh api "repos/${GH_REPO}/pulls/${target_pr_number}")
+            if ! verify_pr_state "$pr_json"; then
+              exit 0
+            fi
+            pr_mergeable_state=$(jq -r '.mergeable_state // empty' <<< "$pr_json")
+            if [ "$pr_mergeable_state" != "unknown" ] && [ -n "$pr_mergeable_state" ]; then
+              break
+            fi
+            if [ "$merge_attempt" -lt 3 ]; then
+              echo "PR #${target_pr_number} mergeable_state is '${pr_mergeable_state:-empty}'; retrying (${merge_attempt}/3)..."
+              sleep 5
+            fi
+          done
+
+          if [ "$pr_mergeable_state" = "dirty" ]; then
+            echo "PR #${target_pr_number} has merge conflicts (mergeable_state=dirty); skipping auto-merge."
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            behind_by=$(gh api "repos/${GH_REPO}/compare/main...${HEAD_SHA}" --jq '.behind_by // 0')
+            if [ "$behind_by" -gt 0 ]; then
+              echo "PR #${target_pr_number} is behind main by ${behind_by} commit(s) and CI ran on the unmerged branch tip; skipping auto-merge until Dependabot rebases."
               exit 0
             fi
           fi
-          pr_json=$(gh api "repos/${GH_REPO}/pulls/${target_pr_number}")
 
-          pr_number=$(jq -r '.number // empty' <<< "$pr_json")
-          pr_state=$(jq -r '.state // empty' <<< "$pr_json")
-          pr_draft=$(jq -r '.draft // false' <<< "$pr_json")
-          pr_base=$(jq -r '.base.ref // empty' <<< "$pr_json")
-          pr_head_repo=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
-          pr_head_sha=$(jq -r '.head.sha // empty' <<< "$pr_json")
-          pr_user_login=$(jq -r '.user.login // empty' <<< "$pr_json")
-          pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
-          pr_mergeable_state=$(jq -r '.mergeable_state // empty' <<< "$pr_json")
-
-          if [ "$pr_state" != "open" ]; then
-            echo "PR #${pr_number} is '${pr_state}'; skipping auto-merge."
-            exit 0
-          fi
-          if [ "$pr_draft" = "true" ]; then
-            echo "PR #${pr_number} is a draft; skipping auto-merge."
-            exit 0
-          fi
-          if [ "$pr_base" != "main" ] || [ "$pr_head_repo" != "$GH_REPO" ]; then
-            echo "PR #${pr_number} does not match same-repo base=main policy; skipping auto-merge."
-            exit 0
-          fi
-          if [ "$pr_user_login" != "dependabot[bot]" ] || [ "$pr_user_type" != "Bot" ]; then
-            echo "PR #${pr_number} author '${pr_user_login}' (${pr_user_type}) is not dependabot[bot]; skipping auto-merge."
-            exit 0
-          fi
-          if [ "$pr_head_sha" != "$HEAD_SHA" ]; then
-            echo "PR #${pr_number} HEAD moved to ${pr_head_sha} (verified ${HEAD_SHA}); skipping stale auto-merge."
-            exit 0
-          fi
-          if [ "$pr_mergeable_state" = "dirty" ]; then
-            echo "PR #${pr_number} has merge conflicts (mergeable_state=dirty); skipping auto-merge."
-            exit 0
-          fi
-
-          echo "Squash-merging green Dependabot PR #${pr_number} at ${HEAD_SHA}..."
-          gh pr merge "$pr_number" \
+          echo "Squash-merging green Dependabot PR #${target_pr_number} at ${HEAD_SHA}..."
+          gh pr merge "$target_pr_number" \
             --repo "$GH_REPO" \
             --squash \
             --delete-branch \

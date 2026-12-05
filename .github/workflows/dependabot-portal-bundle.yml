@@ -15,25 +15,54 @@ permissions:
   contents: read
 
 jobs:
-  rebuild-portal-bundle:
-    name: Rebuild Portal Bundle for Dependabot PR
+  build-bundle:
+    name: Build Portal Bundle (Read-Only)
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.head_ref, 'dependabot/npm_and_yarn/src/eidos/portal/frontend/')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-      actions: write
+      contents: read
+      pull-requests: read
+    outputs:
+      bundle_changed: ${{ steps.build.outputs.bundle_changed }}
+      bundle_sha256: ${{ steps.build.outputs.bundle_sha256 }}
     steps:
-      - name: Checkout PR branch
+      - name: Verify Dependabot PR metadata
+        id: verify_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          pr_json=$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")
+          pr_state=$(jq -r '.state // empty' <<< "$pr_json")
+          pr_base=$(jq -r '.base.ref // empty' <<< "$pr_json")
+          pr_head_repo=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
+          pr_head_sha=$(jq -r '.head.sha // empty' <<< "$pr_json")
+          pr_user_login=$(jq -r '.user.login // empty' <<< "$pr_json")
+          pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
+
+          if [ "$pr_state" != "open" ] || [ "$pr_base" != "main" ] || [ "$pr_head_repo" != "$GH_REPO" ] || [ "$pr_head_sha" != "$HEAD_SHA" ] || [ "$pr_user_login" != "dependabot[bot]" ] || [ "$pr_user_type" != "Bot" ]; then
+            echo "PR #${PR_NUMBER} is not an eligible open Dependabot PR at ${HEAD_SHA} (state=${pr_state}, author=${pr_user_login}); skipping."
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout immutable PR commit
+        if: steps.verify_pr.outputs.eligible == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.head_ref }}
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify PR only modifies portal dependency manifests
+        if: steps.verify_pr.outputs.eligible == 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -55,11 +84,13 @@ jobs:
           done
 
       - name: Set up pnpm
+        if: steps.verify_pr.outputs.eligible == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: "12.11.2"
 
       - name: Set up Node.js
+        if: steps.verify_pr.outputs.eligible == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
@@ -68,6 +99,7 @@ jobs:
 
       - name: Rebuild and verify portal bundle
         id: build
+        if: steps.verify_pr.outputs.eligible == 'true'
         run: |
           set -euo pipefail
           cd src/eidos/portal/frontend
@@ -76,30 +108,121 @@ jobs:
           pnpm build
           if python3 scripts/build_assets.py --check; then
             echo "bundle_changed=false" >> "$GITHUB_OUTPUT"
+            echo "bundle_sha256=" >> "$GITHUB_OUTPUT"
             echo "Portal bundle is already up to date."
           else
             python3 scripts/build_assets.py
             python3 scripts/build_assets.py --check
-            echo "bundle_changed=true" >> "$GITHUB_OUTPUT"
+            cd "$GITHUB_WORKSPACE"
+            if git diff --quiet -- assets/portal/bundle.html.gz; then
+              echo "bundle_changed=false" >> "$GITHUB_OUTPUT"
+              echo "bundle_sha256=" >> "$GITHUB_OUTPUT"
+              echo "No byte diff in assets/portal/bundle.html.gz after rebuild."
+            else
+              bundle_sha256=$(sha256sum assets/portal/bundle.html.gz | awk '{print $1}')
+              echo "bundle_changed=true" >> "$GITHUB_OUTPUT"
+              echo "bundle_sha256=${bundle_sha256}" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
-      - name: Commit, push rebuilt bundle, and dispatch CI
-        if: steps.build.outputs.bundle_changed == 'true'
+      - name: Upload rebuilt portal bundle artifact
+        if: steps.verify_pr.outputs.eligible == 'true' && steps.build.outputs.bundle_changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portal-bundle-${{ github.event.pull_request.head.sha }}
+          path: assets/portal/bundle.html.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  commit-bundle:
+    name: Commit Rebuilt Portal Bundle (Isolated)
+    needs: [build-bundle]
+    if: needs.build-bundle.outputs.bundle_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Re-verify Dependabot PR metadata before writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          pr_json=$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}")
+          pr_state=$(jq -r '.state // empty' <<< "$pr_json")
+          pr_base=$(jq -r '.base.ref // empty' <<< "$pr_json")
+          pr_head_repo=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
+          pr_head_sha=$(jq -r '.head.sha // empty' <<< "$pr_json")
+          pr_user_login=$(jq -r '.user.login // empty' <<< "$pr_json")
+          pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
+
+          if [ "$pr_state" != "open" ] || [ "$pr_base" != "main" ] || [ "$pr_head_repo" != "$GH_REPO" ] || [ "$pr_head_sha" != "$HEAD_SHA" ] || [ "$pr_user_login" != "dependabot[bot]" ] || [ "$pr_user_type" != "Bot" ]; then
+            echo "::error::PR #${PR_NUMBER} failed pre-commit verification (state=${pr_state}, head=${pr_head_sha}, author=${pr_user_login})."
+            exit 1
+          fi
+
+      - name: Checkout immutable PR commit on clean runner
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download rebuilt portal bundle artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portal-bundle-${{ github.event.pull_request.head.sha }}
+          path: /tmp/portal-bundle
+
+      - name: Validate artifact, commit, push, and dispatch CI
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_SHA256: ${{ needs.build-bundle.outputs.bundle_sha256 }}
         run: |
           set -euo pipefail
+          artifact_file="/tmp/portal-bundle/bundle.html.gz"
+          if [ ! -f "$artifact_file" ] || [ -L "$artifact_file" ]; then
+            echo "::error::Expected regular file at ${artifact_file}."
+            exit 1
+          fi
+          actual_sha256=$(sha256sum "$artifact_file" | awk '{print $1}')
+          if [ -z "$EXPECTED_SHA256" ] || [ "$actual_sha256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Portal bundle SHA-256 mismatch (expected=${EXPECTED_SHA256}, actual=${actual_sha256})."
+            exit 1
+          fi
+          gzip -t "$artifact_file"
+          cp --no-dereference "$artifact_file" assets/portal/bundle.html.gz
+
           if git diff --quiet -- assets/portal/bundle.html.gz; then
-            echo "No diff in assets/portal/bundle.html.gz after rebuild; skipping commit."
+            echo "No diff in assets/portal/bundle.html.gz; skipping commit."
             exit 0
           fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add assets/portal/bundle.html.gz
-          git commit -m "chore(portal): rebuild bundle.html.gz for dependabot update"
+          git -c core.hooksPath=/dev/null commit --no-verify -m "chore(portal): rebuild bundle.html.gz for dependabot update"
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=${auth_header}" push origin "HEAD:refs/heads/${HEAD_REF}"
+
+          # Cancel any superseded in-progress CI runs on the previous commit SHA.
+          mapfile -t stale_runs < <(gh api -X GET "repos/${GH_REPO}/actions/workflows/ci.yml/runs" \
+            -f "head_sha=${HEAD_SHA}" \
+            -f per_page=10 \
+            --jq '.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting" or .status == "pending") | .id')
+          for run_id in "${stale_runs[@]}"; do
+            if [ -n "$run_id" ]; then
+              gh run cancel "$run_id" --repo "$GH_REPO" || true
+            fi
+          done
+
           gh workflow run ci.yml --ref "$HEAD_REF"
           gh workflow run dependabot-auto-merge.yml --ref "$HEAD_REF"
