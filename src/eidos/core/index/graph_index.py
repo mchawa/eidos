@@ -325,6 +325,7 @@ class ArchitecturalIndex:
         task: str | None = None,
         tier: str | None = None,
         use_semantic: bool | None = None,
+        include_cochange: bool | None = None,
     ) -> TieredContextSlice:
         """Extract a token-budgeted architectural context slice using hybrid indexed retrieval."""
         return build_tiered_context_slice(
@@ -334,6 +335,7 @@ class ArchitecturalIndex:
             task=task,
             tier=tier,
             use_semantic=use_semantic,
+            include_cochange=include_cochange,
         )
 
     def get_semantic_status(self) -> dict[str, Any]:
@@ -445,8 +447,10 @@ class ArchitecturalIndex:
 
         db_size_bytes = self.db_path.stat().st_size if self.db_path.exists() else 0
 
+        from eidos.core.index.cochange import get_git_cochange_status
         from eidos.core.index.semantic import get_semantic_index_status
 
+        cochange_summary = get_git_cochange_status(conn)
         sem_full = get_semantic_index_status(conn, self.eidos_dir)
         semantic_summary = {
             "state": sem_full["state"],
@@ -479,6 +483,7 @@ class ArchitecturalIndex:
             "entity_counts_by_type": type_counts,
             "edge_counts_by_provenance": edge_counts_by_provenance,
             "ast": ast_telemetry,
+            "cochange": cochange_summary,
             "semantic": semantic_summary,
         }
 

@@ -147,6 +147,11 @@ context:
     enabled: true
     variant: quantized               # quantized | fp32 | fp16
     # model_mirror_url: https://artifacts.internal/harrier   # HTTP(S) only; SHA-256 manifest enforced
+  cochange:
+    enabled: true
+    window_commits: 500
+    max_files_per_commit: 30
+    half_life_days: 90
 
 memory:
   commit_drift_threshold: 5
@@ -194,6 +199,7 @@ Environment variables override `eidos/eidos.yaml` and are themselves overridden 
 | `EIDOS_SEMANTIC_ENABLED` | `context.semantic.enabled` | `boolean` |
 | `EIDOS_SEMANTIC_VARIANT` | `context.semantic.variant` | `quantized \| fp32 \| fp16` |
 | `EIDOS_SEMANTIC_MIRROR_URL` | `context.semantic.model_mirror_url` | `http(s) URL` |
+| `EIDOS_COCHANGE_ENABLED` | `context.cochange.enabled` | `boolean` |
 | `EIDOS_NO_UPDATE_CHECK` | `plugin.updates_check` (`false`) | `boolean` |
 | `EIDOS_FORCE_UPDATE_CHECK` | `plugin.updates_check` (`true`, when `EIDOS_NO_UPDATE_CHECK` is unset) | `boolean` |
 
@@ -286,8 +292,9 @@ eidos context -t "Implement Git-native drift detection"
 eidos context --uncommitted --json
 eidos context --base origin/main --head HEAD --tier guardrails
 
-# Output in JSON format
+# Output in JSON format (or disable inferred co-change hints)
 eidos context -c CNT-EIDOS-CORE --json
+eidos context -f src/eidos/cli/main.py --no-cochange --json
 ```
 
 Options:
@@ -302,6 +309,7 @@ Options:
   * `guardrails`: Adds structured epistemic `provenance_tags`, domain capabilities, active invariants with `test_binding`, policies, full `DEC-*` rationale, and up to 3 anchored + 2 global `MEM-*` memories with non-fresh diagnostics and clipped `guidance` (`<= 1,000 tokens`).
   * `deep`: Adds standalone C4 component details, contract schemas, downstream dependents with `provenance_tags`, and up to 5 anchored + 3 global `MEM-*` memories with extracted `guidance` and `why` sections (`<= 2,500 tokens`).
 * `--semantic / --no-semantic`: Enable or disable opt-in Harrier Hybrid RRF semantic fusion when `spec_embeddings` synchronization is complete (`semantic_sync_complete = 1`; partial/interrupted syncs deterministically fall back to FTS5 BM25) (default: `--semantic`).
+* `--cochange / --no-cochange`: Enable or disable Stage-0 headroom-only historically co-changed file hints (`co_changed_files`, up to 3 in `guardrails` and 5 in `deep`, `0` in `anchor`; resolves default from `context.cochange.enabled` / `EIDOS_COCHANGE_ENABLED`; built-in default: `--cochange`).
 * `--json`: Output context slice as machine-readable JSON instead of Markdown.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
@@ -313,7 +321,7 @@ Manage and query the embedded SQLite architectural knowledge graph and FTS5 lexi
 The index initializes automatically on first use and lazily resynchronizes before every query via sub-5ms `mtime_ns` and `SHA-256` dirty checking, guaranteeing zero drift.
 
 #### `eidos index status`
-Display database cache size, schema version (`2.24.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
+Display database cache size, schema version (`2.25.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
 
 ```bash
 # Display rich visual status and AST telemetry:
@@ -382,7 +390,7 @@ eidos index blast-radius CNT-EIDOS-CORE --depth 2 --min-confidence observed --js
 Options:
 * `SYMBOL_OR_PATH`: Container ID, component ID, contract ID, domain ID, symbol, or file path.
 * `-d, --depth INTEGER`: Maximum graph traversal distance (default: `2`).
-* `--min-confidence TEXT`: Minimum epistemic edge confidence threshold (`inferred` default, `derived`, or `observed`).
+* `--min-confidence TEXT`: Minimum epistemic edge confidence threshold (`inferred` default — includes terminal 1-hop `git_cochange` component hints, `derived`, or `observed`).
 * `--json`: Output results as machine-readable JSON (including `min_confidence` and per-neighbor `provenance`, `confidence`, `via_rel_type`, and `evidence`).
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 

@@ -1205,7 +1205,7 @@ def detect_delta_conflicts(
             if not t_ids:
                 continue
             try:
-                neighbors = idx.get_k_hop_neighborhood(t_ids, max_depth=1)
+                neighbors = idx.get_k_hop_neighborhood(t_ids, max_depth=1, min_confidence="derived")
                 rec["neighbors"] = {
                     str(n["id"])
                     for n in neighbors

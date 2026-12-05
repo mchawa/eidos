@@ -514,7 +514,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     schema_info = get_config_schema_info()
     assert schema_info["schema_version"] == 1
     assert len(schema_info["sections"]) == 7
-    assert len(schema_info["env_vars"]) == 10
+    assert len(schema_info["env_vars"]) == 11
     key_desc = {entry["key"]: entry["description"] for entry in schema_info["keys"]}
     assert "source_ownership" in key_desc["workspace.tests.exclude"]
     assert "workspace.exclude" in key_desc["workspace.tests.exclude"]

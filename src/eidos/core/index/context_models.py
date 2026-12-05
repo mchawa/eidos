@@ -136,6 +136,7 @@ class ArchitecturalContextSlice:
     invariants: list[dict[str, Any]] = field(default_factory=list)
     policies: list[dict[str, Any]] = field(default_factory=list)
     memories: list[dict[str, Any]] = field(default_factory=list)
+    co_changed_files: list[dict[str, Any]] = field(default_factory=list)
     matched_reasons: dict[str, list[str]] = field(default_factory=dict)
     provenance_tags: dict[str, dict[str, str]] = field(default_factory=dict)
     tier: str = "guardrails"  # "anchor" | "guardrails" | "deep"
@@ -146,8 +147,11 @@ class ArchitecturalContextSlice:
         return self.matched_reasons.get(cid) == ["Internal dependency"]
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert slice to dictionary."""
-        return asdict(self)
+        """Convert slice to dictionary (omitting empty co_changed_files)."""
+        payload = asdict(self)
+        if not payload.get("co_changed_files"):
+            payload.pop("co_changed_files", None)
+        return payload
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize slice to JSON."""
@@ -428,6 +432,19 @@ class ArchitecturalContextSlice:
                             lines.append(f"  - *Why:* {_clip_text(mwhy, 200) if compact_prose else mwhy}")
             lines.append("")
 
+        # 7. Historically Co-Changed Files (Stage-0 headroom-only inferred hints, omitted when empty)
+        if self.co_changed_files:
+            lines.append(f"## 🔁 Historically Co-Changed Files ({len(self.co_changed_files)}, inferred)")
+            for item in self.co_changed_files:
+                cf = item.get("file", "")
+                cnt = item.get("count", 0)
+                conf = item.get("confidence", 0.0)
+                lift = item.get("lift", 0.0)
+                src = item.get("source_file", "")
+                src_part = f" with `{src}`" if src else ""
+                lines.append(f"- **`{cf}`**{src_part} ({cnt}x, conf={conf}, lift={lift})")
+            lines.append("")
+
         lines.append(
             f"> Context Slice generated in {self.query_latency_ms:.2f}ms | Estimated Tokens: ~{self.token_estimate}"
         )
@@ -445,6 +462,12 @@ TIER_TOKEN_BUDGETS: dict[str, int] = {
     "anchor": 300,
     "guardrails": 1000,
     "deep": 2500,
+}
+
+COCHANGE_TIER_CAPS: dict[str, int] = {
+    "anchor": 0,
+    "guardrails": 3,
+    "deep": 5,
 }
 
 
@@ -826,6 +849,24 @@ class TieredContextSlice(ArchitecturalContextSlice):
             out[cid] = entry
         return out
 
+    def _project_cochange_entry(self, item: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "file": str(item.get("file") or ""),
+            "count": int(item.get("count") or 0),
+            "confidence": float(item.get("confidence") or 0.0),
+            "lift": float(item.get("lift") or 0.0),
+        }
+        q_files = self.query.get("files") if isinstance(self.query, dict) else None
+        src_file = str(item.get("source_file") or "")
+        single_exact = (
+            isinstance(q_files, list)
+            and len(q_files) == 1
+            and str(q_files[0]).replace("\\", "/").lstrip("./") == src_file
+        )
+        if src_file and not single_exact:
+            out["source_file"] = src_file
+        return out
+
     def to_dict(self) -> dict[str, Any]:
         """Project tier-scoped view of matched architectural entities rather than raw frontmatter (DLT-2026-047)."""
         payload: dict[str, Any] = {
@@ -850,6 +891,8 @@ class TieredContextSlice(ArchitecturalContextSlice):
             payload["provenance_tags"] = self._project_provenance_tags()
         if self.memories:
             payload["memories"] = [self._project_memory(m) for m in self.memories]
+        if self.co_changed_files:
+            payload["co_changed_files"] = [self._project_cochange_entry(c) for c in self.co_changed_files]
         payload["query_latency_ms"] = self.query_latency_ms
         payload["token_estimate"] = self.token_estimate
         return payload
@@ -905,6 +948,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
             len(self.invariants),
             len(self.policies),
             len(self.memories),
+            len(self.co_changed_files),
         )
 
     def _invalidate_budget_cache(self) -> None:
@@ -1055,6 +1099,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
         direct_pol_ids: set[str] | None = None,
         *,
         tier_budgets: dict[str, int] | None = None,
+        cochanged_candidates: list[dict[str, Any]] | None = None,
     ) -> None:
         """Enforce rank-ordered token budget truncation for the requested tier across Markdown and JSON (DLT-2026-047)."""
         effective_budgets = tier_budgets if tier_budgets is not None else TIER_TOKEN_BUDGETS
@@ -1243,5 +1288,17 @@ class TieredContextSlice(ArchitecturalContextSlice):
         self._prune_matched_reasons()
         self._invalidate_budget_cache()
         _backfill_memories_into_headroom()
+        self._invalidate_budget_cache()
+        # Attach inferred co-change file hints strictly into remaining headroom after anchored memories,
+        # ensuring 0% displacement of primary entities, contracts, capabilities, policies, invariants, or memories.
+        cochange_cap = COCHANGE_TIER_CAPS.get(self.tier, 0)
+        if cochanged_candidates and cochange_cap > 0 and not self._exceeds_budget(budget):
+            for cand in cochanged_candidates[:cochange_cap]:
+                self.co_changed_files.append(cand)
+                self._invalidate_budget_cache()
+                if self._exceeds_budget(budget):
+                    self.co_changed_files.pop()
+                    self._invalidate_budget_cache()
+                    break
         self._invalidate_budget_cache()
         self.token_estimate = self._estimate_tokens()

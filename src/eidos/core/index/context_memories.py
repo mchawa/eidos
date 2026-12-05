@@ -128,30 +128,13 @@ def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _resolve_git_head_sha(repo_root: Path, *, head_ref: str = "HEAD") -> str:
-    """Resolve repository Git commit SHA (default ``HEAD`` with a sub-millisecond .git/HEAD fast path)."""
+    """Resolve repository Git commit SHA (default ``HEAD`` reusing worktree/monorepo-safe ``read_git_head_sha``)."""
     if head_ref == "HEAD":
-        git_dir = repo_root / ".git"
-        if git_dir.is_dir():
-            head_file = git_dir / "HEAD"
-            with contextlib.suppress(OSError):
-                head_raw = head_file.read_text(encoding="utf-8", errors="replace").strip()
-                if _HEX40_RE.match(head_raw):
-                    return head_raw.lower()
-                if head_raw.startswith("ref:"):
-                    ref_name = head_raw[4:].strip()
-                    ref_file = git_dir / ref_name
-                    if ref_file.is_file():
-                        sha = ref_file.read_text(encoding="utf-8", errors="replace").strip()
-                        if _HEX40_RE.match(sha):
-                            return sha.lower()
-                    packed_refs = git_dir / "packed-refs"
-                    if packed_refs.is_file():
-                        for line in packed_refs.read_text(encoding="utf-8", errors="replace").splitlines():
-                            if not line or line.startswith(("#", "^")):
-                                continue
-                            parts = line.split(" ", 1)
-                            if len(parts) == 2 and parts[1].strip() == ref_name and _HEX40_RE.match(parts[0].strip()):
-                                return parts[0].strip().lower()
+        from eidos.core.index.cochange import read_git_head_sha
+
+        sha = read_git_head_sha(repo_root)
+        if sha:
+            return sha
     res = _run_git(repo_root, "rev-parse", "--verify", head_ref)
     return res.stdout.strip().lower() if res.returncode == 0 else ""
 

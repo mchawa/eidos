@@ -187,6 +187,11 @@ def context_cmd(
         "--semantic/--no-semantic",
         help="Enable or disable opt-in Hybrid RRF semantic fusion when spec_embeddings are available.",
     ),
+    cochange: bool = typer.Option(
+        True,
+        "--cochange/--no-cochange",
+        help="Enable or disable Stage-0 budgeted Git co-change sibling file hints (guardrails and deep tiers).",
+    ),
     json_output: bool = typer.Option(
         False,
         "--json",
@@ -259,6 +264,7 @@ def context_cmd(
     repo_cfg = load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
     eff_tier = str(resolve_param_from_config("tier", tier, repo_cfg.context.default_tier))
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
+    eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
 
     if uncommitted or base is not None:
         from eidos.core.index.context_models import TieredContextSlice
@@ -298,6 +304,7 @@ def context_cmd(
         task=task,
         tier=eff_tier,
         use_semantic=eff_semantic,
+        include_cochange=eff_cochange,
     )
 
     if json_output:

@@ -774,7 +774,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "type": str(r["rel_type"] or ""),
         }
         for r in final_conn.execute(
-            "SELECT source_id, target_id, rel_type FROM edges ORDER BY source_id, target_id, rel_type;"
+            "SELECT source_id, target_id, rel_type FROM edges WHERE provenance != 'git_cochange' ORDER BY source_id, target_id, rel_type;"
         ).fetchall()
     ]
     normalized_schema_errors: dict[str, list[str]] = {}

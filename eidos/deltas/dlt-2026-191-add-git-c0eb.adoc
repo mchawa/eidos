@@ -1,0 +1,180 @@
+---
+type: delta/mutation
+id: DLT-2026-191-ADD-GIT-C0EB
+title: Add Git Co-Change Storage Incremental Sync and Component Edge Projection
+status: applied
+graduated_from: EXP-2026-014
+intent:
+  kind: feature
+  motivation: Implement Phase 1 of EXP-2026-014 safely and standalone by persisting deterministic, recency-weighted Git co-change statistics in SQLite (SCHEMA_VERSION 2.25.0, 18 managed tables preserving spec_embeddings), syncing incrementally via zero-subprocess .git/HEAD ref resolution with HEAD-advance dirty detection and monorepo/worktree safety, projecting deduplicated component-level co_changed_with edges under git_cochange (inferred, lowest precedence), enforcing terminal 1-hop leaf blast-radius traversal and RemovalAuditor/Portal/DeltaConflict isolation in the same phase, and exposing read-only cochange telemetry in eidos index status.
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: Record DEC-INDEX-GIT-COCHANGE-COUPLING in CNT-EIDOS-INDEX.decisions (documenting zero-subprocess .git/HEAD + worktree commondir + monorepo find_git_root resolution, calibrated co-change thresholds from EXP-2026-014, terminal 1-hop leaf blast-radius semantics, strict isolation from code_couplings/eidos drift/Portal/RemovalAuditor/detect_delta_conflicts, and rejected alternatives) and update Internal Structure prose.
+    expect:
+      frontmatter:
+        status: active
+        decisions.id:
+          - "DEC-INDEX-GIT-COCHANGE-COUPLING"
+      body:
+        contains:
+          - "DEC-INDEX-GIT-COCHANGE-COUPLING"
+          - "git_cochange"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: Bump SCHEMA_VERSION to 2.25.0 in src/eidos/core/index/storage.py adding git_cochange_state, git_file_commits, and git_cochange_pairs (18 managed tables while preserving compatible spec_embeddings across migration), register git_cochange in PROVENANCE_TO_CONFIDENCE (inferred), EDGE_PROVENANCE_PRECEDENCE (lowest rank 0), _PROVENANCE_RANK_SQL_EXPR, and allowed_provenances_for_confidence, and expose read-only cochange telemetry in ArchitecturalIndex.get_index_status (src/eidos/core/index/graph_index.py); update graph-storage.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/storage.py
+          - src/eidos/core/index/graph_index.py
+      body:
+        contains:
+          - "2.25.0"
+          - "git_cochange_state"
+          - "git_cochange_pairs"
+          - "git_cochange"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Add src/eidos/core/index/cochange.py to CMP-INCREMENTAL-SYNC-ENGINE source_path implementing read_git_head_sha (find_git_root + linked-worktree commondir + loose refs + packed-refs with git rev-parse fallback), sync_git_cochange (monorepo sub-project path scoping via git -C repo_root -c core.quotepath=false log -- ., nested sub-project exclusion, incremental last_head_sha..HEAD delta, rebase full rebuild, shallow/non-Git skip, K=30 cap, 90d decay, singleton pruning), project_component_cochange_edges (mapping AST and non-AST files via _CodeOwnershipResolver and deduplicating against static edges at min_support=3, min_conf=0.50, min_lift=1.5), query_cochanged_files (filtering deleted files, workspace.exclude, input files, and static code_couplings), and get_git_cochange_status; update check_index_dirty and sync_index in src/eidos/core/index/sync.py to detect HEAD advances (~0.023 ms), run cochange-only refresh when only HEAD changed, clear git_cochange_* on force=True, and re-project co_changed_with edges after spec/code edge rebuilds; guard src/eidos/core/index/spec_edges.py edge deletes and scope queries with provenance != 'git_cochange'; update incremental-sync-engine.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/sync.py
+          - src/eidos/core/index/code_graph.py
+          - src/eidos/core/index/spec_edges.py
+          - src/eidos/core/index/cochange.py
+      body:
+        contains:
+          - "cochange.py"
+          - "read_git_head_sha"
+          - "sync_git_cochange"
+          - "project_component_cochange_edges"
+          - "query_cochanged_files"
+          - "get_git_cochange_status"
+          - "co_changed_with"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: "Update execute_k_hop_traversal in src/eidos/core/index/traversal.py to register git_cochange at lowest certainty rank (0) in _WALK_CERTAINTY_RANK and SQL CASE expressions (preventing rank-5 declared_spec inversion), enforce terminal 1-hop leaf semantics (gw.walk_prov != 'git_cochange' AND (e.provenance != 'git_cochange' OR gw.depth = 0)) so co_changed_with never bridges into depth-2 EXP-*/DOM-* neighborhoods, strictly exclude git_cochange under min_confidence=derived|observed, and exclude e.provenance != 'git_cochange' in execute_incoming_references so historical co-change never triggers false-positive RemovalAuditor graph violations; update graph-traversal-engine.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/core/index/traversal.py
+      body:
+        contains:
+          - "git_cochange"
+          - "co_changed_with"
+          - "1-hop"
+  - operation: modify
+    target: CMP-PORTAL-GENERATOR
+    details: Filter WHERE provenance != 'git_cochange' when loading top-level edges in get_portal_data (src/eidos/portal/generator.py) so inferred co_changed_with edges never leak into the Portal's 2-hop client-side C4 Blast Radius Simulator without provenance metadata; update portal-generator.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/portal/generator.py
+          - src/eidos/portal/mermaid.py
+      body:
+        contains:
+          - "git_cochange"
+  - operation: modify
+    target: CMP-DELTA-ENGINE
+    details: Pass min_confidence='derived' in detect_delta_conflicts (src/eidos/core/lifecycle/delta_verifier.py) so historical inferred git_cochange edges never trigger false-positive blast_overlap warnings between concurrent SpecDeltas; update delta-engine.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/lifecycle/delta_engine.py
+          - src/eidos/core/lifecycle/delta_verifier.py
+          - src/eidos/core/lifecycle/archiver.py
+      body:
+        contains:
+          - "git_cochange"
+  - operation: modify
+    target: CMP-CLI-INDEX-COMMANDS
+    details: Surface read-only cochange telemetry (status/mode, stored pairs, projected co_changed_with edges) and git_cochange edge counts in index_status_cmd Rich output and --json payload in src/eidos/cli/index_commands.py; update cli-index-commands.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/index_commands.py
+      body:
+        contains:
+          - "cochange"
+          - "git_cochange"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: Bump CTR-EIDOS-CLI version to 3.1.0 documenting SCHEMA_VERSION 2.25.0, git_cochange in edge_counts_by_provenance, read-only cochange telemetry in eidos index status, and terminal 1-hop inferred git_cochange edges in eidos index blast-radius.
+    expect:
+      frontmatter:
+        version: "3.1.0"
+        status: active
+      body:
+        contains:
+          - "2.25.0"
+          - "cochange"
+          - "git_cochange"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: Bump CAP-AST-CODE-GRAPH version to 1.14.0, extend INV-INDEX-EPISTEMIC-PROVENANCE to include git_cochange at the bottom of the edge provenance precedence order, relax INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE table count from '15 tables' to '>= 15 tables' (now 18 managed tables), and register INV-INDEX-GIT-COCHANGE-SYNC.
+    expect:
+      frontmatter:
+        version: "1.14.0"
+        technical.invariants.id:
+          - "INV-INDEX-EPISTEMIC-PROVENANCE"
+          - "INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE"
+          - "INV-INDEX-GIT-COCHANGE-SYNC"
+      body:
+        contains:
+          - "INV-INDEX-GIT-COCHANGE-SYNC"
+          - "git_cochange"
+          - "2.25.0"
+  - operation: modify
+    target: INV-INDEX-EPISTEMIC-PROVENANCE
+    details: Extend INV-INDEX-EPISTEMIC-PROVENANCE rule to include git_cochange as the lowest inferred precedence tier (declared_spec > ast_import > ast_http > ast_symbol > inferred_ownership > git_cochange) with terminal 1-hop blast-radius leaf semantics.
+    expect:
+      frontmatter:
+        rule: "git_cochange"
+        test_binding: "tests/test_graph_index.py::test_epistemic_provenance_tags_and_confidence_filtering"
+  - operation: modify
+    target: INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE
+    details: Update INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE rule from exact '15 tables' to '>= 15 tables' so SCHEMA_VERSION 2.25.0's 18 managed tables (adding git_cochange_state, git_file_commits, and git_cochange_pairs) remain consistent with the invariant and tests/test_graph_index.py.
+    expect:
+      frontmatter:
+        rule: ">= 15 tables"
+        test_binding: "tests/test_graph_index.py::test_agent_memory_indexing_edges_and_freshness_cache"
+  - operation: add
+    target: INV-INDEX-GIT-COCHANGE-SYNC
+    details: Bind INV-INDEX-GIT-COCHANGE-SYNC to tests/test_cochange.py::test_git_cochange_incremental_sync_edge_projection_and_fallbacks covering clean-HEAD fast skip, check_index_dirty HEAD-advance refresh, incremental 1-commit update, rebase fallback, shallow/non-Git/monorepo/worktree handling, spec_edges preservation across edits/force sync, component co_changed_with projection deduplicated against static edges, terminal 1-hop blast-radius with zero depth-2 EXP-*/DOM-* bridge leaks and strict derived/observed exclusion, RemovalAuditor/Portal/detect_delta_conflicts/boundary-validator isolation, and spec_embeddings preservation across 2.25.0 migration.
+    expect:
+      frontmatter:
+        rule: "git_cochange"
+        test_binding: "tests/test_cochange.py::test_git_cochange_incremental_sync_edge_projection_and_fallbacks"
+vcs:
+  branch: main
+  base_commit: e473ff0222b86d94ce3f23ff256d343a36cc58c4
+---
+= SpecDelta: Add Git Co-Change Storage Incremental Sync and Component Edge Projection
+:toc: left
+
+== Problem Statement
+Static AST imports (`ast_import`), HTTP route matching (`ast_http`), and declared specification links (`declared_spec`) cannot observe implicit cross-layer couplings that cross language, serialization, or documentation boundaries—such as Python backend portal serialization (`CMP-PORTAL-GENERATOR`) <-> TypeScript frontend views (`CMP-PORTAL-ASSETS`), schema YAML <-> scaffolder, or CLI commands <-> user guides. `EXP-2026-014` empirically proved across `386` Eidos commits and a synthetic `2,000`-commit repository that calibrated, recency-weighted Git co-change statistics achieve `Precision@5 = 0.519` on strictly non-edge cross-component predictions (`+17.8%` relative recall lift) and `Precision@5 = 0.570–0.579` on non-import file pairs while running in `57 ms` cold, `2.1 ms` incremental, and `0.023 ms` clean-`HEAD` skip via direct `.git/HEAD` resolution.
+
+This Phase 1 SpecDelta delivers a 100% standalone, regression-safe foundation: SQLite storage (`SCHEMA_VERSION` `2.25.0`), `HEAD`-aware dirty detection and incremental Git sync (with monorepo sub-project scoping and linked-worktree `commondir` support), component `co_changed_with` edge projection, terminal 1-hop leaf `blast-radius` traversal, isolation guards across `spec_edges.py`, `RemovalAuditor` (`execute_incoming_references`), `CMP-PORTAL-GENERATOR`, and `CMP-DELTA-ENGINE` (`detect_delta_conflicts`), and read-only `eidos index status` telemetry. Phase 2 (`DLT-2026-192-SURFACE-GIT-EB81`) builds sequentially on top of this foundation to attach Stage-0 budgeted `co_changed_files` hints in `eidos context`, expose `context.cochange` configuration knobs and `--cochange/--no-cochange`, and synchronize user documentation.
+
+== Proposed Specification Changes
+* **`CNT-EIDOS-INDEX`**: Record `DEC-INDEX-GIT-COCHANGE-COUPLING` (graduated from `EXP-2026-014`) capturing zero-subprocess `.git/HEAD` + linked-worktree `commondir` + `find_git_root` monorepo resolution, calibrated defaults (`window_commits=500`, `max_files_per_commit=30`, `half_life_days=90`, `min_support=3`), terminal 1-hop leaf blast-radius semantics, strict isolation from `code_couplings`, `eidos drift`, `CMP-PORTAL-GENERATOR`, `RemovalAuditor`, and `detect_delta_conflicts`, and rejected alternatives.
+* **`CMP-GRAPH-STORAGE`**: Advance `SCHEMA_VERSION` from `2.24.0` to `2.25.0` (18 managed tables: adding `git_cochange_state`, `git_file_commits`, and `git_cochange_pairs` + `idx_cochange_pairs_b` while keeping `EMBEDDING_SCHEMA_VERSION = "1"` unchanged so warm `spec_embeddings` survive migration intact), add `"git_cochange"` to `PROVENANCE_TO_CONFIDENCE` (`"inferred"`), `EDGE_PROVENANCE_PRECEDENCE` (rank `0`), `_PROVENANCE_RANK_SQL_EXPR`, and `allowed_provenances_for_confidence`, and include read-only `cochange` telemetry in `ArchitecturalIndex.get_index_status()`.
+* **`CMP-INCREMENTAL-SYNC-ENGINE`**: Add `src/eidos/core/index/cochange.py` (`read_git_head_sha`, `sync_git_cochange`, `project_component_cochange_edges`, `query_cochanged_files`, `get_git_cochange_status`), detect `HEAD` advances in `check_index_dirty` (`sync.py`) with a lightweight cochange-only refresh path when only `HEAD` moved, clear `git_cochange_*` on `force=True`, guard `spec_edges.py` edge deletes/scope lookups with `provenance != 'git_cochange'` while re-projecting `co_changed_with` edges whenever spec/code/config mutations touch `edges`, resolve both AST and non-AST file owners via `_CodeOwnershipResolver(conn)`, and scope monorepo sub-project history via `git -C <repo_root> -c core.quotepath=false log ... -- .` with sub-project prefix stripping and `discover_nested_subproject_roots` filtering.
+* **`CMP-GRAPH-TRAVERSAL-ENGINE`**: Register `"git_cochange"` at rank `0` in `_WALK_CERTAINTY_RANK` and SQL `CASE` expressions inside `execute_k_hop_traversal` (`traversal.py`), enforce terminal 1-hop leaf semantics (`gw.walk_prov != 'git_cochange' AND (e.provenance != 'git_cochange' OR gw.depth = 0)`), guarantee `0` rows under `min_confidence in ("derived", "observed")`, and exclude `e.provenance != 'git_cochange'` in `execute_incoming_references` so historical edges never trigger `RemovalAuditor._check_graph_integrity` false positives.
+* **`CMP-PORTAL-GENERATOR` & `CMP-DELTA-ENGINE`**: Exclude `provenance = 'git_cochange'` from `get_portal_data` top-level `edges` (`src/eidos/portal/generator.py`) and pass `min_confidence="derived"` in `detect_delta_conflicts` (`src/eidos/core/lifecycle/delta_verifier.py`) so historical co-change edges never pollute Portal 2-hop blast-radius simulations or trigger false-positive SpecDelta conflict warnings.
+* **`CMP-CLI-INDEX-COMMANDS` & `CTR-EIDOS-CLI` (`3.0.0 -> 3.1.0`)**: Display read-only `cochange` telemetry (`status`, `commits_ingested`, `tracked_files`, `stored_pairs`, `projected_edges`) and `git_cochange` counts inside `edge_counts_by_provenance` in `eidos index status` (Rich and `--json`), and document terminal 1-hop `git_cochange` edges on `eidos index blast-radius`.
+* **`CAP-AST-CODE-GRAPH` (`1.13.0 -> 1.14.0`), `INV-INDEX-EPISTEMIC-PROVENANCE`, `INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE` & `INV-INDEX-GIT-COCHANGE-SYNC`**: Extend provenance precedence to include `git_cochange`, relax `INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE` from `15 tables` to `>= 15 tables`, and bind `INV-INDEX-GIT-COCHANGE-SYNC` to comprehensive storage, sync, traversal, and isolation tests (`POL-ZERO-AI-CALL-DEPENDENCY`, `POL-STATEMENT-TEST-COVERAGE` `>90%` per-file coverage).
+
+== Implementation Plan
+1. **SQLite Schema & Epistemic Provenance (`CMP-GRAPH-STORAGE`)**: Update `src/eidos/core/index/storage.py` (`SCHEMA_VERSION = "2.25.0"`, 18-table `_MANAGED_TABLES`, `_CACHE_SCHEMA_STATEMENTS`, `PROVENANCE_TO_CONFIDENCE`, `EDGE_PROVENANCE_PRECEDENCE`, `_PROVENANCE_RANK_SQL_EXPR`, `allowed_provenances_for_confidence`) preserving `spec_embeddings` (`EMBEDDING_SCHEMA_VERSION = "1"`) with zero changes to `code_couplings`. Update `src/eidos/core/index/graph_index.py` (`get_index_status` read-only `cochange` payload) and `eidos/architecture/components/graph-storage.adoc`.
+2. **Co-Change Sync, Dirty Detection & Edge Preservation (`CMP-INCREMENTAL-SYNC-ENGINE`, `CNT-EIDOS-INDEX`)**: Implement `src/eidos/core/index/cochange.py` (`read_git_head_sha` using `find_git_root`, linked-worktree `commondir`, loose refs, `packed-refs`, and `git rev-parse` fallback; `sync_git_cochange` scoped to `repo_root` with `-c core.quotepath=false`, sub-project prefix stripping, `discover_nested_subproject_roots` filtering, incremental `last_head_sha..HEAD` merge, rebase rebuild, `< 5`-commit shallow skip, non-Git empty state, `K = 30`, `90d` decay, and singleton pruning; `project_component_cochange_edges` using `_CodeOwnershipResolver(conn)` deduplicated against static edges; `query_cochanged_files` filtering deleted files, `workspace.exclude`, input files, and static `code_couplings`; `get_git_cochange_status`). Update `src/eidos/core/index/sync.py` (`check_index_dirty` `HEAD`-advance check, cochange-only fast refresh, `force=True` table reset, post-rebuild `project_component_cochange_edges` under `_advisory_db_lock` per `INV-INDEX-CONCURRENT-WAL-SAFETY`) and `src/eidos/core/index/spec_edges.py` (`AND provenance != 'git_cochange'` guards). Record `DEC-INDEX-GIT-COCHANGE-COUPLING` in `eidos/architecture/containers/index.adoc` and update `eidos/architecture/components/incremental-sync-engine.adoc`.
+3. **Terminal 1-Hop Blast-Radius & Consumer Isolation (`CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-PORTAL-GENERATOR`, `CMP-DELTA-ENGINE`)**: Update `execute_k_hop_traversal` (`_WALK_CERTAINTY_RANK["git_cochange"] = 0`, SQL `CASE`, terminal 1-hop leaf guard) and `execute_incoming_references` (`e.provenance != 'git_cochange'`) in `src/eidos/core/index/traversal.py`, update `get_portal_data` (`WHERE provenance != 'git_cochange'`) in `src/eidos/portal/generator.py` (`CNT-EIDOS-PORTAL` covered via `CMP-PORTAL-GENERATOR`), and update `detect_delta_conflicts` (`min_confidence="derived"`) in `src/eidos/core/lifecycle/delta_verifier.py` (`CNT-EIDOS-CORE` covered via `CMP-DELTA-ENGINE`). Update `eidos/architecture/components/graph-traversal-engine.adoc`, `eidos/architecture/components/portal-generator.adoc`, and `eidos/architecture/components/delta-engine.adoc`.
+4. **Status CLI & Contract Parity (`CMP-CLI-INDEX-COMMANDS`, `CTR-EIDOS-CLI`)**: Render `cochange` telemetry in `index_status_cmd` (`src/eidos/cli/index_commands.py`; `CNT-EIDOS-CLI` covered via `CMP-CLI-INDEX-COMMANDS`), update `eidos/architecture/components/cli-index-commands.adoc`, and bump `eidos/architecture/contracts/cli.adoc` to `3.1.0`.
+5. **Tests, Invariants & Verification (`CAP-AST-CODE-GRAPH`, `INV-INDEX-EPISTEMIC-PROVENANCE`, `INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE`, `INV-INDEX-GIT-COCHANGE-SYNC`)**: Add `tests/test_cochange.py::test_git_cochange_incremental_sync_edge_projection_and_fallbacks` (achieving `>90%` per-file coverage across `cochange.py` per `POL-STATEMENT-TEST-COVERAGE`, including `RemovalAuditor`, Portal, `detect_delta_conflicts`, and boundary-validator isolation), update all 8 `"2.24.0"` schema assertions, `len(_MANAGED_TABLES)`, and `allowed_provenances_for_confidence("inferred")` in `tests/test_graph_index.py`, update `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc` (`1.14.0`), and verify via `eidos delta verify DLT-2026-191`, `eidos delta apply DLT-2026-191`, and `eidos drift --uncommitted --json`.

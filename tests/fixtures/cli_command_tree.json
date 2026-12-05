@@ -485,6 +485,22 @@
         "type": "BOOL"
       },
       {
+        "default": "True",
+        "envvar": "None",
+        "help": "Enable or disable Stage-0 budgeted Git co-change sibling file hints (guardrails and deep tiers).",
+        "kind": "TyperOption",
+        "name": "cochange",
+        "opts": [
+          "--cochange"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [
+          "--no-cochange"
+        ],
+        "type": "BOOL"
+      },
+      {
         "default": "False",
         "envvar": "None",
         "help": "Output context slice as machine-readable JSON instead of Markdown.",

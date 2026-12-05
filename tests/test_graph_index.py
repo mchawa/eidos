@@ -1598,7 +1598,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
     db_path = eidos_dir / ".cache" / "index.db"
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         ver = conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0]
-        assert ver == SCHEMA_VERSION == "2.24.0"
+        assert ver == SCHEMA_VERSION == "2.25.0"
         val_rows_before = conn.execute("SELECT COUNT(*) FROM spec_validation_cache;").fetchone()[0]
         assert val_rows_before == 1
 
@@ -2649,7 +2649,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.24.0"
+    assert SCHEMA_VERSION == "2.25.0"
     assert set(AstGrepIndexer.LANGUAGE_MAP.keys()) | {".proto", ".adoc"} <= _FILE_QUERY_EXTS
 
     # 1. Verify _ENTITY_ID_TOKEN_RE recognizes SYS-*, ARCH-*, PER-*, and underscore IDs
@@ -2824,7 +2824,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
     from eidos.portal.generator import get_portal_data
 
-    assert SCHEMA_VERSION == "2.24.0"
+    assert SCHEMA_VERSION == "2.25.0"
     assert _build_spec_catalog_with_invariants(tmp_path / "nonexistent_eidos") == ({}, {})
 
     init_repository(tmp_path, title="dlt-104-repo")
@@ -2960,7 +2960,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.11.0');")
         conn.commit()
         ensure_cache_schema(conn)
-        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.24.0"
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.25.0"
 
         idx.sync(force=True)
 
@@ -3672,12 +3672,13 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.24.0"
+    assert SCHEMA_VERSION == "2.25.0"
     assert provenance_to_confidence("declared_spec") == "observed"
     assert provenance_to_confidence("ast_symbol") == "observed"
     assert provenance_to_confidence("ast_import") == "derived"
     assert provenance_to_confidence("ast_http") == "derived"
     assert provenance_to_confidence("inferred_ownership") == "inferred"
+    assert provenance_to_confidence("git_cochange") == "inferred"
     assert provenance_to_confidence("hybrid_rrf") == "inferred"
     assert set(allowed_provenances_for_confidence("observed")) == {"declared_spec", "ast_symbol"}
     assert set(allowed_provenances_for_confidence("derived")) == {
@@ -3692,6 +3693,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         "ast_import",
         "ast_http",
         "inferred_ownership",
+        "git_cochange",
     }
     with pytest.raises(ValueError, match="Invalid min_confidence"):
         normalize_confidence_level("speculative")
@@ -3853,7 +3855,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         st_res = cli.invoke(app, ["index", "status", "--path", str(eidos_dir), "--json"])
         assert st_res.exit_code == 0
         st_data = orjson.loads(st_res.stdout)
-        assert st_data["schema_version"] == "2.24.0"
+        assert st_data["schema_version"] == "2.25.0"
         assert st_data["edge_counts_by_provenance"]["declared_spec"] >= 1
         assert st_data["edge_counts_by_provenance"]["ast_http"] >= 1
         st_rich = cli.invoke(app, ["index", "status", "--path", str(eidos_dir)])
@@ -4231,9 +4233,10 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     )
     from eidos.core.lifecycle.initializer import init_repository
 
-    assert SCHEMA_VERSION == "2.24.0"
-    assert len(_MANAGED_TABLES) == 15
+    assert SCHEMA_VERSION == "2.25.0"
+    assert len(_MANAGED_TABLES) == 18
     assert "memory_freshness_cache" in _MANAGED_TABLES
+    assert {"git_cochange_state", "git_file_commits", "git_cochange_pairs"}.issubset(_MANAGED_TABLES)
 
     def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
@@ -5029,7 +5032,7 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
     try:
         idx.sync(force=True)
         conn = idx._get_connection()
-        assert SCHEMA_VERSION == "2.24.0"
+        assert SCHEMA_VERSION == "2.25.0"
 
         deps = {
             (r["source_id"], r["target_id"], r["provenance"])

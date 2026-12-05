@@ -89,6 +89,12 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
         "description": "Override context.semantic.model_mirror_url (strictly http:// or https://).",
     },
     {
+        "env_var": "EIDOS_COCHANGE_ENABLED",
+        "config_key": "context.cochange.enabled",
+        "type": "boolean",
+        "description": "Override context.cochange.enabled (1/true/yes/on or 0/false/no/off).",
+    },
+    {
         "env_var": "EIDOS_NO_UPDATE_CHECK",
         "config_key": "plugin.updates_check",
         "type": "boolean",
@@ -143,6 +149,11 @@ version: 1
 #     enabled: true
 #     variant: quantized           # quantized | fp32 | fp16
 #     model_mirror_url: null       # optional https:// or http:// mirror base URL
+#   cochange:
+#     enabled: true
+#     window_commits: 500
+#     max_files_per_commit: 30
+#     half_life_days: 90
 
 # memory:
 #   commit_drift_threshold: 5
@@ -286,13 +297,32 @@ class SemanticConfig:
 
 
 @dataclass(frozen=True)
+class CochangeConfig:
+    """Deterministic Git co-change coupling ingestion and context hint settings."""
+
+    enabled: bool = True
+    window_commits: int = 500
+    max_files_per_commit: int = 30
+    half_life_days: int = 90
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "window_commits": self.window_commits,
+            "max_files_per_commit": self.max_files_per_commit,
+            "half_life_days": self.half_life_days,
+        }
+
+
+@dataclass(frozen=True)
 class ContextConfig:
-    """Context slicing tier, token budgets, repo-map limits, and semantic settings."""
+    """Context slicing tier, token budgets, repo-map limits, semantic, and co-change settings."""
 
     default_tier: str = "guardrails"
     budgets: ContextBudgetsConfig = field(default_factory=ContextBudgetsConfig)
     repo_map_max_tokens: int = 1500
     semantic: SemanticConfig = field(default_factory=SemanticConfig)
+    cochange: CochangeConfig = field(default_factory=CochangeConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -300,6 +330,7 @@ class ContextConfig:
             "budgets": self.budgets.to_dict(),
             "repo_map_max_tokens": self.repo_map_max_tokens,
             "semantic": self.semantic.to_dict(),
+            "cochange": self.cochange.to_dict(),
         }
 
 
@@ -472,6 +503,10 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "context.semantic.enabled",
     "context.semantic.variant",
     "context.semantic.model_mirror_url",
+    "context.cochange.enabled",
+    "context.cochange.window_commits",
+    "context.cochange.max_files_per_commit",
+    "context.cochange.half_life_days",
     "memory.commit_drift_threshold",
     "memory.tier_caps.anchor",
     "memory.tier_caps.guardrails",
@@ -921,6 +956,15 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["model_mirror_url"] = raw_mirror
             sources["context.semantic.model_mirror_url"] = "env"
 
+    raw_cc_en = _raw("EIDOS_COCHANGE_ENABLED")
+    if raw_cc_en is not None:
+        parsed_b, b_err = _parse_env_bool("EIDOS_COCHANGE_ENABLED", raw_cc_en)
+        if b_err is not None:
+            errors.append(b_err)
+        else:
+            merged["context"]["cochange"]["enabled"] = parsed_b
+            sources["context.cochange.enabled"] = "env"
+
     no_update_val: bool | None = None
     raw_no_upd = _raw("EIDOS_NO_UPDATE_CHECK")
     if raw_no_upd is not None:
@@ -954,6 +998,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
     ctx = merged["context"]
     ctx_budgets = ctx["budgets"]
     ctx_sem = ctx["semantic"]
+    ctx_cc = ctx["cochange"]
     mem = merged["memory"]
     mem_caps = mem["tier_caps"]
     lc_arch = merged["lifecycle"]["archive"]
@@ -1002,6 +1047,12 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
                 model_mirror_url=(
                     str(ctx_sem["model_mirror_url"]).strip() if isinstance(ctx_sem["model_mirror_url"], str) else None
                 ),
+            ),
+            cochange=CochangeConfig(
+                enabled=bool(ctx_cc["enabled"]),
+                window_commits=int(ctx_cc["window_commits"]),
+                max_files_per_commit=int(ctx_cc["max_files_per_commit"]),
+                half_life_days=int(ctx_cc["half_life_days"]),
             ),
         ),
         memory=MemoryConfig(

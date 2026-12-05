@@ -108,6 +108,27 @@ def index_status_cmd(
             f"across [bold green]{ast_info.get('tested_invariants', 0)}[/bold green] invariants",
         )
 
+    cochange_info = status.get("cochange")
+    if isinstance(cochange_info, dict):
+        cc_state = str(cochange_info.get("status") or "not_synced")
+        cc_pairs = int(cochange_info.get("stored_pairs") or 0)
+        cc_edges = int(cochange_info.get("projected_edges") or 0)
+        cc_commits = int(cochange_info.get("commits_ingested") or 0)
+        if cc_state == "ok":
+            cc_display = (
+                f"[bold green]READY[/bold green] "
+                f"[dim]({cc_commits} commits, {cc_pairs} pairs, {cc_edges} projected edges)[/dim]"
+            )
+        elif cc_state == "disabled":
+            cc_display = "[dim]DISABLED (context.cochange.enabled: false)[/dim]"
+        elif cc_state == "shallow_or_young":
+            cc_display = f"[dim]SKIPPED ({cc_commits} commits < minimum history floor)[/dim]"
+        elif cc_state == "non_git":
+            cc_display = "[dim]UNAVAILABLE (non-Git workspace)[/dim]"
+        else:
+            cc_display = f"[dim]{cc_state}[/dim]"
+        grid.add_row("Co-Change Graph:", cc_display)
+
     sem_info = status.get("semantic")
     if isinstance(sem_info, dict):
         sem_state = str(sem_info.get("state") or "")

@@ -3,7 +3,7 @@ type: tech/contract
 id: CTR-EIDOS-CLI
 title: "Eidos Command-Line Interface Contract"
 status: active
-version: "3.0.0"
+version: "3.2.0"
 protocol: "cli_args"
 container: "CNT-EIDOS-CLI"
 specification_file: "src/eidos/cli/main.py"
@@ -53,8 +53,8 @@ Validates all specification documents under `PATH` (defaults to `./eidos`) again
   - `0`: All specifications (and optional `eidos/eidos.yaml`) are valid (advisory `warnings` do not fail exit code `0` unless effective `fail_on_warnings` is enabled).
   - `1`: One or more validation errors, invalid `eidos/eidos.yaml`, broken cross-references, or warnings under `--fail-on-warnings` found.
 
-=== `eidos context [--file PATH] [--component ID] [--task PROMPT] [--uncommitted] [--base REF] [--head REF] [--tier TIER] [--semantic/--no-semantic] [--json] [--path PATH]`
-Extracts a compact, token-efficient architectural subgraph context slice (C4 components, bound contracts, domain capabilities, active invariants, governing policies, structured epistemic `provenance_tags` on `guardrails` and `deep` tiers, and optional secondary budgeted team operational `memories` (`MEM-*`) with computed freshness and clipped `guidance` on `guardrails`/`deep` when active memories match).
+=== `eidos context [--file PATH] [--component ID] [--task PROMPT] [--uncommitted] [--base REF] [--head REF] [--tier TIER] [--semantic/--no-semantic] [--cochange/--no-cochange] [--json] [--path PATH]`
+Extracts a compact, token-efficient architectural subgraph context slice (C4 components, bound contracts, domain capabilities, active invariants, governing policies, structured epistemic `provenance_tags` on `guardrails` and `deep` tiers, optional secondary budgeted team operational `memories` (`MEM-*`) with computed freshness and clipped `guidance` on `guardrails`/`deep` when active memories match, and optional Stage-0 headroom-only inferred `co_changed_files` hints on `guardrails` (`<=3`) and `deep` (`<=5`)).
 * **Options**:
   - `--file, -f`: Target source file path(s), comma-separated paths, or quoted glob patterns including `{a,b}` brace globs (e.g. `'apps/*/Dockerfile'`, `'src/**/*.{ts,tsx}'`).
   - `--component, -c`: Target component identifier (e.g. `CMP-EIDOS-CLI`).
@@ -64,6 +64,7 @@ Extracts a compact, token-efficient architectural subgraph context slice (C4 com
   - `--head`: Head Git reference when slicing with `--base` (default: `HEAD`).
   - `--tier, -T`: Context tier budget: `anchor` (~140 tokens), `guardrails` (default, ~260-890 tokens), or `deep` (~500-1500 tokens), configurable via `context.default_tier` / `EIDOS_CONTEXT_TIER`.
   - `--semantic/--no-semantic`: Enable or disable opt-in Hybrid RRF semantic fusion when `spec_embeddings` are available (defaults to `context.semantic.enabled` / `EIDOS_SEMANTIC_ENABLED`; built-in default `--semantic`).
+  - `--cochange/--no-cochange`: Enable or disable Stage-0 headroom-only inferred `co_changed_files` hints (defaults to `context.cochange.enabled` / `EIDOS_COCHANGE_ENABLED`; built-in default `--cochange`).
   - `--json`: Output context slice as machine-readable JSON instead of Markdown.
   - `--path, -p`: Path to specifications directory (default: `./eidos`).
 * **Exit Codes**:
@@ -73,10 +74,10 @@ Extracts a compact, token-efficient architectural subgraph context slice (C4 com
 === `eidos index`
 Manages the embedded SQLite architectural knowledge graph and FTS5 hybrid search index (`eidos/.cache/index.db`).
 * **Sub-commands**:
-  - `status [--path <path>] [--json]`: Displays index health, `SCHEMA_VERSION` (`2.23.0`), `edge_counts_by_provenance`, AST parser engine telemetry (`ast-grep` vs `python-ast`), symbol breakdown by syntax kind, test invariant assertion metrics, cache file size, and continuous code-aware dirty status. Supports `--json` for programmatic agent consumption.
+  - `status [--path <path>] [--json]`: Displays index health, `SCHEMA_VERSION` (`2.25.0`), `edge_counts_by_provenance` (including `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `tracked_files`, `stored_pairs`, `projected_edges`), AST parser engine telemetry (`ast-grep` vs `python-ast`), symbol breakdown by syntax kind, test invariant assertion metrics, cache file size, and continuous code-aware dirty status. Supports `--json` for programmatic agent consumption.
   - `sync [--path <path>] [--force] [--semantic/--no-semantic] [--json]`: Synchronizes or rebuilds the knowledge graph index, resolving semantic embedding refresh default from `context.semantic.enabled` in `eidos/eidos.yaml` with explicit `--semantic/--no-semantic` override, or emitting machine-readable JSON telemetry (`--json`).
   - `search <query> [--limit <n>] [--semantic/--no-semantic] [--path <path>] [--json]`: Performs BM25 full-text search with optional Harrier Hybrid RRF fusion across titles, requirements, and invariants, tagging each match with epistemic `provenance` (`fts_bm25`, `semantic_rrf`, `hybrid_rrf`) and `confidence` (`observed` for `fts_bm25`, `inferred` for `semantic_rrf` / `hybrid_rrf`).
-  - `blast-radius <symbol_or_path> [--depth <n>] [--min-confidence <level>] [--path <path>] [--json]`: Computes the transitive dependency and governance blast radius for a canonical entity ID, AST code symbol, specification file path, or source file path, filtering traversal edges by `--min-confidence` (`inferred` default, `derived`, or `observed`) and reporting `query`, `resolved_entities`, `entity_id`, `min_confidence`, and `neighbors` (with `provenance`, `confidence`, `via_rel_type`, and `evidence`) in `--json` output.
+  - `blast-radius <symbol_or_path> [--depth <n>] [--min-confidence <level>] [--path <path>] [--json]`: Computes the transitive dependency and governance blast radius for a canonical entity ID, AST code symbol, specification file path, or source file path, filtering traversal edges by `--min-confidence` (`inferred` default including terminal 1-hop `git_cochange` `co_changed_with` edges, `derived`, or `observed`) and reporting `query`, `resolved_entities`, `entity_id`, `min_confidence`, and `neighbors` (with `provenance`, `confidence`, `via_rel_type`, and `evidence`) in `--json` output.
   - `repo-map [--max-tokens <tokens>] [--json] [--path <path>]`: Generates a token-budgeted structural repo map outline (classes, functions, methods, routes; default max tokens resolved from `context.repo_map_max_tokens`) for AI coding agents in Markdown or JSON (`--json`).
   - `find-symbol <query> [--limit <n>] [--json] [--path <path>]`: Locates code symbols (including class methods, `http_endpoint` / `http_request` symbols, and automated test symbols) across polyglot AST source files and links them to associated living component specifications. Each `--json` match carries `provenance`, `confidence`, `file_path` (the owning *specification* path), and a `location` object (`file`, `line_start`, `line_end`, `signature`, `parent_symbol`) pointing at the source definition, or `null` for non-AST matches.
   - `semantic [action] [--model <variant>] [--force] [--path <path>] [--json]`: Manages and inspects the optional SHA-256 verified Harrier-OSS-v1-0.6B ONNX semantic embedding index (`status`, `setup`, or `sync`, resolving `--model` from `context.semantic.variant` and mirror base URL from `context.semantic.model_mirror_url`).

@@ -541,7 +541,7 @@ def _collect_1hop_spec_targets(
     while queue:
         sid = queue.pop(0)
         if sid not in neighborhoods:
-            neighborhoods[sid] = idx.get_k_hop_neighborhood(sid, max_depth=1)
+            neighborhoods[sid] = idx.get_k_hop_neighborhood(sid, max_depth=1, min_confidence="derived")
         neighbors = neighborhoods[sid]
         self_node = next((n for n in neighbors if n.get("id") == sid), None)
         self_type = (self_node or {}).get("type", "")
@@ -697,7 +697,7 @@ def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str
             bound.add(m["entity_id"])
     expanded_owners = set(owner_ids)
     for oid in list(owner_ids):
-        for n in idx.get_k_hop_neighborhood(oid, max_depth=1):
+        for n in idx.get_k_hop_neighborhood(oid, max_depth=1, min_confidence="derived"):
             ntype = n.get("type")
             nid = n.get("id")
             rel = n.get("relationship")
@@ -710,7 +710,7 @@ def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str
             ):
                 expanded_owners.add(nid)
     for oid in expanded_owners - owner_ids:
-        for n in idx.get_k_hop_neighborhood(oid, max_depth=1):
+        for n in idx.get_k_hop_neighborhood(oid, max_depth=1, min_confidence="derived"):
             if n.get("type") in ("design/client", "design/system") and n.get("id"):
                 bound.add(n["id"])
     return bound

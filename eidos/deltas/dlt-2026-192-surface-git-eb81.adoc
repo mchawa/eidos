@@ -1,0 +1,161 @@
+---
+type: delta/mutation
+id: DLT-2026-192-SURFACE-GIT-EB81
+title: Surface Git Co-Change in Blast-Radius Traversal Budgeted Context and Config
+status: applied
+graduated_from: EXP-2026-014
+intent:
+  kind: feature
+  motivation: Implement Phase 2 of EXP-2026-014 (building sequentially after DLT-2026-191-ADD-GIT-C0EB) by attaching Stage-0 headroom-only file-level co_changed_files hints in eidos context with --cochange/--no-cochange override, exposing closed context.cochange configuration knobs in eidos/eidos.yaml and EIDOS_COCHANGE_ENABLED with config-driven rebuild/opt-out, sharing worktree/monorepo-safe HEAD resolution, and synchronizing CLI contract, command-tree snapshot, and user/concept documentation.
+mutations:
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: "Extend ArchitecturalIndex.get_tiered_context_slice in src/eidos/core/index/graph_index.py with include_cochange: bool | None = None (inheriting context.cochange.enabled / EIDOS_COCHANGE_ENABLED from eidos/eidos.yaml when omitted) and update Public Surface in graph-storage.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/storage.py
+          - src/eidos/core/index/graph_index.py
+      body:
+        contains:
+          - "include_cochange"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Wire context.cochange settings (enabled, window_commits, max_files_per_commit, half_life_days) from CMP-REPO-CONFIG into check_index_dirty and sync_git_cochange in src/eidos/core/index/sync.py and src/eidos/core/index/cochange.py, persisting and comparing the effective config signature in git_cochange_state so editing eidos/eidos.yaml or toggling EIDOS_COCHANGE_ENABLED on clean HEAD rebuilds or clears stale co_changed_with edges cleanly; update incremental-sync-engine.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/sync.py
+          - src/eidos/core/index/code_graph.py
+          - src/eidos/core/index/spec_edges.py
+          - src/eidos/core/index/cochange.py
+      body:
+        contains:
+          - "context.cochange"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Record DEC-CONTEXT-COCHANGE-BUDGET-AND-TERMINAL-LEAF in CMP-TIERED-CONTEXT-COMPRESSOR.decisions, add co_changed_files field to ArchitecturalContextSlice and TieredContextSlice (omitted when empty in both ArchitecturalContextSlice.to_dict and TieredContextSlice.to_dict / to_markdown, tracked in _state_signature so _exceeds_budget caches stay exact), attach Stage-0 headroom-only file hints after _backfill_memories_into_headroom (anchor cap 0, guardrails cap 3, deep cap 5, calibrated thresholds min_support=3, min_conf=0.65, min_lift=5.0 deduplicated against cross-entity code_couplings, gated on has_architectural_matches and clean_files to preserve Honest Empty Slices and 0% displacement of primary entities/contracts/policies/invariants), add include_cochange: bool | None = None to build_tiered_context_slice and get_context_slice (src/eidos/core/index/context.py, src/eidos/core/index/context_models.py), and reuse read_git_head_sha in src/eidos/core/index/context_memories.py; update tiered-context-compressor.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/context.py
+          - src/eidos/core/index/context_globs.py
+          - src/eidos/core/index/context_models.py
+          - src/eidos/core/index/context_memories.py
+        decisions.id:
+          - "DEC-CONTEXT-COCHANGE-BUDGET-AND-TERMINAL-LEAF"
+      body:
+        contains:
+          - "DEC-CONTEXT-COCHANGE-BUDGET-AND-TERMINAL-LEAF"
+          - "co_changed_files"
+          - "include_cochange"
+  - operation: modify
+    target: CMP-REPO-CONFIG
+    details: "Add immutable CochangeConfig dataclass (enabled=True, window_commits=500, max_files_per_commit=30, half_life_days=90) under ContextConfig.cochange, register EIDOS_COCHANGE_ENABLED in CONFIG_ENV_VARS, add all four context.cochange.* leaf keys to _ALL_LEAF_KEYS and source-attribution parsing in load_repo_config_with_sources, and document context.cochange in STARTER_CONFIG_YAML in src/eidos/core/workspace/config.py; update repo-config.adoc Public Surface and prose."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/core/workspace/config.py
+      body:
+        contains:
+          - "CochangeConfig"
+          - "EIDOS_COCHANGE_ENABLED"
+  - operation: modify
+    target: CNT-EIDOS-CORE
+    details: Extend assets/schemas/config/eidos-config.v1.schema.yaml with closed context.cochange object (enabled, window_commits, max_files_per_commit, half_life_days) under additionalProperties=false and update core.adoc workspace/config prose.
+    expect:
+      frontmatter:
+        status: active
+      body:
+        contains:
+          - "context.cochange"
+  - operation: modify
+    target: CMP-CLI-CONTEXT-COMMAND
+    details: "Add --cochange/--no-cochange boolean option to context_cmd in src/eidos/cli/context_command.py resolving its default from context.cochange.enabled / EIDOS_COCHANGE_ENABLED via resolve_param_from_config and forwarding include_cochange to ArchitecturalIndex.get_tiered_context_slice; regenerate tests/fixtures/cli_command_tree.json (MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B) and update cli-context-command.adoc Public Surface and prose."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/context_command.py
+      body:
+        contains:
+          - "--cochange/--no-cochange"
+          - "cochange"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: Bump CTR-EIDOS-CLI version to 3.2.0 documenting --cochange/--no-cochange and optional co_changed_files hints on eidos context plus context.cochange / EIDOS_COCHANGE_ENABLED precedence in eidos config.
+    expect:
+      frontmatter:
+        version: "3.2.0"
+        status: active
+      body:
+        contains:
+          - "--cochange/--no-cochange"
+          - "co_changed_files"
+          - "EIDOS_COCHANGE_ENABLED"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: Document --cochange/--no-cochange, SCHEMA_VERSION 2.25.0, cochange status telemetry, and the context.cochange / EIDOS_COCHANGE_ENABLED configuration reference in docs/guides/cli.md; update docs-user-guides.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/guides
+      body:
+        contains:
+          - "cochange"
+          - "2.25.0"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: Document the 18-table SCHEMA_VERSION 2.25.0 SQLite Knowledge Graph (git_cochange_state, git_file_commits, git_cochange_pairs), git_cochange inferred provenance, terminal 1-hop blast-radius semantics, and budgeted co_changed_files context hints in docs/concepts/architectural-index.md; update docs-core-concepts.adoc prose.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/concepts
+      body:
+        contains:
+          - "cochange"
+          - "2.25.0"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: Bump CAP-AST-CODE-GRAPH version to 1.15.0 and register INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION.
+    expect:
+      frontmatter:
+        version: "1.15.0"
+        technical.invariants.id:
+          - "INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION"
+      body:
+        contains:
+          - "INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION"
+  - operation: add
+    target: INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION
+    details: Bind INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION to tests/test_cochange.py::test_cochange_context_budget_config_opt_out_and_honest_empty verifying Stage-0 headroom-only co_changed_files attachment after anchored memory backfill with 0% primary/invariant/memory displacement across all 3 tiers (anchor cap 0, guardrails <=3, deep <=5), _state_signature token budget accuracy, Honest Empty Slice preservation on unowned files, deleted/input-file filtering, --no-cochange / context.cochange.enabled=false / EIDOS_COCHANGE_ENABLED=false opt-out and clean-HEAD config rebuild, and docs/CLI snapshot sync.
+    expect:
+      frontmatter:
+        rule: "co_changed_files"
+        test_binding: "tests/test_cochange.py::test_cochange_context_budget_config_opt_out_and_honest_empty"
+vcs:
+  branch: main
+  base_commit: e473ff0222b86d94ce3f23ff256d343a36cc58c4
+---
+= SpecDelta: Surface Git Co-Change in Blast-Radius Traversal Budgeted Context and Config
+:toc: left
+
+== Problem Statement
+Phase 1 (`DLT-2026-191-ADD-GIT-C0EB`) persists incremental Git co-change statistics (`git_cochange_pairs`), projects deduplicated component-level `co_changed_with` edges with terminal 1-hop leaf `blast-radius` traversal, and isolates `RemovalAuditor`, Portal, and SpecDelta conflict detection. To complete `EXP-2026-014`, coding agents calling `eidos context -f` also need file-level non-import sibling hints (`co_changed_files`) attached strictly within remaining Stage-0 token headroom without ever displacing primary components, contracts, policies, invariants, or anchored memories, alongside typed `context.cochange` configuration in `eidos/eidos.yaml`, `EIDOS_COCHANGE_ENABLED`, and `--cochange/--no-cochange` CLI opt-out.
+
+This Phase 2 SpecDelta executes sequentially **after** `DLT-2026-191-ADD-GIT-C0EB` is implemented and applied (refresh `vcs.base_commit` to the Phase 1 commit before `eidos delta verify DLT-2026-192`).
+
+== Proposed Specification Changes
+* **`CMP-GRAPH-STORAGE` & `CMP-INCREMENTAL-SYNC-ENGINE`**: Add `include_cochange: bool | None = None` to `ArchitecturalIndex.get_tiered_context_slice` (`graph_index.py`), wire `repo_cfg.context.cochange` (`enabled`, `window_commits`, `max_files_per_commit`, `half_life_days`) into `check_index_dirty` and `sync_git_cochange` (`sync.py`, `cochange.py`), and persist/compare the effective co-change config signature in `git_cochange_state` so editing `eidos/eidos.yaml` or toggling `EIDOS_COCHANGE_ENABLED` on clean `HEAD` rebuilds or clears stale `co_changed_with` edges cleanly.
+* **`CMP-TIERED-CONTEXT-COMPRESSOR`**: Record `DEC-CONTEXT-COCHANGE-BUDGET-AND-TERMINAL-LEAF` (graduated from `EXP-2026-014`), add `co_changed_files` to `ArchitecturalContextSlice` / `TieredContextSlice` (omitted when empty in both `ArchitecturalContextSlice.to_dict()` and `TieredContextSlice.to_dict()` / `to_markdown()`, and included in `_state_signature` so `_exceeds_budget` caches remain exact), query calibrated non-import file hints (`min_support >= 3`, `min_conf >= 0.65`, `min_lift >= 5.0`, deduplicated against cross-entity `code_couplings` while noting intra-component imports are intentionally not suppressed unless present in `code_couplings`, and filtering deleted files, `workspace.exclude`, and input `clean_files`), attach hints after `_backfill_memories_into_headroom()` strictly inside remaining headroom (`anchor: 0`, `guardrails: <= 3`, `deep: <= 5`, gated on `has_architectural_matches and bool(clean_files)` to preserve Honest Empty Slices and `0%` displacement under `INV-CONTEXT-TOKEN-COMPRESSION` and `INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`), add `include_cochange: bool | None = None` to both `build_tiered_context_slice` and `get_context_slice`, and reuse `read_git_head_sha` from `cochange.py` inside `context_memories.py` to eliminate duplicate `.git/HEAD` parsers.
+* **`CMP-REPO-CONFIG` & `CNT-EIDOS-CORE`**: Add `CochangeConfig` (`enabled: bool = True`, `window_commits: int = 500`, `max_files_per_commit: int = 30`, `half_life_days: int = 90`) under `ContextConfig.cochange`, register `EIDOS_COCHANGE_ENABLED` in `CONFIG_ENV_VARS`, add all four `context.cochange.*` keys to `_ALL_LEAF_KEYS` and `load_repo_config_with_sources` source attribution, update `STARTER_CONFIG_YAML`, and extend `assets/schemas/config/eidos-config.v1.schema.yaml` with closed `context.cochange` (`additionalProperties: false`).
+* **`CMP-CLI-CONTEXT-COMMAND` & `CTR-EIDOS-CLI` (`3.1.0 -> 3.2.0`)**: Add `--cochange/--no-cochange` to `context_cmd` in `src/eidos/cli/context_command.py` (precedence: CLI flag > `EIDOS_COCHANGE_ENABLED` > `context.cochange.enabled` > `True`), regenerate `tests/fixtures/cli_command_tree.json` (`MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B`), and document `co_changed_files`, `--cochange/--no-cochange`, and `context.cochange` / `EIDOS_COCHANGE_ENABLED`.
+* **`CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`, `CAP-AST-CODE-GRAPH` (`1.14.0 -> 1.15.0`) & `INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION`**: Synchronize `docs/guides/cli.md` (CLI flags, `SCHEMA_VERSION` `2.25.0`, and `eidos/eidos.yaml` reference section) and `docs/concepts/architectural-index.md` (`18-table` `SCHEMA_VERSION` `2.25.0` graph, `git_cochange`, terminal 1-hop blast-radius, and `co_changed_files` hints) per `INV-DOCS-SYNCHRONIZATION`, `POL-CONTINUOUS-DOCUMENTATION-SYNC`, and `MEM-AVOID-NESTED-FLAG-TOKENS-INSIDE-1C5E`, and bind `INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION` (`POL-STATEMENT-TEST-COVERAGE` `>90%`).
+
+== Implementation Plan
+1. **Repository Configuration, Schema & Sync Opt-Out (`CMP-REPO-CONFIG`, `CNT-EIDOS-CORE`, `CMP-INCREMENTAL-SYNC-ENGINE`)**: Add `CochangeConfig` under `ContextConfig`, `EIDOS_COCHANGE_ENABLED`, all four `context.cochange.*` leaf keys in `_ALL_LEAF_KEYS` and `load_repo_config_with_sources`, and `STARTER_CONFIG_YAML` comments in `src/eidos/core/workspace/config.py`. Extend `assets/schemas/config/eidos-config.v1.schema.yaml` (`context.cochange`), wire `repo_cfg.context.cochange` and config-signature dirty checking into `src/eidos/core/index/sync.py` and `src/eidos/core/index/cochange.py`, and update `eidos/architecture/components/repo-config.adoc`, `eidos/architecture/containers/core.adoc`, and `eidos/architecture/components/incremental-sync-engine.adoc`.
+2. **Stage-0 Budgeted Context Hints & Facade Plumbing (`CMP-GRAPH-STORAGE`, `CMP-TIERED-CONTEXT-COMPRESSOR`)**: Add `include_cochange: bool | None = None` to `ArchitecturalIndex.get_tiered_context_slice` (`src/eidos/core/index/graph_index.py`), `build_tiered_context_slice`, and `get_context_slice` (`src/eidos/core/index/context.py`), add `co_changed_files` and `_state_signature` / `to_dict` / `to_markdown` handling plus post-memory-backfill headroom-only attachment (`anchor: 0`, `guardrails: <= 3`, `deep: <= 5`) in `src/eidos/core/index/context.py` and `src/eidos/core/index/context_models.py`, reuse `read_git_head_sha` in `src/eidos/core/index/context_memories.py`, update `eidos/architecture/components/graph-storage.adoc`, and record `DEC-CONTEXT-COCHANGE-BUDGET-AND-TERMINAL-LEAF` in `eidos/architecture/components/tiered-context-compressor.adoc` (`CNT-EIDOS-INDEX` covered via `CMP-GRAPH-STORAGE` and `CMP-TIERED-CONTEXT-COMPRESSOR`).
+3. **Context CLI Flag, Snapshot, Contract & User Documentation (`CMP-CLI-CONTEXT-COMMAND`, `CTR-EIDOS-CLI`, `CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`)**: Add `--cochange/--no-cochange` to `src/eidos/cli/context_command.py` (`CNT-EIDOS-CLI` covered via `CMP-CLI-CONTEXT-COMMAND`), regenerate `tests/fixtures/cli_command_tree.json`, update `eidos/architecture/components/cli-context-command.adoc`, bump `eidos/architecture/contracts/cli.adoc` to `3.2.0`, and synchronize `docs/guides/cli.md`, `docs/concepts/architectural-index.md`, `eidos/architecture/components/docs-user-guides.adoc`, and `eidos/architecture/components/docs-core-concepts.adoc` (`CNT-EIDOS-DOCS` covered via `CMP-DOCS-USER-GUIDES` and `CMP-DOCS-CORE-CONCEPTS`).
+4. **Invariants, Tests & Verification (`CAP-AST-CODE-GRAPH`, `INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION`)**: Add `tests/test_cochange.py::test_cochange_context_budget_config_opt_out_and_honest_empty`, extend `tests/test_context.py` and `tests/test_config.py` (maintaining `>90%` per-file coverage under `POL-STATEMENT-TEST-COVERAGE`, passing `tests/test_cli_json.py` and `tests/test_docs_sync.py`), update `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc` (`1.15.0`), refresh `vcs.base_commit` to the Phase 1 commit, and verify via `eidos delta verify DLT-2026-192`, `eidos delta apply DLT-2026-192`, and `eidos drift --uncommitted --json`.

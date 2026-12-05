@@ -2,7 +2,12 @@
 type: product/exploration
 id: EXP-2026-014
 title: "Git Co-Change Coupling in Context Slicing and Blast-Radius Analysis"
-status: proposed
+status: adopted
+decision:
+  outcome: adopted
+  resulting_deltas:
+    - DLT-2026-191-ADD-GIT-C0EB
+    - DLT-2026-192-SURFACE-GIT-EB81
 ---
 = Exploration: Git Co-Change Coupling in Context Slicing and Blast-Radius Analysis
 :toc: left
@@ -94,4 +99,73 @@ Raw co-change counts are easily corrupted by bulk formatting commits, dependency
 
 == Investigation & Findings
 
-_Status: `proposed` — No spikes executed yet. Start with `spike-1-cochange-backtest-calibration` on read-only Git history before modifying `src/eidos/`._
+_Status: `adopted` (All 3 spikes executed on read-only Git history and isolated SQLite copies; zero mutations to `src/eidos/`). Graduated to `DLT-2026-191-ADD-GIT-C0EB` (Phase 1: Storage, Incremental Sync & Component Edge Projection) and `DLT-2026-192-SURFACE-GIT-EB81` (Phase 2: Terminal 1-Hop Blast-Radius, Budgeted Context Hints & Configuration)._
+
+Empirical execution across all three spikes on Eidos's live repository (`386` non-merge commits, `299` undirected static `code_couplings`, `1,164` static `edges`, `94` file-to-component mappings) plus a synthetic `2,000`-commit scale repository established five concrete findings:
+
+1. **Calibrated Co-Change Delivers Real Non-Import Recall Lift Above `Precision@5 >= 0.50` Without Hub Flooding (`Spike 1`)**:
+   * **Track A (File-Level Non-Spec / Non-Test Production, Schema, Docs & Config Files, `243`-Config Walk-Forward Grid, `warmup = 120`)**: `50/243` configurations cleared `Precision@5 >= 0.50` strictly on sibling pairs *absent* from static `code_couplings` (excluding `tests/**`, `eidos/**`, lockfiles, and generated bundles).
+   * At `K = 30`, `half_life = 60d`, `min_support = 3`, `min_conf = 0.65`, `min_lift = 5.0`, file-level predictions reached **`P@5 = 0.579` (`micro = 0.557`)**, **`HitRate@5 = 69.8%`** on answered queries, lifted overall sibling recall from **`9.4%` (AST-only) -> `12.3%` (`+30.9%` relative lift)**, and capped single-hub share at **`7.3%`**. Relaxing to `min_support = 2` (`K = 30, hl = 60d, conf = 0.65, lift = 5.0`) raised coverage from `36.9%` to `44.6%` (`P@5 = 0.542`, `HitRate@5 = 70.1%`, `AST 9.4% -> 13.1%`, `+39.4%` relative lift, top-hub share `5.7%`).
+   * **Track B (Cross-Component `CMP-*`/`CNT-*` Non-Edge Walk-Forward Grid, `243` Configs)**: `115/243` configurations cleared `P@5 >= 0.50` strictly on component pairs with *zero* existing static `edges`. At `K = 30`, `half_life = 90d`, `min_support = 3`, `min_conf = 0.50`, `min_lift = 1.5`, component-level predictions reached **`P@5 = 0.519`**, **`Coverage = 50.1%`**, lifting overall cross-component recall from **`29.8%` (static edges) -> `35.1%` (`+5.3 pp` / `+17.8%` relative lift)**.
+   * **Qualitative Cross-Layer Signal**: Top surviving non-import pairs at `HEAD` directly exposed the blind spots targeted by this exploration—`CMP-PORTAL-GENERATOR <-> CMP-PORTAL-ASSETS` (Python JSON payload <-> TypeScript SPA), `AGENTS.md <-> assets/plugin_reference/agents-md/block.md` (`9x, conf=1.00, lift=27.2`), `src/eidos/cli/drift_commands.py -> docs/guides/cli.md` (`11x, conf=0.70, lift=3.7`), and sibling frontend views (`DeltasView.tsx -> CatalogView.tsx`, `9x, conf=1.00, lift=27.3`).
+2. **Zero-Subprocess `.git/HEAD` Short-Circuit Beats `< 1 ms` by `43x`, and All Sync Budgets Clear by `8x–14x` (`Spike 2`)**:
+   * **Clean `HEAD` short-circuit**: Direct `.git/HEAD` (+ loose ref / `packed-refs` / worktree `gitdir:`) resolution achieved **`0.023 ms` median (`p95 = 0.038 ms`)**—whereas spawning `git rev-parse HEAD` cost `0.917 ms` median (`p95 = 1.365 ms`, intermittently exceeding `1 ms`). Direct `.git/HEAD` reading (with subprocess fallback) is therefore required to guarantee `< 1 ms`.
+   * **Cold build & incremental update**: Eidos `N = 500` cold build (`386` non-merge commits, `295` ingested after noise filter) completed in **`57.11 ms` median** (`< 500 ms` target by `8.8x`, `+1,032 KB` DB delta before singleton pruning). Synthetic `2,000`-commit repo cold build completed in **`9.68 ms` (`N = 500`)** and **`33.30 ms` (`N = 2000`)**. Incremental 1-commit update completed in **`2.07 ms` median** (`< 30 ms` target by `14.5x`).
+   * **Edge cases**: Rebase/amend fallback (`10.43 ms`, clean `full_rebuild`), `--depth 1` shallow clone (`1.34 ms`, `shallow_skip`, `0` pairs), and non-Git directory (`0.75 ms`, `non_git`, `0` pairs) all succeeded with zero warnings or errors.
+3. **Terminal 1-Hop Leaf Semantics Prevent 2-Hop `EXP-*`/`DOM-*` Transitive Bridges in Blast-Radius (`Spike 3`)**:
+   * Allowing `co_changed_with` edges at `depth = 0 -> 1` *without* blocking subsequent hops from `git_cochange`-reached nodes leaked transitive 2-hop `declared_spec` neighbors (`EXP-2026-002`, `EXP-2026-006`, `DOM-SPEC-ENGINE`; mean `+1.30`, max `+5` at `depth = 2`, vs. mean `+3.30` unrestricted k-hop).
+   * Enforcing **terminal 1-hop leaf semantics** (`gw.walk_prov != 'git_cochange' AND (e.provenance != 'git_cochange' OR gw.depth = 0)`) eliminated **`100%`** of spurious 2-hop transitive bridges (`+0.00` extra depth-2 hairball nodes across `10` core components) while surfacing a mean of **`+2.58` direct non-import neighbors at `depth = 1`** (e.g., `CMP-PORTAL-GENERATOR -> [CMP-DOMAIN-MODELS, CMP-PORTAL-ASSETS]`, `CMP-CLI-DRIFT-COMMANDS -> [CMP-CLI-MEMORY-COMMANDS, CMP-DOCS-USER-GUIDES, CMP-INCREMENTAL-SYNC-ENGINE, CNT-EIDOS-PLUGIN]`).
+   * Under `--min-confidence derived` and `--min-confidence observed`, **`0` `git_cochange` edges leaked** across all `12` probed entities (`100%` exact parity with baseline).
+4. **Zero Guardrail Displacement and Sub-0.02 ms Context Lookup (`Spike 3`)**:
+   * Reading file-level sibling hints from `git_cochange_pairs` took **`0.018 ms` median (`max = 0.022 ms`)**.
+   * Attaching hints via a Stage-0 secondary pass (capped at `anchor: 0`, `guardrails: 3`, `deep: 5` and inserted only into remaining token headroom) across `36` slices (`12` representative files x `3` tiers) achieved **`0%` displacement** of primary components, contracts, invariants, and policies, **`0` token budget overruns**, and surfaced actionable non-import hints on `7/12` files in `guardrails` (mean `1.42`) and `deep` (mean `1.58`).
+5. **Verified Boundary-Validator Isolation (`Spike 3`)**:
+   * Auditing `src/eidos/core/spec/boundary_validator.py` confirmed it queries `edges` *exclusively* with `WHERE c_edge.rel_type = 'consumes' AND c_edge.provenance = 'declared_spec'` and evaluates architectural import rules solely against `code_couplings`. Injecting a deliberately forbidden cross-tier `co_changed_with` edge (`CMP-GRAPH-STORAGE -> CMP-CLI-APP`) produced **`0` boundary violations** and **`0` `code_couplings` contamination**.
+
+=== Spike Evidence Summary
+
+[cols="2,2,3", options="header"]
+|===
+| Spike / Check | Measured Result | Exit Criterion & Verdict
+
+| `spike-1` File-Level Walk-Forward (`K=30, hl=60d, sup=3, conf=0.65, lift=5.0`)
+| `P@5 = 0.579` (`micro = 0.557`), `Hit@5 = 69.8%`, `AST 9.4% -> 12.3%` (`+30.9%`), `hub1 = 7.3%`
+| PASS (`P@5 >= 0.50`, zero hub flooding)
+
+| `spike-1` Component-Level Walk-Forward (`K=30, hl=90d, sup=3, conf=0.50, lift=1.5`)
+| `P@5 = 0.519`, `Cov = 50.1%`, `Static 29.8% -> 35.1%` (`+5.3 pp` / `+17.8%`)
+| PASS (`P@5 >= 0.50`, meaningful non-edge recall lift)
+
+| `spike-2` Clean `HEAD` Short-Circuit (`.git/HEAD` direct vs. `git rev-parse`)
+| `0.023 ms` median (`p95 = 0.038 ms`) vs. `0.917 ms` (`p95 = 1.365 ms`)
+| PASS (`< 1 ms` budget; adopt direct `.git/HEAD` reader)
+
+| `spike-2` Cold Build (`N=500` Eidos / `N=2000` synthetic) & 1-Commit Update
+| `57.11 ms` Eidos / `33.30 ms` synthetic 2k / `2.07 ms` incremental
+| PASS (`< 500 ms` cold, `< 30 ms` incremental)
+
+| `spike-2` Rebase, Shallow Clone (`--depth 1`), Non-Git Workspace
+| `10.43 ms` rebuild / `1.34 ms` `shallow_skip` / `0.75 ms` `non_git` (`0` errors)
+| PASS (graceful degradation)
+
+| `spike-3` Blast-Radius Terminal 1-Hop & `--min-confidence derived`
+| `depth=1`: mean `+2.58` direct non-import neighbors; `depth=2`: `+0.00` bridge hairballs; `0` derived leaks
+| PASS (adopt terminal 1-hop leaf rule)
+
+| `spike-3` Context Budget (`36` slices) & Boundary Validator Isolation
+| `0.018 ms` lookup; `0%` primary/invariant displacement; `0` overruns; `0` boundary leaks
+| PASS (adopt Stage-0 budgeted attachment)
+|===
+
+=== Answers to Open Questions
+
+1. **Calibrated Thresholds**: Adopt `window_commits = 500`, `max_files_per_commit = 30`, `half_life_days = 90`, `min_support = 3`, excluding `tests/**`, `eidos/**`, lockfiles, and binary/generated bundles; use `(min_conf = 0.65, min_lift = 5.0)` for file-level `co_changed_files` hints (`P@5 = 0.570` at `90d`, `0.579` at `60d`) and `(min_conf = 0.50, min_lift = 1.5)` for projected component `co_changed_with` edges (`P@5 = 0.519`). Prune `cochange_count < 2` pairs after full rebuilds to keep `index.db` compact.
+2. **Granularity**: Surface **both**—projected component `co_changed_with` edges in `eidos index blast-radius` (`edges`, `provenance = "git_cochange"`) and file-level `co_changed_files` hints in `eidos context -f` (from `git_cochange_pairs`, deduplicated against static `code_couplings`).
+3. **Budget & Default-On Ergonomics**: Enable by default in `guardrails` (cap `3`) and `deep` (cap `5`) with `anchor` cap `0`, strictly attached in Stage-0 remaining headroom so primary components, contracts, policies, and invariants are never evicted (plus `--no-cochange` opt-out and `eidos.yaml` toggle).
+4. **Blast-Radius Integration**: Enforce terminal 1-hop leaf semantics (`gw.walk_prov != 'git_cochange' AND (e.provenance != 'git_cochange' OR gw.depth = 0)`) and keep `--min-confidence` default at `inferred` (so `--min-confidence derived|observed` excludes `git_cochange` cleanly). Keep `git_cochange` strictly out of `eidos drift` blocking/warning checks to preserve deterministic drift gates.
+5. **Sync Performance**: Verified `< 0.04 ms` warm clean-`HEAD` short-circuit (via direct `.git/HEAD` ref read), `57 ms` cold build on Eidos, `33 ms` on a `2,000`-commit repo, and `2.1 ms` incremental 1-commit update.
+
+=== Recommended Phased Implementation Plan (Ready for `DLT-*` Graduation)
+
+* **Phase 1 (`CMP-GRAPH-STORAGE` + `CMP-INCREMENTAL-SYNC-ENGINE`)**: Add `git_cochange_state`, `git_file_commits`, and `git_cochange_pairs` tables (`SCHEMA_VERSION` bump preserving `spec_embeddings`), map `git_cochange -> inferred` in `PROVENANCE_TO_CONFIDENCE` and `EDGE_PROVENANCE_PRECEDENCE`, implement zero-subprocess `.git/HEAD` fast path + incremental Git co-change sync + component `co_changed_with` edge projection, and expose `git_cochange` in `eidos index status`.
+* **Phase 2 (`CMP-GRAPH-TRAVERSAL-ENGINE` + `CMP-TIERED-CONTEXT-COMPRESSOR` + `CMP-CLI-CONTEXT-COMMAND`)**: Add terminal 1-hop leaf traversal for `git_cochange` in `execute_k_hop_traversal`, attach Stage-0 budgeted `co_changed_files` hints in `build_tiered_context_slice` (`anchor: 0`, `guardrails: 3`, `deep: 5`), expose `cochange` config knobs in `eidos/eidos.yaml`, and bind `INV-*` invariants for precision/isolation/latency.

@@ -16,6 +16,7 @@ from typing import Any
 import orjson
 
 from eidos.core.index.ast_indexer import get_ast_indexer
+from eidos.core.index.cochange import is_cochange_dirty, sync_git_cochange
 from eidos.core.index.code_graph import (
     _CODE_EXTS,
     _CodeOwnershipResolver,
@@ -841,7 +842,23 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     composer_changed = (stored_comp_sha is None and current_composer_sha != "") or (
         stored_comp_sha is not None and stored_comp_sha != current_composer_sha
     )
-    is_dirty = len(to_update) > 0 or len(deleted) > 0 or needs_test_imports or config_changed or composer_changed
+    cc_cfg = cfg.context.cochange
+    cochange_dirty = is_cochange_dirty(
+        conn,
+        index.root,
+        enabled=cc_cfg.enabled,
+        window_commits=cc_cfg.window_commits,
+        max_files_per_commit=cc_cfg.max_files_per_commit,
+        half_life_days=cc_cfg.half_life_days,
+    )
+    is_dirty = (
+        len(to_update) > 0
+        or len(deleted) > 0
+        or needs_test_imports
+        or config_changed
+        or composer_changed
+        or cochange_dirty
+    )
     return is_dirty, to_update, deleted
 
 
@@ -919,6 +936,9 @@ def _sync_index_locked(
             conn.execute("DELETE FROM specs_fts;")
             conn.execute("DELETE FROM file_tokens_fts;")
             conn.execute("DELETE FROM memory_freshness_cache;")
+            conn.execute("DELETE FROM git_cochange_state;")
+            conn.execute("DELETE FROM git_file_commits;")
+            conn.execute("DELETE FROM git_cochange_pairs;")
             # Content-addressed caches (spec_validation_cache, test_binding_cache, spec_embeddings)
             # are intentionally preserved across force rebuilds; orphaned spec_embeddings rows are
             # pruned after entity reconciliation.
@@ -939,6 +959,64 @@ def _sync_index_locked(
         return
 
     stats.was_clean = False
+
+    if not force and not to_update and not deleted and not config_changed:
+        ti_row = conn.execute("SELECT value FROM metadata WHERE key = 'test_imports_indexed';").fetchone()
+        needs_ti = (ti_row is None or ti_row[0] != "1") and conn.execute(
+            "SELECT 1 FROM indexed_files WHERE doc_type = 'code/test' LIMIT 1;"
+        ).fetchone() is not None
+        tracked_php_fast = [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' AND rel_path LIKE '%.php';"
+            ).fetchall()
+            if r[0]
+        ]
+        if tracked_php_fast:
+            php_nested_fast = {
+                os.path.normpath(str(p)) for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
+            }
+            cur_comp_fast = _compute_php_composer_manifests_sha256(
+                index.root,
+                tracked_php_fast,
+                php_nested_fast,
+                ws_exclude,
+            )
+            comp_row_fast = conn.execute(
+                "SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';"
+            ).fetchone()
+            stored_comp_fast = str(comp_row_fast[0]) if comp_row_fast is not None else None
+            composer_dirty = (stored_comp_fast is None and cur_comp_fast != "") or (
+                stored_comp_fast is not None and stored_comp_fast != cur_comp_fast
+            )
+        else:
+            composer_dirty = False
+        cc_cfg = cfg.context.cochange
+        if (
+            not needs_ti
+            and not composer_dirty
+            and is_cochange_dirty(
+                conn,
+                index.root,
+                enabled=cc_cfg.enabled,
+                window_commits=cc_cfg.window_commits,
+                max_files_per_commit=cc_cfg.max_files_per_commit,
+                half_life_days=cc_cfg.half_life_days,
+            )
+        ):
+            with _immediate_write_transaction(conn):
+                sync_git_cochange(
+                    conn,
+                    index.root,
+                    eidos_dir=index.eidos_dir,
+                    enabled=cc_cfg.enabled,
+                    window_commits=cc_cfg.window_commits,
+                    max_files_per_commit=cc_cfg.max_files_per_commit,
+                    half_life_days=cc_cfg.half_life_days,
+                    ws_exclude=ws_exclude,
+                    repo_config=cfg,
+                )
+            return
 
     with _immediate_write_transaction(conn):
         specs_deleted = False
@@ -1817,3 +1895,25 @@ def _sync_index_locked(
             )
         prune_stale_test_binding_edges(conn)
         _reconcile_invariant_coverage(index, conn, ast_idx, repo_config=cfg)
+        cc_cfg = cfg.context.cochange
+        sync_git_cochange(
+            conn,
+            index.root,
+            eidos_dir=index.eidos_dir,
+            enabled=cc_cfg.enabled,
+            window_commits=cc_cfg.window_commits,
+            max_files_per_commit=cc_cfg.max_files_per_commit,
+            half_life_days=cc_cfg.half_life_days,
+            force=bool(force or config_changed),
+            ws_exclude=ws_exclude,
+            repo_config=cfg,
+            reproject_edges=bool(
+                force
+                or spec_updates
+                or specs_deleted
+                or processed_code
+                or code_deleted
+                or config_changed
+                or composer_changed
+            ),
+        )

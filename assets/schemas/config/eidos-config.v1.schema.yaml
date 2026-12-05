@@ -219,6 +219,27 @@ properties:
               - type: "null"
             default: null
             description: "Optional HTTP(S) mirror base URL for downloading pinned SHA-256 ONNX model artifacts."
+      cochange:
+        type: object
+        additionalProperties: false
+        description: "Settings for deterministic Git co-change coupling ingestion, edge projection, and context hints."
+        properties:
+          enabled:
+            type: boolean
+            default: true
+            description: "Enable or disable Git co-change coupling ingestion, component edge projection, and context sibling hints."
+          window_commits:
+            $ref: "#/$defs/positive_int"
+            default: 500
+            description: "Maximum non-merge Git commits scanned during a full co-change rebuild."
+          max_files_per_commit:
+            $ref: "#/$defs/positive_int"
+            default: 30
+            description: "Maximum non-ignored files in a single commit before skipping bulk formatting or mass-rename commits."
+          half_life_days:
+            $ref: "#/$defs/positive_int"
+            default: 90
+            description: "Exponential recency decay half-life in days for weighting historical co-changes."
 
   memory:
     type: object

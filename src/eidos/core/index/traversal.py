@@ -123,6 +123,7 @@ def resolve_blast_radius_targets(
 
 
 _WALK_CERTAINTY_RANK: dict[str, int] = {
+    "git_cochange": 0,
     "inferred_ownership": 1,
     "ast_http": 2,
     "ast_import": 3,
@@ -159,12 +160,12 @@ def execute_k_hop_traversal(
     rank_case_e = (
         "CASE e.provenance "
         "WHEN 'declared_spec' THEN 5 WHEN 'ast_symbol' THEN 4 WHEN 'ast_import' THEN 3 "
-        "WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 ELSE 5 END"
+        "WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 WHEN 'git_cochange' THEN 0 ELSE 5 END"
     )
     rank_case_gw = (
         "CASE gw.walk_prov "
         "WHEN 'declared_spec' THEN 5 WHEN 'ast_symbol' THEN 4 WHEN 'ast_import' THEN 3 "
-        "WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 ELSE 5 END"
+        "WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 WHEN 'git_cochange' THEN 0 ELSE 5 END"
     )
 
     cursor = conn.cursor()
@@ -190,7 +191,9 @@ def execute_k_hop_traversal(
             JOIN entities cur_ent ON cur_ent.id = gw.node_id
             JOIN entities next_ent ON next_ent.id = CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END
             WHERE gw.depth < ?
+              AND gw.walk_prov != 'git_cochange'
               AND e.provenance IN ({prov_ph})
+              AND (e.provenance != 'git_cochange' OR gw.depth = 0)
               AND (
                   gw.depth = 0
                   OR cur_ent.type NOT IN (
@@ -274,6 +277,7 @@ def execute_incoming_references(
         FROM edges e
         JOIN entities ent ON ent.id = e.source_id
         WHERE e.target_id = ?
+          AND e.provenance != 'git_cochange'
           AND e.rel_type NOT IN ('contains_container', 'describes_system', 'anchors_entity', 'promoted_to')
           AND ent.type != 'agent/memory'
         ORDER BY ent.type, e.source_id;

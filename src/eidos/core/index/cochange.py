@@ -1,0 +1,888 @@
+"""Deterministic Git co-change coupling ingestion, edge projection, and sibling lookup (CMP-INCREMENTAL-SYNC-ENGINE)."""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+import subprocess
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from eidos.core.index.code_graph import _CodeOwnershipResolver, _normalize_rel_path
+from eidos.core.index.storage import upsert_edge
+from eidos.core.workspace.project import (
+    discover_nested_subproject_roots,
+    find_git_root,
+    is_excluded_by_config,
+    is_generated_or_vendored,
+    is_polyglot_test_file,
+)
+
+DEFAULT_COCHANGE_WINDOW_COMMITS = 500
+DEFAULT_COCHANGE_MAX_FILES_PER_COMMIT = 30
+DEFAULT_COCHANGE_HALF_LIFE_DAYS = 90
+DEFAULT_COCHANGE_MIN_COMMITS = 5
+
+COCHANGE_COMPONENT_MIN_SUPPORT = 3
+COCHANGE_COMPONENT_MIN_CONFIDENCE = 0.50
+COCHANGE_COMPONENT_MIN_LIFT = 1.5
+
+COCHANGE_FILE_MIN_SUPPORT = 3
+COCHANGE_FILE_MIN_CONFIDENCE = 0.65
+COCHANGE_FILE_MIN_LIFT = 5.0
+
+_IGNORED_BASENAMES = frozenset(
+    {
+        "uv.lock",
+        "pnpm-lock.yaml",
+        "package-lock.json",
+        "yarn.lock",
+        "poetry.lock",
+        "cargo.lock",
+        "go.sum",
+        "skills-lock.json",
+        ".gitkeep",
+        "bundle.html.gz",
+        "changelog.md",
+    }
+)
+_IGNORED_EXTENSIONS = frozenset(
+    {
+        ".gz",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".svg",
+        ".ico",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".eot",
+        ".lock",
+        ".min.js",
+        ".map",
+    }
+)
+_IGNORED_PREFIXES = (
+    "eidos/",
+    ".agents/",
+    "skills/",
+)
+
+
+def _is_hex_sha(value: str) -> bool:
+    return len(value) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def _resolve_git_dirs(repo_root: Path) -> tuple[Path, Path, Path] | None:
+    """Return ``(git_root, git_dir, common_dir)`` for a normal repo or linked Git worktree."""
+    git_root = find_git_root(repo_root)
+    if git_root is None:
+        return None
+    dot_git = git_root / ".git"
+    if dot_git.is_dir():
+        return git_root, dot_git, dot_git
+    if not dot_git.is_file():
+        return None
+    try:
+        raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return None
+    if not raw.startswith("gitdir:"):
+        return None
+    raw_dir = raw.split(":", 1)[1].strip()
+    if not raw_dir:
+        return None
+    git_dir = Path(raw_dir)
+    if not git_dir.is_absolute():
+        git_dir = (git_root / git_dir).resolve()
+    common_dir = git_dir
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file():
+        try:
+            common_raw = commondir_file.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            common_raw = ""
+        if common_raw:
+            cand = Path(common_raw)
+            common_dir = cand if cand.is_absolute() else (git_dir / cand).resolve()
+    return git_root, git_dir, common_dir
+
+
+def read_git_head_sha(repo_root: Path) -> str | None:
+    """Resolve current Git ``HEAD`` commit SHA without spawning a subprocess when loose/packed refs exist.
+
+    Supports normal repositories, nested monorepo sub-projects (via ``find_git_root``), and linked
+    Git worktrees (resolving ``<gitdir>/commondir`` for shared loose and packed refs), falling back
+    to ``git rev-parse --verify HEAD`` only for non-standard ref backends.
+    """
+    resolved = _resolve_git_dirs(repo_root)
+    if resolved is None:
+        return None
+    git_root, git_dir, common_dir = resolved
+    head_file = git_dir / "HEAD"
+    if head_file.is_file():
+        try:
+            head_txt = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            head_txt = ""
+        if _is_hex_sha(head_txt):
+            return head_txt.lower()
+        if head_txt.startswith("ref:"):
+            ref_rel = head_txt.split(":", 1)[1].strip()
+            if ref_rel:
+                for base_dir in (git_dir, common_dir):
+                    ref_path = base_dir / ref_rel
+                    if ref_path.is_file():
+                        try:
+                            sha = ref_path.read_text(encoding="utf-8", errors="ignore").strip()
+                        except OSError:
+                            sha = ""
+                        if _is_hex_sha(sha):
+                            return sha.lower()
+                packed_refs = common_dir / "packed-refs"
+                if packed_refs.is_file():
+                    try:
+                        for line in packed_refs.read_text(encoding="utf-8", errors="ignore").splitlines():
+                            if not line or line.startswith(("#", "^")):
+                                continue
+                            parts = line.split()
+                            if len(parts) >= 2 and parts[1] == ref_rel and _is_hex_sha(parts[0]):
+                                return parts[0].lower()
+                    except OSError:
+                        pass
+
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha.lower() if _is_hex_sha(sha) else None
+
+
+def _cochange_config_signature(
+    *,
+    enabled: bool,
+    window_commits: int,
+    max_files_per_commit: int,
+    half_life_days: int,
+) -> str:
+    return f"enabled={int(bool(enabled))};window={int(window_commits)};cap={int(max_files_per_commit)};hl={int(half_life_days)}"
+
+
+def _is_static_ignored_cochange_path(
+    rel_path: str,
+    repo_root: Path,
+    *,
+    eidos_dir: Path | None,
+    repo_config: Any,
+    ws_exclude: tuple[str, ...],
+    nested_prefixes: tuple[str, ...],
+) -> bool:
+    norm = _normalize_rel_path(rel_path)
+    if not norm:
+        return True
+    lower = norm.lower()
+    name = lower.rsplit("/", 1)[-1]
+    if name in _IGNORED_BASENAMES:
+        return True
+    if any(lower.endswith(ext) for ext in _IGNORED_EXTENSIONS):
+        return True
+    if any(lower.startswith(pref) for pref in _IGNORED_PREFIXES):
+        return True
+    if any(norm == pref or norm.startswith(f"{pref}/") for pref in nested_prefixes):
+        return True
+    if ws_exclude and is_excluded_by_config(norm, ws_exclude):
+        return True
+    return is_polyglot_test_file(norm, repo_root=repo_root, eidos_dir=eidos_dir, repo_config=repo_config)
+
+
+def _read_state_map(conn: sqlite3.Connection) -> dict[str, str]:
+    try:
+        rows = conn.execute("SELECT key, value FROM git_cochange_state;").fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(r[0]): str(r[1]) for r in rows}
+
+
+def is_cochange_dirty(
+    conn: sqlite3.Connection,
+    repo_root: Path,
+    *,
+    enabled: bool = True,
+    window_commits: int = DEFAULT_COCHANGE_WINDOW_COMMITS,
+    max_files_per_commit: int = DEFAULT_COCHANGE_MAX_FILES_PER_COMMIT,
+    half_life_days: int = DEFAULT_COCHANGE_HALF_LIFE_DAYS,
+) -> bool:
+    """Return True when Git ``HEAD`` or effective co-change settings differ from persisted SQLite state."""
+    state = _read_state_map(conn)
+    expected_sig = _cochange_config_signature(
+        enabled=enabled,
+        window_commits=window_commits,
+        max_files_per_commit=max_files_per_commit,
+        half_life_days=half_life_days,
+    )
+    if state.get("config_sig") != expected_sig:
+        return True
+    if not enabled:
+        return state.get("status") != "disabled"
+    head_sha = read_git_head_sha(repo_root)
+    if head_sha is None:
+        return state.get("status") != "non_git"
+    return state.get("last_head_sha") != head_sha
+
+
+def _parse_git_log_name_only(stdout: str, *, subproject_prefix: str = "") -> list[tuple[str, int, list[str]]]:
+    commits: list[tuple[str, int, list[str]]] = []
+    cur_sha = ""
+    cur_ts = 0
+    cur_files: list[str] = []
+    pref_slash = f"{subproject_prefix}/" if subproject_prefix else ""
+    for raw in stdout.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT "):
+            parts = line.split()
+            if len(parts) == 3 and _is_hex_sha(parts[1]) and parts[2].removeprefix("-").isdigit():
+                if cur_sha:
+                    commits.append((cur_sha, cur_ts, list(dict.fromkeys(cur_files))))
+                cur_sha = parts[1].lower()
+                cur_ts = int(parts[2])
+                cur_files = []
+                continue
+        norm = _normalize_rel_path(line)
+        if not norm:
+            continue
+        if pref_slash:
+            if not norm.startswith(pref_slash):
+                continue
+            norm = norm[len(pref_slash) :]
+        if norm:
+            cur_files.append(norm)
+    if cur_sha:
+        commits.append((cur_sha, cur_ts, list(dict.fromkeys(cur_files))))
+    return commits
+
+
+def project_component_cochange_edges(
+    conn: sqlite3.Connection,
+    *,
+    repo_root: Path | None = None,
+    ws_exclude: tuple[str, ...] = (),
+    min_support: int = COCHANGE_COMPONENT_MIN_SUPPORT,
+    min_conf: float = COCHANGE_COMPONENT_MIN_CONFIDENCE,
+    min_lift: float = COCHANGE_COMPONENT_MIN_LIFT,
+) -> int:
+    """Project calibrated ``co_changed_with`` edges (``provenance='git_cochange'``) onto ``edges``.
+
+    Maps files from ``git_cochange_pairs`` and ``git_file_commits`` to owning ``CMP-*`` / ``CNT-*``
+    entities via ``_CodeOwnershipResolver`` (covering both AST and non-AST governed files such as
+    docs and YAML schemas), deduplicates against all existing non-``git_cochange`` edges, and keeps
+    confidence strictly bounded in ``(0, 1]`` by selecting the strongest qualifying file-pair bridge
+    for each component pair.
+    """
+    conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
+    state = _read_state_map(conn)
+    if state.get("status") != "ok":
+        return 0
+    try:
+        total_w = float(state.get("total_weighted_commits", "0.0"))
+    except ValueError:
+        total_w = 0.0
+    if total_w <= 0.0:
+        return 0
+
+    file_weights: dict[str, float] = {}
+    for row in conn.execute("SELECT file_path, weighted_commits FROM git_file_commits;").fetchall():
+        fp = str(row[0] or "")
+        w = float(row[1] or 0.0)
+        if fp and w > 0.0:
+            if ws_exclude and is_excluded_by_config(fp, ws_exclude):
+                continue
+            if repo_root is not None and not (repo_root / fp).is_file():
+                continue
+            file_weights[fp] = w
+    if not file_weights:
+        return 0
+
+    resolver = _CodeOwnershipResolver(conn)
+    file_owner: dict[str, str] = {}
+    for fp in file_weights:
+        owner = resolver.resolve(fp)
+        if owner:
+            file_owner[fp] = owner
+    if not file_owner:
+        return 0
+
+    valid_entities = {
+        str(r[0])
+        for r in conn.execute("SELECT id FROM entities WHERE type IN ('tech/component', 'tech/container');").fetchall()
+        if r[0]
+    }
+    existing_static_pairs: set[tuple[str, str]] = set()
+    for s, t in conn.execute("SELECT source_id, target_id FROM edges WHERE provenance != 'git_cochange';").fetchall():
+        if s and t:
+            existing_static_pairs.add((str(s), str(t)))
+            existing_static_pairs.add((str(t), str(s)))
+
+    # Select strongest qualifying directional file-pair bridge per unordered component pair
+    best_by_pair: dict[tuple[str, str], tuple[float, int, float, float, str, str]] = {}
+    pair_rows = conn.execute(
+        """
+        SELECT file_a, file_b, cochange_count, weighted_score
+        FROM git_cochange_pairs
+        WHERE cochange_count >= ?;
+        """,
+        (int(min_support),),
+    ).fetchall()
+    for raw_a, raw_b, raw_cnt, raw_wab in pair_rows:
+        fa = str(raw_a or "")
+        fb = str(raw_b or "")
+        ca = file_owner.get(fa)
+        cb = file_owner.get(fb)
+        if not ca or not cb or ca == cb:
+            continue
+        if ca not in valid_entities or cb not in valid_entities:
+            continue
+        if (ca, cb) in existing_static_pairs:
+            continue
+        wa = file_weights.get(fa, 0.0)
+        wb = file_weights.get(fb, 0.0)
+        wab = float(raw_wab or 0.0)
+        cnt = int(raw_cnt or 0)
+        if wa <= 0.0 or wb <= 0.0 or wab <= 0.0:
+            continue
+        undirected = (ca, cb) if ca < cb else (cb, ca)
+        for src_c, dst_c, ws, wd in ((ca, cb, wa, wb), (cb, ca, wb, wa)):
+            conf = min(1.0, wab / ws)
+            p_dst = wd / total_w
+            lift = conf / p_dst if p_dst > 0.0 else 0.0
+            if conf >= min_conf and lift >= min_lift:
+                score = conf * math.log1p(lift)
+                prev = best_by_pair.get(undirected)
+                if prev is None or (score, cnt, conf) > (prev[0], prev[1], prev[2]):
+                    best_by_pair[undirected] = (score, cnt, conf, lift, src_c, dst_c)
+
+    projected = 0
+    for _key, (_score, cnt, conf, lift, src_c, dst_c) in sorted(best_by_pair.items()):
+        evidence = f"cochange:count={cnt},conf={conf:.2f},lift={lift:.1f}"
+        upsert_edge(conn, src_c, dst_c, "co_changed_with", provenance="git_cochange", evidence=evidence)
+        projected += 1
+    return projected
+
+
+def sync_git_cochange(
+    conn: sqlite3.Connection,
+    repo_root: Path,
+    *,
+    eidos_dir: Path | None = None,
+    enabled: bool = True,
+    window_commits: int = DEFAULT_COCHANGE_WINDOW_COMMITS,
+    max_files_per_commit: int = DEFAULT_COCHANGE_MAX_FILES_PER_COMMIT,
+    half_life_days: int = DEFAULT_COCHANGE_HALF_LIFE_DAYS,
+    min_commits_floor: int = DEFAULT_COCHANGE_MIN_COMMITS,
+    force: bool = False,
+    ws_exclude: tuple[str, ...] = (),
+    repo_config: Any = None,
+    reproject_edges: bool = False,
+) -> dict[str, Any]:
+    """Incrementally synchronize Git co-change statistics and component ``co_changed_with`` edges.
+
+    Executes SQL statements directly on ``conn`` so callers can compose it atomically inside an
+    existing ``_immediate_write_transaction`` under ``_advisory_db_lock``.
+    """
+    config_sig = _cochange_config_signature(
+        enabled=enabled,
+        window_commits=window_commits,
+        max_files_per_commit=max_files_per_commit,
+        half_life_days=half_life_days,
+    )
+
+    if not enabled:
+        conn.execute("DELETE FROM git_file_commits;")
+        conn.execute("DELETE FROM git_cochange_pairs;")
+        conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
+        conn.executemany(
+            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
+            [
+                ("last_head_sha", ""),
+                ("status", "disabled"),
+                ("config_sig", config_sig),
+                ("window_commits", str(window_commits)),
+                ("max_files_per_commit", str(max_files_per_commit)),
+                ("half_life_days", str(half_life_days)),
+                ("commits_ingested", "0"),
+                ("total_weighted_commits", "0.0"),
+                ("anchor_ts", "0"),
+            ],
+        )
+        return {"mode": "disabled", "commits_scanned": 0, "projected_edges": 0}
+
+    resolved_root = repo_root.resolve()
+    git_root = find_git_root(resolved_root)
+    head_sha = read_git_head_sha(resolved_root) if git_root is not None else None
+    if git_root is None or head_sha is None:
+        conn.execute("DELETE FROM git_file_commits;")
+        conn.execute("DELETE FROM git_cochange_pairs;")
+        conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
+        conn.executemany(
+            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
+            [
+                ("last_head_sha", ""),
+                ("status", "non_git"),
+                ("config_sig", config_sig),
+                ("window_commits", str(window_commits)),
+                ("max_files_per_commit", str(max_files_per_commit)),
+                ("half_life_days", str(half_life_days)),
+                ("commits_ingested", "0"),
+                ("total_weighted_commits", "0.0"),
+                ("anchor_ts", "0"),
+            ],
+        )
+        return {"mode": "non_git", "commits_scanned": 0, "projected_edges": 0}
+
+    state = _read_state_map(conn)
+    last_head = state.get("last_head_sha", "")
+    same_cfg = state.get("config_sig") == config_sig
+    if not force and same_cfg and last_head == head_sha:
+        projected = (
+            project_component_cochange_edges(conn, repo_root=resolved_root, ws_exclude=ws_exclude)
+            if reproject_edges
+            else int(conn.execute("SELECT COUNT(*) FROM edges WHERE provenance = 'git_cochange';").fetchone()[0])
+        )
+        return {"mode": "clean_head_skip", "commits_scanned": 0, "projected_edges": projected}
+
+    incremental = False
+    prev_anchor_ts = 0
+    prev_total_w = 0.0
+    prev_ingested = 0
+    if not force and same_cfg and last_head and state.get("status") == "ok":
+        try:
+            prev_anchor_ts = int(state.get("anchor_ts", "0"))
+            prev_total_w = float(state.get("total_weighted_commits", "0.0"))
+            prev_ingested = int(state.get("commits_ingested", "0"))
+            state_valid = True
+        except ValueError:
+            state_valid = False
+        if state_valid:
+            try:
+                anc = subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", last_head, head_sha],
+                    cwd=git_root,
+                    capture_output=True,
+                    check=False,
+                )
+                incremental = anc.returncode == 0
+            except OSError:
+                incremental = False
+    if not incremental:
+        prev_anchor_ts = 0
+        prev_total_w = 0.0
+        prev_ingested = 0
+
+    try:
+        sub_rel = resolved_root.relative_to(git_root.resolve()).as_posix()
+        subproject_prefix = "" if sub_rel == "." else sub_rel
+    except ValueError:
+        subproject_prefix = ""
+
+    git_range = f"{last_head}..{head_sha}" if incremental else head_sha
+    cmd = [
+        "git",
+        "-c",
+        "core.quotepath=false",
+        "-c",
+        "diff.relative=false",
+        "log",
+        "--no-merges",
+        "--reverse",
+        f"--max-count={int(window_commits)}",
+        "--format=COMMIT %H %ct",
+        "--name-only",
+        git_range,
+        "--",
+        ".",
+    ]
+    git_failed = False
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=resolved_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        git_failed = res.returncode != 0
+    except OSError:
+        res = None
+        git_failed = True
+    if git_failed or res is None:
+        if force or not incremental or not same_cfg:
+            conn.execute("DELETE FROM git_file_commits;")
+            conn.execute("DELETE FROM git_cochange_pairs;")
+            conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
+            err_ingested, err_total_w, err_anchor = "0", "0.0", "0"
+        else:
+            err_ingested = str(prev_ingested)
+            err_total_w = repr(prev_total_w)
+            err_anchor = str(prev_anchor_ts)
+        conn.executemany(
+            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
+            [
+                ("last_head_sha", head_sha),
+                ("status", "git_error"),
+                ("config_sig", config_sig),
+                ("window_commits", str(window_commits)),
+                ("max_files_per_commit", str(max_files_per_commit)),
+                ("half_life_days", str(half_life_days)),
+                ("commits_ingested", err_ingested),
+                ("total_weighted_commits", err_total_w),
+                ("anchor_ts", err_anchor),
+            ],
+        )
+        return {"mode": "git_error", "commits_scanned": 0, "projected_edges": 0}
+
+    commits = _parse_git_log_name_only(res.stdout, subproject_prefix=subproject_prefix)
+    # When an incremental range already saturates window_commits, commits holds the full latest
+    # sliding window; switch to full rebuild so stale pre-window state and singletons are pruned.
+    if incremental and len(commits) >= window_commits:
+        incremental = False
+        prev_anchor_ts = 0
+        prev_total_w = 0.0
+        prev_ingested = 0
+
+    max_commit_ts = max((ts for _, ts, _ in commits), default=0)
+
+    if not incremental and len(commits) < min_commits_floor:
+        conn.execute("DELETE FROM git_file_commits;")
+        conn.execute("DELETE FROM git_cochange_pairs;")
+        conn.execute("DELETE FROM edges WHERE provenance = 'git_cochange';")
+        conn.executemany(
+            "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
+            [
+                ("last_head_sha", head_sha),
+                ("status", "shallow_or_young"),
+                ("config_sig", config_sig),
+                ("window_commits", str(window_commits)),
+                ("max_files_per_commit", str(max_files_per_commit)),
+                ("half_life_days", str(half_life_days)),
+                ("commits_ingested", str(len(commits))),
+                ("total_weighted_commits", "0.0"),
+                ("anchor_ts", str(max_commit_ts)),
+            ],
+        )
+        return {"mode": "shallow_skip", "commits_scanned": len(commits), "projected_edges": 0}
+
+    nested_roots = discover_nested_subproject_roots(resolved_root, repo_config=repo_config)
+    nested_prefixes: list[str] = []
+    for nr in nested_roots:
+        try:
+            rel_nr = nr.resolve().relative_to(resolved_root).as_posix().strip("/")
+        except ValueError:
+            continue
+        if rel_nr and rel_nr != ".":
+            nested_prefixes.append(rel_nr)
+    nested_prefixes_t = tuple(nested_prefixes)
+
+    tau_sec = float(max(1, half_life_days)) * 86400.0
+    new_anchor_ts = max(prev_anchor_ts, max_commit_ts) if commits else prev_anchor_ts
+    decay_existing = 1.0
+    if incremental and prev_anchor_ts > 0 and new_anchor_ts > prev_anchor_ts:
+        decay_existing = math.exp(-(new_anchor_ts - prev_anchor_ts) / tau_sec)
+        prev_total_w *= decay_existing
+
+    file_count: dict[str, int] = defaultdict(int)
+    file_weight: dict[str, float] = defaultdict(float)
+    file_last_ts: dict[str, int] = defaultdict(int)
+    pair_count: dict[tuple[str, str], int] = defaultdict(int)
+    pair_weight: dict[tuple[str, str], float] = defaultdict(float)
+    pair_last_ts: dict[tuple[str, str], int] = defaultdict(int)
+
+    # Batch-evaluate static ignore rules and linguist-generated/vendored attributes once per unique path
+    unique_raw_files = sorted({f for _sha, _ts, raw_files in commits for f in raw_files})
+    non_ignored_candidates = [
+        f
+        for f in unique_raw_files
+        if not _is_static_ignored_cochange_path(
+            f,
+            resolved_root,
+            eidos_dir=eidos_dir,
+            repo_config=repo_config,
+            ws_exclude=ws_exclude,
+            nested_prefixes=nested_prefixes_t,
+        )
+    ]
+    generated_set = is_generated_or_vendored(resolved_root, non_ignored_candidates) if non_ignored_candidates else set()
+    allowed_files = {f for f in non_ignored_candidates if f not in generated_set}
+
+    added_w = 0.0
+    ingested_commits = 0
+    for _sha, ts, raw_files in commits:
+        filtered = sorted({f for f in raw_files if f in allowed_files})
+        if not (1 <= len(filtered) <= max_files_per_commit):
+            continue
+        ingested_commits += 1
+        w = math.exp(-(new_anchor_ts - ts) / tau_sec) if new_anchor_ts >= ts else 1.0
+        added_w += w
+        for f in filtered:
+            file_count[f] += 1
+            file_weight[f] += w
+            if ts > file_last_ts[f]:
+                file_last_ts[f] = ts
+        for i in range(len(filtered)):
+            fa = filtered[i]
+            for j in range(i + 1, len(filtered)):
+                fb = filtered[j]
+                key = (fa, fb)
+                pair_count[key] += 1
+                pair_weight[key] += w
+                if ts > pair_last_ts[key]:
+                    pair_last_ts[key] = ts
+
+    if not incremental:
+        conn.execute("DELETE FROM git_file_commits;")
+        conn.execute("DELETE FROM git_cochange_pairs;")
+    elif decay_existing != 1.0:
+        conn.execute("UPDATE git_file_commits SET weighted_commits = weighted_commits * ?;", (decay_existing,))
+        conn.execute("UPDATE git_cochange_pairs SET weighted_score = weighted_score * ?;", (decay_existing,))
+
+    if file_count:
+        conn.executemany(
+            """
+            INSERT INTO git_file_commits (file_path, commit_count, weighted_commits, last_commit_ts)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                commit_count = git_file_commits.commit_count + excluded.commit_count,
+                weighted_commits = git_file_commits.weighted_commits + excluded.weighted_commits,
+                last_commit_ts = MAX(git_file_commits.last_commit_ts, excluded.last_commit_ts);
+            """,
+            [(f, file_count[f], file_weight[f], file_last_ts[f]) for f in file_count],
+        )
+
+    if pair_count:
+        # Prune singletons on full rebuild to keep index.db compact while keeping incremental pairs so
+        # a pair seen once in commit N and once in commit N+1 accumulates cleanly.
+        min_store_count = 1 if incremental else 2
+        pair_rows = [
+            (a, b, cnt, pair_weight[(a, b)], pair_last_ts[(a, b)])
+            for (a, b), cnt in pair_count.items()
+            if cnt >= min_store_count
+        ]
+        if pair_rows:
+            conn.executemany(
+                """
+                INSERT INTO git_cochange_pairs (file_a, file_b, cochange_count, weighted_score, last_commit_ts)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(file_a, file_b) DO UPDATE SET
+                    cochange_count = git_cochange_pairs.cochange_count + excluded.cochange_count,
+                    weighted_score = git_cochange_pairs.weighted_score + excluded.weighted_score,
+                    last_commit_ts = MAX(git_cochange_pairs.last_commit_ts, excluded.last_commit_ts);
+                """,
+                pair_rows,
+            )
+
+    conn.executemany(
+        "INSERT OR REPLACE INTO git_cochange_state (key, value) VALUES (?, ?);",
+        [
+            ("last_head_sha", head_sha),
+            ("status", "ok"),
+            ("config_sig", config_sig),
+            ("window_commits", str(window_commits)),
+            ("max_files_per_commit", str(max_files_per_commit)),
+            ("half_life_days", str(half_life_days)),
+            ("commits_ingested", str(prev_ingested + ingested_commits)),
+            ("total_weighted_commits", repr(prev_total_w + added_w)),
+            ("anchor_ts", str(new_anchor_ts)),
+        ],
+    )
+
+    projected = project_component_cochange_edges(conn, repo_root=resolved_root, ws_exclude=ws_exclude)
+    return {
+        "mode": "incremental" if incremental else "full_rebuild",
+        "commits_scanned": len(commits),
+        "commits_ingested": prev_ingested + ingested_commits,
+        "projected_edges": projected,
+    }
+
+
+def query_cochanged_files(
+    conn: sqlite3.Connection,
+    files: Sequence[str] | Iterable[str],
+    *,
+    repo_root: Path | None = None,
+    limit: int = 5,
+    min_support: int = COCHANGE_FILE_MIN_SUPPORT,
+    min_conf: float = COCHANGE_FILE_MIN_CONFIDENCE,
+    min_lift: float = COCHANGE_FILE_MIN_LIFT,
+    ws_exclude: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Query top calibrated non-import sibling files historically co-changed with ``files``."""
+    if limit <= 0:
+        return []
+    clean_inputs = list(dict.fromkeys(norm for f in files if (norm := _normalize_rel_path(str(f)))))
+    if not clean_inputs:
+        return []
+    input_set = set(clean_inputs)
+
+    state = _read_state_map(conn)
+    if state.get("status") != "ok":
+        return []
+    try:
+        total_w = float(state.get("total_weighted_commits", "0.0"))
+    except ValueError:
+        total_w = 0.0
+    if total_w <= 0.0:
+        return []
+
+    static_couplings: set[tuple[str, str]] = set()
+    for src_f, tgt_f in conn.execute("SELECT src_file, target_ref FROM code_couplings;").fetchall():
+        ns = _normalize_rel_path(str(src_f or ""))
+        nt = _normalize_rel_path(str(tgt_f or ""))
+        if ns and nt and ns != nt:
+            static_couplings.add((ns, nt))
+            static_couplings.add((nt, ns))
+
+    chunk_size = 400
+    src_weights: dict[str, float] = {}
+    for start in range(0, len(clean_inputs), chunk_size):
+        chunk = clean_inputs[start : start + chunk_size]
+        ph = ",".join("?" for _ in chunk)
+        for r in conn.execute(
+            f"SELECT file_path, weighted_commits FROM git_file_commits WHERE file_path IN ({ph});",
+            tuple(chunk),
+        ).fetchall():
+            if r[0] and float(r[1] or 0.0) > 0.0:
+                src_weights[str(r[0])] = float(r[1])
+    if not src_weights:
+        return []
+
+    raw_rows: list[tuple[Any, Any, Any, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for start in range(0, len(clean_inputs), chunk_size):
+        chunk = clean_inputs[start : start + chunk_size]
+        ph = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"""
+            SELECT file_a, file_b, cochange_count, weighted_score
+            FROM git_cochange_pairs
+            WHERE cochange_count >= ?
+              AND (file_a IN ({ph}) OR file_b IN ({ph}));
+            """,
+            (int(min_support), *chunk, *chunk),
+        ).fetchall():
+            pair_key = (str(row[0]), str(row[1]))
+            if pair_key not in seen_pairs:
+                seen_pairs.add(pair_key)
+                raw_rows.append((row[0], row[1], row[2], row[3]))
+    if not raw_rows:
+        return []
+
+    cand_files: set[str] = set()
+    edges_to_eval: list[tuple[str, str, int, float]] = []
+    for fa_raw, fb_raw, cnt_raw, wab_raw in raw_rows:
+        fa, fb = str(fa_raw), str(fb_raw)
+        cnt, wab = int(cnt_raw), float(wab_raw)
+        if fa in input_set and fb not in input_set:
+            edges_to_eval.append((fa, fb, cnt, wab))
+            cand_files.add(fb)
+        if fb in input_set and fa not in input_set:
+            edges_to_eval.append((fb, fa, cnt, wab))
+            cand_files.add(fa)
+
+    if not cand_files:
+        return []
+
+    cand_list = sorted(cand_files)
+    dst_weights: dict[str, float] = {}
+    for start in range(0, len(cand_list), chunk_size):
+        chunk = cand_list[start : start + chunk_size]
+        c_ph = ",".join("?" for _ in chunk)
+        for r in conn.execute(
+            f"SELECT file_path, weighted_commits FROM git_file_commits WHERE file_path IN ({c_ph});",
+            tuple(chunk),
+        ).fetchall():
+            if r[0] and float(r[1] or 0.0) > 0.0:
+                dst_weights[str(r[0])] = float(r[1])
+
+    best_by_dst: dict[str, tuple[float, dict[str, Any]]] = {}
+    for src, dst, cnt, wab in edges_to_eval:
+        if (src, dst) in static_couplings:
+            continue
+        if ws_exclude and is_excluded_by_config(dst, ws_exclude):
+            continue
+        if repo_root is not None and not (repo_root / dst).is_file():
+            continue
+        ws = src_weights.get(src, 0.0)
+        wd = dst_weights.get(dst, 0.0)
+        if ws <= 0.0 or wd <= 0.0:
+            continue
+        conf = min(1.0, wab / ws)
+        p_dst = wd / total_w
+        lift = conf / p_dst if p_dst > 0.0 else 0.0
+        if conf < min_conf or lift < min_lift:
+            continue
+        score = conf * math.log1p(lift)
+        entry = {
+            "file": dst,
+            "source_file": src,
+            "count": cnt,
+            "confidence": round(conf, 2),
+            "lift": round(lift, 1),
+            "provenance": "git_cochange",
+        }
+        prev = best_by_dst.get(dst)
+        if prev is None or (score, cnt, conf) > (prev[0], prev[1]["count"], prev[1]["confidence"]):
+            best_by_dst[dst] = (score, entry)
+
+    ranked = sorted(best_by_dst.values(), key=lambda item: (-item[0], -item[1]["count"], item[1]["file"]))
+    return [item[1] for item in ranked[:limit]]
+
+
+def get_git_cochange_status(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return read-only telemetry for the persisted Git co-change coupling tables."""
+    state = _read_state_map(conn)
+    try:
+        tracked_files = int(conn.execute("SELECT COUNT(*) FROM git_file_commits;").fetchone()[0])
+        stored_pairs = int(conn.execute("SELECT COUNT(*) FROM git_cochange_pairs;").fetchone()[0])
+        projected_edges = int(
+            conn.execute("SELECT COUNT(*) FROM edges WHERE provenance = 'git_cochange';").fetchone()[0]
+        )
+    except sqlite3.Error:
+        tracked_files = 0
+        stored_pairs = 0
+        projected_edges = 0
+
+    def _int(key: str, default: int) -> int:
+        try:
+            return int(state.get(key, str(default)))
+        except ValueError:
+            return default
+
+    return {
+        "status": state.get("status", "not_synced"),
+        "last_head_sha": state.get("last_head_sha", ""),
+        "commits_ingested": _int("commits_ingested", 0),
+        "tracked_files": tracked_files,
+        "stored_pairs": stored_pairs,
+        "projected_edges": projected_edges,
+        "window_commits": _int("window_commits", DEFAULT_COCHANGE_WINDOW_COMMITS),
+        "max_files_per_commit": _int("max_files_per_commit", DEFAULT_COCHANGE_MAX_FILES_PER_COMMIT),
+        "half_life_days": _int("half_life_days", DEFAULT_COCHANGE_HALF_LIFE_DAYS),
+    }

@@ -23,8 +23,8 @@ import orjson
 if TYPE_CHECKING:
     from eidos.core.spec.models import SpecDocument
 
-# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-170).
-SCHEMA_VERSION = "2.24.0"
+# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-191).
+SCHEMA_VERSION = "2.25.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).
 # Bump whenever spec_embeddings DDL, Harrier model/revision/dim/truncation/prompt, normalization/dtype,
@@ -63,6 +63,9 @@ _MANAGED_TABLES = (
     "public_surface_cache",
     "mermaid_validation_cache",
     "memory_freshness_cache",
+    "git_cochange_state",
+    "git_file_commits",
+    "git_cochange_pairs",
     "spec_embeddings",
     "specs_fts",
     "file_tokens_fts",
@@ -118,6 +121,25 @@ _CACHE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     reason TEXT NOT NULL,
     checked_at TEXT NOT NULL
 );""",
+    """CREATE TABLE IF NOT EXISTS git_cochange_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);""",
+    """CREATE TABLE IF NOT EXISTS git_file_commits (
+    file_path TEXT PRIMARY KEY,
+    commit_count INTEGER NOT NULL,
+    weighted_commits REAL NOT NULL,
+    last_commit_ts INTEGER NOT NULL
+);""",
+    """CREATE TABLE IF NOT EXISTS git_cochange_pairs (
+    file_a TEXT NOT NULL,
+    file_b TEXT NOT NULL,
+    cochange_count INTEGER NOT NULL,
+    weighted_score REAL NOT NULL,
+    last_commit_ts INTEGER NOT NULL,
+    PRIMARY KEY (file_a, file_b)
+);""",
+    "CREATE INDEX IF NOT EXISTS idx_cochange_pairs_b ON git_cochange_pairs(file_b);",
     _SPEC_EMBEDDINGS_DDL,
     """CREATE TABLE IF NOT EXISTS entities (
     id TEXT PRIMARY KEY,
@@ -502,7 +524,7 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
         has_spec_embeddings = "spec_embeddings" in existing_tables
         spec_embeddings_compatible = has_spec_embeddings and _has_compatible_spec_embeddings_schema(conn)
 
-        # Path 1: All 15 managed tables present on current SCHEMA_VERSION (atomic in-place version maintenance)
+        # Path 1: All 18 managed tables present on current SCHEMA_VERSION (atomic in-place version maintenance)
         if user_tables == managed_set and has_metadata and stored_version == SCHEMA_VERSION:
             tbc_val = _read_metadata_value_safe(conn, "test_binding_cache_ver")
             csc_val = _read_metadata_value_safe(conn, "code_symbol_cache_ver")
@@ -1061,6 +1083,7 @@ def save_mermaid_validation_cache(
 
 
 EDGE_PROVENANCE_PRECEDENCE: dict[str, int] = {
+    "git_cochange": 0,
     "inferred_ownership": 1,
     "ast_symbol": 2,
     "ast_http": 3,
@@ -1075,6 +1098,7 @@ PROVENANCE_TO_CONFIDENCE: dict[str, str] = {
     "ast_import": "derived",
     "ast_http": "derived",
     "inferred_ownership": "inferred",
+    "git_cochange": "inferred",
     "semantic_rrf": "inferred",
     "hybrid_rrf": "inferred",
 }
@@ -1094,7 +1118,8 @@ _PROVENANCE_RANK_SQL_EXPR = (
     "WHEN 'ast_http' THEN 3 "
     "WHEN 'ast_symbol' THEN 2 "
     "WHEN 'inferred_ownership' THEN 1 "
-    "ELSE 0 END"
+    "WHEN 'git_cochange' THEN 0 "
+    "ELSE -1 END"
 )
 
 _UPSERT_EDGE_SQL = f"""
@@ -1136,7 +1161,7 @@ def allowed_provenances_for_confidence(min_confidence: str | None) -> tuple[str,
     threshold = CONFIDENCE_RANK[normalize_confidence_level(min_confidence)]
     return tuple(
         prov
-        for prov in ("declared_spec", "ast_symbol", "ast_import", "ast_http", "inferred_ownership")
+        for prov in ("declared_spec", "ast_symbol", "ast_import", "ast_http", "inferred_ownership", "git_cochange")
         if CONFIDENCE_RANK[PROVENANCE_TO_CONFIDENCE[prov]] >= threshold
     )
 

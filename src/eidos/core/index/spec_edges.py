@@ -104,7 +104,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
         for chunk in _iter_id_chunks(evict_ids):
             evict_ph = ",".join("?" for _ in chunk)
             for src_id, dst_id in conn.execute(
-                f"SELECT source_id, target_id FROM edges WHERE target_id IN ({evict_ph});",
+                f"SELECT source_id, target_id FROM edges WHERE target_id IN ({evict_ph}) AND provenance != 'git_cochange';",
                 tuple(chunk),
             ).fetchall():
                 if src_id:
@@ -112,7 +112,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                 if dst_id:
                     linked_targets.add(dst_id)
             for (dst_id,) in conn.execute(
-                f"SELECT target_id FROM edges WHERE source_id IN ({evict_ph});",
+                f"SELECT target_id FROM edges WHERE source_id IN ({evict_ph}) AND provenance != 'git_cochange';",
                 tuple(chunk),
             ).fetchall():
                 if dst_id:
@@ -156,6 +156,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                 f"""
                 DELETE FROM edges
                 WHERE source_id IN ({evict_ph})
+                  AND provenance != 'git_cochange'
                   AND NOT (rel_type = 'asserts' AND instr(source_id, '::') > 0);
                 """,
                 tuple(chunk),
@@ -164,6 +165,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                 f"""
                 DELETE FROM edges
                 WHERE target_id IN ({evict_ph})
+                  AND provenance != 'git_cochange'
                   AND NOT (rel_type = 'asserts' AND instr(source_id, '::') > 0);
                 """,
                 tuple(chunk),
@@ -184,7 +186,8 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
         conn.execute(
             """
             DELETE FROM edges
-            WHERE NOT (rel_type = 'asserts' AND instr(source_id, '::') > 0);
+            WHERE provenance != 'git_cochange'
+              AND NOT (rel_type = 'asserts' AND instr(source_id, '::') > 0);
             """
         )
         rows = conn.execute(

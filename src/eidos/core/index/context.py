@@ -9,6 +9,7 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.cochange import query_cochanged_files
 from eidos.core.index.code_graph import (
     _normalize_rel_path,
     build_module_to_file_map,
@@ -43,6 +44,9 @@ from eidos.core.index.context_memories import (
 )
 from eidos.core.index.context_memories import (
     resolve_memory_freshness_batch as resolve_memory_freshness_batch,
+)
+from eidos.core.index.context_models import (
+    COCHANGE_TIER_CAPS as COCHANGE_TIER_CAPS,
 )
 from eidos.core.index.context_models import (
     STOP_WORDS as STOP_WORDS,
@@ -83,6 +87,7 @@ def get_context_slice(
     eidos_dir: Path | None = None,
     repo_root: Path | None = None,
     tier: str | None = None,
+    include_cochange: bool | None = None,
 ) -> ArchitecturalContextSlice:
     """Extract an architectural subgraph context slice tailored for an AI agent's current task."""
     from eidos.core.index.graph_index import get_architectural_index
@@ -99,6 +104,7 @@ def get_context_slice(
         task=task,
         tier=effective_tier,
         use_semantic=repo_cfg.context.semantic.enabled,
+        include_cochange=include_cochange,
     )
 
 
@@ -109,6 +115,7 @@ def build_tiered_context_slice(
     task: str | None = None,
     tier: str | None = None,
     use_semantic: bool | None = None,
+    include_cochange: bool | None = None,
 ) -> TieredContextSlice:
     """Extract a token-budgeted architectural context slice using hybrid indexed retrieval."""
     t0 = time.perf_counter()
@@ -1308,6 +1315,7 @@ def build_tiered_context_slice(
         | {str(d) for d in domains if d}
         | comp_domain_ids
     )
+    has_arch_matches = bool(sorted_comps or sorted_ctrs or sorted_caps or ordered_invs or sorted_pols)
     attached_memories = attach_context_memories(
         conn,
         index.root,
@@ -1318,13 +1326,25 @@ def build_tiered_context_slice(
         expanded_entity_ids=all_matched_entity_ids - direct_anchor_ids,
         task=task,
         has_explicit_query=has_explicit_query,
-        has_architectural_matches=bool(sorted_comps or sorted_ctrs or sorted_caps or ordered_invs or sorted_pols),
+        has_architectural_matches=has_arch_matches,
         use_semantic=use_semantic,
         eidos_dir=getattr(index, "eidos_dir", None),
         db_path=getattr(index, "db_path", None),
         tier_caps=repo_cfg.memory.tier_caps.as_dict(),
         commit_drift_threshold=repo_cfg.memory.commit_drift_threshold,
     )
+
+    eff_include_cochange = repo_cfg.context.cochange.enabled if include_cochange is None else bool(include_cochange)
+    cochange_cap = COCHANGE_TIER_CAPS.get(tier, 0)
+    cochanged_candidates: list[dict[str, Any]] = []
+    if eff_include_cochange and cochange_cap > 0 and clean_files and has_arch_matches:
+        cochanged_candidates = query_cochanged_files(
+            conn,
+            clean_files,
+            repo_root=index.root,
+            limit=cochange_cap,
+            ws_exclude=repo_cfg.workspace.exclude,
+        )
 
     slice_obj = TieredContextSlice(
         tier=tier,
@@ -1346,6 +1366,7 @@ def build_tiered_context_slice(
         direct_inv_ids=set(direct_inv_ids),
         direct_pol_ids=set(direct_pol_ids),
         tier_budgets=repo_cfg.context.budgets.as_dict(),
+        cochanged_candidates=cochanged_candidates,
     )
     slice_obj.query_latency_ms = (time.perf_counter() - t0) * 1000
     return slice_obj
