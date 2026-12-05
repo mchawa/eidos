@@ -114,7 +114,29 @@ def test_documentation_and_schemas_in_sync():
             f"Reference 'references/{ref_name}' missing in {agent_plugin_doc}"
         )
 
-    # 5. Verify all YAML frontmatter templates in bundled skills validate against v1 JSON Schemas
+    # 5. Verify README.md reflects live native plugin target count and AST language count
+    import re
+
+    from eidos.core.index.ast_indexer import AstGrepIndexer
+    from eidos.plugin.installer import list_supported_targets
+
+    readme_path = repo_root / "README.md"
+    assert readme_path.exists(), "README.md missing"
+    readme_text = readme_path.read_text(encoding="utf-8")
+    native_target_count = len(list_supported_targets())
+    ast_lang_count = len(set(AstGrepIndexer.LANGUAGE_MAP.values()))
+    assert f"{native_target_count} native" in readme_text, (
+        f"README.md does not reflect live native plugin target count ({native_target_count})"
+    )
+    for count_match in re.finditer(r"\b(\d+)\s+(?:native\s+)?(?:coding\s+clients|targets)\b", readme_text):
+        assert int(count_match.group(1)) == native_target_count, (
+            f"Stale plugin target count '{count_match.group(0)}' in README.md (expected {native_target_count})"
+        )
+    assert f"{ast_lang_count} languages" in readme_text, (
+        f"README.md does not reflect live AST language count ({ast_lang_count})"
+    )
+
+    # 6. Verify all YAML frontmatter templates in bundled skills validate against v1 JSON Schemas
     test_bundled_skill_yaml_templates_conform_to_v1_schemas()
 
 
@@ -253,18 +275,24 @@ def test_documented_cli_flags_match_live_command_tree():
     import typer
 
     from eidos.cli.main import app
+    from eidos.plugin.installer import list_supported_targets
 
     repo_root = Path(__file__).parent.parent
     root_click = typer.main.get_command(app)
+    native_plugin_targets = {entry["target"] for entry in list_supported_targets()}
 
     def collect_cmd_info(click_cmd, prefix=()):
         mapping = {}
         opts = set()
+        value_opts = set()
         for param in getattr(click_cmd, "params", []):
+            is_flag = getattr(param, "is_flag", False)
             for o in getattr(param, "opts", []) + getattr(param, "secondary_opts", []):
                 opts.add(o)
+                if not is_flag:
+                    value_opts.add(o)
         opts.add("--help")
-        mapping[prefix] = opts
+        mapping[prefix] = (opts, value_opts)
         for sub_name, sub_cmd in getattr(click_cmd, "commands", {}).items():
             mapping.update(collect_cmd_info(sub_cmd, (*prefix, sub_name)))
         return mapping
@@ -279,6 +307,7 @@ def test_documented_cli_flags_match_live_command_tree():
     fence_re = re.compile(r"```(?:bash|sh|shell|zsh)\n(.*?)```", re.DOTALL)
 
     checked_invocations = 0
+    checked_plugin_targets = 0
     for md in md_files:
         text = md.read_text(encoding="utf-8")
         for m in fence_re.finditer(text):
@@ -305,7 +334,7 @@ def test_documented_cli_flags_match_live_command_tree():
                     continue
                 idx = 1
                 matched_prefix = ()
-                root_opts = cmd_tree.get((), set())
+                root_opts, _ = cmd_tree.get((), (set(), set()))
                 while idx < len(tokens):
                     tok = tokens[idx]
                     if tok.startswith("["):
@@ -327,11 +356,20 @@ def test_documented_cli_flags_match_live_command_tree():
                     idx < len(tokens) and (tokens[idx].startswith("-") or tokens[idx] == "[OPTIONS]")
                 ), f"Unknown command invocation in {md.relative_to(repo_root)}: {line}"
 
-                valid_opts = cmd_tree.get(matched_prefix, set())
+                valid_opts, value_opts = cmd_tree.get(matched_prefix, (set(), set()))
+                skip_opt_value = False
+                is_plugin_target_cmd = matched_prefix in {
+                    ("plugin", "install"),
+                    ("plugin", "update"),
+                    ("plugin", "uninstall"),
+                }
                 for tok in tokens[idx:]:
                     clean_tok = tok.strip("[]")
-                    if clean_tok in ("|", "&&", "||", ";", ">", ">>"):
+                    if clean_tok in ("|", "&&", "||", ";", ">", ">>") or clean_tok.startswith("#"):
                         break
+                    if skip_opt_value:
+                        skip_opt_value = False
+                        continue
                     if clean_tok.startswith("-"):
                         flag_part = clean_tok.split("=")[0]
                         for sub_flag in flag_part.split("|"):
@@ -340,9 +378,26 @@ def test_documented_cli_flags_match_live_command_tree():
                                     f"Invalid flag '{sub_flag}' on 'eidos {' '.join(matched_prefix)}' "
                                     f"in {md.relative_to(repo_root)} (line: {line}). Valid: {sorted(valid_opts)}"
                                 )
+                        if "=" not in clean_tok and any(sf in value_opts for sf in flag_part.split("|")):
+                            skip_opt_value = True
+                    elif is_plugin_target_cmd and not (
+                        (tok.startswith("<") and tok.endswith(">"))
+                        or (tok.startswith("[") and tok.endswith("]"))
+                        or tok.endswith("...")
+                    ):
+                        target_tok = tok.strip("'\"")
+                        assert target_tok in native_plugin_targets, (
+                            f"Invalid plugin target '{target_tok}' on 'eidos {' '.join(matched_prefix)}' "
+                            f"in {md.relative_to(repo_root)} (line: {line}). "
+                            f"Expected one of {sorted(native_plugin_targets)}"
+                        )
+                        checked_plugin_targets += 1
                 checked_invocations += 1
 
     assert checked_invocations >= 80, f"Expected at least 80 checked CLI invocations, checked {checked_invocations}"
+    assert checked_plugin_targets >= 20, (
+        f"Expected at least 20 checked plugin target arguments, checked {checked_plugin_targets}"
+    )
 
 
 def test_repo_specs_zero_asciidoc_list_warnings_and_fast_index_cli_test():

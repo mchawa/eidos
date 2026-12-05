@@ -13,8 +13,8 @@ targets:
     - tests/smoke_wheel_e2e.py
     - tests/test_validator.py
     - ".github/workflows/ci.yml"
-verified_at: "2026-12-01"
-verified_commit: 092ed679939667edbf24d99acd79b62d2c0d0efb
+verified_at: "2026-12-05"
+verified_commit: 8bd59a00f5c38ab61a1fd47dc1c4516c0696169c
 ---
 = Memory: Test real subprocess and external boundaries without silent swallows
 :toc: left
