@@ -12,13 +12,14 @@ import contextlib
 import difflib
 import posixpath
 import re
+import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from eidos.core.index.ast_diff import AST_DIFF_EXTS
-from eidos.core.index.ast_indexer import get_ast_indexer
+from eidos.core.index.ast_indexer import AstGrepIndexer, get_ast_indexer
 from eidos.core.index.ast_preprocess import _parse_python_ast
 from eidos.core.index.code_graph import (
     build_module_to_file_map,
@@ -517,6 +518,129 @@ def find_untouched_consumers(
         return []
 
     tokens_by_file = _load_file_tokens(conn, candidate_token_files)
+    refs_by_file: dict[str, dict[str, list[int]]] = {}
+    try:
+        cand_list = sorted(candidate_token_files)
+        for batch_i in range(0, len(cand_list), 400):
+            batch = cand_list[batch_i : batch_i + 400]
+            ph = ",".join("?" for _ in batch)
+            for row in conn.execute(
+                f"""
+                SELECT source_file, referenced_symbol, line_num
+                FROM symbol_references
+                WHERE source_file IN ({ph}) AND is_test = 0;
+                """,
+                tuple(batch),
+            ).fetchall():
+                sf = str(row["source_file"])
+                rsym = str(row["referenced_symbol"]).lower()
+                lno = int(row["line_num"] or 0)
+                if lno > 0:
+                    refs_by_file.setdefault(sf, {}).setdefault(rsym, []).append(lno)
+    except sqlite3.OperationalError:
+        refs_by_file = {}
+
+    _ast_ident_cache: dict[str, set[str] | None] = {}
+    _IDENT_NODE_KINDS = (
+        "identifier",
+        "property_identifier",
+        "field_identifier",
+        "type_identifier",
+        "shorthand_property_identifier",
+        "constant",
+        "name",
+    )
+    _SKIP_SUBTREE_KINDS = frozenset(
+        {
+            "comment",
+            "line_comment",
+            "block_comment",
+            "string",
+            "string_literal",
+            "template_string",
+            "interpreted_string_literal",
+            "raw_string_literal",
+            "verbatim_string_literal",
+            "concatenated_string",
+        }
+    )
+
+    def _collect_ast_non_comment_idents(src_file: str) -> set[str] | None:
+        """Return all identifier tokens outside comments and string literals using Tree-sitter (None if unreadable/unsupported)."""
+        if src_file in _ast_ident_cache:
+            return _ast_ident_cache[src_file]
+        full_path = idx.root / src_file
+        lang = AstGrepIndexer.LANGUAGE_MAP.get(full_path.suffix.lower())
+        if not lang:
+            _ast_ident_cache[src_file] = None
+            return None
+        try:
+            raw_text = full_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            _ast_ident_cache[src_file] = None
+            return None
+        from ast_grep_py import SgRoot
+
+        from eidos.core.index.ast_preprocess import _extract_sfc_script_blocks
+
+        sg_lang = "tsx" if lang in ("vue", "svelte") else lang
+        blocks = [b for b, _ in _extract_sfc_script_blocks(raw_text)] if lang in ("vue", "svelte") else [raw_text]
+        idents: set[str] = set()
+        for blk in blocks:
+            try:
+                root_node = SgRoot(blk, sg_lang).root()
+            except (RuntimeError, ValueError):
+                _ast_ident_cache[src_file] = None
+                return None
+            for ik in _IDENT_NODE_KINDS:
+                try:
+                    found = root_node.find_all(kind=ik)
+                except RuntimeError:
+                    continue
+                for nd in found:
+                    # Skip identifiers nested inside comments/strings or module-only import paths (`import pkg.mod`)
+                    in_skipped = False
+                    anc = nd.parent()
+                    while anc is not None:
+                        ak = anc.kind()
+                        if ak in _SKIP_SUBTREE_KINDS:
+                            in_skipped = True
+                            break
+                        if ak == "import_statement" and sg_lang == "python":
+                            in_skipped = True
+                            break
+                        anc = anc.parent()
+                    if not in_skipped:
+                        txt = nd.text().strip()
+                        if txt:
+                            idents.add(txt)
+        _ast_ident_cache[src_file] = idents
+        return idents
+
+    def _has_non_comment_ident(src_file: str, sym_name: str) -> bool:
+        """Return True if ``sym_name`` leaf appears as a real AST identifier outside comments/strings."""
+        leaf = sym_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        if not leaf:
+            return False
+        idents = _collect_ast_non_comment_idents(src_file)
+        if idents is None:
+            return True  # Fallback safely when unreadable or unsupported extension
+        return leaf in idents
+
+    def _match_symbol_in_file(
+        src_file: str, sym_name: str, sym_tok: str, src_tokens: set[str]
+    ) -> tuple[bool, list[int]]:
+        """Check ``symbol_references`` first for exact call lines; fall back safely to non-comment tokens."""
+        leaf_low = sym_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1].lower()
+        ref_lines = sorted(set(refs_by_file.get(src_file, {}).get(leaf_low, ())))
+        if ref_lines:
+            return True, ref_lines
+        if sym_tok not in src_tokens:
+            return False, []
+        # Suppress comment/string-only token false positives while preserving constants and bare callbacks
+        if not _has_non_comment_ident(src_file, sym_name):
+            return False, []
+        return True, []
 
     # Accumulate unique (consumer_file, target_file) records.
     results_map: dict[tuple[str, str], dict[str, Any]] = {}
@@ -529,13 +653,16 @@ def find_untouched_consumers(
         matched_syms: list[str],
         change_kinds: set[str],
         via: str | None,
+        ref_line_nums: list[int] | None = None,
     ) -> None:
         key = (consumer_file, target_file)
         existing = results_map.get(key)
+        effective_line = ref_line_nums[0] if ref_line_nums else line_no
         if existing is None:
             results_map[key] = {
                 "file": consumer_file,
-                "line": line_no,
+                "line": effective_line,
+                "line_nums": set(ref_line_nums or ()),
                 "owner": owner,
                 "target_file": target_file,
                 "symbols": set(matched_syms),
@@ -545,6 +672,9 @@ def find_untouched_consumers(
             return
         existing["symbols"].update(matched_syms)
         existing["change_kinds"].update(change_kinds)
+        if ref_line_nums:
+            existing["line_nums"].update(ref_line_nums)
+            existing["line"] = min(existing["line_nums"])
 
     for target_file, summary in summaries.items():
         direct_importers = importers_by_target.get(target_file, {})
@@ -580,12 +710,24 @@ def find_untouched_consumers(
                 continue
             matched_syms: list[str] = []
             matched_kinds: set[str] = set()
+            matched_lines: list[int] = []
             for sym_name, sym_tok in summary.symbol_tokens.items():
-                if sym_tok in src_tokens:
+                is_hit, ref_lines = _match_symbol_in_file(src_file, sym_name, sym_tok, src_tokens)
+                if is_hit:
                     matched_syms.append(sym_name)
                     matched_kinds.update(summary.symbol_kinds[sym_name])
+                    matched_lines.extend(ref_lines)
             if matched_syms:
-                _record_consumer(src_file, line_no, src_ent, target_file, matched_syms, matched_kinds, None)
+                _record_consumer(
+                    src_file,
+                    line_no,
+                    src_ent,
+                    target_file,
+                    matched_syms,
+                    matched_kinds,
+                    None,
+                    sorted(set(matched_lines)) if matched_lines else None,
+                )
 
         # Follow 1-hop re-export barrels / same-package facades (including wildcard barrels) for non-deleted targets.
         for mid_file, _mid_line, _mid_ent in facade_candidates.get(target_file, ()):
@@ -603,27 +745,40 @@ def find_untouched_consumers(
                 hop2_tokens = tokens_by_file.get(hop2_file, set())
                 matched_syms = []
                 matched_kinds = set()
+                matched_hop2_lines: list[int] = []
                 for sym_name, sym_tok in reexported_syms:
-                    if sym_tok in hop2_tokens:
+                    is_hit, ref_lines = _match_symbol_in_file(hop2_file, sym_name, sym_tok, hop2_tokens)
+                    if is_hit:
                         matched_syms.append(sym_name)
                         matched_kinds.update(summary.symbol_kinds[sym_name])
+                        matched_hop2_lines.extend(ref_lines)
                 if matched_syms:
-                    _record_consumer(hop2_file, hop2_line, hop2_ent, target_file, matched_syms, matched_kinds, mid_file)
+                    _record_consumer(
+                        hop2_file,
+                        hop2_line,
+                        hop2_ent,
+                        target_file,
+                        matched_syms,
+                        matched_kinds,
+                        mid_file,
+                        sorted(set(matched_hop2_lines)) if matched_hop2_lines else None,
+                    )
 
     output: list[dict[str, Any]] = []
     for entry in results_map.values():
         sorted_kinds = sorted(entry["change_kinds"], key=lambda k: (_CHANGE_KIND_SEVERITY.get(k, 99), k))
-        output.append(
-            {
-                "file": entry["file"],
-                "line": entry["line"],
-                "owner": entry["owner"],
-                "target_file": entry["target_file"],
-                "symbols": sorted(entry["symbols"]),
-                "change_kinds": sorted_kinds,
-                "via": entry["via"],
-            }
-        )
+        item: dict[str, Any] = {
+            "file": entry["file"],
+            "line": entry["line"],
+            "owner": entry["owner"],
+            "target_file": entry["target_file"],
+            "symbols": sorted(entry["symbols"]),
+            "change_kinds": sorted_kinds,
+            "via": entry["via"],
+        }
+        if entry["line_nums"]:
+            item["line_nums"] = sorted(entry["line_nums"])
+        output.append(item)
 
     output.sort(
         key=lambda item: (

@@ -321,7 +321,7 @@ Manage and query the embedded SQLite architectural knowledge graph and FTS5 lexi
 The index initializes automatically on first use and lazily resynchronizes before every query via sub-5ms `mtime_ns` and `SHA-256` dirty checking, guaranteeing zero drift.
 
 #### `eidos index status`
-Display database cache size, schema version (`2.25.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
+Display database cache size, schema version (`2.26.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, `total_references` AST call/reference count, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
 
 ```bash
 # Display rich visual status and AST telemetry:
@@ -431,6 +431,21 @@ Options:
 * `QUERY`: Exact or partial symbol name (class, method, function, or route).
 * `-l, --limit INTEGER`: Maximum number of symbol results to return (default: `20`).
 * `--json`: Output results as machine-readable JSON.
+* `-p, --path PATH`: Path to specifications directory (default: `eidos`).
+
+#### `eidos index find-references`
+Locate polyglot AST call, instantiation, and inheritance reference sites (`symbol_references`, `SCHEMA_VERSION` `2.26.0`) for a symbol across governed source and test files, linking each call site (`file:line_num`) to its enclosing `caller_symbol` and owning `CMP-*` / `CNT-*` entity.
+
+```bash
+eidos index find-references "ArchitecturalIndex"
+eidos index find-references "sync_index" --no-include-tests --limit 25 --json
+```
+
+Options:
+* `SYMBOL`: Symbol name (bare identifier or `Class.method`) to find AST call/reference sites for.
+* `-l, --limit INTEGER`: Maximum number of reference sites to return (default: `50`).
+* `--include-tests / --no-include-tests`: Include or exclude test-file reference sites (default: `--include-tests`).
+* `--json`: Output reference sites as machine-readable JSON.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index semantic`

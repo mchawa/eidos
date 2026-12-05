@@ -23,17 +23,20 @@ Extracts polyglot AST code symbols (`CodeSymbol`), cross-file import specifiers 
 * **TypeScript & JavaScript Data Bindings**: Extracts module-level TypeScript and JavaScript variable bindings (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) as non-callable `variable` symbols, covering ESM `export const`/`let`/`var`, multiple declarators, shallow object/array destructuring (including property aliases), local named exports (`export { ... }`), ambient `export declare const`, and CommonJS (`module.exports` / `exports.<name>`) exports while preserving callable `function` classification (including parenthesized callables) and keeping private or nested bindings non-public.
 * **Comprehensive Static PHP AST & Test Discovery (`ast_php.py`, `DEC-INDEX-PHP-STATIC-SEMANTICS`)**: Extracts namespace-qualified PHP 7.4–8.5 declarations (classes, interfaces, traits, enums, enum cases, functions, methods, typed/promoted properties, constants, attributes, asymmetric visibility, and property hooks) with normalized declaration-level API fingerprints excluding comments and method/hook bodies, resolves `use` aliases and static `__DIR__`/`__FILE__` literal includes, extracts declared PHP namespaces, fails closed on Tree-sitter `ERROR` nodes, and discovers enabled, uniquely named PHPUnit (named/`@test`/`#[Test]`, excluding unconditional `markTestSkipped`/`markTestIncomplete`) and Pest (`describe`/`test`/`it`, excluding unconditional `->skip`/`->todo`) test spans.
 
+* **Polyglot AST Symbol Reference Extraction (`ast_preprocess.py`, `ast_indexer.py`, `ast_php.py`, `DEC-INDEX-SYMBOL-REFERENCE-GRAPH`, `INV-INDEX-SYMBOL-REFERENCE-GRAPH`)**: Defines `SymbolReference(caller_symbol, referenced_symbol, ref_kind, line_num)`, `MAX_REFS_PER_FILE` (`500`), and `is_valid_reference_name` (filtering `<3`-char names and ubiquitous language builtins) and implements `AstGrepIndexer.extract_references` (plus `extract_php_references`) across all 17 supported languages—extracting call, instantiation, and inheritance/type reference sites with enclosing `caller_symbol` and Vue/Svelte `<script>` line offsets while ignoring comments, string literals, imports, and self-definitions.
+
 == Public Surface
-* `CodeSymbol`, `TestFunctionBinding`, `BaseAstIndexer`, `AstGrepIndexer`, `get_ast_indexer() -> AstGrepIndexer`
+* `CodeSymbol`, `SymbolReference`, `TestFunctionBinding`, `MAX_REFS_PER_FILE`, `is_valid_reference_name(name: str) -> bool`, `BaseAstIndexer`, `AstGrepIndexer`, `get_ast_indexer() -> AstGrepIndexer`
 * `BaseAstIndexer.generate_repo_map(symbols_by_file: dict[str, list[CodeSymbol]], max_tokens: int = 1500, file_weights: Mapping[str, float] | None = None) -> str`
 * `AstGrepIndexer.extract_symbols(file_path: Path, content: str | None = None) -> list[CodeSymbol]`
+* `AstGrepIndexer.extract_references(file_path: Path | str, content: str | None = None, *, max_refs: int = 500) -> list[SymbolReference]`
 * `AstGrepIndexer.extract_imports(file_path: Path, content: str | None = None) -> list[str]`
 * `AstGrepIndexer.extract_http_endpoints(file_path: Path | str, content: str | None = None) -> list[CodeSymbol]`
 * `AstGrepIndexer.extract_http_requests(file_path: Path | str, content: str | None = None) -> list[CodeSymbol]`
 * `AstGrepIndexer.extract_declared_namespaces(file_path: Path | str, content: str | None = None) -> list[str]`
 * `AstGrepIndexer.list_test_functions(file_path: Path | str, content: str | None = None) -> dict[str, str]`
 * `extract_test_file_cache_payload(rel_path: str, content: str, ast_idx: Any = None) -> tuple[dict[str, list[str]], list[str], str, str]`
-* `extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]`, `extract_php_imports(path: Path, content: str) -> list[str]`, `extract_php_declared_namespaces(content: str) -> list[str]`, `extract_php_test_spans(content: str) -> list[tuple[str, int, int, str]]`
+* `extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]`, `extract_php_references(file_path: str, content: str, *, max_refs: int = 500) -> list[SymbolReference]`, `extract_php_imports(path: Path, content: str) -> list[str]`, `extract_php_declared_namespaces(content: str) -> list[str]`, `extract_php_test_spans(content: str) -> list[tuple[str, int, int, str]]`
 
 == Design Constraints & Operational Notes
 * **Zero Regex False Positives on Supported Languages**: Ignores commented-out definitions, string literals, and nested local helper closures by walking the concrete `SgRoot` syntax tree after length-preserving C/C++ export macro blanking.

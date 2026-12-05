@@ -4,7 +4,7 @@ description: "Keeps code, tests, and living architecture specs (eidos/) in sync 
 license: MIT
 metadata:
   author: mchawa
-  version: "3.0.0"
+  version: "3.1.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
 
@@ -27,7 +27,7 @@ This repository uses **Eidos** to keep living specifications (`eidos/`), source 
 
 ## 2. Step 1: Discovery-First Context & Code Graph Intelligence (`eidos context` & `eidos index`)
 
-**STOP before running blind `grep`, `find`, or reading random files.** Eidos maintains an embedded SQLite + AST knowledge graph (`eidos/.cache/index.db`) resolving files, symbols, specs, and dependencies in milliseconds. In **monorepos with multiple `eidos/` directories** (`packages/<pkg>/eidos/`), pass `-p <subproject>/eidos` (or run inside `<subproject>`) for `eidos index`, `eidos spec`, `eidos delta`, `eidos memory`, and `eidos drift` (`eidos context -f <path>`, `eidos index blast-radius <path>`, and `eidos drift --uncommitted` auto-route from the root).
+**STOP before running blind `grep`, `find`, or reading random files.** Eidos maintains an embedded SQLite + AST knowledge graph (`eidos/.cache/index.db`) resolving files, symbols, specs, and dependencies in milliseconds. In **monorepos with multiple `eidos/` directories**, pass `-p <subproject>/eidos` (or run inside `<subproject>`) for `index`, `spec`, `delta`, `memory`, and `drift` (`context -f`, `blast-radius <path>`, and `drift --uncommitted` auto-route from root).
 
 ### 2.1 Mandatory Tool Replacement Matrix
 
@@ -37,6 +37,7 @@ Whenever you need to orient in the codebase, locate a symbol, search specs, or a
 | :--- | :--- | :--- |
 | Running `find` / `ls -R` or reading many files to orient | `eidos index repo-map --max-tokens 1500` | AST outline of all containers and modules (~85% fewer tokens). |
 | Grepping source files for a class, function, method, or route | `eidos index find-symbol "<SymbolName>" --json` | Exact `location.file` and `line_start`..`line_end` (pass to `read_file` instead of reading full files), plus `CNT-*` / `CMP-*`. |
+| Grepping for callers/usages of a symbol | `eidos index find-references "<SymbolName>" --json` | Exact AST `file:line_num` call sites, `caller_symbol`, and owning `CMP-*`/`CNT-*`. |
 | Grepping `eidos/` for domain concepts, rules, capabilities, or spikes | `eidos index search "<keywords>" --json` | BM25 + synonym search (optional hybrid semantic via `--semantic`) over specs, `DEC-*`, and `INV-*`. |
 | Editing or reviewing files/globs (including `@[file]`) without knowing governance | `eidos context -f "<path_or_glob>" --json` *(or `-f a,b` / `-t "<task>"` / `-c <ID>`)* | Owning `CNT-*`/`CMP-*`, `DOM-*`, `CAP-*`, `PER-*`, `POL-*`, `design`, `INV-*`, `DEC-*`, `CTR-*`, and `provenance_tags` in one call (always quote globs; trust without re-reading `.adoc` files). |
 | Guessing what breaks when modifying an entity, symbol, or file | `eidos index blast-radius <SYMBOL_OR_PATH> --depth 2 --min-confidence derived --json` | Upstream/downstream k-hop dependents filtered by epistemic certainty (`observed`, `derived`, or `inferred` default). |

@@ -213,9 +213,11 @@ def store_code_symbols(
     imports: Sequence[str | tuple[str, int]] | None = None,
     *,
     is_test: bool = False,
+    references: Sequence[Any] | None = None,
 ) -> None:
-    """Replace all persisted symbols of one source or test file (delete-then-insert)."""
+    """Replace all persisted symbols and symbol references of one source or test file (delete-then-insert)."""
     conn.execute("DELETE FROM code_symbols WHERE file_path = ?;", (rel_path,))
+    conn.execute("DELETE FROM symbol_references WHERE source_file = ?;", (rel_path,))
     is_test_int = 1 if is_test else 0
 
     for position, entity_id in enumerate(owners):
@@ -255,6 +257,28 @@ def store_code_symbols(
                     """,
                     (rel_path, imp, imp_line, imp_line, entity_id, is_prim, is_test_int),
                 )
+    if references and owners:
+        primary_entity = owners[0]
+        conn.executemany(
+            """
+            INSERT INTO symbol_references
+            (source_file, entity_id, caller_symbol, referenced_symbol, ref_kind, line_num, is_test)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+            """,
+            [
+                (
+                    rel_path,
+                    primary_entity,
+                    str(getattr(ref, "caller_symbol", "") or ""),
+                    str(getattr(ref, "referenced_symbol", "") or ""),
+                    str(getattr(ref, "ref_kind", "call") or "call"),
+                    int(getattr(ref, "line_num", 0) or 0),
+                    is_test_int,
+                )
+                for ref in references
+                if getattr(ref, "referenced_symbol", "")
+            ],
+        )
 
 
 def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
@@ -293,7 +317,7 @@ def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
         )
 
 
-_SOURCE_AST_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[list[Any], list[tuple[str, int]]]] = {}
+_SOURCE_AST_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[list[Any], list[tuple[str, int]], list[Any]]] = {}
 _TEST_BINDING_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[dict[str, list[str]], str, str]] = {}
 
 
@@ -304,6 +328,7 @@ def _can_use_ast_mem_cache(ast_idx: Any) -> bool:
         cls.__module__.startswith("eidos.")
         and "extract_symbols" not in inst_dict
         and "extract_imports" not in inst_dict
+        and "extract_references" not in inst_dict
         and "extract_declared_namespaces" not in inst_dict
         and "extract_http_endpoints" not in inst_dict
         and "extract_http_requests" not in inst_dict
@@ -374,7 +399,7 @@ def index_source_file(
         cache_key = (type(ast_idx), str(path.resolve()), sha) if use_cache else None
         cached = _SOURCE_AST_MEM_CACHE.get(cache_key) if cache_key is not None else None
         if cached is not None:
-            symbols, imports = cached
+            symbols, imports, references = cached
         else:
             symbols = list(ast_idx.extract_symbols(path, content))
             if path.suffix.lower() in (".cs", ".java", ".kt", ".kts") and hasattr(
@@ -415,12 +440,16 @@ def index_source_file(
                     symbols.append(rq)
             raw_imports = ast_idx.extract_imports(path, content) if hasattr(ast_idx, "extract_imports") else []
             imports: list[tuple[str, int]] = [(imp, _find_import_line(content, imp)) for imp in raw_imports]
+            references = (
+                list(ast_idx.extract_references(path, content)) if hasattr(ast_idx, "extract_references") else []
+            )
             if cache_key is not None:
-                _SOURCE_AST_MEM_CACHE[cache_key] = (symbols, imports)
+                _SOURCE_AST_MEM_CACHE[cache_key] = (symbols, imports, references)
     else:
         symbols = []
         imports = []
-    store_code_symbols(conn, rel_path, owners, symbols, imports=imports)
+        references = []
+    store_code_symbols(conn, rel_path, owners, symbols, imports=imports, references=references)
     conn.execute(
         """
         INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type)

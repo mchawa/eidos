@@ -23,8 +23,8 @@ import orjson
 if TYPE_CHECKING:
     from eidos.core.spec.models import SpecDocument
 
-# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-191).
-SCHEMA_VERSION = "2.25.0"
+# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-194).
+SCHEMA_VERSION = "2.26.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).
 # Bump whenever spec_embeddings DDL, Harrier model/revision/dim/truncation/prompt, normalization/dtype,
@@ -53,6 +53,7 @@ _PARSED_SPEC_MEM_CACHE: dict[Path, tuple[int, int, str, SpecDocument]] = {}
 # except spec_embeddings when EMBEDDING_SCHEMA_VERSION and column schema match).
 _MANAGED_TABLES = (
     "code_symbols",
+    "symbol_references",
     "code_couplings",
     "symbol_mappings",
     "edges",
@@ -205,6 +206,19 @@ CREATE TABLE IF NOT EXISTS code_symbols (
     "CREATE INDEX IF NOT EXISTS idx_code_symbols_symbol ON code_symbols(symbol);",
     "CREATE INDEX IF NOT EXISTS idx_code_symbols_file ON code_symbols(file_path);",
     "CREATE INDEX IF NOT EXISTS idx_code_symbols_entity ON code_symbols(entity_id, kind, symbol);",
+    """-- Polyglot AST symbol call/instantiation/inheritance reference sites (DLT-2026-194)
+CREATE TABLE IF NOT EXISTS symbol_references (
+    id INTEGER PRIMARY KEY,
+    source_file TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    caller_symbol TEXT NOT NULL DEFAULT '',
+    referenced_symbol TEXT NOT NULL,
+    ref_kind TEXT NOT NULL,
+    line_num INTEGER NOT NULL DEFAULT 0,
+    is_test INTEGER NOT NULL DEFAULT 0
+);""",
+    "CREATE INDEX IF NOT EXISTS idx_symrefs_symbol_test ON symbol_references(referenced_symbol COLLATE NOCASE, is_test);",
+    "CREATE INDEX IF NOT EXISTS idx_symrefs_file ON symbol_references(source_file);",
     """-- FTS5 full-text search table for BM25 ranking
 CREATE VIRTUAL TABLE IF NOT EXISTS specs_fts USING fts5(
     entity_id UNINDEXED,
@@ -524,7 +538,7 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
         has_spec_embeddings = "spec_embeddings" in existing_tables
         spec_embeddings_compatible = has_spec_embeddings and _has_compatible_spec_embeddings_schema(conn)
 
-        # Path 1: All 18 managed tables present on current SCHEMA_VERSION (atomic in-place version maintenance)
+        # Path 1: All 19 managed tables present on current SCHEMA_VERSION (atomic in-place version maintenance)
         if user_tables == managed_set and has_metadata and stored_version == SCHEMA_VERSION:
             tbc_val = _read_metadata_value_safe(conn, "test_binding_cache_ver")
             csc_val = _read_metadata_value_safe(conn, "code_symbol_cache_ver")
@@ -1097,6 +1111,7 @@ PROVENANCE_TO_CONFIDENCE: dict[str, str] = {
     "fts_bm25": "observed",
     "ast_import": "derived",
     "ast_http": "derived",
+    "ast_reference": "derived",
     "inferred_ownership": "inferred",
     "git_cochange": "inferred",
     "semantic_rrf": "inferred",

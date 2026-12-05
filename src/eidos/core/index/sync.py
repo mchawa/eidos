@@ -933,6 +933,7 @@ def _sync_index_locked(
             conn.execute("DELETE FROM code_couplings;")
             conn.execute("DELETE FROM symbol_mappings;")
             conn.execute("DELETE FROM code_symbols;")
+            conn.execute("DELETE FROM symbol_references;")
             conn.execute("DELETE FROM specs_fts;")
             conn.execute("DELETE FROM file_tokens_fts;")
             conn.execute("DELETE FROM memory_freshness_cache;")
@@ -1064,6 +1065,7 @@ def _sync_index_locked(
                         (doc_id, d_rel),
                     )
                     conn.execute("DELETE FROM code_symbols WHERE entity_id = ?", (doc_id,))
+                    conn.execute("DELETE FROM symbol_references WHERE entity_id = ?;", (doc_id,))
                     conn.execute("DELETE FROM memory_freshness_cache WHERE memory_id = ?;", (doc_id,))
                     surviving_rows = conn.execute(
                         "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
@@ -1159,6 +1161,7 @@ def _sync_index_locked(
                         if old_doc_id != new_doc_id:
                             any_doc_id_renamed = True
                             conn.execute("DELETE FROM code_symbols WHERE entity_id = ?;", (old_doc_id,))
+                            conn.execute("DELETE FROM symbol_references WHERE entity_id = ?;", (old_doc_id,))
                             conn.execute(
                                 "DELETE FROM edges WHERE source_id = ? OR target_id = ?;",
                                 (old_doc_id, old_doc_id),

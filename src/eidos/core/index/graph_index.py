@@ -32,6 +32,7 @@ from eidos.core.index.fts_query import (
     build_fts_match_query,
     compound_identifier_subtokens,
     execute_fts_query,
+    find_references_in_db,
     find_symbol_in_db,
     generate_repo_map_from_db,
     split_identifier,
@@ -313,6 +314,21 @@ class ArchitecturalIndex:
         self._ensure_synced()
         return find_symbol_in_db(self._get_connection(), query, limit=limit)
 
+    def find_references(
+        self,
+        symbol: str,
+        limit: int = 50,
+        include_tests: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Locate AST call, instantiation, and inheritance reference sites for ``symbol``."""
+        self._ensure_synced()
+        return find_references_in_db(
+            self._get_connection(),
+            symbol=symbol,
+            limit=limit,
+            include_tests=include_tests,
+        )
+
     def get_repo_map(self, max_tokens: int = 1500) -> str:
         """Generate a token-budgeted structural repo map outline across all indexed components for AI coding agents."""
         self._ensure_synced()
@@ -431,11 +447,16 @@ class ArchitecturalIndex:
         ).fetchone()
 
         ast_idx = get_ast_indexer()
+        try:
+            total_references = int(cursor.execute("SELECT COUNT(*) FROM symbol_references;").fetchone()[0])
+        except sqlite3.OperationalError:
+            total_references = 0
 
         ast_telemetry = {
             "engine": "ast-grep (Native AST)",
             "engine_class": ast_idx.__class__.__name__,
             "total_symbols": total_symbols,
+            "total_references": total_references,
             "classes": symbol_counts.get("class", 0),
             "functions": symbol_counts.get("function", 0),
             "methods": symbol_counts.get("method", 0),

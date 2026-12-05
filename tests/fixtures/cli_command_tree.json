@@ -1861,6 +1861,7 @@
       "blast-radius",
       "repo-map",
       "find-symbol",
+      "find-references",
       "semantic",
       "health",
       "eval"
@@ -2278,6 +2279,92 @@
     "path": [
       "index",
       "find-symbol"
+    ]
+  },
+  {
+    "help": "Locate AST call, instantiation, and inheritance reference sites for a symbol across governed files.",
+    "hidden": false,
+    "order": [],
+    "panel": null,
+    "params": [
+      {
+        "default": "None",
+        "envvar": "None",
+        "help": "Symbol name (e.g. 'verify_hmac_signature' or 'Class.method') to find AST call/reference sites for.",
+        "kind": "TyperArgument",
+        "name": "symbol",
+        "opts": [
+          "symbol"
+        ],
+        "panel": null,
+        "required": true,
+        "secondary": [],
+        "type": "STRING"
+      },
+      {
+        "default": "50",
+        "envvar": "None",
+        "help": "Maximum number of reference sites to return.",
+        "kind": "TyperOption",
+        "name": "limit",
+        "opts": [
+          "--limit",
+          "-l"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "INT"
+      },
+      {
+        "default": "True",
+        "envvar": "None",
+        "help": "Include or exclude test-file reference sites.",
+        "kind": "TyperOption",
+        "name": "include_tests",
+        "opts": [
+          "--include-tests"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [
+          "--no-include-tests"
+        ],
+        "type": "BOOL"
+      },
+      {
+        "default": "None",
+        "envvar": "None",
+        "help": "Path to eidos directory (defaults to ./eidos).",
+        "kind": "TyperOption",
+        "name": "path",
+        "opts": [
+          "--path",
+          "-p"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "<typer.models.TyperPath object>"
+      },
+      {
+        "default": "False",
+        "envvar": "None",
+        "help": "Output reference sites as machine-readable JSON.",
+        "kind": "TyperOption",
+        "name": "json_output",
+        "opts": [
+          "--json"
+        ],
+        "panel": null,
+        "required": false,
+        "secondary": [],
+        "type": "BOOL"
+      }
+    ],
+    "path": [
+      "index",
+      "find-references"
     ]
   },
   {

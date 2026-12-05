@@ -11,7 +11,7 @@
       "source": "mchawa/eidos",
       "sourceType": "github",
       "skillPath": "skills/eidos/SKILL.md",
-      "computedHash": "70a5b9f0823c79983d30a972fa26b373c71d0367117e5b4b8da803deced043c3"
+      "computedHash": "89b77da49ed5d05d52e6ca467d2523013f4338e1bface09d1da0a1985add5bf2"
     },
     "gh-fix-ci": {
       "source": "openai/skills",

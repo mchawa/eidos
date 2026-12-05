@@ -772,3 +772,98 @@ def extract_php_test_spans(content: str) -> list[tuple[str, int, int, str]]:
             if counts[name] == 1:
                 spans.append((name, lstart, lend, text))
     return spans
+
+
+def extract_php_references(
+    file_path: str,
+    content: str,
+    *,
+    max_refs: int = 500,
+) -> list[Any]:
+    """Extract PHP call, instantiation, and inheritance symbol references via ast-grep."""
+    from eidos.core.index.ast_preprocess import SymbolReference, is_valid_reference_name
+
+    _ = file_path
+    if max_refs <= 0:
+        return []
+    try:
+        root = SgRoot(content, "php").root()
+    except (RuntimeError, ValueError):
+        return []
+
+    def _enclosing_caller(node: Any) -> str:
+        fn_name = ""
+        cls_name = ""
+        anc = node.parent()
+        while anc is not None:
+            k = anc.kind()
+            if not fn_name and k in ("method_declaration", "function_definition"):
+                n = anc.field("name")
+                if n is not None:
+                    fn_name = n.text().strip()
+            elif not cls_name and k in (
+                "class_declaration",
+                "trait_declaration",
+                "enum_declaration",
+                "interface_declaration",
+            ):
+                n = anc.field("name")
+                if n is not None:
+                    cls_name = n.text().strip()
+            anc = anc.parent()
+        if cls_name and fn_name:
+            return f"{cls_name}::{fn_name}"
+        return fn_name or cls_name
+
+    def _leaf_ident(raw: str) -> str:
+        clean = raw.strip().lstrip("\\")
+        if "\\" in clean:
+            clean = clean.rsplit("\\", 1)[-1]
+        if "::" in clean:
+            clean = clean.rsplit("::", 1)[-1]
+        if "->" in clean:
+            clean = clean.rsplit("->", 1)[-1]
+        return clean.strip()
+
+    refs: list[SymbolReference] = []
+    seen: set[tuple[str, str, str, int]] = set()
+
+    def _add(caller: str, sym: str, ref_kind: str, line_num: int) -> bool:
+        leaf = _leaf_ident(sym)
+        if not is_valid_reference_name(leaf):
+            return False
+        key = (caller, leaf, ref_kind, line_num)
+        if key in seen:
+            return False
+        seen.add(key)
+        refs.append(SymbolReference(caller_symbol=caller, referenced_symbol=leaf, ref_kind=ref_kind, line_num=line_num))
+        return len(refs) >= max_refs
+
+    for node in root.find_all(kind="function_call_expression"):
+        fn = node.field("function")
+        if fn is not None and _add(_enclosing_caller(node), fn.text(), "call", node.range().start.line + 1):
+            return refs
+    for member_kind in ("member_call_expression", "nullsafe_member_call_expression"):
+        for node in root.find_all(kind=member_kind):
+            nm = node.field("name")
+            if nm is not None and _add(_enclosing_caller(node), nm.text(), "call", node.range().start.line + 1):
+                return refs
+    for node in root.find_all(kind="scoped_call_expression"):
+        nm = node.field("name")
+        if nm is not None and _add(_enclosing_caller(node), nm.text(), "call", node.range().start.line + 1):
+            return refs
+    for node in root.find_all(kind="object_creation_expression"):
+        for ch in node.children():
+            if ch.kind() in ("name", "qualified_name"):
+                if _add(_enclosing_caller(node), ch.text(), "instantiation", node.range().start.line + 1):
+                    return refs
+                break
+    for clause_kind in ("base_clause", "class_interface_clause"):
+        for clause in root.find_all(kind=clause_kind):
+            caller = _enclosing_caller(clause)
+            for ch in clause.children():
+                if ch.kind() in ("name", "qualified_name") and _add(
+                    caller, ch.text(), "inheritance", ch.range().start.line + 1
+                ):
+                    return refs
+    return refs

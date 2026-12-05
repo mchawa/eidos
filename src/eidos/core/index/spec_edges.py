@@ -501,6 +501,7 @@ def index_test_bindings(
         if src_cached is not None:
             test_symbols = list(src_cached[0])
             test_imports: list[Any] = list(src_cached[1])
+            test_references: list[Any] = list(src_cached[2])
         else:
             test_symbols = (
                 list(ast_idx.extract_symbols(test_path, content)) if hasattr(ast_idx, "extract_symbols") else []
@@ -509,8 +510,11 @@ def index_test_bindings(
                 ast_idx.extract_imports(test_path, content) if hasattr(ast_idx, "extract_imports") else []
             )
             test_imports = [(imp, _find_import_line(content, imp)) for imp in raw_test_imports]
+            test_references = (
+                list(ast_idx.extract_references(test_path, content)) if hasattr(ast_idx, "extract_references") else []
+            )
             if src_cache_key is not None:
-                _SOURCE_AST_MEM_CACHE[src_cache_key] = (test_symbols, test_imports)
+                _SOURCE_AST_MEM_CACHE[src_cache_key] = (test_symbols, test_imports, test_references)
         known_test_names = {s.name for s in test_symbols} | {
             f"{s.parent_symbol}::{s.name}" for s in test_symbols if s.parent_symbol
         }
@@ -542,7 +546,15 @@ def index_test_bindings(
                         )
                     )
                     known_test_names.add(sym_name)
-        store_code_symbols(conn, rel_test, ["tests"], test_symbols, imports=test_imports, is_test=True)
+        store_code_symbols(
+            conn,
+            rel_test,
+            ["tests"],
+            test_symbols,
+            imports=test_imports,
+            is_test=True,
+            references=test_references,
+        )
     _upsert_file_tokens_fts(conn, rel_test, "code/test", content)
     for test_name, fn_tokens in functions.items():
         identifier = f"{rel_test}::{test_name}"

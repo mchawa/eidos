@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import posixpath
 import re
 import sqlite3
@@ -526,6 +527,77 @@ def find_symbol_in_db(
     return results[:limit]
 
 
+def find_references_in_db(
+    conn: sqlite3.Connection,
+    symbol: str,
+    limit: int = 50,
+    include_tests: bool = True,
+) -> list[dict[str, Any]]:
+    """Locate AST call, instantiation, and inheritance reference sites for ``symbol`` across governed files."""
+    clean = (symbol or "").strip()
+    if not clean:
+        return []
+    limit = max(1, int(limit))
+    leaf = clean.rsplit("::", 1)[-1].rsplit(".", 1)[-1].strip()
+    if not leaf:
+        return []
+    test_filter = "" if include_tests else " AND sr.is_test = 0"
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT
+                sr.source_file,
+                sr.entity_id,
+                sr.caller_symbol,
+                sr.referenced_symbol,
+                sr.ref_kind,
+                sr.line_num,
+                sr.is_test,
+                e.title AS entity_title,
+                e.type AS entity_type,
+                e.file_path AS spec_path
+            FROM symbol_references sr
+            LEFT JOIN entities e ON e.id = sr.entity_id
+            WHERE sr.referenced_symbol COLLATE NOCASE = ?{test_filter}
+            ORDER BY
+                CASE WHEN sr.referenced_symbol = ? THEN 0 ELSE 1 END,
+                sr.is_test ASC,
+                sr.source_file ASC,
+                sr.line_num ASC,
+                sr.caller_symbol ASC,
+                sr.ref_kind ASC
+            LIMIT ?;
+            """,
+            (leaf, leaf, limit),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+
+    conf = provenance_to_confidence("ast_reference")
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        is_t = bool(row["is_test"])
+        results.append(
+            {
+                "symbol": str(row["referenced_symbol"]),
+                "file": str(row["source_file"]),
+                "line_num": int(row["line_num"] or 0),
+                "caller_symbol": str(row["caller_symbol"] or ""),
+                "ref_kind": str(row["ref_kind"] or "call"),
+                "is_test": is_t,
+                "entity_id": str(row["entity_id"] or ("tests" if is_t else "")),
+                "entity_title": str(
+                    row["entity_title"] or ("Automated Test Suite" if is_t else row["entity_id"] or "")
+                ),
+                "entity_type": str(row["entity_type"] or ("code/test" if is_t else "")),
+                "spec_path": str(row["spec_path"] or ""),
+                "provenance": "ast_reference",
+                "confidence": conf,
+            }
+        )
+    return results
+
+
 def generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) -> str:
     """Generate a token-budgeted structural repo map outline across all indexed components for AI coding agents.
 
@@ -566,6 +638,7 @@ def generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) 
     if symbols_by_file:
         file_fan_in: dict[str, int] = {}
         entity_fan_in: dict[str, int] = {}
+        file_ref_in: dict[str, int] = {}
         try:
             for cr in conn.execute(
                 """
@@ -587,6 +660,28 @@ def generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) 
                 """
             ).fetchall():
                 entity_fan_in[er["target_entity_id"]] = int(er["fan_in"])
+            # Import-scoped symbol reference frequency (bounded via log1p below) so common method names
+            # only boost target files that the referencing file actually imports via code_couplings.
+            for rr in conn.execute(
+                """
+                SELECT cc.target_ref, COUNT(DISTINCT sr.id) AS ref_count
+                FROM symbol_references sr
+                JOIN code_couplings cc
+                  ON cc.src_file = sr.source_file
+                 AND cc.provenance = 'ast_import'
+                 AND cc.target_ref != ''
+                 AND cc.src_file != cc.target_ref
+                JOIN code_symbols cs
+                  ON cs.file_path = cc.target_ref
+                 AND cs.symbol = sr.referenced_symbol
+                 AND cs.is_primary = 1
+                 AND cs.is_test = 0
+                 AND cs.kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                WHERE sr.is_test = 0
+                GROUP BY cc.target_ref;
+                """
+            ).fetchall():
+                file_ref_in[rr["target_ref"]] = int(rr["ref_count"])
         except sqlite3.OperationalError:
             pass
 
@@ -596,7 +691,8 @@ def generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) 
             if not f_in and fp_norm.endswith(".go"):
                 f_in = file_fan_in.get(posixpath.dirname(fp_norm), 0)
             e_in = entity_fan_in.get(file_entities.get(fp, ""), 0)
-            weight = f_in * 10.0 + e_in * 2.0
+            r_in = file_ref_in.get(fp_norm, 0)
+            weight = f_in * 10.0 + e_in * 2.0 + math.log1p(r_in) * 3.0
             if weight > 0.0:
                 file_weights[fp] = weight
 

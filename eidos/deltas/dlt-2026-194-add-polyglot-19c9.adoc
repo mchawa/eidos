@@ -1,0 +1,237 @@
+---
+type: delta/mutation
+id: DLT-2026-194-ADD-POLYGLOT-19C9
+title: Add Polyglot AST Symbol Reference Graph and Find-References CLI
+status: applied
+intent:
+  kind: feature
+  motivation: Index lightweight polyglot AST symbol call and reference sites in SQLite (`symbol_references`, `SCHEMA_VERSION` 2.26.0) to power `eidos index find-references <SYMBOL> --json` (replacing noisy grep fan-out for caller discovery), increase precision of `eidos drift` `untouched_consumers` without dropping constant or callback usages, and enrich `repo-map` centrality ranking with import-scoped symbol reference frequency.
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: Record DEC-INDEX-SYMBOL-REFERENCE-GRAPH in CNT-EIDOS-INDEX.decisions documenting AST-extracted call/instantiation/inheritance/type reference indexing across supported languages (static call-site precision without full type inference or LSP daemons, noise-builtin and `<3`-char filtering, deterministic per-file row cap `max_refs_per_file=500`, preservation of `spec_embeddings` across `SCHEMA_VERSION` 2.26.0 migration, `ast_reference` confined to `PROVENANCE_TO_CONFIDENCE` without altering `edges` provenance sets, and rejected alternatives) and update Internal Structure prose.
+    expect:
+      frontmatter:
+        status: active
+        decisions.id:
+          - "DEC-INDEX-SYMBOL-REFERENCE-GRAPH"
+      body:
+        contains:
+          - "DEC-INDEX-SYMBOL-REFERENCE-GRAPH"
+          - "symbol_references"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: "Bump SCHEMA_VERSION to 2.26.0 in src/eidos/core/index/storage.py adding the `symbol_references` table (source_file, entity_id, caller_symbol, referenced_symbol, ref_kind, line_num, is_test) and indexes (19 managed tables while preserving compatible `spec_embeddings` via `EMBEDDING_SCHEMA_VERSION`, updating the 19-table `_MANAGED_TABLES` comment), register `ast_reference: \"derived\"` in `PROVENANCE_TO_CONFIDENCE` ONLY (without adding it to `EDGE_PROVENANCE_PRECEDENCE` or `allowed_provenances_for_confidence`, which govern `edges` rows only), expose `ArchitecturalIndex.find_references(symbol, limit=50, include_tests=True)` and `total_references` in `get_index_status()[\"ast\"]` in src/eidos/core/index/graph_index.py, and update graph-storage.adoc."
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/storage.py
+          - src/eidos/core/index/graph_index.py
+      body:
+        contains:
+          - "2.26.0"
+          - "symbol_references"
+          - "find_references"
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: Add `SymbolReference` dataclass and `AstGrepIndexer.extract_references(file_path, content=None) -> list[SymbolReference]` in src/eidos/core/index/ast_indexer.py and src/eidos/core/index/ast_preprocess.py (plus `extract_php_references` in src/eidos/core/index/ast_php.py), extracting AST call expressions, constructor/instantiation sites, and inheritance/type references across all 17 supported languages with exact 1-based line numbers (applying Vue/Svelte `<script>` line offsets), enclosing caller symbol, `<3`-char & ubiquitous-builtin noise filtering, and per-file cap (`max_refs_per_file=500`) while ignoring comments, string literals, imports, and self-definitions; update ast-symbol-indexer.adoc Public Surface.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/ast_indexer.py
+          - src/eidos/core/index/ast_preprocess.py
+          - src/eidos/core/index/ast_imports.py
+          - src/eidos/core/index/ast_php.py
+      body:
+        contains:
+          - "SymbolReference"
+          - "extract_references"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: Persist and incrementally prune/refresh `symbol_references` rows for production files (`is_test = 0`) in src/eidos/core/index/code_graph.py AND for test files (`is_test = 1`) in src/eidos/core/index/spec_edges.py (`index_test_bindings`), extend `_SOURCE_AST_MEM_CACHE` and `_can_use_ast_mem_cache` (checking `"extract_references" not in inst_dict`), clear `symbol_references` alongside `code_symbols` across all 4 deletion/reclassification pruning paths in src/eidos/core/index/sync.py (preserving <5ms warm dirty-check latency), and update incremental-sync-engine.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/core/index/sync.py
+          - src/eidos/core/index/code_graph.py
+          - src/eidos/core/index/spec_edges.py
+          - src/eidos/core/index/cochange.py
+      body:
+        contains:
+          - "symbol_references"
+          - "index_test_bindings"
+  - operation: modify
+    target: CMP-FTS-QUERY-ENGINE
+    details: Implement `find_references_in_db(conn, symbol, limit=50, include_tests=True)` in src/eidos/core/index/fts_query.py resolving exact call/reference sites with owning CMP-*/CNT-*, enclosing caller_symbol, ref_kind, line_num, and epistemic provenance (`ast_reference` / `derived`), and enhance `generate_repo_map_from_db` centrality weights with import-scoped `log1p`-bounded incoming `symbol_references` frequency (restricted to files linked by `code_couplings` so common method names never inflate unrelated components); update fts-query-engine.adoc Public Surface.
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/core/index/fts_query.py
+      body:
+        contains:
+          - "find_references_in_db"
+          - "symbol_references"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: Upgrade `find_untouched_consumers` in src/eidos/vcs/consumers.py to use `symbol_references` to enrich call-site `line` (backward-compatible) and `line_nums` on matched consumers and suppress false-positive `file_tokens_fts` matches ONLY for callable/type symbols when `symbol_references` was extracted for `src_file` AND no bare constant/variable/callback identifier usage exists in `src_file` (never falsely dropping module-level constants like `SCHEMA_VERSION` or bare callback references passed as arguments); update drift-detector.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path:
+          - src/eidos/vcs/drift.py
+          - src/eidos/vcs/snapshot.py
+          - src/eidos/vcs/structural.py
+          - src/eidos/vcs/consumers.py
+          - src/eidos/vcs/report.py
+      body:
+        contains:
+          - "symbol_references"
+  - operation: modify
+    target: CMP-CLI-INDEX-COMMANDS
+    details: "Add `index_find_references_cmd(symbol: str, ...)` (`eidos index find-references <SYMBOL>`, naming the positional parameter `symbol` with `metavar=\"SYMBOL\"` to satisfy `cli_contract_parity.py`) in src/eidos/cli/index_commands.py with --limit, --include-tests/--no-include-tests, --path, and --json options (with monorepo `nested_subprojects` hints matching `find-symbol`), regenerate tests/fixtures/cli_command_tree.json (MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B), and update cli-index-commands.adoc Public Surface."
+    expect:
+      frontmatter:
+        status: active
+        source_path: src/eidos/cli/index_commands.py
+      body:
+        contains:
+          - "index_find_references_cmd"
+          - "find-references"
+  - operation: modify
+    target: CNT-EIDOS-PLUGIN
+    details: Add `eidos index find-references "<SymbolName>" --json` to the Tool Replacement Matrix in `assets/plugin_reference/skills/eidos/SKILL.md` (mirroring to `skills/eidos/SKILL.md` and running `eidos plugin update` to sync `.agents/skills/eidos/SKILL.md` per MEM-RUN-EIDOS-PLUGIN-UPDATE-AFTER-6E84, keeping `SKILL.md <= 500` lines) and update plugin.adoc.
+    expect:
+      frontmatter:
+        status: active
+      body:
+        contains:
+          - "find-references"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: Bump CTR-EIDOS-CLI version to 3.4.0 documenting `SCHEMA_VERSION` 2.26.0, `eidos index find-references <SYMBOL>` flags (--limit, --include-tests/--no-include-tests, --path, --json), and `total_references` AST telemetry in `eidos index status`.
+    expect:
+      frontmatter:
+        version: "3.4.0"
+        status: active
+      body:
+        contains:
+          - "2.26.0"
+          - "find-references"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: Bump CAP-AST-CODE-GRAPH version to 1.17.0, extend INV-INDEX-EPISTEMIC-PROVENANCE for `ast_reference` ('derived') on `eidos index find-references`, relax INV-INDEX-GIT-COCHANGE-SYNC from exact '18 managed tables' to '>= 18 managed tables' (now 19 managed tables), and register INV-INDEX-SYMBOL-REFERENCE-GRAPH.
+    expect:
+      frontmatter:
+        version: "1.17.0"
+        technical.invariants.id:
+          - "INV-INDEX-EPISTEMIC-PROVENANCE"
+          - "INV-INDEX-GIT-COCHANGE-SYNC"
+          - "INV-INDEX-SYMBOL-REFERENCE-GRAPH"
+      body:
+        contains:
+          - "INV-INDEX-SYMBOL-REFERENCE-GRAPH"
+          - "2.26.0"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: Bump CAP-LIVING-SPEC-ENGINE version to 1.25.1 updating the centralized `SCHEMA_VERSION` reference in living-spec-engine.adoc from `2.25.0` to `2.26.0`.
+    expect:
+      frontmatter:
+        version: "1.25.1"
+      body:
+        contains:
+          - "2.26.0"
+  - operation: modify
+    target: INV-INDEX-EPISTEMIC-PROVENANCE
+    details: Extend INV-INDEX-EPISTEMIC-PROVENANCE to cover `ast_reference` ('derived') provenance/confidence stamping on `eidos index find-references` (mapped in `PROVENANCE_TO_CONFIDENCE` without altering `edges` provenance precedence sets).
+    expect:
+      frontmatter:
+        rule: "ast_reference"
+        test_binding: "tests/test_graph_index.py::test_epistemic_provenance_tags_and_confidence_filtering"
+  - operation: modify
+    target: INV-INDEX-GIT-COCHANGE-SYNC
+    details: Relax INV-INDEX-GIT-COCHANGE-SYNC table-count wording from exact '18 managed tables' to '>= 18 managed tables' so SCHEMA_VERSION 2.26.0's 19 managed tables (adding `symbol_references`) remain consistent.
+    expect:
+      frontmatter:
+        rule: ">= 18 managed tables"
+        test_binding: "tests/test_cochange.py::test_git_cochange_incremental_sync_edge_projection_and_fallbacks"
+  - operation: add
+    target: INV-INDEX-SYMBOL-REFERENCE-GRAPH
+    details: Bind INV-INDEX-SYMBOL-REFERENCE-GRAPH to tests/test_symbol_references.py::test_symbol_reference_extraction_cli_consumer_precision_and_repo_map verifying polyglot AST reference extraction (excluding comments/strings/self-definitions/noisy builtins, applying Vue/Svelte line offsets and per-file cap), SCHEMA_VERSION 2.26.0 migration preserving `spec_embeddings`, incremental sync and deletion/reclassification pruning across production and test files, `eidos index find-references --json` coordinates and owning `CMP-*`, higher-precision `untouched_consumers` without dropping constants or bare callback references, and import-scoped reference-weighted `repo-map` ranking.
+    expect:
+      frontmatter:
+        rule: "symbol_references"
+        test_binding: "tests/test_symbol_references.py::test_symbol_reference_extraction_cli_consumer_precision_and_repo_map"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: Document `eidos index find-references` and SCHEMA_VERSION 2.26.0 in docs/guides/cli.md (using `|` or separate command examples—never `/`-joined `--include-tests/--no-include-tests`—inside bash fences per tests/test_docs_sync.py and MEM-AVOID-NESTED-FLAG-TOKENS-INSIDE-1C5E) and update docs-user-guides.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/guides
+      body:
+        contains:
+          - "find-references"
+          - "2.26.0"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: Document the 19-table SCHEMA_VERSION 2.26.0 `symbol_references` table, `find-references` caller resolution, and import-scoped reference-weighted repo-map centrality in docs/concepts/architectural-index.md and update `SCHEMA_VERSION` 2.26.0 (19 tables) in docs/concepts/how-eidos-works.md; update docs-core-concepts.adoc.
+    expect:
+      frontmatter:
+        status: active
+        source_path: docs/concepts
+      body:
+        contains:
+          - "symbol_references"
+          - "2.26.0"
+vcs:
+  branch: main
+  base_commit: a0b3ecdac93559d5d2739f69a57efdb31902208c
+---
+= SpecDelta: Add Polyglot AST Symbol Reference Graph and Find-References CLI
+:toc: left
+
+== Problem Statement
+Today, `CMP-AST-SYMBOL-INDEXER` extracts symbol *definitions*, file-level imports, namespaces, and HTTP endpoints/requests (`code_symbols`), while `CMP-DRIFT-DETECTOR` (`src/eidos/vcs/consumers.py`) approximates callers by intersecting modified symbols with file-level reverse imports and `file_tokens_fts`. As a result:
+
+1. AI coding agents still fall back to noisy `grep` fan-out whenever they need to locate callers or usages of a function, method, or class.
+2. `untouched_consumers` in `eidos drift` can emit false positives when a file imports module `M` for `symbol_a` while only `symbol_b` changed (especially if `symbol_b` appears in comments or string literals).
+3. `generate_repo_map_from_db` weights files by file-level `code_couplings` fan-in without distinguishing heavily-called core abstractions from single-import helpers.
+
+Indexing lightweight AST call/instantiation/inheritance/type reference sites into a new `symbol_references` table (`SCHEMA_VERSION` `2.26.0`, preserving `spec_embeddings` across migration) solves all three gaps deterministically with zero LSP daemons or external services.
+
+This SpecDelta is **Stage 2** of the four-part intelligence sequence and executes sequentially **after** `DLT-2026-193-ADD-DETERMINISTIC-4F6F` is committed and applied (refresh `vcs.base_commit` before `eidos delta verify DLT-2026-194`).
+
+== Proposed Specification Changes
+* **`CMP-GRAPH-STORAGE` (`SCHEMA_VERSION` `2.25.0 -> 2.26.0`) & `CNT-EIDOS-INDEX`**:
+  * Add the `symbol_references` table (`source_file TEXT`, `entity_id TEXT`, `caller_symbol TEXT`, `referenced_symbol TEXT`, `ref_kind TEXT`, `line_num INTEGER`, `is_test INTEGER`, indexed on `(referenced_symbol, is_test)` and `(source_file)`) as the 19th managed table in `src/eidos/core/index/storage.py` (updating `_MANAGED_TABLES` and its 19-table comment), preserving `spec_embeddings` and `semantic_sync_complete` atomically across migration via `EMBEDDING_SCHEMA_VERSION = "1"`.
+  * Register `"ast_reference": "derived"` in `PROVENANCE_TO_CONFIDENCE` **only** (leaving `EDGE_PROVENANCE_PRECEDENCE` and `allowed_provenances_for_confidence` unchanged because those govern the `edges` table only, matching `fts_bm25`/`hybrid_rrf`), expose `ArchitecturalIndex.find_references(...)` in `src/eidos/core/index/graph_index.py`, and add `total_references` to `get_index_status()["ast"]`.
+  * Record `DEC-INDEX-SYMBOL-REFERENCE-GRAPH` in `eidos/architecture/containers/index.adoc`.
+* **`CMP-AST-SYMBOL-INDEXER` & `CMP-INCREMENTAL-SYNC-ENGINE`**:
+  * Define `SymbolReference(caller_symbol, referenced_symbol, ref_kind, line_num)` in `src/eidos/core/index/ast_preprocess.py` (`ref_kind` in `{"call", "instantiation", "type_ref", "inheritance"}`).
+  * Implement `AstGrepIndexer.extract_references(file_path, content=None)` in `src/eidos/core/index/ast_indexer.py` (and `extract_php_references` in `src/eidos/core/index/ast_php.py`) across all 17 supported languages using `SgRoot` AST walks—adding Vue/Svelte `<script>` line offsets to `line_num`, filtering names `< 3` chars and ubiquitous language builtins (`len`, `str`, `get`, `items`, `append`, `push`, `map`, `toString`, etc.), enforcing a deterministic per-file cap (`max_refs_per_file = 500`), and ignoring comments, string literals, import statements, and self-definitions.
+  * Persist and incrementally prune/refresh `symbol_references` for production files (`is_test = 0`) in `src/eidos/core/index/code_graph.py` AND for test files (`is_test = 1`) in `src/eidos/core/index/spec_edges.py::index_test_bindings`, extend `_SOURCE_AST_MEM_CACHE` to 3-tuples `(symbols, imports, references)` with `"extract_references" not in inst_dict` in `_can_use_ast_mem_cache`, and clear `symbol_references` alongside `code_symbols` across all 4 deletion/reclassification paths in `src/eidos/core/index/sync.py` (preserving `<5ms` warm dirty-check latency per `INV-AGENT-GRAPH-INDEX-FRESHNESS` and `MEM-WARM-UP-AND-USE-MEDIAN-LATENCY-WITH-9587`).
+* **`CMP-FTS-QUERY-ENGINE` & `CMP-DRIFT-DETECTOR`**:
+  * Add `find_references_in_db(conn, symbol, limit=50, include_tests=True)` in `src/eidos/core/index/fts_query.py` returning call/reference sites grouped with `file`, `line_num`, `caller_symbol`, `ref_kind`, `is_test`, owning `entity_id` (`CMP-*`/`CNT-*`), `provenance: "ast_reference"`, and `confidence: "derived"`.
+  * Incorporate incoming `symbol_references` counts (`log1p`-capped and strictly import-scoped to source files linked via `code_couplings` so common method names like `sync`/`close`/`parse` never inflate unrelated components) into `generate_repo_map_from_db` `file_weights` while strictly preserving `INV-INDEX-AI-REPO-MAP-BUDGET`.
+  * Upgrade `find_untouched_consumers` in `src/eidos/vcs/consumers.py` to enrich matched consumers with exact call-site `line` (preserving backward-compatible `uc["line"]`) and `line_nums`, and suppress `file_tokens_fts` matches **only** for callable/type symbols when `symbol_references` was extracted for `src_file` AND no bare constant/variable/callback identifier reference to that symbol exists in `src_file` (guaranteeing zero false negatives on module constants like `SCHEMA_VERSION` or bare callbacks like `app.command(...)(drift_cmd)`).
+* **`CMP-CLI-INDEX-COMMANDS`, `CNT-EIDOS-PLUGIN`, `CTR-EIDOS-CLI` (`3.3.0 -> 3.4.0`), `CAP-AST-CODE-GRAPH` (`1.16.0 -> 1.17.0`), `CAP-LIVING-SPEC-ENGINE` (`1.25.0 -> 1.25.1`), Docs & Invariants**:
+  * Add `eidos index find-references <SYMBOL> [--limit N] [--include-tests/--no-include-tests] [--path PATH] [--json]` (`index_find_references_cmd(symbol: str, ...)` with `metavar="SYMBOL"` for `cli_contract_parity.py`) in `src/eidos/cli/index_commands.py`, regenerate `tests/fixtures/cli_command_tree.json` (`MEM-REGENERATE-CLI-COMMAND-TREE-JSON-082B`), and add `find-references` to the Tool Replacement Matrix in `assets/plugin_reference/skills/eidos/SKILL.md` (mirroring to `skills/eidos/SKILL.md` and running `eidos plugin update` per `MEM-RUN-EIDOS-PLUGIN-UPDATE-AFTER-6E84`, keeping `SKILL.md <= 500` lines).
+  * Bump `CTR-EIDOS-CLI` to `3.4.0`, `CAP-AST-CODE-GRAPH` to `1.17.0` (updating `INV-INDEX-EPISTEMIC-PROVENANCE` and `INV-INDEX-GIT-COCHANGE-SYNC`, and adding `INV-INDEX-SYMBOL-REFERENCE-GRAPH`), `CAP-LIVING-SPEC-ENGINE` to `1.25.1` (`SCHEMA_VERSION` `2.26.0`), and synchronize `docs/guides/cli.md` (using `|` or separate bash fence examples per `tests/test_docs_sync.py`), `docs/concepts/architectural-index.md`, and `docs/concepts/how-eidos-works.md`.
+
+== Implementation Plan
+1. **Schema Migration & AST Reference Extraction (`CMP-GRAPH-STORAGE`, `CMP-AST-SYMBOL-INDEXER`, `CMP-INCREMENTAL-SYNC-ENGINE`, `CNT-EIDOS-INDEX`)**:
+   * Add `symbol_references` DDL (19 managed tables), update the `_MANAGED_TABLES` comment, register `ast_reference` in `PROVENANCE_TO_CONFIDENCE` only, and bump `SCHEMA_VERSION` to `2.26.0` in `src/eidos/core/index/storage.py` (verifying `spec_embeddings` preservation).
+   * Implement `SymbolReference` and `extract_references` (with Vue/Svelte `<script>` line offsets, `<3`-char/builtin filtering, and `max_refs_per_file=500`) across `src/eidos/core/index/ast_preprocess.py`, `src/eidos/core/index/ast_indexer.py`, and `src/eidos/core/index/ast_php.py`.
+   * Persist and incrementally update `symbol_references` in `src/eidos/core/index/code_graph.py` (`is_test=0`) and `src/eidos/core/index/spec_edges.py::index_test_bindings` (`is_test=1`), extend `_SOURCE_AST_MEM_CACHE` and `_can_use_ast_mem_cache`, clear `symbol_references` across all 4 deletion/reclassification paths in `src/eidos/core/index/sync.py`, and add `ArchitecturalIndex.find_references` + `total_references` telemetry in `src/eidos/core/index/graph_index.py`.
+   * Update `eidos/architecture/components/graph-storage.adoc`, `ast-symbol-indexer.adoc`, `incremental-sync-engine.adoc`, and record `DEC-INDEX-SYMBOL-REFERENCE-GRAPH` in `eidos/architecture/containers/index.adoc`.
+2. **Query Engine, Repo-Map Weighting & Consumer Precision (`CMP-FTS-QUERY-ENGINE`, `CMP-DRIFT-DETECTOR`)**:
+   * Implement `find_references_in_db` and import-scoped `log1p`-capped `symbol_references` weighting in `src/eidos/core/index/fts_query.py`; update `eidos/architecture/components/fts-query-engine.adoc`.
+   * Upgrade `find_untouched_consumers` in `src/eidos/vcs/consumers.py` (preserving backward-compatible `uc["line"]` and guarding module constants and bare callbacks against false drops; `CNT-EIDOS-VCS` covered via `CMP-DRIFT-DETECTOR`); update `eidos/architecture/components/drift-detector.adoc`.
+3. **CLI, Skill, Contracts, Docs & Test Suite Sync (`CMP-CLI-INDEX-COMMANDS`, `CNT-EIDOS-PLUGIN`, `CTR-EIDOS-CLI`, `CAP-AST-CODE-GRAPH`, `CAP-LIVING-SPEC-ENGINE`, `CMP-DOCS-USER-GUIDES`, `CMP-DOCS-CORE-CONCEPTS`, `INV-INDEX-SYMBOL-REFERENCE-GRAPH`)**:
+   * Add `index_find_references_cmd(symbol: str, ...)` to `src/eidos/cli/index_commands.py` (`CNT-EIDOS-CLI` covered via `CMP-CLI-INDEX-COMMANDS`) and regenerate `tests/fixtures/cli_command_tree.json`.
+   * Update `assets/plugin_reference/skills/eidos/SKILL.md`, mirror to `skills/eidos/SKILL.md`, run `eidos plugin update`, and update `eidos/architecture/containers/plugin.adoc`.
+   * Update `cli-index-commands.adoc`, bump `cli.adoc` (`3.4.0`), `ast-code-graph.adoc` (`1.17.0` with `INV-INDEX-EPISTEMIC-PROVENANCE`, `INV-INDEX-GIT-COCHANGE-SYNC`, and `INV-INDEX-SYMBOL-REFERENCE-GRAPH`), `living-spec-engine.adoc` (`1.25.1`), and synchronize `docs/guides/cli.md`, `docs/concepts/architectural-index.md`, `docs/concepts/how-eidos-works.md`, `docs-user-guides.adoc`, and `docs-core-concepts.adoc` (`CNT-EIDOS-DOCS` covered via both components).
+   * Update existing `SCHEMA_VERSION` / `_MANAGED_TABLES` / provenance assertions in `tests/test_cochange.py` and `tests/test_graph_index.py` (including `test_epistemic_provenance_tags_and_confidence_filtering`), add `tests/test_symbol_references.py::test_symbol_reference_extraction_cli_consumer_precision_and_repo_map` (`>90%` statement coverage per `POL-STATEMENT-TEST-COVERAGE`), and run targeted pytest + diff coverage + `eidos delta verify DLT-2026-194` + `eidos drift --uncommitted --json`.

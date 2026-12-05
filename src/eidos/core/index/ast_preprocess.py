@@ -957,3 +957,165 @@ def _parse_python_ast(source: str) -> ast.Module:
         parts.append(source[:cursor])
         source = "".join(reversed(parts))
     return ast.parse(source)
+
+
+MAX_REFS_PER_FILE = 500
+
+_NOISY_REFERENCE_BUILTINS: frozenset[str] = frozenset(
+    {
+        # Python / universal builtins & collection helpers
+        "len",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "dict",
+        "list",
+        "set",
+        "tuple",
+        "bytes",
+        "get",
+        "items",
+        "keys",
+        "values",
+        "append",
+        "extend",
+        "update",
+        "pop",
+        "clear",
+        "copy",
+        "add",
+        "remove",
+        "discard",
+        "push",
+        "shift",
+        "unshift",
+        "slice",
+        "splice",
+        "concat",
+        "map",
+        "filter",
+        "reduce",
+        "forEach",
+        "find",
+        "some",
+        "every",
+        "includes",
+        "indexOf",
+        "toString",
+        "valueOf",
+        "print",
+        "printf",
+        "println",
+        "format",
+        "join",
+        "split",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "trim",
+        "replace",
+        "lower",
+        "upper",
+        "startswith",
+        "endswith",
+        "isinstance",
+        "issubclass",
+        "hasattr",
+        "getattr",
+        "setattr",
+        "delattr",
+        "super",
+        "type",
+        "range",
+        "enumerate",
+        "zip",
+        "sorted",
+        "reversed",
+        "any",
+        "all",
+        "min",
+        "max",
+        "sum",
+        "abs",
+        "round",
+        "open",
+        "close",
+        "read",
+        "write",
+        "next",
+        "iter",
+        "repr",
+        "hash",
+        "dir",
+        "vars",
+        "object",
+        "Exception",
+        "BaseException",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "RuntimeError",
+        "OSError",
+        "AttributeError",
+        "NotImplementedError",
+        "AssertionError",
+        "Error",
+        "Promise",
+        "Array",
+        "Object",
+        "String",
+        "Number",
+        "Boolean",
+        "Math",
+        "JSON",
+        "Date",
+        "RegExp",
+        "log",
+        "warn",
+        "error",
+        "info",
+        "debug",
+        "assert",
+        "expect",
+        "describe",
+        "test",
+        "unwrap",
+        "clone",
+        "default",
+        "from",
+        "into",
+        "new",
+        "self",
+        "this",
+        "cls",
+        "true",
+        "false",
+        "null",
+        "none",
+        "None",
+        "True",
+        "False",
+        "undefined",
+    }
+)
+_REF_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+@dataclass
+class SymbolReference:
+    """AST-extracted symbol call, instantiation, or inheritance/type reference site."""
+
+    caller_symbol: str
+    referenced_symbol: str
+    ref_kind: str  # "call" | "instantiation" | "inheritance" | "type_ref"
+    line_num: int
+
+
+def is_valid_reference_name(name: str) -> bool:
+    """Return True if ``name`` is a non-noisy identifier eligible for ``symbol_references``."""
+    if not name or len(name) < 3:
+        return False
+    if name in _NOISY_REFERENCE_BUILTINS:
+        return False
+    return bool(_REF_IDENT_RE.match(name))

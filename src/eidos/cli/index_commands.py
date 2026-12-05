@@ -98,6 +98,11 @@ def index_status_cmd(
             f"[bold white]{status['total_symbols']}[/bold white] "
             f"[dim]({cls_count} classes, {fn_count} funcs, {meth_count} methods, {tb_count} test bindings)[/dim]",
         )
+        if "total_references" in ast_info:
+            grid.add_row(
+                "AST References:",
+                f"[bold white]{ast_info['total_references']}[/bold white] [dim](calls, instantiations, inheritance)[/dim]",
+            )
     else:
         grid.add_row("AST Symbol Mappings:", f"[bold white]{status['total_symbols']}[/bold white]")
 
@@ -583,6 +588,85 @@ def index_find_symbol_cmd(
         conf = str(m.get("confidence") or provenance_to_confidence(prov))
         prov_label = f"{prov} ({conf})"
         table.add_row(m["symbol"], m["kind"], m["entity_id"], location, prov_label)
+
+    console.print(table)
+
+
+@index_app.command("find-references")
+def index_find_references_cmd(
+    symbol: str = typer.Argument(
+        ...,
+        metavar="SYMBOL",
+        help="Symbol name (e.g. 'verify_hmac_signature' or 'Class.method') to find AST call/reference sites for.",
+    ),
+    limit: int = typer.Option(
+        50,
+        "--limit",
+        "-l",
+        min=1,
+        help="Maximum number of reference sites to return.",
+    ),
+    include_tests: bool = typer.Option(
+        True,
+        "--include-tests/--no-include-tests",
+        help="Include or exclude test-file reference sites.",
+    ),
+    path: Path | None = typer.Option(
+        None,
+        "--path",
+        "-p",
+        help="Path to eidos directory (defaults to ./eidos).",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Output reference sites as machine-readable JSON.",
+    ),
+):
+    """Locate AST call, instantiation, and inheritance reference sites for a symbol across governed files."""
+    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    load_cli_repo_config(eidos_dir, json_output=json_output)
+    idx = get_architectural_index(eidos_dir=eidos_dir)
+    refs = idx.find_references(symbol=symbol, limit=limit, include_tests=include_tests)
+    nested_hints = _nested_subproject_hints(path)
+
+    if json_output:
+        payload: dict[str, object] = {
+            "symbol": symbol,
+            "count": len(refs),
+            "include_tests": include_tests,
+            "references": refs,
+        }
+        if nested_hints:
+            payload["nested_subprojects"] = nested_hints
+        console.print_json(data=payload)
+        return
+
+    if not refs:
+        console.print(f"[yellow]No AST references found for '{escape(symbol)}'.[/yellow]")
+        if nested_hints:
+            console.print(
+                f"[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — "
+                f"query them with '--path <subproject>/eidos'.[/dim]"
+            )
+        return
+
+    table = Table(title=f"AST References to '{escape(symbol)}' ({len(refs)} sites)", show_header=True)
+    table.add_column("Location", style="green")
+    table.add_column("Caller", style="bold cyan")
+    table.add_column("Kind", style="yellow")
+    table.add_column("Owning Entity", style="bold white", no_wrap=True)
+    table.add_column("Scope", style="dim")
+
+    for r in refs:
+        scope = "test" if r["is_test"] else "source"
+        table.add_row(
+            f"{escape(str(r['file']))}:{r['line_num']}",
+            escape(str(r["caller_symbol"] or "<module>")),
+            escape(str(r["ref_kind"])),
+            escape(str(r["entity_id"])),
+            scope,
+        )
 
     console.print(table)
 
