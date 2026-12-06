@@ -139,10 +139,231 @@ _WALK_CERTAINTY_RANK: dict[str, int] = {
     "git_cochange": 0,
     "inferred_ownership": 1,
     "ast_http": 2,
-    "ast_import": 3,
-    "ast_symbol": 4,
-    "declared_spec": 5,
+    "ast_reference": 3,
+    "ast_import": 4,
+    "ast_symbol": 5,
+    "declared_spec": 6,
 }
+
+
+def _extract_symbol_query_targets(
+    conn: sqlite3.Connection,
+    raw_queries: Sequence[str],
+) -> tuple[set[str], list[tuple[str, str, str]]]:
+    """Return ``(bare_symbols, qualified_specs)`` for raw blast-radius inputs that resolve to exact AST code symbols.
+
+    Entity IDs, ``.adoc`` spec paths, and file paths are ignored so symbol-reference projection runs strictly on
+    symbol-scoped queries. Each ``qualified_specs`` item is ``(full_query, parent_symbol, leaf_symbol)``.
+    """
+    bare_symbols: set[str] = set()
+    qualified_specs: list[tuple[str, str, str]] = []
+    seen_qual: set[tuple[str, str, str]] = set()
+    for raw in raw_queries:
+        raw_q = (raw or "").strip()
+        if not raw_q:
+            continue
+        ent_row = conn.execute(
+            "SELECT 1 FROM entities WHERE UPPER(id) = UPPER(?) LIMIT 1;",
+            (raw_q,),
+        ).fetchone()
+        if ent_row is not None:
+            continue
+        clean = raw_q.replace("\\", "/")
+        while clean.startswith("./"):
+            clean = clean[2:]
+        clean = clean.strip("/")
+        if not clean or clean.lower().endswith(".adoc") or "/" in clean:
+            continue
+        if "::" not in clean and Path(clean).suffix.lower() in _FILE_QUERY_EXTS:
+            continue
+        if "::" in clean or "." in clean:
+            sep = "::" if "::" in clean else "."
+            parent, leaf = clean.rsplit(sep, 1)
+            parent = parent.strip()
+            leaf = leaf.strip()
+            if not parent or not leaf:
+                continue
+            row = conn.execute(
+                """
+                SELECT 1 FROM code_symbols
+                WHERE is_test = 0
+                  AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                  AND ((parent_symbol = ? AND symbol = ?) OR symbol = ?)
+                LIMIT 1;
+                """,
+                (parent, leaf, clean),
+            ).fetchone()
+            if row is not None:
+                spec = (clean, parent, leaf)
+                if spec not in seen_qual:
+                    seen_qual.add(spec)
+                    qualified_specs.append(spec)
+        else:
+            row = conn.execute(
+                """
+                SELECT 1 FROM code_symbols
+                WHERE is_test = 0
+                  AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                  AND symbol = ?
+                LIMIT 1;
+                """,
+                (clean,),
+            ).fetchone()
+            if row is not None:
+                bare_symbols.add(clean)
+    return bare_symbols, qualified_specs
+
+
+def _project_symbol_reference_callers(
+    conn: sqlite3.Connection,
+    raw_queries: Sequence[str],
+    seed_ids: Sequence[str],
+    best_by_node: dict[str, dict[str, Any]],
+) -> None:
+    """Merge direct non-test ``symbol_references`` callers as depth-1 ``ast_reference`` neighbors for symbol queries."""
+    bare_symbols, qualified_specs = _extract_symbol_query_targets(conn, raw_queries)
+    if not bare_symbols and not qualified_specs:
+        return
+
+    lookup_names: set[str] = set(bare_symbols)
+    qual_by_leaf: dict[str, list[tuple[str, str]]] = {}
+    qualified_full_names: set[str] = set()
+    for full_q, parent, leaf in qualified_specs:
+        lookup_names.add(full_q)
+        lookup_names.add(leaf)
+        qualified_full_names.add(full_q)
+        qual_by_leaf.setdefault(leaf, []).append((full_q, parent))
+
+    sym_list = sorted(lookup_names)
+    sym_ph = ",".join("?" for _ in sym_list)
+    try:
+        ref_rows = conn.execute(
+            f"""
+            SELECT sr.source_file, sr.entity_id, sr.caller_symbol, sr.referenced_symbol, sr.ref_kind, sr.line_num,
+                   ent.type, ent.title, ent.domain, ent.file_path, ent.status, ent.data_json
+            FROM symbol_references sr
+            JOIN entities ent ON ent.id = sr.entity_id
+            WHERE sr.is_test = 0
+              AND sr.entity_id != ''
+              AND sr.referenced_symbol COLLATE NOCASE IN ({sym_ph})
+              AND sr.referenced_symbol IN ({sym_ph})
+              AND ent.type IN ('tech/component', 'tech/container')
+            ORDER BY CASE WHEN ent.type = 'tech/component' THEN 0 ELSE 1 END,
+                     sr.entity_id ASC, sr.source_file ASC, sr.line_num ASC;
+            """,
+            (*sym_list, *sym_list),
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    if not ref_rows:
+        return
+
+    seed_set = set(seed_ids)
+    parent_ref_files: dict[str, set[str]] = {}
+    qual_coupled_entities: dict[str, set[str]] = {}
+    if qual_by_leaf:
+        parent_names = sorted({p for _, p, _ in qualified_specs if p})
+        if parent_names:
+            p_ph = ",".join("?" for _ in parent_names)
+            for p_sym, p_file in conn.execute(
+                f"""
+                SELECT referenced_symbol, source_file FROM symbol_references
+                WHERE is_test = 0
+                  AND referenced_symbol COLLATE NOCASE IN ({p_ph})
+                  AND referenced_symbol IN ({p_ph});
+                """,
+                (*parent_names, *parent_names),
+            ).fetchall():
+                parent_ref_files.setdefault(str(p_sym), set()).add(str(p_file))
+        for full_q, parent, leaf in qualified_specs:
+            q_seeds = {
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT entity_id FROM code_symbols
+                    WHERE is_test = 0
+                      AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                      AND ((parent_symbol = ? AND symbol = ?) OR symbol = ?);
+                    """,
+                    (parent, leaf, full_q),
+                ).fetchall()
+                if r[0]
+            }
+            if not q_seeds:
+                continue
+            qs_ph = ",".join("?" for _ in q_seeds)
+            coupled: set[str] = set()
+            for (cid,) in conn.execute(
+                f"""
+                SELECT DISTINCT source_id FROM edges
+                WHERE target_id IN ({qs_ph})
+                  AND rel_type IN ('depends_on', 'consumes_api')
+                  AND provenance IN ('ast_import', 'ast_http', 'declared_spec')
+                UNION
+                SELECT DISTINCT source_entity_id FROM code_couplings
+                WHERE target_entity_id IN ({qs_ph});
+                """,
+                (*q_seeds, *q_seeds),
+            ).fetchall():
+                if cid:
+                    coupled.add(str(cid))
+            qual_coupled_entities.setdefault(leaf, set()).update(coupled)
+
+    grouped: dict[str, list[sqlite3.Row]] = {}
+    claimed_component_files: set[str] = set()
+    matched_component_containers: set[str] = set()
+    for row in ref_rows:
+        eid = str(row["entity_id"] or "")
+        if not eid or eid in seed_set or not is_active_entity_status(row["status"]):
+            continue
+        rsym = str(row["referenced_symbol"] or "")
+        src_f = str(row["source_file"] or "")
+        if rsym not in bare_symbols and rsym not in qualified_full_names:
+            parents = [p for _, p in qual_by_leaf.get(rsym, ())]
+            if not (
+                eid in qual_coupled_entities.get(rsym, ()) or any(src_f in parent_ref_files.get(p, ()) for p in parents)
+            ):
+                continue
+        etype = str(row["type"] or "")
+        if etype == "tech/component":
+            claimed_component_files.add(src_f)
+            c_data = parse_json_dict(row["data_json"])
+            parent_cnt = str(c_data.get("container") or "").strip()
+            if parent_cnt:
+                matched_component_containers.add(parent_cnt)
+        elif src_f in claimed_component_files or eid in matched_component_containers:
+            continue
+        grouped.setdefault(eid, []).append(row)
+
+    for eid, rows in grouped.items():
+        existing = best_by_node.get(eid)
+        if existing is not None and existing["depth"] == 1 and existing["confidence"] == "observed":
+            continue
+        first = rows[0]
+        src_file = str(first["source_file"] or "")
+        line_num = int(first["line_num"] or 0)
+        caller_sym = str(first["caller_symbol"] or "").strip()
+        ref_sym = str(first["referenced_symbol"] or "")
+        ref_kind = str(first["ref_kind"] or "call")
+        caller_part = f" {caller_sym}" if caller_sym else ""
+        ev = f"{src_file}:{line_num}{caller_part} -> {ref_sym} ({ref_kind})"
+        if len(rows) > 1:
+            ev = f"{ev} (+{len(rows) - 1} more)"
+        data = parse_json_dict(first["data_json"])
+        comp_domain = str(data.get("domain") or "").strip()
+        best_by_node[eid] = {
+            "id": eid,
+            "depth": 1,
+            "type": first["type"],
+            "title": first["title"],
+            "domain": comp_domain or first["domain"],
+            "file_path": first["file_path"],
+            "provenance": "ast_reference",
+            "confidence": provenance_to_confidence("ast_reference"),
+            "via_rel_type": "references_symbol",
+            "evidence": ev,
+            "data": data,
+        }
 
 
 def execute_k_hop_traversal(
@@ -153,12 +374,13 @@ def execute_k_hop_traversal(
 ) -> list[dict[str, Any]]:
     """Traverse graph up to k hops in both directions using recursive CTE while filtering edges below min_confidence."""
     allowed_provs = allowed_provenances_for_confidence(min_confidence)
+    raw_queries = [entity_id] if isinstance(entity_id, str) else [str(item) for item in entity_id]
     if isinstance(entity_id, str):
         seed_ids = resolve_blast_radius_targets(conn, entity_id)
     else:
         seed_ids = []
-        for item in entity_id:
-            for r_id in resolve_blast_radius_targets(conn, str(item)):
+        for item in raw_queries:
+            for r_id in resolve_blast_radius_targets(conn, item):
                 if r_id not in seed_ids:
                     seed_ids.append(r_id)
     if not seed_ids or not allowed_provs:
@@ -169,13 +391,15 @@ def execute_k_hop_traversal(
 
     rank_case_e = (
         "CASE e.provenance "
-        "WHEN 'declared_spec' THEN 5 WHEN 'ast_symbol' THEN 4 WHEN 'ast_import' THEN 3 "
-        "WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 WHEN 'git_cochange' THEN 0 ELSE 5 END"
+        "WHEN 'declared_spec' THEN 6 WHEN 'ast_symbol' THEN 5 WHEN 'ast_import' THEN 4 "
+        "WHEN 'ast_reference' THEN 3 WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 "
+        "WHEN 'git_cochange' THEN 0 ELSE 6 END"
     )
     rank_case_gw = (
         "CASE gw.walk_prov "
-        "WHEN 'declared_spec' THEN 5 WHEN 'ast_symbol' THEN 4 WHEN 'ast_import' THEN 3 "
-        "WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 WHEN 'git_cochange' THEN 0 ELSE 5 END"
+        "WHEN 'declared_spec' THEN 6 WHEN 'ast_symbol' THEN 5 WHEN 'ast_import' THEN 4 "
+        "WHEN 'ast_reference' THEN 3 WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 "
+        "WHEN 'git_cochange' THEN 0 ELSE 6 END"
     )
 
     cursor = conn.cursor()
@@ -237,7 +461,7 @@ def execute_k_hop_traversal(
         nid = row["node_id"]
         depth = int(row["depth"])
         prov = str(row["walk_prov"] or "declared_spec")
-        rank = _WALK_CERTAINTY_RANK.get(prov, 5)
+        rank = _WALK_CERTAINTY_RANK.get(prov, 6)
         existing = best_by_node.get(nid)
         if existing is not None:
             if depth > existing["depth"]:
@@ -259,6 +483,8 @@ def execute_k_hop_traversal(
             "evidence": str(row["evidence"] or ""),
             "data": data,
         }
+    if max_depth >= 1 and "ast_reference" in allowed_provs:
+        _project_symbol_reference_callers(conn, raw_queries, seed_ids, best_by_node)
     return sorted(best_by_node.values(), key=lambda item: (item["depth"], item["id"]))
 
 

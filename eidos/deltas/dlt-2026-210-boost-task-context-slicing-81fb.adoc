@@ -1,0 +1,102 @@
+---
+type: delta/mutation
+id: DLT-2026-210-BOOST-TASK-CONTEXT-SLICING-81FB
+title: "Boost Task Context Slicing and Blast Radius with AST Symbol References"
+status: applied
+intent:
+  kind: feature
+  motivation: "Leverage the polyglot symbol_references call/instantiation/inheritance graph already persisted in eidos/.cache/index.db (26,100+ edges in Eidos alone from DLT-2026-194) to sharpen symbol-scoped eidos index blast-radius precision with caller-site evidence and recover cross-container caller components in eidos context -t via ICF-gated symbol-reference boosting—strictly within existing tier token budgets and verified via eidos index eval."
+mutations:
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: "Add 'ast_reference' to EDGE_PROVENANCE_PRECEDENCE (between ast_http and ast_import, confidence 'derived') and allowed_provenances_for_confidence in src/eidos/core/index/storage.py so ast_reference tags rank consistently across context slicing and blast-radius traversal."
+    expect:
+      body:
+        contains:
+          - "ast_reference"
+          - "EDGE_PROVENANCE_PRECEDENCE"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: "Record DEC-BLAST-RADIUS-SYMBOL-REFERENCE-PROJECTION and extend execute_k_hop_traversal in src/eidos/core/index/traversal.py so symbol-scoped blast-radius queries (when the input resolves to an exact AST code_symbols entry rather than a file or entity ID) project direct non-test symbol_references caller components as depth-1 'ast_reference' (confidence: 'derived', via_rel_type: 'references_symbol') neighbors with exact file:line caller evidence when min_confidence <= 'derived'."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-BLAST-RADIUS-SYMBOL-REFERENCE-PROJECTION"
+      body:
+        contains:
+          - "DEC-BLAST-RADIUS-SYMBOL-REFERENCE-PROJECTION"
+          - "ast_reference"
+          - "references_symbol"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Record DEC-CONTEXT-TASK-SYMBOL-REFERENCE-BOOSTING and extend _resolve_task_symbol_and_path_components in src/eidos/core/index/context.py to expand high-specificity defined symbols (1..2 defining components) to distinct non-test caller components in symbol_references under an ICF fanout cap (1 <= len(caller_cmps) <= 4), scored below definitions (+2 vs +3), placed strictly after explicit entity IDs and FTS rank #1, tagged provenance 'ast_reference' (derived), and subject to universal rank-ordered Stage 2 budget eviction."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-CONTEXT-TASK-SYMBOL-REFERENCE-BOOSTING"
+      body:
+        contains:
+          - "DEC-CONTEXT-TASK-SYMBOL-REFERENCE-BOOSTING"
+          - "symbol_references"
+          - "ast_reference"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: "Bump CAP-AGENT-ADAPTER to 2.2.0 and bind INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS."
+    expect:
+      frontmatter:
+        version: "2.2.0"
+        technical.invariants.id:
+          - "INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS"
+      body:
+        contains:
+          - "INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS"
+  - operation: add
+    target: INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS
+    details: "Bind INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS to tests/test_symbol_ref_context_blast.py::test_symbol_references_blast_radius_and_icf_gated_task_context."
+    expect:
+      frontmatter:
+        rule: "Symbol-scoped execute_k_hop_traversal (CMP-GRAPH-TRAVERSAL-ENGINE) must project direct non-test symbol_references caller components as depth-1 provenance='ast_reference' (confidence='derived', via_rel_type='references_symbol') neighbors with caller evidence when min_confidence <= 'derived' (and omit them under min_confidence='observed'), while task-only context slicing (CMP-TIERED-CONTEXT-COMPRESSOR) must boost non-defining caller components strictly for unambiguous defined symbols whose distinct caller component fanout is within 1..4 (ICF cap), ranked below definitions and never displacing explicit entity IDs, FTS rank #1, or tier token/invariant guardrails."
+        test_binding: "tests/test_symbol_ref_context_blast.py::test_symbol_references_blast_radius_and_icf_gated_task_context"
+vcs:
+  branch: main
+  base_commit: 427b5a958cd38b8c3592c331e1e88130810cbeb5
+---
+= SpecDelta: Boost Task Context Slicing and Blast Radius with AST Symbol References
+:toc: left
+
+== Problem Statement
+
+`DLT-2026-194` added polyglot AST call, instantiation, and inheritance extraction persisted in `symbol_references` (`eidos/.cache/index.db`), yet two primary agent intelligence queries ignore it:
+
+1. **Coarse File-Level Blast Radius for Symbol Queries**: `eidos index blast-radius <SymbolName>` resolves `<SymbolName>` to its defining `CMP-*` and traverses only coarse component-level `ast_import` edges—losing exact caller-site evidence (`file:line caller -> Symbol (call)`) and missing dynamically re-exported/facade callers when imports traverse re-export hubs.
+2. **Missing Cross-Container Callers in Task Context (`eidos context -t`)**: `_resolve_task_symbol_and_path_components` (`src/eidos/core/index/context.py`) resolves exact compound symbols in `code_symbols` (definitions only), missing sibling caller components when a task prompt mentions a shared helper or core symbol touched across multiple containers—leaving blind spots observed in `eidos index eval` (`context_component_recall: 58.7%`).
+
+== Proposed Specification Changes
+
+1. **`CMP-GRAPH-STORAGE` (`src/eidos/core/index/storage.py`)**:
+   * Register `"ast_reference"` in `EDGE_PROVENANCE_PRECEDENCE` (confidence `"derived"`, alongside `"ast_import"` / `"ast_http"`) and `allowed_provenances_for_confidence` so `ast_reference` provenance tags never fall back to rank `0` (`git_cochange`) during provenance merging in `context.py` or `traversal.py`.
+2. **`CMP-GRAPH-TRAVERSAL-ENGINE` (`src/eidos/core/index/traversal.py`)**:
+   * Record `DEC-BLAST-RADIUS-SYMBOL-REFERENCE-PROJECTION` detailing symbol-level caller projection vs. polluting global `edges` with symbol-granularity rows.
+   * When `execute_k_hop_traversal` is invoked with a symbol query (detected cleanly by checking whether the raw query matches an exact non-path symbol in `code_symbols` rather than an entity ID or file path) and `min_confidence` permits `"derived"`:
+     - Query `symbol_references` (`WHERE referenced_symbol = ? AND is_test = 0 AND entity_id != ''`) to gather distinct referencing `CMP-*`/`CNT-*` components (preferring `CMP-*` over owning `CNT-*`, excluding seed defining components) with compact top caller evidence (`<source_file>:<line_num> <caller_symbol> -> <symbol> (<ref_kind>)`).
+     - Merge those direct callers into depth-1 neighbors with `provenance: "ast_reference"`, `confidence: "derived"`, `via_rel_type: "references_symbol"`, and exact caller `evidence` (upgrading coarse `ast_import` evidence when the same neighbor is already present at depth 1, while strictly omitting `ast_reference` neighbors when `min_confidence == "observed"`).
+3. **`CMP-TIERED-CONTEXT-COMPRESSOR` (`src/eidos/core/index/context.py`)**:
+   * Record `DEC-CONTEXT-TASK-SYMBOL-REFERENCE-BOOSTING` documenting the inverse-component-frequency (ICF) caller cap (`max_ref_fanout = 4`) and why ubiquitous utility symbols (`fanout > 4`) and test-only references (`is_test = 1`) are strictly excluded.
+   * Inside `_resolve_task_symbol_and_path_components`: for each compound task token that resolved unambiguously to `1..max_ambiguity` defining components in `code_symbols`, query `symbol_references` (`WHERE referenced_symbol IN (...) AND is_test = 0 AND entity_id LIKE 'CMP-%'`) for distinct non-defining caller components.
+   * Only when `1 <= len(caller_cmps) <= 4` (ICF anti-noise gate), award caller components a secondary score (`+2` vs `+3` for exact definitions), record reason `"References symbol '<sym>' mentioned in task"` and provenance `ast_reference` (`derived`), and keep total symbol/reference candidate returns bounded (`[:3]`, strictly placed after explicit entity IDs and FTS rank `#1` so anchor and top-1 hits are never displaced).
+   * Retain universal rank-ordered Stage 2 budget eviction (`context_models.py`, `DEC-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION`), guaranteeing zero budget overruns (`anchor <= 300t`, `guardrails <= 1,000t`, `deep <= 2,500t`) and preserving `INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`.
+4. **`CAP-AGENT-ADAPTER` (`2.2.0`)**:
+   * Bump `CAP-AGENT-ADAPTER` to `2.2.0` and bind `INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS`.
+
+== Implementation Plan
+
+1. **Provenance Precedence Alignment (`CMP-GRAPH-STORAGE`)**:
+   * `src/eidos/core/index/storage.py` — Register `"ast_reference"` in `EDGE_PROVENANCE_PRECEDENCE` and `allowed_provenances_for_confidence` (keeping `PROVENANCE_TO_CONFIDENCE["ast_reference"] == "derived"` intact).
+2. **Symbol-Scoped Blast-Radius Caller Projection (`CMP-GRAPH-TRAVERSAL-ENGINE`)**:
+   * `src/eidos/core/index/traversal.py` — Add `_WALK_CERTAINTY_RANK["ast_reference"]` and project direct non-test `symbol_references` caller components as depth-1 `references_symbol` neighbors with caller-site `evidence` on exact symbol queries (honoring `min_confidence`).
+3. **ICF-Gated Symbol-Reference Task Context Boosting (`CMP-TIERED-CONTEXT-COMPRESSOR`)**:
+   * `src/eidos/core/index/context.py` — Extend `_resolve_task_symbol_and_path_components` to return structured `(entity_id, provenance, reason_tag)` hits combining exact `code_symbols` definitions (`+3`, `ast_symbol`), `symbol_mappings` paths (`+3`, `declared_spec`), and ICF-gated `symbol_references` callers (`+2`, `ast_reference`, `1 <= fanout <= 4`), placed strictly after explicit entity IDs and FTS `#1`.
+4. **Empirical Evaluation Gate, Tests & Living Specifications**:
+   * Run `eidos index eval --commits 300 --json` (both `--no-semantic` and `--semantic`) before and after the change to verify non-regression on `search_recall_at_k` / `search_mrr`, neutral-or-positive `context_component_recall` / `context_hit_rate`, `0` budget overruns, and `< 25 ms` median lexical context latency.
+   * `tests/test_symbol_ref_context_blast.py` — Add `test_symbol_references_blast_radius_and_icf_gated_task_context` bound to `INV-SYMBOL-REF-CONTEXT-AND-BLAST-RADIUS` covering: symbol-scoped blast radius caller projection + evidence, `min_confidence="observed"` exclusion, entity-ID/file-path query non-regression, ICF fanout cap (`<= 4` included, `>= 5` ubiquitous helper suppressed), `is_test = 1` exclusion, definition-over-caller ranking, FTS `#1` / explicit ID non-displacement, and strict tier budget compliance.
+   * Maintain `>= 90%` per-file diff statement coverage (`POL-STATEMENT-TEST-COVERAGE`), update `eidos/architecture/components/graph-storage.adoc`, `eidos/architecture/components/graph-traversal-engine.adoc`, `eidos/architecture/components/tiered-context-compressor.adoc`, and `eidos/domains/agent-intelligence/capabilities/agent-adapter.adoc`, then verify via `pytest`, `ruff`, `ty check src`, `eidos delta verify`, `eidos delta apply`, and `eidos drift --uncommitted --json`.

@@ -543,7 +543,7 @@ def index_blast_radius_cmd(
             effective_target = abs_p.relative_to(repo_root).as_posix()
     resolved_ids = idx.resolve_blast_radius_targets(effective_target)
     neighbors = (
-        idx.get_k_hop_neighborhood(resolved_ids, max_depth=depth, min_confidence=norm_confidence)
+        idx.get_k_hop_neighborhood(effective_target, max_depth=depth, min_confidence=norm_confidence)
         if resolved_ids
         else []
     )

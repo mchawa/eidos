@@ -1206,8 +1206,9 @@ EDGE_PROVENANCE_PRECEDENCE: dict[str, int] = {
     "inferred_ownership": 1,
     "ast_symbol": 2,
     "ast_http": 3,
-    "ast_import": 4,
-    "declared_spec": 5,
+    "ast_reference": 4,
+    "ast_import": 5,
+    "declared_spec": 6,
 }
 
 PROVENANCE_TO_CONFIDENCE: dict[str, str] = {
@@ -1233,8 +1234,9 @@ VALID_CONFIDENCE_LEVELS: tuple[str, ...] = ("inferred", "derived", "observed")
 
 _PROVENANCE_RANK_SQL_EXPR = (
     "CASE {col} "
-    "WHEN 'declared_spec' THEN 5 "
-    "WHEN 'ast_import' THEN 4 "
+    "WHEN 'declared_spec' THEN 6 "
+    "WHEN 'ast_import' THEN 5 "
+    "WHEN 'ast_reference' THEN 4 "
     "WHEN 'ast_http' THEN 3 "
     "WHEN 'ast_symbol' THEN 2 "
     "WHEN 'inferred_ownership' THEN 1 "
@@ -1281,7 +1283,15 @@ def allowed_provenances_for_confidence(min_confidence: str | None) -> tuple[str,
     threshold = CONFIDENCE_RANK[normalize_confidence_level(min_confidence)]
     return tuple(
         prov
-        for prov in ("declared_spec", "ast_symbol", "ast_import", "ast_http", "inferred_ownership", "git_cochange")
+        for prov in (
+            "declared_spec",
+            "ast_symbol",
+            "ast_import",
+            "ast_reference",
+            "ast_http",
+            "inferred_ownership",
+            "git_cochange",
+        )
         if CONFIDENCE_RANK[PROVENANCE_TO_CONFIDENCE[prov]] >= threshold
     )
 

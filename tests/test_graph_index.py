@@ -3686,12 +3686,14 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         "declared_spec",
         "ast_symbol",
         "ast_import",
+        "ast_reference",
         "ast_http",
     }
     assert set(allowed_provenances_for_confidence("inferred")) == {
         "declared_spec",
         "ast_symbol",
         "ast_import",
+        "ast_reference",
         "ast_http",
         "inferred_ownership",
         "git_cochange",

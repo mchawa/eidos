@@ -79,6 +79,7 @@ from eidos.core.index.storage import (
     CONFIDENCE_RANK,
     EDGE_PROVENANCE_PRECEDENCE,
     escape_sql_like,
+    is_active_entity_status,
     is_conn_read_only,
     provenance_to_confidence,
 )
@@ -114,13 +115,14 @@ def _matches_path_segment_boundary(fp_low: str, pt_low: str) -> bool:
     )
 
 
-def _resolve_task_symbol_and_path_components(
+def _resolve_task_symbol_path_and_ref_hits(
     cursor: sqlite3.Cursor,
     task: str,
     *,
     max_ambiguity: int = 2,
-) -> list[str]:
-    """Resolve exact defined compound symbols and segment-anchored file paths mentioned in ``task``."""
+    max_ref_fanout: int = 4,
+) -> list[tuple[str, str, str]]:
+    """Resolve exact defined compound symbols, segment-anchored paths, and ICF-gated AST reference callers in ``task``."""
     compound_toks = list(dict.fromkeys(tok for tok in _TASK_COMPOUND_IDENT_RE.findall(task) if len(tok) >= 5))[:24]
     path_toks: list[str] = []
     seen_ptoks: set[str] = set()
@@ -136,6 +138,10 @@ def _resolve_task_symbol_and_path_components(
         return []
 
     scores: dict[str, int] = defaultdict(int)
+    # entity_id -> (tier_priority, provenance, reason_tag); definitions/paths (tier 3) strictly outrank pure callers (tier 2)
+    best_meta: dict[str, tuple[int, str, str]] = {}
+    unambiguous_def_symbols: dict[str, set[str]] = {}
+
     if compound_toks:
         sym_owners: dict[str, set[str]] = defaultdict(set)
         ph_c = ",".join("?" for _ in compound_toks)
@@ -161,8 +167,46 @@ def _resolve_task_symbol_and_path_components(
             cmp_only = {c for c in owners if c.startswith("CMP-")}
             chosen = cmp_only or owners
             if 1 <= len(chosen) <= max_ambiguity:
-                for cid in chosen:
+                unambiguous_def_symbols[tok] = set(chosen)
+                for cid in sorted(chosen):
                     scores[cid] += 3
+                    prev = best_meta.get(cid)
+                    if prev is None or prev[0] < 3:
+                        best_meta[cid] = (3, "ast_symbol", f"Defines symbol '{tok}' mentioned in task")
+
+    if unambiguous_def_symbols and max_ref_fanout > 0:
+        ref_syms = sorted(unambiguous_def_symbols)
+        ph_r = ",".join("?" for _ in ref_syms)
+        try:
+            ref_rows = cursor.execute(
+                f"""
+                SELECT DISTINCT sr.referenced_symbol, sr.entity_id, e.status
+                FROM symbol_references sr
+                JOIN entities e ON e.id = sr.entity_id
+                WHERE sr.is_test = 0
+                  AND sr.referenced_symbol COLLATE NOCASE IN ({ph_r})
+                  AND sr.referenced_symbol IN ({ph_r})
+                  AND e.type = 'tech/component';
+                """,
+                (*ref_syms, *ref_syms),
+            ).fetchall()
+        except sqlite3.Error:
+            ref_rows = []
+        ref_callers: dict[str, set[str]] = defaultdict(set)
+        for rsym, eid, estatus in ref_rows:
+            if not is_active_entity_status(estatus):
+                continue
+            r_str = str(rsym or "").strip()
+            e_str = str(eid or "").strip()
+            if r_str and e_str:
+                ref_callers[r_str].add(e_str)
+        for tok, def_eids in unambiguous_def_symbols.items():
+            caller_cmps = ref_callers.get(tok, set()) - def_eids
+            if 1 <= len(caller_cmps) <= max_ref_fanout:
+                for cid in sorted(caller_cmps):
+                    scores[cid] += 2
+                    if cid not in best_meta:
+                        best_meta[cid] = (2, "ast_reference", f"References symbol '{tok}' mentioned in task")
 
     if path_toks:
         sm_clauses = " OR ".join("LOWER(symbol) LIKE ? ESCAPE '\\'" for _ in path_toks)
@@ -187,10 +231,36 @@ def _resolve_task_symbol_and_path_components(
             cmp_only = {c for c in matched if c.startswith("CMP-")}
             chosen = cmp_only or matched
             if 1 <= len(chosen) <= max_ambiguity:
-                for cid in chosen:
+                for cid in sorted(chosen):
                     scores[cid] += 3
+                    prev = best_meta.get(cid)
+                    if prev is None or prev[0] < 3 or prev[1] != "declared_spec":
+                        best_meta[cid] = (3, "declared_spec", f"Owns path '{pt}' mentioned in task")
 
-    return [cid for cid, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:2]]
+    ordered = sorted(
+        scores.items(),
+        key=lambda item: (-best_meta[item[0]][0], -item[1], item[0]),
+    )[:3]
+    return [(cid, best_meta[cid][1], best_meta[cid][2]) for cid, _ in ordered]
+
+
+def _resolve_task_symbol_and_path_components(
+    cursor: sqlite3.Cursor,
+    task: str,
+    *,
+    max_ambiguity: int = 2,
+    max_ref_fanout: int = 4,
+) -> list[str]:
+    """Resolve exact defined compound symbols, segment-anchored paths, and ICF-gated callers mentioned in ``task``."""
+    return [
+        eid
+        for eid, _, _ in _resolve_task_symbol_path_and_ref_hits(
+            cursor,
+            task,
+            max_ambiguity=max_ambiguity,
+            max_ref_fanout=max_ref_fanout,
+        )
+    ]
 
 
 def _fetch_task_entity_hit(
@@ -731,10 +801,16 @@ def build_tiered_context_slice(
         tail_fts_hits = non_explicit_hits[1:]
         protected_ids = {m["id"] for m in explicit_id_hits} | {m["id"] for m in anchor_fts_hits}
 
-        sym_resolved_ids = _resolve_task_symbol_and_path_components(cursor, task, max_ambiguity=2)
+        is_task_only_for_refs = not requested_files and not clean_files and not (component and component.strip())
+        sym_resolved_hits = _resolve_task_symbol_path_and_ref_hits(
+            cursor,
+            task,
+            max_ambiguity=2,
+            max_ref_fanout=4 if is_task_only_for_refs else 0,
+        )
         promoted_from_tail: dict[str, dict[str, Any]] = {}
-        if sym_resolved_ids:
-            sym_set = set(sym_resolved_ids)
+        if sym_resolved_hits:
+            sym_set = {eid for eid, _, _ in sym_resolved_hits}
             kept_tail: list[dict[str, Any]] = []
             for m in tail_fts_hits:
                 if m["id"] in sym_set:
@@ -745,18 +821,21 @@ def build_tiered_context_slice(
 
         primary_hits: list[dict[str, Any]] = [*explicit_id_hits, *anchor_fts_hits]
         seen_ordered_ids = set(protected_ids)
-        for sym_cid in sym_resolved_ids:
+        for sym_cid, sym_prov, sym_reason in sym_resolved_hits:
             if sym_cid in seen_ordered_ids:
                 continue
             if sym_cid in promoted_from_tail:
-                primary_hits.append(promoted_from_tail[sym_cid])
+                promoted = promoted_from_tail[sym_cid]
+                primary_hits.append(promoted)
+                _add_reason(sym_cid, sym_reason)
+                _record_prov(sym_cid, sym_prov, f"task:{task.strip()[:40]}")
                 seen_ordered_ids.add(sym_cid)
             else:
                 sym_hit = _fetch_task_entity_hit(
                     cursor,
                     sym_cid,
-                    provenance="ast_symbol",
-                    reason_tag="AST symbol/path match on task",
+                    provenance=sym_prov,
+                    reason_tag=sym_reason,
                 )
                 if sym_hit is not None:
                     primary_hits.append(sym_hit)
