@@ -923,7 +923,10 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
     (mono_named_eidos / "eidos").mkdir(parents=True)
     nested_sub_sys = mono_named_eidos / "packages" / "clients" / "app" / "eidos" / "system.adoc"
     assert is_root_system_spec_file(nested_sub_sys) is True
-    assert is_root_system_spec_file(Path("/workspaces/eidos/packages/clients/app/eidos/system.adoc")) is True
+    mono_named_spec = tmp_path / ".spec"
+    (mono_named_spec / ".git").mkdir(parents=True)
+    (mono_named_spec / ".spec").mkdir(parents=True)
+    assert is_root_system_spec_file(mono_named_spec / "packages" / "clients" / "app" / ".spec" / "system.adoc") is True
 
     # --- DR-04: _match_open_md_fence inline ```foo``` and unclosed ``` handling ---
     inline_and_unclosed_adoc = (

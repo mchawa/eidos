@@ -630,6 +630,13 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
     assert res_init_ok.exit_code == 0, res_init_ok.output
     assert "[id]" in res_init_ok.output
 
+    # Also test a path specifically padded to cross Rich's default 80-col width boundary on `[id]`
+    pad_len = max(1, 79 - len("Initializing empty Eidos skeleton in: ") - len(str(tmp_path.resolve())) - 2)
+    col80_bracket_dir = tmp_path / ("p" * pad_len) / "[id]"
+    res_init_col80 = runner.invoke(app, ["init", str(col80_bracket_dir), "--title", "Col80 [id]"])
+    assert res_init_col80.exit_code == 0, res_init_col80.output
+    assert "[id]" in res_init_col80.output
+
     res_init_dup = runner.invoke(app, ["init", str(init_bracket_dir)])
     assert res_init_dup.exit_code == 1
     assert "✗ Initialization Failed:" in res_init_dup.output

@@ -38,7 +38,8 @@ def init_cmd(
     if _is_explicit_eidos_spec_dir(project_dir):
         project_dir = project_dir.parent if str(project_dir.parent) != "" else Path(".")
     console.print(
-        f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {escape(str(project_dir.resolve()))}\n"
+        f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {escape(str(project_dir.resolve()))}\n",
+        soft_wrap=True,
     )
 
     try:
@@ -68,7 +69,7 @@ def init_cmd(
         table.add_row(escape(f.name), escape(str(rel)))
 
     console.print(table)
-    console.print(f"\n[bold green]✓[/bold green] {escape(msg)}")
+    console.print(f"\n[bold green]✓[/bold green] {escape(msg)}", soft_wrap=True)
     if refresh_res is not None and refresh_res.status == BlockStatus.UPDATED:
         console.print("[dim]Refreshed monorepo sub-project list in root AGENTS.md.[/dim]")
     console.print("[dim]Next steps:[/dim]")

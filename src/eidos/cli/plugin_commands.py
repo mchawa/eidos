@@ -311,7 +311,10 @@ def plugin_validate(
     """Validate bundled or project Agent Skills package (agentskills.io)."""
     target_dir = _resolve_plugin_bundle_dir(plugin_path)
 
-    console.print(f"[bold cyan]Validating Agent Skills package at:[/bold cyan] {escape(str(target_dir.resolve()))}\n")
+    console.print(
+        f"[bold cyan]Validating Agent Skills package at:[/bold cyan] {escape(str(target_dir.resolve()))}\n",
+        soft_wrap=True,
+    )
     report = validate_plugin_package(target_dir)
 
     table = Table(title="Agent Skills Package Conformance (agentskills.io)", show_header=True)
@@ -331,12 +334,12 @@ def plugin_validate(
     if report.warnings:
         console.print("\n[bold yellow]Warnings:[/bold yellow]")
         for w in report.warnings:
-            console.print(f"  [yellow]![/yellow] {escape(str(w))}")
+            console.print(f"  [yellow]![/yellow] {escape(str(w))}", soft_wrap=True)
 
     if not report.is_valid:
         console.print("\n[bold red]Validation Errors:[/bold red]")
         for err in report.errors:
-            console.print(f"  [red]✗[/red] {escape(str(err))}")
+            console.print(f"  [red]✗[/red] {escape(str(err))}", soft_wrap=True)
         raise typer.Exit(code=1)
 
     console.print("\n[bold green]Success![/bold green] Agent Skills package strictly satisfies agentskills.io.")
