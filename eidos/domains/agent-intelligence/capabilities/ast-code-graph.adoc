@@ -4,7 +4,7 @@ id: CAP-AST-CODE-GRAPH
 title: "Polyglot AST Code Graph & Structural Repo Map Intelligence"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "1.20.0"
+version: "1.21.0"
 
 business:
   personas:
@@ -123,6 +123,9 @@ technical:
     - id: INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE
       rule: "CNT-EIDOS-INDEX components must enforce capped iterative brace-glob expansion in context slicing, resolve reverse test imports uniformly across affected_tests, hotspots, context, and untouched_consumers (including C#/Java/Kotlin multi-segment namespace walking, Go same-package *_test.go pairing, and repo_config-aware PHP Composer lookup), escape backslashes in SQL LIKE prefixes, strip AsciiDoc comments before CTR-* HTTP route linking, handle C# verbatim @\"...\" strings during HTTP comment blanking, guard :memory: cache writes across all opportunistic SQLite caches, and evict child invariant rows on spec rename collisions without importing CNT-EIDOS-VCS."
       test_binding: "tests/test_dedup_wave2_index_vcs.py::test_inv_index_unified_polyglot_imports_and_storage"
+    - id: INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES
+      rule: "CMP-AST-SYMBOL-INDEXER must extract public module/package-level constants (kind='constant') and type aliases (kind='type') across polyglot languages (Python UPPER_SNAKE_CASE / Final / TypeAlias / PEP 695 type / __all__, Rust pub const / static / type, Go const_spec / exported var_spec / type_alias, PHP const / define, Ruby constants respecting private_constant, Kotlin / Swift / C / C++ top-level constants and type aliases, while preserving TS/TSX variable and interface kinds) excluding function-local or private symbols, and CMP-INCREMENTAL-SYNC-ENGINE must backfill existing index.db caches non-destructively via metadata.key = 'ast_constants_indexed' without invalidating warm spec_embeddings."
+      test_binding: "tests/test_ast_constants.py::test_polyglot_public_module_constants_and_type_aliases_indexed"
 ---
 = Capability: Polyglot AST Code Graph & Structural Repo Map Intelligence
 :toc: left
@@ -141,8 +144,8 @@ In strict compliance with *POL-ZERO-AI-CALL-DEPENDENCY*, all AST extraction, rep
 
 1. **Token-Budgeted Centrality-Ranked AI Repo Map (`eidos index repo-map`) & Context Slicing (`eidos context`, `INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION`, `INV-CONTEXT-COCHANGE-BUDGET-AND-BLAST-ISOLATION`, `INV-CONTEXT-TASK-RECALL-AND-SYMBOL-RESOLUTION`)**:
    Synthesizes a compact structural outline of classes, public methods, `interface` and trait member signatures, overload-disambiguated function/method declarations, and file coordinates across polyglot source trees (Python, TypeScript/JS, Go, Rust, Java, Kotlin, C/C++ with length-preserving `*_API` / `*_EXPORT` macro normalization, C#, Ruby, PHP, Swift, Vue, Svelte)—ranking modules by incoming `code_couplings` architectural centrality and public API surface richness before token-budget truncation—achieving $\ge 85\%$ token compression compared to raw code ingestion, enforces strict tier token budgets (`anchor`, `guardrails`, `deep`) across both Markdown and JSON (`--json`) context slices—ranking capability invariants (after explicit `CMP-*.invariants`) by observed AST test-to-source import coupling (`code_symbols` `kind = 'import', is_test = 1`, zero `code_couplings` pollution), lexical ID specificity precision, and stem fallback ahead of incidental `test_binding` substrings while compacting primary-component `DEC-*` narratives and trimming secondary 1-hop components before evicting 1-hop capability `INV-*` guardrails below `min_len=3`—and returns honest empty slices when explicit queries match zero entities.
-2. **Sub-Millisecond Symbol & Test Discovery (`eidos index find-symbol`)**:
-   Exposes machine-readable (`--json`) lookup of symbol declarations, exported TypeScript and JavaScript variable bindings, class methods, and automated test symbols (`is_test = 1`, e.g. `test_*`), line numbers, docstrings, and owning C4 components for agent tool calling.
+2. **Sub-Millisecond Symbol & Test Discovery (`eidos index find-symbol`, `INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES`)**:
+   Exposes machine-readable (`--json`) lookup of symbol declarations, exported TypeScript and JavaScript variable bindings, polyglot public module/package-level constants (`kind='constant'`) and type aliases (`kind='type'`, backfilled non-destructively via `ast_constants_indexed` without invalidating warm `spec_embeddings`), class methods, and automated test symbols (`is_test = 1`, e.g. `test_*`), line numbers, docstrings, and owning C4 components for agent tool calling.
 3. **Vertical Grounding**:
    Links code symbols directly to C4 containers (`CNT-*`), components (`CMP-*`), capability requirements (`CAP-*`), and invariant tests (`INV-*`) in a unified relational knowledge graph.
 4. **Syntax-Aware Invariant Traceability**:

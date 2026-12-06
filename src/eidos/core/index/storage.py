@@ -1365,15 +1365,15 @@ def resolve_symbol_locations_in_db(
 ) -> list[dict[str, Any]]:
     """Resolve persisted source coordinates (one entry per definition) for an AST symbol mapping."""
     cursor = conn.cursor()
-    if kind == "method" and "." in symbol:
+    if kind in ("method", "constant", "property", "enum_case") and "." in symbol:
         parent, name = symbol.rsplit(".", 1)
         cursor.execute(
             """
             SELECT file_path, line_start, line_end, signature, parent_symbol FROM code_symbols
-            WHERE entity_id = ? AND kind = 'method' AND parent_symbol = ? AND symbol = ?
+            WHERE entity_id = ? AND kind = ? AND parent_symbol = ? AND symbol = ?
             ORDER BY file_path, line_start;
             """,
-            (entity_id, parent, name),
+            (entity_id, kind, parent, name),
         )
     elif "::" in symbol:
         parent, name = symbol.rsplit("::", 1)

@@ -437,6 +437,8 @@ def extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]:
             if parent_sym is None:
                 ns = _php_namespace(node)
                 names = ["\\".join(filter(None, (ns, n))) for n in raw_names if n]
+                if len(signature) > 200:
+                    signature = f"{signature[:197].rstrip()}..."
             else:
                 names = [n for n in raw_names if n]
         elif kind == "enum_case":
@@ -465,6 +467,83 @@ def extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]:
                     is_boundary_export=sym_public,
                 )
             )
+
+    # Extract top-level / namespace-level define("NAME", value) constants outside classes and callables.
+    php_ident_seg_re = re.compile(r"^[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*$")
+    seen_const_names = {s.name for s in symbols if s.kind == "constant" and s.parent_symbol is None}
+    for call in root.find_all(kind="function_call_expression"):
+        ancestors = _php_ancestors(call)
+        if any(
+            a.kind()
+            in (
+                _PHP_CLASS_KINDS
+                | {
+                    "anonymous_class",
+                    "function_definition",
+                    "method_declaration",
+                    "anonymous_function",
+                    "arrow_function",
+                }
+            )
+            for a in ancestors
+        ):
+            continue
+        fn_node = call.field("function")
+        if fn_node is None or fn_node.text().strip().lstrip("\\").lower() != "define":
+            continue
+        args_node = call.field("arguments")
+        if args_node is None:
+            continue
+        arg_nodes = [c for c in args_node.children() if c.kind() == "argument"]
+        if len(arg_nodes) < 2:
+            continue
+        has_named = any(a.field("name") is not None for a in arg_nodes)
+        if has_named:
+            name_arg = next(
+                (
+                    a
+                    for a in arg_nodes
+                    if a.field("name") is not None and a.field("name").text().strip() == "constant_name"
+                ),
+                None,
+            )
+        else:
+            name_arg = arg_nodes[0]
+        if name_arg is None:
+            continue
+        lit_node = next((c for c in name_arg.children() if c.kind() in {"string", "encapsed_string"}), None)
+        const_name = _php_literal(lit_node) if lit_node is not None else None
+        if not const_name:
+            continue
+        clean_const = const_name.strip().lstrip("\\")
+        segs = clean_const.split("\\")
+        if not clean_const or not all(php_ident_seg_re.match(seg) for seg in segs) or clean_const in seen_const_names:
+            continue
+        leaf = segs[-1]
+        is_pub = bool(leaf) and not leaf.startswith("_")
+        if not is_pub:
+            continue
+        seen_const_names.add(clean_const)
+        rng = call.range()
+        sig = _php_tokens(call)
+        if len(sig) > 200:
+            sig = f"{sig[:197].rstrip()}..."
+        parent_stmt = call.parent()
+        doc_owner = parent_stmt if (parent_stmt is not None and parent_stmt.kind() == "expression_statement") else call
+        symbols.append(
+            CodeSymbol(
+                name=clean_const,
+                kind="constant",
+                file_path=file_path,
+                line_start=rng.start.line + 1,
+                line_end=rng.end.line + 1,
+                parent_symbol=None,
+                signature=sig,
+                docstring=_php_phpdoc_only(doc_owner),
+                is_public=is_pub,
+                is_boundary_export=is_pub,
+            )
+        )
     return symbols
 
 

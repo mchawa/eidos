@@ -627,10 +627,10 @@ def _extract_preceding_context(lines: list[str], start_line_1based: int) -> str:
 
 @dataclass
 class CodeSymbol:
-    """A granular syntax-level code symbol (class, function, method, interface, variable)."""
+    """A granular syntax-level code symbol (class, function, method, interface, variable, constant, type)."""
 
     name: str
-    kind: str  # "class", "function", "method", "interface", "struct", "enum", "variable"
+    kind: str  # "class", "function", "method", "interface", "struct", "enum", "variable", "constant", "type"
     file_path: str
     line_start: int
     line_end: int
@@ -682,7 +682,7 @@ class TestFunctionBinding:
 
 
 _RUST_PUB_RE = re.compile(
-    r"(?:^|\s)pub(?:\s*\([^)]*\))?\s+(?:async\s+|unsafe\s+|const\s+|extern\s+(?:\"[^\"]*\"\s+)?)?(?:fn|struct|enum|trait|type)\b"
+    r"(?:^|\s)pub(?:\s*\([^)]*\))?\s+(?:async\s+|unsafe\s+|const\s+|extern\s+(?:\"[^\"]*\"\s+)?)?(?:fn|struct|enum|trait|type|const|static)\b"
 )
 _JAVA_KT_PRIVATE_RE = re.compile(r"(?:^|\s)(?:private|internal)\s+")
 _TS_PRIVATE_METHOD_RE = re.compile(r"^(?:private\s+|protected\s+|#)")
@@ -1028,6 +1028,40 @@ def _extract_ts_exported_names(content: str, ts_root: Any = None, lang: str = "t
     return exports
 
 
+_PY_UPPER_CONST_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
+_PY_FINAL_ANN_RE = re.compile(r"^(?:typing\.|typing_extensions\.)?Final(?:\[|$)")
+_PY_TYPE_ALIAS_ANN_RE = re.compile(r"^(?:typing\.|typing_extensions\.)?TypeAlias$")
+
+
+def classify_python_module_constant_or_type(
+    name: str,
+    type_annotation: str = "",
+    *,
+    py_dunder_all: set[str] | None = None,
+) -> str | None:
+    """Classify a Python module-scope assignment name/annotation as ``'constant'``, ``'type'``, or ``None``."""
+    clean = (name or "").strip()
+    if not clean or len(clean) < 2:
+        return None
+    if clean.startswith("__") and clean.endswith("__"):
+        return None
+    explicit_export = py_dunder_all is not None and clean in py_dunder_all
+    if clean.startswith("_") and not explicit_export:
+        return None
+    ann = (type_annotation or "").strip()
+    if len(ann) >= 2 and ann[0] in ("'", '"') and ann[-1] == ann[0]:
+        ann = ann[1:-1].strip()
+    if ann and _PY_TYPE_ALIAS_ANN_RE.match(ann):
+        return "type"
+    if ann and _PY_FINAL_ANN_RE.match(ann):
+        return "constant"
+    if _PY_UPPER_CONST_RE.fullmatch(clean) and any(ch.isalpha() for ch in clean):
+        return "constant"
+    if explicit_export:
+        return "constant"
+    return None
+
+
 def _evaluate_symbol_visibility(
     sym: CodeSymbol,
     *,
@@ -1054,7 +1088,8 @@ def _evaluate_symbol_visibility(
         if parent_is_interface_or_trait or rust_is_trait_impl:
             return True
         if sig:
-            return bool(_RUST_PUB_RE.search(sig))
+            sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0]
+            return bool(_RUST_PUB_RE.search(sig_prefix))
         return not sym.name.startswith("_")
 
     if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"):
@@ -1073,13 +1108,13 @@ def _evaluate_symbol_visibility(
             return False
         if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, True):
             return False
-        sig_prefix = sig.split("(", 1)[0] if sig else ""
+        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
         return not (sig_prefix and _JAVA_KT_PRIVATE_RE.search(sig_prefix))
 
     if suffix in (".c", ".cpp", ".h", ".hpp"):
         if sym.name.startswith("_"):
             return False
-        sig_prefix = sig.split("(", 1)[0] if sig else ""
+        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
         if sym.kind == "method" or sym.parent_symbol:
             if cpp_member_is_private:
                 return False
@@ -1110,13 +1145,13 @@ def _evaluate_symbol_visibility(
     if suffix == ".php":
         if sym.name.startswith("_"):
             return False
-        sig_prefix = sig.split("(", 1)[0] if sig else ""
+        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
         return not bool(re.search(r"\b(?:private|protected)\b", sig_prefix))
 
     if suffix == ".swift":
         if sym.name.startswith("_"):
             return False
-        sig_prefix = sig.split("(", 1)[0] if sig else ""
+        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
         return not bool(re.search(r"\b(?:private|fileprivate|internal)\b", sig_prefix))
 
     # Python (.py) and default fallback
@@ -1235,7 +1270,7 @@ def _evaluate_boundary_export(
         return sym.name in py_dunder_all
     if sym.kind in ("class", "interface", "struct", "enum", "type", "method"):
         return True
-    return not (suffix == ".py" and sym.kind == "function")
+    return not (suffix == ".py" and sym.kind in ("function", "constant"))
 
 
 def _is_boundary_export_symbol(

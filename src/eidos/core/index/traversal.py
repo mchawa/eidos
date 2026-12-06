@@ -368,7 +368,9 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
                 UNION
                 SELECT symbol, entity_id, kind FROM code_symbols WHERE kind NOT IN ('import', 'namespace') AND is_test = 0
                 UNION
-                SELECT parent_symbol || '.' || symbol, entity_id, 'method'
+                SELECT parent_symbol || CASE WHEN file_path LIKE '%.php' OR (file_path LIKE '%.rb' AND kind = 'constant') THEN '::' ELSE '.' END || symbol,
+                       entity_id,
+                       CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END
                 FROM code_symbols
                 WHERE kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request') AND is_test = 0 AND parent_symbol != ''
             )
@@ -379,7 +381,7 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
                OR (? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
                OR (? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
                OR ((? LIKE '%.' || {esc_sym} ESCAPE '\\' OR ? LIKE '%::' || {esc_sym} ESCAPE '\\')
-                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum'))
+                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type'))
                OR (? LIKE {esc_sym} || '%' ESCAPE '\\' AND s.kind = 'test_binding')
             ORDER BY CASE WHEN s.symbol = ? THEN 0 ELSE 1 END, length(s.symbol) DESC, s.entity_id ASC
             LIMIT 25;

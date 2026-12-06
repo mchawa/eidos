@@ -771,7 +771,17 @@ def _reconcile_invariant_coverage(
             )
 
 
-_DEFINED_FTS_SYMBOL_KINDS = ("class", "function", "method", "interface", "struct", "enum", "variable")
+_DEFINED_FTS_SYMBOL_KINDS = (
+    "class",
+    "function",
+    "method",
+    "interface",
+    "struct",
+    "enum",
+    "variable",
+    "constant",
+    "type",
+)
 _ENTRYPOINT_FTS_FILE_STEMS = frozenset({"__init__", "index", "main", "mod", "lib", "route", "page", "layout"})
 _GENERIC_FTS_PARENT_DIRS = frozenset({"src", "lib", "app", "pkg", "internal", "cmd"})
 

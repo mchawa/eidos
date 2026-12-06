@@ -29,7 +29,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "2"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "3"
 
 
 def _safe_glob(base: Path, pattern: str) -> list[Path]:

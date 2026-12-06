@@ -1,0 +1,91 @@
+---
+type: delta/mutation
+id: DLT-2026-208-INDEX-POLYGLOT-PUBLIC-MODULE-ABC7
+title: "Index Polyglot Public Module Constants and Type Aliases in Code Symbols"
+status: applied
+intent:
+  kind: feature
+  motivation: "Close a polyglot AST indexing blind spot where eidos index find-symbol and task context lookup silently miss exported module-level constants and type aliases (for example, AST_LANGUAGE_MAP in src/eidos/core/index/ast_preprocess.py currently returns 0 matches in find-symbol) because variable/constant extraction is implemented only for TS/JS."
+mutations:
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Record DEC-AST-MODULE-CONSTANTS-AND-TYPE-ALIASES and extend AstGrepIndexer (src/eidos/core/index/ast_indexer.py), src/eidos/core/index/ast_preprocess.py, and src/eidos/core/index/ast_php.py to extract public module/package-level constants (kind='constant') and type aliases (kind='type') across Python, Rust, Go, TypeScript/TSX, PHP, Ruby, Kotlin, Swift, and C/C++ with strict visibility filtering and zero local-variable noise."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-AST-MODULE-CONSTANTS-AND-TYPE-ALIASES"
+      body:
+        contains:
+          - "DEC-AST-MODULE-CONSTANTS-AND-TYPE-ALIASES"
+          - "constant"
+          - "type"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Add a non-destructive one-time metadata.key = 'ast_constants_indexed' backfill in src/eidos/core/index/sync.py (preserving warm spec_embeddings without bumping SCHEMA_VERSION per DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION) and project defined 'constant' and 'type' symbols into specs_fts.symbols in src/eidos/core/index/spec_edges.py."
+    expect:
+      body:
+        contains:
+          - "ast_constants_indexed"
+          - "constant"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH to 1.21.0 and bind INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES."
+    expect:
+      frontmatter:
+        version: "1.21.0"
+        technical.invariants.id:
+          - "INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES"
+      body:
+        contains:
+          - "INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES"
+  - operation: add
+    target: INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES
+    details: "Bind INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES to tests/test_ast_constants.py::test_polyglot_public_module_constants_and_type_aliases_indexed."
+    expect:
+      frontmatter:
+        rule: "CMP-AST-SYMBOL-INDEXER must extract public module/package-level constants (kind='constant') and type aliases (kind='type') across polyglot languages (Python UPPER_SNAKE_CASE / Final / TypeAlias / PEP 695 type / __all__, Rust pub const / static / type, Go const_spec / exported var_spec / type_alias, PHP const / define, Ruby constants respecting private_constant, Kotlin / Swift / C / C++ top-level constants and type aliases, while preserving TS/TSX variable and interface kinds) excluding function-local or private symbols, and CMP-INCREMENTAL-SYNC-ENGINE must backfill existing index.db caches non-destructively via metadata.key = 'ast_constants_indexed' without invalidating warm spec_embeddings."
+        test_binding: "tests/test_ast_constants.py::test_polyglot_public_module_constants_and_type_aliases_indexed"
+vcs:
+  branch: main
+  base_commit: 427b5a958cd38b8c3592c331e1e88130810cbeb5
+---
+= SpecDelta: Index Polyglot Public Module Constants and Type Aliases in Code Symbols
+:toc: left
+
+== Problem Statement
+
+`AstGrepIndexer._extract_sg_symbols_from_block` (`src/eidos/core/index/ast_indexer.py`) currently extracts module-level `variable` bindings exclusively for TypeScript/JavaScript (`variable_declarator` and CommonJS `module.exports`). As a result, exported module-level constants and type aliases in Python, Rust, Go, PHP, Ruby, Kotlin, Swift, and C/C++ are absent from `code_symbols` and `specs_fts.symbols`—causing `eidos index find-symbol`, `eidos index blast-radius <Symbol>`, and `eidos context -t` to return zero matches for foundational public symbols such as `AST_LANGUAGE_MAP`, `SCHEMA_VERSION`, `pub const MAX_RETRIES`, or `type TokenMap = ...`.
+
+Meanwhile, `traversal.py` (`resolve_blast_radius_targets`) already recognizes `{"constant", "type"}` in `non_path_kinds`, and `spec_edges.py` already projects non-import defined symbols into `specs_fts.symbols`—making this an indexing-layer gap with high downstream leverage.
+
+== Proposed Specification Changes
+
+1. **`CMP-AST-SYMBOL-INDEXER` (`src/eidos/core/index/ast_indexer.py`, `src/eidos/core/index/ast_preprocess.py`, `src/eidos/core/index/ast_php.py`)**:
+   * Record `DEC-AST-MODULE-CONSTANTS-AND-TYPE-ALIASES` defining language-idiomatic constant and type-alias extraction rules and rejecting indexing arbitrary mutable function-local variables or private `_`-prefixed module state.
+   * Extend `_extract_sg_symbols_from_block` (and `extract_php_symbols` in `ast_php.py`) to emit `CodeSymbol(..., kind="constant" | "type", parent_symbol=None)` strictly at module/package/namespace scope (never nested inside functions, methods, or class bodies):
+     - **Python**: Module-scope assignments (including top-level `if TYPE_CHECKING:` / `try:` blocks) whose identifier is `UPPER_SNAKE_CASE` (`len >= 2`, e.g. `AST_LANGUAGE_MAP`), annotated with `Final` (`kind="constant"`), annotated with `TypeAlias` or declared via PEP 695 `type_alias_statement` (`kind="type"`), or explicitly exported in `__all__` (honoring `_evaluate_symbol_visibility` and `_evaluate_boundary_export`; excluding private `_`-prefixed names unless listed in `__all__` and excluding dunder metadata like `__all__`/`__version__` duplicates).
+     - **Rust**: Top-level `const_item`, `static_item` (`kind="constant"`), and `type_item` (`kind="type"`), respecting `pub` visibility.
+     - **Go**: Package-level `const_spec` (`kind="constant"`), exported uppercase `var_spec` (`kind="constant"` / `"variable"`), and `type_alias` / `type_spec` aliases (`kind="type"`).
+     - **TypeScript / TSX**: `type_alias_declaration` (`kind="type"`) alongside existing `variable_declarator` / CommonJS extraction.
+     - **PHP / Ruby / Kotlin / Swift / C / C++**: Top-level/namespace `const` and `define("NAME", ...)` (`ast_php.py`), Ruby top-level uppercase constant assignments, Kotlin/Swift top-level `const val` / `let` / `typealias`, and C/C++ top-level `constexpr` / `const` / `typedef` / `using` type aliases.
+   * Compact signatures via `_compact_variable_signature(..., max_len=200)` so multi-line dicts/tables never bloat `code_symbols` or `repo-map`.
+   * Ensure `PublicSurfaceValidator` / `ast_diff.py` treat `constant` and `type` symmetrically with `variable` so existing `== Public Surface` checks and structural AST diffing remain clean and accurate (`src/eidos/core/index/ast_diff.py` and `src/eidos/core/spec/surface_validator.py` covered via body-only / kind-set alignment where needed; no stale-symbol regressions).
+2. **`CMP-INCREMENTAL-SYNC-ENGINE` (`src/eidos/core/index/sync.py`, `src/eidos/core/index/spec_edges.py`)**:
+   * Include `kind IN ('constant', 'type')` in `_project_ast_code_symbols_into_fts` (`spec_edges.py`) so exported constants and type aliases lift both `eidos index search` and `eidos context -t`.
+   * Add a non-destructive one-time backfill flag `metadata.key = 'ast_constants_indexed'` in `check_index_dirty` and `_sync_index_locked` (`sync.py`), mirroring `ast_fts_symbols_enriched` and `test_imports_indexed` so existing `eidos/.cache/index.db` files re-extract source symbols cleanly without bumping `SCHEMA_VERSION` or discarding warm `spec_embeddings` (`DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION`).
+3. **`CAP-AST-CODE-GRAPH` (`1.21.0`)**:
+   * Bump `CAP-AST-CODE-GRAPH` to `1.21.0` and add `INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES` bound to `tests/test_ast_constants.py::test_polyglot_public_module_constants_and_type_aliases_indexed`.
+
+== Implementation Plan
+
+1. **Polyglot Constant & Type-Alias Extraction (`CMP-AST-SYMBOL-INDEXER`)**:
+   * `src/eidos/core/index/ast_preprocess.py` — Add helper predicates for Python module-scope constant/type-alias classification (`UPPER_SNAKE_CASE`, `Final`, `TypeAlias`, PEP 695 `type`) and ensure `_is_public_symbol` / `_is_component_surface_symbol` handle `constant` and `type` kinds cleanly.
+   * `src/eidos/core/index/ast_indexer.py` — Extract top-level `constant` and `type` symbols across Python, Rust, Go, TS/TSX, Ruby, Kotlin, Swift, and C/C++ using `_compact_variable_signature`, strictly excluding function/method-local variables and private `_`-prefixed names.
+   * `src/eidos/core/index/ast_php.py` — Extract top-level/namespace `const` and `define(...)` constants in PHP files.
+   * `src/eidos/core/index/ast_diff.py` *(body-only; no spec mutation — include `constant` and `type` in structural public symbol diff sets if filtered by kind)* and `src/eidos/core/index/traversal.py` *(body-only; verify `find_symbol` and `resolve_symbol_or_path_in_db` surface `constant`/`type` matches cleanly)*.
+2. **Non-Destructive Sync Backfill & FTS Projection (`CMP-INCREMENTAL-SYNC-ENGINE`)**:
+   * `src/eidos/core/index/spec_edges.py` — Include `'constant'` and `'type'` in component-defined AST symbol FTS projection (`specs_fts.symbols`).
+   * `src/eidos/core/index/sync.py` — Add `ast_constants_indexed` metadata marker in `check_index_dirty` and `_sync_index_locked` to re-index governed source files once on upgrade while preserving `spec_embeddings`.
+3. **Tests & Living Specifications**:
+   * `tests/test_ast_constants.py` — Add `test_polyglot_public_module_constants_and_type_aliases_indexed` bound to `INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES`, asserting: (a) Python `AST_LANGUAGE_MAP`-style constants, `Final`, `TypeAlias`, PEP 695 `type`, and `__all__` exports are indexed while private `_SECRET` and function-local constants are excluded; (b) Rust, Go, TS/TSX, PHP, Ruby, Kotlin, Swift, and C++ top-level constants/type aliases resolve via `find_symbol` and `context -t`; (c) `ast_constants_indexed` backfills an existing SQLite DB without wiping `spec_embeddings`; and (d) multi-line literals stay signature-compacted (`<= 200` chars).
+   * Maintain `>= 90%` per-file diff statement coverage (`POL-STATEMENT-TEST-COVERAGE`), update `eidos/architecture/components/ast-symbol-indexer.adoc`, `eidos/architecture/components/incremental-sync-engine.adoc`, and `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc`, then verify via `pytest`, `ruff`, `ty check src`, `eidos delta verify`, `eidos delta apply`, and `eidos drift --uncommitted --json`.

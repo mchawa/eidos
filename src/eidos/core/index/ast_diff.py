@@ -424,10 +424,84 @@ def _normalize_signature_for_diff(sig: str) -> str:
     return ast.unparse(tree)
 
 
-def _signature_changed(old_sig: str, new_sig: str) -> bool:
-    """Return True when two signatures differ structurally after normalizing prose-only CLI help kwargs."""
+_PHP_DEFINE_NAMED_CONST_RE = re.compile(r"\bconstant_name\s*:\s*('(?:\\.|[^'])*'|\"(?:\\.|[^\"])*\")")
+
+
+def _normalize_constant_signature_for_diff(sig: str) -> str:
+    """Strip initializer RHS values from constant declarations so value tweaks remain body-only while type/modifier edits remain structural."""
+    cleaned = re.sub(r"\s+", " ", (sig or "").strip())
+    if not cleaned:
+        return cleaned
+    is_php_define = bool(re.match(r"^\\?define\s*\(", cleaned, re.IGNORECASE))
+    if is_php_define:
+        m_named = _PHP_DEFINE_NAMED_CONST_RE.search(cleaned)
+        if m_named:
+            return f"define({m_named.group(1)})"
+    depth = 0
+    angle_depth = 0
+    in_q: str | None = None
+    esc = False
+    n = len(cleaned)
+    i = 0
+    while i < n:
+        ch = cleaned[i]
+        if in_q is not None:
+            if esc:
+                esc = False
+            elif ch == "\\" and in_q != "`":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and cleaned[i + 1] == "*":
+            end_cmt = cleaned.find("*/", i + 2)
+            i = (end_cmt + 2) if end_cmt != -1 else n
+            continue
+        if ch in ("'", '"', "`"):
+            if ch == "'" and _RUST_LIFETIME_AT_START_RE.match(cleaned[i:]):
+                i += 1
+                continue
+            in_q = ch
+            i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+            i += 1
+            continue
+        if ch in ")]}":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if ch == "<" and depth == 0:
+            next_ch = cleaned[i + 1] if i + 1 < n else ""
+            if next_ch not in ("=", "<", " "):
+                angle_depth += 1
+            i += 1
+            continue
+        if ch == ">" and depth == 0 and angle_depth > 0:
+            prev_ch = cleaned[i - 1] if i > 0 else ""
+            if prev_ch not in ("-", "="):
+                angle_depth -= 1
+            i += 1
+            continue
+        if is_php_define and depth == 1 and ch == ",":
+            return cleaned[:i].strip() + ")"
+        if depth == 0 and angle_depth == 0 and ch == "=":
+            prev_ch = cleaned[i - 1] if i > 0 else ""
+            next_ch = cleaned[i + 1] if i + 1 < n else ""
+            if prev_ch not in ("=", "!", "<", ">") and next_ch not in ("=", ">"):
+                return cleaned[:i].strip()
+        i += 1
+    return cleaned
+
+
+def _signature_changed(old_sig: str, new_sig: str, *, kind: str = "") -> bool:
+    """Return True when two signatures differ structurally after normalizing prose-only CLI help kwargs and constant values."""
     if old_sig == new_sig:
         return False
+    if kind == "constant":
+        return _normalize_constant_signature_for_diff(old_sig) != _normalize_constant_signature_for_diff(new_sig)
     if not (_CLI_HELP_KWARG_RE.search(old_sig) or _CLI_HELP_KWARG_RE.search(new_sig)):
         return True
     return _normalize_signature_for_diff(old_sig) != _normalize_signature_for_diff(new_sig)
@@ -449,7 +523,7 @@ def diff_symbol_maps(
     return PublicSymbolDiff(
         added=added,
         removed=sorted(set(old_map) - set(new_map)),
-        changed=sorted(k for k in set(old_map) & set(new_map) if _signature_changed(old_map[k], new_map[k])),
+        changed=sorted(k for k in set(old_map) & set(new_map) if _signature_changed(old_map[k], new_map[k], kind=k[0])),
         boundary_added=boundary_added,
     )
 

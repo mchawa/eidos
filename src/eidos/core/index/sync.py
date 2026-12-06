@@ -924,6 +924,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     deleted = sorted(Path(rel) for rel in db_files.keys() - disk_files)
     needs_test_imports = False
     needs_ast_fts_enrichment = False
+    needs_ast_constants_backfill = False
     if not to_update and not deleted and db_files:
         ti_row = cursor.execute("SELECT value FROM metadata WHERE key = 'test_imports_indexed';").fetchone()
         if ti_row is None or ti_row[0] != "1":
@@ -933,6 +934,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         if fts_row is None or fts_row[0] != "1":
             has_code = cursor.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;").fetchone()
             needs_ast_fts_enrichment = has_code is not None
+        const_row = cursor.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
+        if const_row is None or const_row[0] != "1":
+            has_code_c = cursor.execute(
+                "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
+            ).fetchone()
+            needs_ast_constants_backfill = has_code_c is not None
 
     current_cfg_sha = _compute_repo_config_sha256(index.eidos_dir, index.root)
     cfg_meta_row = cursor.execute("SELECT value FROM metadata WHERE key = 'repo_config_sha256';").fetchone()
@@ -961,6 +968,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         or len(deleted) > 0
         or needs_test_imports
         or needs_ast_fts_enrichment
+        or needs_ast_constants_backfill
         or config_changed
         or composer_changed
         or cochange_dirty
@@ -1076,11 +1084,16 @@ def _sync_index_locked(
         needs_fts_fast = (fts_fast_row is None or fts_fast_row[0] != "1") and conn.execute(
             "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
         ).fetchone() is not None
+        const_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
+        needs_const_fast = (const_fast_row is None or const_fast_row[0] != "1") and conn.execute(
+            "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
+        ).fetchone() is not None
         composer_dirty, _ = _check_php_composer_dirty(conn, index.root, ws_exclude, repo_config=cfg)
         cc_cfg = cfg.context.cochange
         if (
             not needs_ti
             and not needs_fts_fast
+            and not needs_const_fast
             and not composer_dirty
             and is_cochange_dirty(
                 conn,
@@ -1137,6 +1150,28 @@ def _sync_index_locked(
             else:
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
             stats.pruned_deleted += 1
+
+        const_meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
+        const_marker_missing = const_meta_row is None or const_meta_row[0] != "1"
+        has_indexed_code_source = (
+            conn.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;").fetchone() is not None
+        )
+        needs_const_backfill = const_marker_missing and has_indexed_code_source
+        if needs_const_backfill and not force:
+            seen_code_paths = {
+                resolved
+                for p in to_update
+                if p.suffix != ".adoc" and (resolved := _safe_resolve_or_none(p)) is not None
+            }
+            for (src_rel,) in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' ORDER BY rel_path;"
+            ).fetchall():
+                src_path = index.root / src_rel
+                if _safe_is_file(src_path):
+                    resolved_src = _safe_resolve_or_none(src_path)
+                    if resolved_src is not None and resolved_src not in seen_code_paths:
+                        to_update.append(src_path)
+                        seen_code_paths.add(resolved_src)
 
         spec_updates = [p for p in to_update if p.suffix == ".adoc"]
         code_updates = [p for p in to_update if p.suffix != ".adoc"]
@@ -1635,10 +1670,17 @@ def _sync_index_locked(
             or code_deleted
             or config_changed
             or needs_fts_backfill
+            or needs_const_backfill
         ):
             fts_target_ids: set[str] | None = None
             if not (
-                force or specs_deleted or code_deleted or any_doc_id_renamed or config_changed or needs_fts_backfill
+                force
+                or specs_deleted
+                or code_deleted
+                or any_doc_id_renamed
+                or config_changed
+                or needs_fts_backfill
+                or needs_const_backfill
             ):
                 fts_target_ids = set(updated_spec_doc_ids)
                 if processed_code:
@@ -1670,6 +1712,8 @@ def _sync_index_locked(
             )
             if needs_fts_backfill:
                 conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_fts_symbols_enriched', '1');")
+            if const_marker_missing or force:
+                conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_constants_indexed', '1');")
 
         if spec_updates:
             conn.execute(

@@ -432,7 +432,9 @@ class ArchitecturalIndex:
                     UNION
                     SELECT symbol, entity_id, kind FROM code_symbols WHERE kind NOT IN ('import', 'namespace')
                     UNION
-                    SELECT parent_symbol || '.' || symbol, entity_id, 'method'
+                    SELECT parent_symbol || CASE WHEN file_path LIKE '%.php' OR (file_path LIKE '%.rb' AND kind = 'constant') THEN '::' ELSE '.' END || symbol,
+                           entity_id,
+                           CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END
                     FROM code_symbols
                     WHERE kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request') AND parent_symbol != ''
                 )
