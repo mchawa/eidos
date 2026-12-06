@@ -76,6 +76,8 @@ from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _is_dir_excluded_by_patterns,
     _is_test_dir_segment,
+    _safe_is_file,
+    _safe_resolve_or_none,
     discover_nested_subproject_prefixes,
     discover_nested_subproject_roots,
     expand_brace_globs,
@@ -339,10 +341,8 @@ def _extract_test_include_targets(
                 if ws_exclude and _is_dir_excluded_by_patterns(prefix, ws_exclude):
                     continue
                 full_p = os.path.normpath(os.path.join(root_str, prefix))
-                try:
-                    if not Path(full_p).resolve().is_relative_to(root_res):
-                        continue
-                except OSError:
+                resolved_full = _safe_resolve_or_none(Path(full_p))
+                if resolved_full is None or not resolved_full.is_relative_to(root_res):
                     continue
                 if full_p not in nested_dir_strs and full_p not in seen_dirs and os.path.isdir(full_p):
                     seen_dirs.add(full_p)
@@ -351,10 +351,8 @@ def _extract_test_include_targets(
                 if ws_exclude and is_excluded_by_config(pat, ws_exclude):
                     continue
                 full_p = os.path.normpath(os.path.join(root_str, pat))
-                try:
-                    if not Path(full_p).resolve().is_relative_to(root_res):
-                        continue
-                except OSError:
+                resolved_full = _safe_resolve_or_none(Path(full_p))
+                if resolved_full is None or not resolved_full.is_relative_to(root_res):
                     continue
                 if full_p in nested_dir_strs:
                     continue
@@ -388,10 +386,10 @@ def _extract_test_include_targets(
                 if full_f in seen_files:
                     continue
                 p_full = Path(full_f)
-                try:
-                    if p_full.is_symlink() or not p_full.resolve().is_relative_to(root_res):
-                        continue
-                except OSError:
+                if p_full.is_symlink():
+                    continue
+                resolved_full = _safe_resolve_or_none(p_full)
+                if resolved_full is None or not resolved_full.is_relative_to(root_res):
                     continue
                 rel_f = os.path.relpath(full_f, root_str).replace("\\", "/")
                 if ws_exclude and is_excluded_by_config(rel_f, ws_exclude):
@@ -1807,12 +1805,11 @@ def _sync_index_locked(
         ).fetchall():
             if not tb_sym:
                 continue
-            try:
-                abs_tb = (index.root / str(tb_sym).strip()).resolve()
-                rel_tb = abs_tb.relative_to(root_res).as_posix()
-            except (OSError, ValueError):
+            abs_tb = _safe_resolve_or_none(index.root / str(tb_sym).strip())
+            if abs_tb is None or not abs_tb.is_relative_to(root_res):
                 continue
-            if abs_tb.is_file() and abs_tb.suffix.lower() in _CODE_EXTS:
+            rel_tb = abs_tb.relative_to(root_res).as_posix()
+            if _safe_is_file(abs_tb) and abs_tb.suffix.lower() in _CODE_EXTS:
                 if nested_prefixes and rel_tb.startswith(nested_prefixes):
                     continue
                 if ws_exclude and is_excluded_by_config(rel_tb, ws_exclude):

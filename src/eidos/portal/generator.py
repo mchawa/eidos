@@ -14,7 +14,7 @@ from eidos.core.spec.parser import (
     strip_asciidoc_comments,
 )
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import load_project, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import _safe_is_file, _safe_resolve_or_none, load_project, resolve_spec_and_repo_roots
 from eidos.portal.mermaid import (
     GENERIC_TIERS as GENERIC_TIERS,
 )
@@ -134,12 +134,9 @@ def _to_repo_rel_posix(raw_path: str | Path, repo_root_resolved: Path) -> str:
     """Normalize a path to a repository-relative POSIX string when inside repo_root."""
     p = Path(raw_path)
     if p.is_absolute():
-        try:
-            resolved = p.resolve()
-            if resolved.is_relative_to(repo_root_resolved):
-                return resolved.relative_to(repo_root_resolved).as_posix()
-        except OSError:
-            pass
+        resolved = _safe_resolve_or_none(p)
+        if resolved is not None and resolved.is_relative_to(repo_root_resolved):
+            return resolved.relative_to(repo_root_resolved).as_posix()
         if p.is_relative_to(repo_root_resolved):
             return p.relative_to(repo_root_resolved).as_posix()
         return p.as_posix()
@@ -1123,28 +1120,25 @@ def _extract_design_systems(
             )
             rejected_outside = False
             for candidate in candidates:
-                try:
-                    cand_resolved = candidate.resolve()
-                except OSError:
+                cand_resolved = _safe_resolve_or_none(candidate)
+                if cand_resolved is None:
                     continue
                 if not cand_resolved.is_relative_to(repo_root_resolved):
                     rejected_outside = True
                     continue
-                if cand_resolved.is_file():
+                if _safe_is_file(cand_resolved):
                     tokens_file = cand_resolved
                     break
             if tokens_file is None and rejected_outside:
                 tokens_warning = f"Blocked tokens.manifest '{cand_rel}': path resolves outside repository root."
         else:
             default_tokens = sys_dir / "tokens.json"
-            try:
-                default_resolved = default_tokens.resolve()
+            default_resolved = _safe_resolve_or_none(default_tokens)
+            if default_resolved is not None:
                 if not default_resolved.is_relative_to(repo_root_resolved):
                     tokens_warning = "Blocked default tokens.json: path resolves outside repository root."
-                elif default_resolved.is_file():
+                elif _safe_is_file(default_resolved):
                     tokens_file = default_resolved
-            except OSError:
-                tokens_file = None
 
         tokens_data: dict[str, Any] = {}
         if tokens_file is not None and tokens_file.is_file():

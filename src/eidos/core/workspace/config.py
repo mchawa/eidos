@@ -769,7 +769,7 @@ def _validate_portal_out_dir(raw_out_dir: str, *, repo_root: Path | None = None)
                         "which is forbidden to prevent repository escape."
                     )
             resolved_target = cur.resolve()
-        except (OSError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             return f"Property 'portal.build.out_dir': invalid path '{raw_out_dir}' ({exc})."
         if resolved_target == root_res or not resolved_target.is_relative_to(root_res):
             return f"Property 'portal.build.out_dir': '{raw_out_dir}' escapes the repository root '{root_res}'."

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import fnmatch
 import re
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _glob_with_py312_recursive_star,
+    _safe_is_file,
     _safe_rel_parts,
     _safe_resolve_or_none,
     has_brace_glob,
@@ -122,14 +122,13 @@ def _expand_single_context_file_pattern(
     pat = "/".join(norm_segs)
 
     existing_matches: list[str] = []
-    with contextlib.suppress(OSError):
-        for candidate in _glob_with_py312_recursive_star(resolved_root, pat):
-            if not candidate.is_file():
-                continue
-            rel_parts = _safe_rel_parts(candidate, resolved_root)
-            if rel_parts is None or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
-                continue
-            existing_matches.append("/".join(rel_parts))
+    for candidate in _glob_with_py312_recursive_star(resolved_root, pat):
+        if not _safe_is_file(candidate):
+            continue
+        rel_parts = _safe_rel_parts(candidate, resolved_root)
+        if rel_parts is None or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
+            continue
+        existing_matches.append("/".join(rel_parts))
 
     if existing_matches or existing_only:
         return sorted(dict.fromkeys(existing_matches))

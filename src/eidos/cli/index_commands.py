@@ -33,6 +33,7 @@ from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.index.storage import normalize_confidence_level, provenance_to_confidence
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _safe_is_file,
     _safe_rel_parts,
     discover_nested_subproject_roots,
     expand_brace_globs,
@@ -103,7 +104,7 @@ def _expand_affected_test_file_targets(
         matched_for_item: list[str] = []
         excluded_existing = False
         for variant in variants:
-            if not any(ch in variant for ch in ("*", "?")) and (resolved_root / variant).is_file():
+            if not any(ch in variant for ch in ("*", "?")) and _safe_is_file(resolved_root / variant):
                 nv = normalize_rel_path(variant)
                 if any(part in STANDARD_EXCLUDED_DIRS for part in nv.split("/")) or (
                     ws_exclude and is_excluded_by_config(nv, ws_exclude)
@@ -114,12 +115,16 @@ def _expand_affected_test_file_targets(
                     matched_for_item.append(nv)
                 continue
             candidates = _glob_with_py312_recursive_star(resolved_root, variant)
-            if not any(c.is_file() for c in candidates) and "[" in variant and any(ch in variant for ch in ("*", "?")):
+            if (
+                not any(_safe_is_file(c) for c in candidates)
+                and "[" in variant
+                and any(ch in variant for ch in ("*", "?"))
+            ):
                 escaped_variant = _escape_glob_brackets(variant)
                 if escaped_variant != variant:
                     candidates = _glob_with_py312_recursive_star(resolved_root, escaped_variant)
             for cand in candidates:
-                if not cand.is_file():
+                if not _safe_is_file(cand):
                     continue
                 rel_parts = _safe_rel_parts(cand, resolved_root)
                 if rel_parts is None:

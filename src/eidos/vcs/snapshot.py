@@ -14,7 +14,7 @@ from typing import Any
 
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import extract_frontmatter
-from eidos.core.workspace.project import is_safe_git_ref
+from eidos.core.workspace.project import _safe_resolve_or_none, is_safe_git_ref
 
 
 def _safe_extract_member(tf: tarfile.TarFile, member: tarfile.TarInfo, snap_root: Path, snap_res: Path) -> None:
@@ -82,15 +82,17 @@ def _materialize_snapshot_symlink(
                     raw_target
                     and "\x00" not in raw_target
                     and not os.path.isabs(raw_target)
-                    and not raw_target.startswith("/")
+                    and not Path(raw_target).anchor
+                    and not raw_target.startswith(("/", "\\"))
+                    and not (len(raw_target) >= 2 and raw_target[0].isalpha() and raw_target[1] == ":")
                 ):
                     norm_joined = posixpath.normpath(
                         posixpath.join(posixpath.dirname("/".join(raw_parts)), raw_target.replace("\\", "/"))
                     )
                     if norm_joined != ".." and not norm_joined.startswith("../"):
-                        with contextlib.suppress(OSError, RuntimeError):
-                            if (dest.parent / raw_target).resolve().is_relative_to(snap_res):
-                                target = raw_target
+                        resolved_target = _safe_resolve_or_none(dest.parent / raw_target)
+                        if resolved_target is not None and resolved_target.is_relative_to(snap_res):
+                            target = raw_target
     os.symlink(target, dest)
     return dest
 
@@ -219,19 +221,20 @@ def _materialize_head_snapshot(
 
         # Post-verification pass to neutralize multi-hop symlink chains and ELOOP cycles
         for _ in range(len(created_symlinks) + 1):
-            replaced_any = False
-            for sym_dest in created_symlinks:
-                if not sym_dest.is_symlink():
-                    continue
-                escaped = True
-                with contextlib.suppress(OSError, RuntimeError):
-                    escaped = not sym_dest.resolve().is_relative_to(snap_res)
-                if escaped:
-                    sym_dest.unlink(missing_ok=True)
-                    sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
-                    replaced_any = True
-            if not replaced_any:
+            to_replace = [
+                sym_dest
+                for sym_dest in created_symlinks
+                if sym_dest.is_symlink()
+                and (
+                    (resolved_sym := _safe_resolve_or_none(sym_dest)) is None
+                    or not resolved_sym.is_relative_to(snap_res)
+                )
+            ]
+            if not to_replace:
                 break
+            for sym_dest in to_replace:
+                sym_dest.unlink(missing_ok=True)
+                sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
     except OSError:
         tmp_dir.cleanup()
         return None

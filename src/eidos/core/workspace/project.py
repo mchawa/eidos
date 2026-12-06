@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import os
 import secrets
 import subprocess
+import sys
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -453,13 +455,13 @@ def check_not_symlink(
                 raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
             stop_raw.add(bound)
             stop_raw.add(bound.absolute())
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, RuntimeError):
                 stop_resolved.add(bound.resolve(strict=False))
 
     if stop_raw or stop_resolved:
         if path in stop_raw or path.absolute() in stop_raw:
             return
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, RuntimeError):
             if path.resolve(strict=False) in stop_resolved:
                 return
 
@@ -478,7 +480,7 @@ def check_not_symlink(
         if stop_raw or stop_resolved:
             if parent in stop_raw or parent.absolute() in stop_raw:
                 break
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, RuntimeError):
                 if parent.resolve(strict=False) in stop_resolved:
                     break
 
@@ -658,10 +660,34 @@ def is_excluded_by_config(
     return any(_match_exclude_pattern(norm, pat) for pat in patterns)
 
 
+def _has_symlink_loop(path: Path) -> bool:
+    """Return True if ``path`` (or an ancestor) hits an ``ELOOP`` symlink cycle across Python 3.11-3.15."""
+    try:
+        path.stat()
+    except OSError as exc:
+        return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+    return False
+
+
+def _safe_is_file(path: Path) -> bool:
+    """Return ``path.is_file()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_file()
+    return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    """Return ``path.is_dir()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.is_dir()
+    return False
+
+
 def _safe_resolve_or_none(path: Path) -> Path | None:
-    """Resolve ``path`` or return ``None`` on ``OSError`` or Python 3.11-3.12 ``RuntimeError`` symlink loops."""
-    with contextlib.suppress(OSError, RuntimeError):
-        return path.resolve()
+    """Resolve ``path`` or return ``None`` on ``OSError``, ``ValueError``, or symlink loops across Python 3.11-3.15."""
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        if not _has_symlink_loop(path):
+            return path.resolve()
     return None
 
 
@@ -674,8 +700,13 @@ def _safe_rel_parts(path: Path, resolved_root: Path) -> tuple[str, ...] | None:
 
 
 def _glob_with_py312_recursive_star(base_dir: Path, pat: str) -> list[Path]:
-    """Expand ``pat`` under ``base_dir``, appending ``/*`` on trailing ``/**`` so Python 3.11/3.12 matches files."""
-    pats = [pat, "**/*"] if pat == "**" else ([pat, f"{pat}/*"] if pat.endswith("/**") else [pat])
+    """Expand ``pat`` under ``base_dir``, appending ``/*`` on trailing ``/**`` for Python < 3.13."""
+    pats = [pat]
+    if sys.version_info < (3, 13):
+        if pat == "**":
+            pats.append("**/*")
+        elif pat.endswith("/**"):
+            pats.append(f"{pat}/*")
     seen: dict[Path, None] = {}
     for gp in pats:
         with contextlib.suppress(OSError, RuntimeError, ValueError, NotImplementedError):
@@ -721,8 +752,10 @@ def discover_nested_subproject_roots(
                 continue
         next_dirs: list[str] = []
         for d in dirnames:
+            if d in skip_dirs or d.startswith("."):
+                continue
             resolved_d = _safe_resolve_or_none(cur / d)
-            if resolved_d is None or d in skip_dirs or d.startswith(".") or resolved_d in ignored_dirs:
+            if resolved_d is None or resolved_d in ignored_dirs:
                 continue
             if sub_excl:
                 rel_child = (cur / d).relative_to(root).as_posix()
@@ -1204,19 +1237,24 @@ def is_polyglot_test_file(
     )
     if effective_root is not None:
         candidate_p = (effective_root / p) if not p.is_absolute() else p
-        target_p = candidate_p.resolve()
+        target_p = _safe_resolve_or_none(candidate_p)
+        if target_p is None:
+            return False
         try:
             rel_path = target_p.relative_to(effective_root)
         except ValueError:
             if not p.is_absolute():
                 return False
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, RuntimeError):
                 if p.is_symlink() and p.parent.resolve().is_relative_to(effective_root):
                     return False
             rel_path = p
     elif p.is_absolute():
+        resolved_abs = _safe_resolve_or_none(p)
+        if resolved_abs is None:
+            return False
         try:
-            rel_path = p.resolve().relative_to(Path.cwd().resolve())
+            rel_path = resolved_abs.relative_to(Path.cwd().resolve())
         except ValueError:
             rel_path = p
     else:
@@ -1402,15 +1440,11 @@ def discover_polyglot_test_files(
         cur = Path(dirpath)
         next_dirs: list[str] = []
         for d in sorted(dirnames):
+            if d in STANDARD_EXCLUDED_DIRS or d.startswith("."):
+                continue
             child = cur / d
             resolved_child = _safe_resolve_or_none(child)
-            if (
-                resolved_child is None
-                or d in STANDARD_EXCLUDED_DIRS
-                or d.startswith(".")
-                or resolved_child in nested_roots
-                or is_dotnet_bin_dir(child)
-            ):
+            if resolved_child is None or resolved_child in nested_roots or is_dotnet_bin_dir(child):
                 continue
             if ws_exclude:
                 try:
@@ -1424,7 +1458,7 @@ def discover_polyglot_test_files(
 
         for fn in sorted(filenames):
             file_path = cur / fn
-            if not file_path.is_file():
+            if not _safe_is_file(file_path):
                 continue
             try:
                 norm_rel = file_path.relative_to(root).as_posix()
@@ -1492,19 +1526,23 @@ def is_test_binding_path_allowed(
 ) -> tuple[bool, Path | None]:
     """Verify ``rel_file`` stays strictly inside ``repo_root`` and is not excluded by ``eidos/eidos.yaml``."""
     raw_str = str(rel_file or "").strip()
-    if not raw_str or Path(raw_str).is_absolute() or raw_str.startswith(("/", "\\")):
+    if (
+        not raw_str
+        or "\x00" in raw_str
+        or Path(raw_str).is_absolute()
+        or bool(Path(raw_str).anchor)
+        or raw_str.startswith(("/", "\\"))
+        or (len(raw_str) >= 2 and raw_str[0].isalpha() and raw_str[1] == ":")
+    ):
         return False, None
     norm_input = normalize_rel_path(raw_str)
     if not norm_input or norm_input.upper() in _PLACEHOLDER_PATHS:
         return False, None
     root_res = repo_root.resolve()
-    try:
-        abs_p = (repo_root / norm_input).resolve()
-        if not abs_p.is_relative_to(root_res) or abs_p == root_res:
-            return False, None
-        norm_rel = abs_p.relative_to(root_res).as_posix()
-    except (OSError, RuntimeError, ValueError):
+    abs_p = _safe_resolve_or_none(repo_root / norm_input)
+    if abs_p is None or not abs_p.is_relative_to(root_res) or abs_p == root_res:
         return False, None
+    norm_rel = abs_p.relative_to(root_res).as_posix()
 
     if repo_config is not None:
         cfg = repo_config

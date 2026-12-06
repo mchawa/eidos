@@ -7,7 +7,7 @@ from typing import Any
 import orjson
 
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.workspace.project import resolve_spec_and_repo_roots
+from eidos.core.workspace.project import _safe_resolve_or_none, resolve_spec_and_repo_roots
 
 VALID_DTCG_TYPES = frozenset(
     {
@@ -58,8 +58,8 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
             parent_id = parent_ref
             if parent_ref.endswith(".adoc"):
                 for base in (doc.file_path.parent, spec_root, root_dir, repo_root):
-                    cand = (base / parent_ref).resolve()
-                    if cand in ds_docs_by_path:
+                    cand = _safe_resolve_or_none(base / parent_ref)
+                    if cand is not None and cand in ds_docs_by_path:
                         parent_id = ds_docs_by_path[cand]
                         break
             extends_map[doc.doc_id] = (parent_id, doc)
@@ -78,7 +78,14 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
 
         resolved_repo = repo_root.resolve()
         raw_norm = manifest_rel.replace("\\", "/")
-        if Path(raw_norm).is_absolute() or ".." in Path(raw_norm).parts:
+        if (
+            "\x00" in raw_norm
+            or raw_norm.startswith("/")
+            or Path(raw_norm).is_absolute()
+            or bool(Path(raw_norm).anchor)
+            or (len(raw_norm) >= 2 and raw_norm[0].isalpha() and raw_norm[1] == ":")
+            or ".." in Path(raw_norm).parts
+        ):
             report.broken_references.append(
                 f"Broken tokens.manifest in {doc.file_path.name}: "
                 f"Design System '{doc.doc_id}' references '{manifest_rel}' outside repository root"
@@ -90,9 +97,8 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
         for base in (doc.file_path.parent, spec_root, root_dir, repo_root):
             cand = base / manifest_rel
             if cand.exists() or cand.is_symlink():
-                try:
-                    resolved_cand = cand.resolve()
-                except OSError:
+                resolved_cand = _safe_resolve_or_none(cand)
+                if resolved_cand is None:
                     continue
                 if not resolved_cand.is_relative_to(resolved_repo):
                     escaped_repo = True

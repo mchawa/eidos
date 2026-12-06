@@ -24,6 +24,7 @@ from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _glob_with_py312_recursive_star,
+    _safe_resolve_or_none,
     expand_brace_globs,
     is_dotnet_bin_dir,
 )
@@ -33,7 +34,14 @@ PUBLIC_SURFACE_EXTRACTOR_VERSION = "2"
 
 def _safe_glob(base: Path, pattern: str) -> list[Path]:
     """Safely expand a relative glob pattern against ``base`` without crashing on absolute/invalid patterns."""
-    if not pattern or pattern.startswith(("/", "\\")) or Path(pattern).is_absolute():
+    if (
+        not pattern
+        or "\x00" in pattern
+        or pattern.startswith(("/", "\\"))
+        or Path(pattern).is_absolute()
+        or bool(Path(pattern).anchor)
+        or (len(pattern) >= 2 and pattern[0].isalpha() and pattern[1] == ":")
+    ):
         return []
     matches = _glob_with_py312_recursive_star(base, pattern)
     if not matches and "[" in pattern and any(ch in pattern for ch in ("*", "?")):
@@ -483,8 +491,10 @@ class PublicSurfaceValidator:
         include_component_internal: bool = True,
     ) -> tuple[set[str], set[str], set[str], dict[str, set[str]], dict[str, set[str]]]:
         """Return cached (defined_symbols, defined_classes, defined_methods, methods_by_class, base_classes_by_class)."""
+        resolved_file = _safe_resolve_or_none(code_file)
+        if resolved_file is None:
+            return set(), set(), set(), {}, {}
         try:
-            resolved_file = code_file.resolve()
             st = resolved_file.stat()
         except OSError:
             return set(), set(), set(), {}, {}

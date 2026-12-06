@@ -306,6 +306,9 @@ def test_commit_range_snapshot_export_ignore_sqlite_backup_and_gitattributes(tmp
                 # Multi-hop escape & ELOOP symlinks are replaced with safe sentinel files inside snap_root
                 assert not (snap_root / "a_link").is_symlink()
                 assert "__eidos_outside_symlink__" in (snap_root / "a_link").read_text(encoding="utf-8")
+                assert not (snap_root / "cyc_a").is_symlink()
+                assert not (snap_root / "cyc_b").is_symlink()
+                assert "__eidos_outside_symlink__" in (snap_root / "cyc_a").read_text(encoding="utf-8")
                 assert (snap_root / "a_link").resolve().is_relative_to(snap_root.resolve())
                 assert (snap_root / "cyc_a").resolve().is_relative_to(snap_root.resolve())
                 assert (snap_root / "cyc_b").resolve().is_relative_to(snap_root.resolve())
@@ -351,6 +354,34 @@ def test_commit_range_snapshot_export_ignore_sqlite_backup_and_gitattributes(tmp
     (sym_sandbox / "existing.txt").write_text("keep\n", encoding="utf-8")
     _materialize_snapshot_symlink(repo, "deadbeef", "existing.txt", sym_sandbox)
     assert (sym_sandbox / "existing.txt").read_text(encoding="utf-8") == "keep\n"
+    import subprocess as _sp
+
+    bs_sha = (
+        _sp.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=repo,
+            input=b"\\Users\\Public\\secret.txt",
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+    drv_sha = (
+        _sp.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=repo,
+            input=b"C:secret.txt",
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+    _materialize_snapshot_symlink(repo, bs_sha, "win_root_rel", sym_sandbox)
+    _materialize_snapshot_symlink(repo, drv_sha, "win_drive_rel", sym_sandbox)
+    assert os.readlink(sym_sandbox / "win_root_rel") == "__eidos_outside_symlink__"
+    assert os.readlink(sym_sandbox / "win_drive_rel") == "__eidos_outside_symlink__"
 
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w") as tw:

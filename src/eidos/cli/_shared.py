@@ -1,6 +1,5 @@
 """Shared CLI primitives: the Rich console, help-panel names, path resolution, and repo config helpers (CMP-CLI-APP)."""
 
-import contextlib
 import os
 import re
 import subprocess
@@ -21,6 +20,8 @@ from eidos.core.workspace.config import (
 from eidos.core.workspace.project import (
     _glob_with_py312_recursive_star,
     _has_eidos_markers,
+    _safe_is_dir,
+    _safe_is_file,
     discover_nested_subproject_roots,
     expand_brace_globs,
     find_git_root,
@@ -514,18 +515,17 @@ def _escape_glob_brackets(pattern: str) -> str:
 
 def _dir_matches_glob_variants(base_dir: Path, variants: list[str], *, want_files: bool) -> bool:
     """Return True if any brace-expanded ``variant`` matches an existing file or directory under ``base_dir``."""
-    pred = Path.is_file if want_files else Path.is_dir
+    pred = _safe_is_file if want_files else _safe_is_dir
     for variant in variants:
-        with contextlib.suppress(OSError):
-            if not any(ch in variant for ch in ("*", "?")) and pred(base_dir / variant):
-                return True
-            matches = [p for p in _glob_with_py312_recursive_star(base_dir, variant) if pred(p)]
-            if not matches and "[" in variant and any(ch in variant for ch in ("*", "?")):
-                escaped = _escape_glob_brackets(variant)
-                if escaped != variant:
-                    matches = [p for p in _glob_with_py312_recursive_star(base_dir, escaped) if pred(p)]
-            if matches:
-                return True
+        if not any(ch in variant for ch in ("*", "?")) and pred(base_dir / variant):
+            return True
+        matches = [p for p in _glob_with_py312_recursive_star(base_dir, variant) if pred(p)]
+        if not matches and "[" in variant and any(ch in variant for ch in ("*", "?")):
+            escaped = _escape_glob_brackets(variant)
+            if escaped != variant:
+                matches = [p for p in _glob_with_py312_recursive_star(base_dir, escaped) if pred(p)]
+        if matches:
+            return True
     return False
 
 

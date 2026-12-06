@@ -1,30 +1,35 @@
 ---
 type: agent/memory
 id: MEM-GUARD-PYTHON-3-11-3-12-PATH-RESOLVE-F969
-title: Guard Python 3.11-3.12 Path.resolve RuntimeError and trailing /** globs
+title: Use project.py symlink-loop and trailing-/** glob helpers across Python 3.11-3.15
 category: feedback
 status: active
-summary: "Wrap Path.resolve() symlink-loop checks with except (OSError, RuntimeError), and append '/*' (or '**/*') when expanding trailing '/**' patterns via Path.glob() to match files."
+summary: "Use _safe_resolve_or_none (checks errno.ELOOP for Python 3.13+ plus RuntimeError for 3.11-3.12), _safe_rel_parts, _safe_is_file, and _glob_with_py312_recursive_star in project.py."
 targets:
   entities:
     - CNT-EIDOS-CORE
     - CNT-EIDOS-VCS
     - CMP-CLI-APP
     - CMP-DRIFT-DETECTOR
+    - CMP-INCREMENTAL-SYNC-ENGINE
+    - CMP-PORTAL-SERVER
+    - CMP-PROJECT-RESOLVER
   paths:
     - src/eidos/core/workspace/project.py
     - src/eidos/vcs/snapshot.py
     - src/eidos/cli/_shared.py
+    - src/eidos/core/index/sync.py
+    - src/eidos/portal/server.py
 verified_at: "2026-12-06"
-verified_commit: 1b1ec62f01c38cad9a1e1ca05cd119465047c0e8
+verified_commit: e03aad02265a38c121cd4443e35c01fdd239bcf6
 ---
-= Memory: Guard Python 3.11-3.12 Path.resolve RuntimeError and trailing /** globs
+= Memory: Use project.py symlink-loop and trailing-/** glob helpers across Python 3.11-3.15
 :toc: left
 
 == Guidance
 
-Wrap Path.resolve() symlink-loop checks with except (OSError, RuntimeError), and append '/*' (or '**/*') when expanding trailing '/**' patterns via Path.glob() to match files.
+Use _safe_resolve_or_none, _safe_rel_parts, _safe_is_file, and _glob_with_py312_recursive_star from eidos.core.workspace.project instead of open-coding Path.resolve() or Path.glob(). Never rely on Path.resolve(strict=False) alone to detect symlink loops.
 
 == Why
 
-On Python 3.11 and 3.12 (unlike 3.13+), Path.resolve() raises RuntimeError on ELOOP symlink cycles and Path.glob('dir/**') yields only directories.
+Python 3.11-3.12 Path.resolve() raises RuntimeError on ELOOP and Path.glob('dir/**') yields only directories, whereas Python 3.13+ Path.resolve(strict=False) silently swallows ELOOP unless stat() errno.ELOOP is checked.

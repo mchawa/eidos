@@ -98,9 +98,10 @@ def build_site_cmd(
 
     generated_dir = build_static_portal(eidos_dir=spec_root, output_dir=eff_out_dir, single_file=eff_single_file)
     console.print(
-        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(generated_dir.resolve()))}"
+        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(generated_dir.resolve()))}",
+        soft_wrap=True,
     )
     if eff_single_file:
         console.print("  Mode: single-file standalone HTML")
-    console.print(f"  Entrypoint: {escape(str(generated_dir / 'index.html'))}")
-    console.print(f"  Data payload: {escape(str(generated_dir / 'data.json'))}")
+    console.print(f"  Entrypoint: {escape(str(generated_dir / 'index.html'))}", soft_wrap=True)
+    console.print(f"  Data payload: {escape(str(generated_dir / 'data.json'))}", soft_wrap=True)

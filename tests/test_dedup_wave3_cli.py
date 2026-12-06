@@ -637,6 +637,13 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
     assert res_init_col80.exit_code == 0, res_init_col80.output
     assert "[id]" in res_init_col80.output
 
+    col80_portal_out = col80_bracket_dir / "dist" / "[id]"
+    res_portal_col80 = runner.invoke(
+        app, ["portal", "build", "--path", str(col80_bracket_dir / "eidos"), "--out", str(col80_portal_out)]
+    )
+    assert res_portal_col80.exit_code == 0, res_portal_col80.output
+    assert "[id]" in res_portal_col80.output
+
     res_init_dup = runner.invoke(app, ["init", str(init_bracket_dir)])
     assert res_init_dup.exit_code == 1
     assert "✗ Initialization Failed:" in res_init_dup.output
@@ -774,6 +781,7 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     import contextlib
     import sqlite3
 
+    import eidos.core.workspace.project as project_mod
     from eidos.cli._shared import _dir_matches_glob_variants, _glob_with_py312_recursive_star
     from eidos.cli.index_commands import _expand_affected_test_file_targets
     from eidos.core.index.context_globs import _expand_single_context_file_pattern
@@ -781,6 +789,8 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     from eidos.core.index.storage import ensure_cache_schema
     from eidos.core.spec.surface_validator import _safe_glob
     from eidos.core.workspace.project import (
+        _safe_is_dir,
+        _safe_is_file,
         _safe_resolve_or_none,
         discover_polyglot_test_files,
         is_test_binding_path_allowed,
@@ -788,8 +798,12 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
 
     ws = tmp_path / "glob_ws"
     (ws / "src" / "nested").mkdir(parents=True)
+    (ws / ".hidden_skip").mkdir()
+    (ws / "node_modules").mkdir()
     f_one = ws / "src" / "nested" / "handler.py"
     f_one.write_text("def handle(): return 1\n", encoding="utf-8")
+    f_unreadable = ws / "src" / "unreadable.py"
+    f_unreadable.write_text("def blocked(): return 0\n", encoding="utf-8")
     outside_py = tmp_path / "outside.py"
     outside_py.write_text("OUT = 1\n", encoding="utf-8")
     (ws / "src" / "out_escape.py").symlink_to(outside_py)
@@ -800,7 +814,7 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     t_one = ws / "tests" / "test_handler.py"
     t_one.write_text("def test_handle(): assert True\n", encoding="utf-8")
 
-    # Cyclic directory symlink inside non-Git workspace must not raise RuntimeError on Python 3.11/3.12
+    # Cyclic directory symlink inside non-Git workspace must be rejected identically across Python 3.11-3.15
     cyc_a = ws / "cyc_a"
     cyc_b = ws / "cyc_b"
     cyc_a.symlink_to("cyc_b")
@@ -808,8 +822,23 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
 
     assert f_one in _glob_with_py312_recursive_star(ws, "**")
     assert f_one in _glob_with_py312_recursive_star(ws, "src/**")
+    assert _glob_with_py312_recursive_star(ws, "src/nested/*.py") == [f_one]
+    with monkeypatch.context() as mp_ver:
+        mp_ver.setattr(project_mod.sys, "version_info", (3, 12, 0))
+        assert f_one in _glob_with_py312_recursive_star(ws, "**")
+        assert f_one in _glob_with_py312_recursive_star(ws, "src/**")
+        assert _glob_with_py312_recursive_star(ws, "src/nested/*.py") == [f_one]
+
     assert f_one in _safe_glob(ws, "**")
     assert f_one in _safe_glob(ws, "src/**")
+    assert _safe_glob(ws, "C:*.py") == []
+    assert _safe_glob(ws, "\\Users\\Public\\*") == []
+    assert is_test_binding_path_allowed("C:tests/test_handler.py", ws) == (False, None)
+    assert is_test_binding_path_allowed("\\tests\\test_handler.py", ws) == (False, None)
+    assert is_test_binding_path_allowed("tests/bad\x00.py", ws) == (False, None)
+    assert _safe_resolve_or_none(Path("bad\x00path")) is None
+    assert _safe_is_file(Path("bad\x00path")) is False
+    assert _safe_is_dir(Path("bad\x00path")) is False
     assert f_route in _safe_glob(ws, "routes/[id]/**")
     assert _dir_matches_glob_variants(ws, ["routes/[id]/**"], want_files=True)
     expanded_routes = _expand_affected_test_file_targets(["routes/[id]/**"], ws.resolve(), ())
@@ -828,19 +857,197 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
             ws.resolve(), conn, "src/**", existing_only=True
         )
 
+        # CDR-02: PermissionError on a single entry must not abort sibling file discovery
+        orig_is_file = Path.is_file
+        orig_is_dir = Path.is_dir
+
+        def _deny_unreadable_file(self: Path) -> bool:
+            if self.name == "unreadable.py":
+                raise PermissionError("EACCES simulated")
+            return orig_is_file(self)
+
+        def _deny_unreadable_dir(self: Path) -> bool:
+            if self.name == "unreadable.py":
+                raise PermissionError("EACCES simulated")
+            return orig_is_dir(self)
+
+        with monkeypatch.context() as mp_perm:
+            mp_perm.setattr(Path, "is_file", _deny_unreadable_file)
+            mp_perm.setattr(Path, "is_dir", _deny_unreadable_dir)
+            assert _safe_is_file(f_unreadable) is False
+            assert _safe_is_dir(f_unreadable) is False
+            assert _dir_matches_glob_variants(ws, ["src/**"], want_files=True) is True
+            assert _dir_matches_glob_variants(ws, ["src/**"], want_files=False) is True
+            assert "src/nested/handler.py" in _expand_affected_test_file_targets(["src/**"], ws.resolve(), ())
+            assert "src/nested/handler.py" in _expand_single_context_file_pattern(
+                ws.resolve(), conn, "src/**", existing_only=True
+            )
+            assert "tests/test_handler.py" in discover_polyglot_test_files(ws)
+
     found_tests = discover_polyglot_test_files(ws)
     assert "tests/test_handler.py" in found_tests
-    allowed_ok, _ = is_test_binding_path_allowed("cyc_a/test_loop.py", ws)
-    assert isinstance(allowed_ok, bool)
+    assert _safe_resolve_or_none(cyc_a) is None
+    assert is_test_binding_path_allowed("cyc_a/test_loop.py", ws) == (False, None)
+
+    # Verify sibling callers across project, surface_validator, design_validation, sync, portal generator & server
+    import http.client
+    import threading
+
+    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.sync import _extract_test_include_targets, sync_index
+    from eidos.core.spec.design_validation import validate_design_systems
+    from eidos.core.spec.models import ValidationReport
+    from eidos.core.spec.surface_validator import PublicSurfaceValidator
+    from eidos.core.workspace.project import check_not_symlink, is_polyglot_test_file
+    from eidos.portal.generator import _to_repo_rel_posix, get_portal_data
+    from eidos.portal.server import EidosPortalHandler, PortalThreadingHTTPServer
+
+    assert is_polyglot_test_file(Path("cyc_a/test_loop.py"), repo_root=ws) is False
+    assert is_polyglot_test_file((ws / "cyc_a" / "test_loop.py").absolute()) is False
+    assert is_polyglot_test_file(t_one.resolve()) is True
+    check_not_symlink(f_one, root=ws, stop_at=ws)
+
+    assert PublicSurfaceValidator._extract_cached_public_surface_symbols(ws / "cyc_a" / "loop.py") == (
+        set(),
+        set(),
+        set(),
+        {},
+        {},
+    )
+    assert PublicSurfaceValidator._extract_cached_public_surface_symbols(f_one)[0] == {"handle"}
+
+    assert _to_repo_rel_posix(ws / "cyc_a" / "loop.py", ws.resolve()) == "cyc_a/loop.py"
+    assert _to_repo_rel_posix(f_one.resolve(), ws.resolve()) == "src/nested/handler.py"
+
+    # Build a minimal governed repo inside ws to exercise sync, design_validation, portal generator, and portal server
+    runner.invoke(app, ["init", str(ws), "--title", "Sibling Loop Test", "--force"])
+    ds_dir = ws / "eidos" / "design" / "systems"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    ds_path = ds_dir / "ds-loop.adoc"
+    ds_path.write_text(
+        "---\ntype: design/system\nid: DS-LOOP\ntitle: Loop DS\nstatus: active\nextends: cyc_a/base.adoc\n"
+        "tokens:\n  manifest: cyc_a\n---\n= Loop DS\n",
+        encoding="utf-8",
+    )
+    ds_drive_path = ds_dir / "ds-drive.adoc"
+    ds_drive_path.write_text(
+        "---\ntype: design/system\nid: DS-DRIVE\ntitle: Drive DS\nstatus: active\n"
+        "tokens:\n  manifest: C:tokens.json\n---\n= Drive DS\n",
+        encoding="utf-8",
+    )
+    from eidos.core.spec.parser import parse_spec_file
+
+    rep = ValidationReport(documents=[parse_spec_file(ds_path), parse_spec_file(ds_drive_path)])
+    validate_design_systems(rep, ws / "eidos")
+    assert any("cyc_a" in b for b in rep.broken_references)
+    assert any("C:tokens.json" in b for b in rep.broken_references)
+
+    dirs_out, files_out = _extract_test_include_targets(
+        ws.resolve(), ("cyc_a/**", "cyc_a/mod.py", "**/handler.py", "src/nested"), set(), ()
+    )
+    assert any(p.endswith("src/nested") for p in dirs_out)
+    assert any(p.endswith("handler.py") for p in files_out)
+
+    ds_default_path = ds_dir / "ds-default.adoc"
+    ds_default_path.write_text(
+        "---\ntype: design/system\nid: DS-DEFAULT\ntitle: Default DS\nstatus: active\n---\n= Default DS\n",
+        encoding="utf-8",
+    )
+    cap_dir = ws / "eidos" / "domains" / "core" / "capabilities"
+    cap_dir.mkdir(parents=True, exist_ok=True)
+    inv_loop_id = "INV" + "-LOOP-001"
+    inv_ok_id = "INV" + "-OK-001"
+    (cap_dir / "cap-loop.adoc").write_text(
+        "---\ntype: domain/capability\nid: CAP-LOOP\ntitle: Loop Cap\ndomain: DOM-CORE\nstatus: active\n"
+        f"invariants:\n  - id: {inv_loop_id}\n    statement: Must not crash on loop.\n"
+        "    test_binding: cyc_a/test_loop.py::test_x\n"
+        f"  - id: {inv_ok_id}\n    statement: Valid binding.\n"
+        "    test_binding: tests/test_handler.py::test_handle\n---\n= Loop Cap\n",
+        encoding="utf-8",
+    )
+
+    idx = ArchitecturalIndex(repo_root=ws, eidos_dir=ws / "eidos")
+    try:
+        sync_index(idx, force=True)
+    finally:
+        idx.close()
+
+    pdata = get_portal_data(ws / "eidos")
+    assert isinstance(pdata, dict)
+
+    static_dir_path = tmp_path / "static_portal"
+    static_dir_path.mkdir()
+    (static_dir_path / "ok.js").write_text("console.log(1);\n", encoding="utf-8")
+    denied_js = static_dir_path / "denied.js"
+    denied_js.write_text("secret();\n", encoding="utf-8")
+    (static_dir_path / "cyc_a").symlink_to("cyc_b")
+    (static_dir_path / "cyc_b").symlink_to("cyc_a")
+
+    class _TestPortalHandler(EidosPortalHandler):
+        eidos_dir = ws / "eidos"
+        static_dir = static_dir_path
+
+    httpd = PortalThreadingHTTPServer(("127.0.0.1", 0), _TestPortalHandler)
+    httpd.portal_bound_host = "127.0.0.1"
+    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        port = httpd.server_address[1]
+        hc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hc.request("GET", "/ok.js")
+        assert hc.getresponse().status == 200
+        hc.close()
+        orig_read_bytes = Path.read_bytes
+
+        def _deny_read(self: Path) -> bytes:
+            if self.name == "denied.js":
+                raise PermissionError("EACCES on static file")
+            return orig_read_bytes(self)
+
+        with monkeypatch.context() as mp_rb:
+            mp_rb.setattr(Path, "read_bytes", _deny_read)
+            hc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            hc.request("GET", "/denied.js")
+            assert hc.getresponse().status == 403
+            hc.close()
+        hc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hc.request("GET", "/cyc_a/app.js")
+        assert hc.getresponse().status == 400
+        hc.close()
+        hc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hc.request(
+            "POST",
+            "/api/validate",
+            body=b'{"dir": "cyc_a"}',
+            headers={"Content-Type": "application/json", "Content-Length": "16"},
+        )
+        assert hc.getresponse().status == 400
+        hc.close()
+        nul_body = b'{"dir": "eidos\\u0000evil"}'
+        hc = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hc.request(
+            "POST",
+            "/api/validate",
+            body=nul_body,
+            headers={"Content-Type": "application/json", "Content-Length": str(len(nul_body))},
+        )
+        assert hc.getresponse().status == 400
+        hc.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    from eidos.core.workspace.config import validate_config_data
 
     orig_resolve = Path.resolve
 
-    def _raise_eloop_on_cyc(self: Path, strict: bool = False) -> Path:
-        if "cyc_a" in self.parts:
+    def _raise_eloop_on_handler(self: Path, strict: bool = False) -> Path:
+        if self.name in ("handler.py", "dist"):
             raise RuntimeError(f"Symlink loop from {self}")
         return orig_resolve(self, strict=strict)
 
     with monkeypatch.context() as mp:
-        mp.setattr(Path, "resolve", _raise_eloop_on_cyc)
-        assert _safe_resolve_or_none(cyc_a) is None
-        assert is_test_binding_path_allowed("cyc_a/test_loop.py", ws) == (False, None)
+        mp.setattr(Path, "resolve", _raise_eloop_on_handler)
+        assert _safe_resolve_or_none(f_one) is None
+        cfg_errs = validate_config_data({"version": 1, "portal": {"build": {"out_dir": "dist"}}}, repo_root=ws)
+        assert any("portal.build.out_dir" in e for e in cfg_errs)

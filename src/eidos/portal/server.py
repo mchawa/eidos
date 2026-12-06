@@ -23,6 +23,8 @@ from eidos.core.index.storage import get_cached_spec_document
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _safe_is_file,
+    _safe_resolve_or_none,
     discover_nested_subproject_roots,
     extract_entity_paths,
     is_dotnet_bin_dir,
@@ -573,18 +575,21 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         elif self.static_dir is not None:
             import mimetypes
 
-            try:
-                static_root = self.static_dir.resolve()
-                rel_path = path.lstrip("/")
-                full_path = (static_root / rel_path).resolve()
-            except (ValueError, OSError):
+            static_root = _safe_resolve_or_none(self.static_dir)
+            rel_path = path.lstrip("/")
+            full_path = _safe_resolve_or_none(static_root / rel_path) if static_root is not None else None
+            if static_root is None or full_path is None:
                 self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid static asset path.")
                 return
             if not full_path.is_relative_to(static_root):
                 self._safe_send_error(HTTPStatus.FORBIDDEN, "Access denied.")
                 return
-            if full_path.is_file():
-                payload = full_path.read_bytes()
+            if _safe_is_file(full_path):
+                try:
+                    payload = full_path.read_bytes()
+                except OSError:
+                    self._safe_send_error(HTTPStatus.FORBIDDEN, "Access denied.")
+                    return
                 mime_type = mimetypes.guess_type(str(full_path))[0] or "application/octet-stream"
                 self._write_response(HTTPStatus.OK, mime_type, payload)
                 return
@@ -626,12 +631,11 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
 
         resolved_eidos = self.eidos_dir.resolve()
         target_dir_str = str(payload.get("dir") or resolved_eidos.name)
-        try:
-            raw_target = Path(target_dir_str)
-            target_dir = (
-                raw_target.resolve() if raw_target.is_absolute() else (resolved_eidos.parent / raw_target).resolve()
-            )
-        except (ValueError, OSError):
+        raw_target = Path(target_dir_str)
+        target_dir = _safe_resolve_or_none(
+            raw_target if raw_target.is_absolute() else (resolved_eidos.parent / raw_target)
+        )
+        if target_dir is None:
             self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid target directory path.")
             return
         if target_dir != resolved_eidos:
