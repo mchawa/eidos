@@ -138,6 +138,7 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
     # 5. Root --help preserves exact visual panel ordering, global -p propagation, and stub/real help parity.
     help_res = runner.invoke(app, ["--help"])
     assert help_res.exit_code == 0
+    plain_help = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", help_res.output)
     for panel_title in (
         "Setup & Workspace",
         "Governance & Verification",
@@ -146,7 +147,7 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
         "Living Web Portal",
         "Agent Ecosystem & Plugins",
     ):
-        assert panel_title in help_res.output
+        assert panel_title in plain_help
     expected_help_order = (
         "info",
         "doctor",
@@ -164,7 +165,7 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
     )
     positions = []
     for cmd_name in expected_help_order:
-        m = re.search(rf"│\s+{re.escape(cmd_name)}\s+", help_res.output)
+        m = re.search(rf"│\s+{re.escape(cmd_name)}\s+", plain_help)
         assert m is not None, f"Command {cmd_name!r} missing from --help panels"
         positions.append(m.start())
     assert positions == sorted(positions), (
@@ -444,7 +445,7 @@ def test_lazy_cli_info_and_shared_compat() -> None:
 
     res_info = runner.invoke(app, ["info"])
     assert res_info.exit_code == 0
-    assert "Eidos Engine Version:" in res_info.output
+    assert "Eidos Engine Version:" in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", res_info.output)
 
     res_cfg_1 = runner.invoke(app, ["config", "schema", "--json"])
     res_cfg_2 = runner.invoke(app, ["config", "schema", "--json"])

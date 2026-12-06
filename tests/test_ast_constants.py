@@ -299,7 +299,7 @@ def test_polyglot_public_module_constants_and_type_aliases_indexed(tmp_path: Pat
         "public let (SWIFT_TUP_A, SWIFT_TUP_B) = (1, 2)\n"
         'public let SWIFT_TAG = "private"\n'
         "public var SWIFT_COMPUTED: Int { let localInComputed = 1; return localInComputed }\n"
-        "public let SWIFT_CLOS = { let innerClosureLet = 1; return innerClosureLet }()\n"
+        "public let SWIFT_CLOSURE = { let innerClosureLet = 1; return innerClosureLet }()\n"
         "private let SWIFT_SECRET = 1\n"
         "fileprivate let SWIFT_FILE_SECRET = 2\n"
         "internal let SWIFT_INTERNAL = 3\n"
@@ -317,7 +317,7 @@ def test_polyglot_public_module_constants_and_type_aliases_indexed(tmp_path: Pat
         "SWIFT_TUP_A",
         "SWIFT_TUP_B",
         "SWIFT_TAG",
-        "SWIFT_CLOS",
+        "SWIFT_CLOSURE",
     ):
         assert (swift_syms[cname].kind, swift_syms[cname].is_public) == ("constant", True)
     assert (swift_syms["SwiftTokenMap"].kind, swift_syms["SwiftTokenMap"].is_public) == ("type", True)

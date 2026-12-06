@@ -1,5 +1,7 @@
 """Shared CLI primitives: the Rich console, help-panel names, path resolution, and repo config helpers (CMP-CLI-APP)."""
 
+from __future__ import annotations
+
 import os
 import re
 from pathlib import Path
