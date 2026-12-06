@@ -11,6 +11,7 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     _escape_glob_brackets,
+    _glob_with_py312_recursive_star,
     _has_cli_glob_magic,
     _looks_like_path_hint,
     console,
@@ -32,6 +33,7 @@ from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.index.storage import normalize_confidence_level, provenance_to_confidence
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _safe_rel_parts,
     discover_nested_subproject_roots,
     expand_brace_globs,
     is_excluded_by_config,
@@ -111,24 +113,16 @@ def _expand_affected_test_file_targets(
                 if nv and nv not in matched_for_item:
                     matched_for_item.append(nv)
                 continue
-            try:
-                candidates = sorted(resolved_root.glob(variant))
-                if (
-                    not any(c.is_file() for c in candidates)
-                    and "[" in variant
-                    and any(ch in variant for ch in ("*", "?"))
-                ):
-                    escaped_variant = _escape_glob_brackets(variant)
-                    if escaped_variant != variant:
-                        candidates = sorted(resolved_root.glob(escaped_variant))
-            except (OSError, ValueError, NotImplementedError):
-                candidates = []
+            candidates = _glob_with_py312_recursive_star(resolved_root, variant)
+            if not any(c.is_file() for c in candidates) and "[" in variant and any(ch in variant for ch in ("*", "?")):
+                escaped_variant = _escape_glob_brackets(variant)
+                if escaped_variant != variant:
+                    candidates = _glob_with_py312_recursive_star(resolved_root, escaped_variant)
             for cand in candidates:
                 if not cand.is_file():
                     continue
-                try:
-                    rel_parts = cand.resolve().relative_to(resolved_root).parts
-                except ValueError:
+                rel_parts = _safe_rel_parts(cand, resolved_root)
+                if rel_parts is None:
                     continue
                 if any(part in STANDARD_EXCLUDED_DIRS for part in rel_parts):
                     excluded_existing = True

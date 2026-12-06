@@ -21,7 +21,12 @@ from eidos.core.index.ast_preprocess import _parse_python_ast
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
 from eidos.core.spec.parser import strip_asciidoc_comments
 from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
-from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS, expand_brace_globs, is_dotnet_bin_dir
+from eidos.core.workspace.project import (
+    STANDARD_EXCLUDED_DIRS,
+    _glob_with_py312_recursive_star,
+    expand_brace_globs,
+    is_dotnet_bin_dir,
+)
 
 PUBLIC_SURFACE_EXTRACTOR_VERSION = "2"
 
@@ -30,16 +35,9 @@ def _safe_glob(base: Path, pattern: str) -> list[Path]:
     """Safely expand a relative glob pattern against ``base`` without crashing on absolute/invalid patterns."""
     if not pattern or pattern.startswith(("/", "\\")) or Path(pattern).is_absolute():
         return []
-    try:
-        matches = sorted(base.glob(pattern))
-    except (NotImplementedError, ValueError, OSError):
-        matches = []
+    matches = _glob_with_py312_recursive_star(base, pattern)
     if not matches and "[" in pattern and any(ch in pattern for ch in ("*", "?")):
-        escaped_brackets = pattern.replace("[", "[[]")
-        try:
-            matches = sorted(base.glob(escaped_brackets))
-        except (NotImplementedError, ValueError, OSError):
-            matches = []
+        matches = _glob_with_py312_recursive_star(base, pattern.replace("[", "[[]"))
     return matches
 
 

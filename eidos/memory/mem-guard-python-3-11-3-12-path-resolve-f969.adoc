@@ -1,0 +1,30 @@
+---
+type: agent/memory
+id: MEM-GUARD-PYTHON-3-11-3-12-PATH-RESOLVE-F969
+title: Guard Python 3.11-3.12 Path.resolve RuntimeError and trailing /** globs
+category: feedback
+status: active
+summary: "Wrap Path.resolve() symlink-loop checks with except (OSError, RuntimeError), and append '/*' (or '**/*') when expanding trailing '/**' patterns via Path.glob() to match files."
+targets:
+  entities:
+    - CNT-EIDOS-CORE
+    - CNT-EIDOS-VCS
+    - CMP-CLI-APP
+    - CMP-DRIFT-DETECTOR
+  paths:
+    - src/eidos/core/workspace/project.py
+    - src/eidos/vcs/snapshot.py
+    - src/eidos/cli/_shared.py
+verified_at: "2026-12-06"
+verified_commit: 1b1ec62f01c38cad9a1e1ca05cd119465047c0e8
+---
+= Memory: Guard Python 3.11-3.12 Path.resolve RuntimeError and trailing /** globs
+:toc: left
+
+== Guidance
+
+Wrap Path.resolve() symlink-loop checks with except (OSError, RuntimeError), and append '/*' (or '**/*') when expanding trailing '/**' patterns via Path.glob() to match files.
+
+== Why
+
+On Python 3.11 and 3.12 (unlike 3.13+), Path.resolve() raises RuntimeError on ELOOP symlink cycles and Path.glob('dir/**') yields only directories.

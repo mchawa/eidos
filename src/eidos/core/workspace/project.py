@@ -658,6 +658,32 @@ def is_excluded_by_config(
     return any(_match_exclude_pattern(norm, pat) for pat in patterns)
 
 
+def _safe_resolve_or_none(path: Path) -> Path | None:
+    """Resolve ``path`` or return ``None`` on ``OSError`` or Python 3.11-3.12 ``RuntimeError`` symlink loops."""
+    with contextlib.suppress(OSError, RuntimeError):
+        return path.resolve()
+    return None
+
+
+def _safe_rel_parts(path: Path, resolved_root: Path) -> tuple[str, ...] | None:
+    """Resolve ``path`` relative to ``resolved_root`` and return parts, or ``None`` on loop or root escape."""
+    resolved = _safe_resolve_or_none(path)
+    if resolved is None or not resolved.is_relative_to(resolved_root):
+        return None
+    return resolved.relative_to(resolved_root).parts
+
+
+def _glob_with_py312_recursive_star(base_dir: Path, pat: str) -> list[Path]:
+    """Expand ``pat`` under ``base_dir``, appending ``/*`` on trailing ``/**`` so Python 3.11/3.12 matches files."""
+    pats = [pat, "**/*"] if pat == "**" else ([pat, f"{pat}/*"] if pat.endswith("/**") else [pat])
+    seen: dict[Path, None] = {}
+    for gp in pats:
+        with contextlib.suppress(OSError, RuntimeError, ValueError, NotImplementedError):
+            for cand in base_dir.glob(gp):
+                seen[cand] = None
+    return sorted(seen)
+
+
 def discover_nested_subproject_roots(
     repo_root: Path,
     *,
@@ -695,7 +721,8 @@ def discover_nested_subproject_roots(
                 continue
         next_dirs: list[str] = []
         for d in dirnames:
-            if d in skip_dirs or d.startswith(".") or (cur / d).resolve() in ignored_dirs:
+            resolved_d = _safe_resolve_or_none(cur / d)
+            if resolved_d is None or d in skip_dirs or d.startswith(".") or resolved_d in ignored_dirs:
                 continue
             if sub_excl:
                 rel_child = (cur / d).relative_to(root).as_posix()
@@ -1376,10 +1403,12 @@ def discover_polyglot_test_files(
         next_dirs: list[str] = []
         for d in sorted(dirnames):
             child = cur / d
+            resolved_child = _safe_resolve_or_none(child)
             if (
-                d in STANDARD_EXCLUDED_DIRS
+                resolved_child is None
+                or d in STANDARD_EXCLUDED_DIRS
                 or d.startswith(".")
-                or child.resolve() in nested_roots
+                or resolved_child in nested_roots
                 or is_dotnet_bin_dir(child)
             ):
                 continue
@@ -1474,7 +1503,7 @@ def is_test_binding_path_allowed(
         if not abs_p.is_relative_to(root_res) or abs_p == root_res:
             return False, None
         norm_rel = abs_p.relative_to(root_res).as_posix()
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False, None
 
     if repo_config is not None:

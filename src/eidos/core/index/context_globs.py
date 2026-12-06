@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import re
 from pathlib import Path
@@ -9,6 +10,9 @@ from typing import Any
 
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _glob_with_py312_recursive_star,
+    _safe_rel_parts,
+    _safe_resolve_or_none,
     has_brace_glob,
     match_path_pattern,
 )
@@ -118,19 +122,14 @@ def _expand_single_context_file_pattern(
     pat = "/".join(norm_segs)
 
     existing_matches: list[str] = []
-    try:
-        for candidate in resolved_root.glob(pat):
+    with contextlib.suppress(OSError):
+        for candidate in _glob_with_py312_recursive_star(resolved_root, pat):
             if not candidate.is_file():
                 continue
-            try:
-                rel_parts = candidate.resolve().relative_to(resolved_root).parts
-            except ValueError:
-                continue
-            if any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
+            rel_parts = _safe_rel_parts(candidate, resolved_root)
+            if rel_parts is None or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
                 continue
             existing_matches.append("/".join(rel_parts))
-    except (OSError, ValueError, NotImplementedError):
-        existing_matches = []
 
     if existing_matches or existing_only:
         return sorted(dict.fromkeys(existing_matches))
@@ -157,8 +156,8 @@ def _expand_single_context_file_pattern(
             try:
                 if not child.is_dir():
                     return False, visited_dirs
-                resolved_child = child.resolve()
-                if not resolved_child.is_relative_to(resolved_root):
+                resolved_child = _safe_resolve_or_none(child)
+                if resolved_child is None or not resolved_child.is_relative_to(resolved_root):
                     return False, visited_dirs
                 st = resolved_child.stat()
             except OSError:

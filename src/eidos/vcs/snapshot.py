@@ -87,12 +87,10 @@ def _materialize_snapshot_symlink(
                     norm_joined = posixpath.normpath(
                         posixpath.join(posixpath.dirname("/".join(raw_parts)), raw_target.replace("\\", "/"))
                     )
-                    if (
-                        norm_joined != ".."
-                        and not norm_joined.startswith("../")
-                        and (dest.parent / raw_target).resolve().is_relative_to(snap_res)
-                    ):
-                        target = raw_target
+                    if norm_joined != ".." and not norm_joined.startswith("../"):
+                        with contextlib.suppress(OSError, RuntimeError):
+                            if (dest.parent / raw_target).resolve().is_relative_to(snap_res):
+                                target = raw_target
     os.symlink(target, dest)
     return dest
 
@@ -225,12 +223,9 @@ def _materialize_head_snapshot(
             for sym_dest in created_symlinks:
                 if not sym_dest.is_symlink():
                     continue
-                escaped = False
-                try:
-                    if not sym_dest.resolve().is_relative_to(snap_res):
-                        escaped = True
-                except OSError:
-                    escaped = True
+                escaped = True
+                with contextlib.suppress(OSError, RuntimeError):
+                    escaped = not sym_dest.resolve().is_relative_to(snap_res)
                 if escaped:
                     sym_dest.unlink(missing_ok=True)
                     sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")

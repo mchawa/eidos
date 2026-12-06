@@ -767,3 +767,80 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
     assert "Validation Errors:" in res_plugin_val.output
     assert "[id]" in res_plugin_val.output
     assert "[/bad]" in res_plugin_val.output
+
+
+def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify trailing /** and bare ** globs plus cyclic symlink ELOOP guards across Python 3.11-3.15."""
+    import contextlib
+    import sqlite3
+
+    from eidos.cli._shared import _dir_matches_glob_variants, _glob_with_py312_recursive_star
+    from eidos.cli.index_commands import _expand_affected_test_file_targets
+    from eidos.core.index.context_globs import _expand_single_context_file_pattern
+    from eidos.core.index.context_memories import _check_target_paths
+    from eidos.core.index.storage import ensure_cache_schema
+    from eidos.core.spec.surface_validator import _safe_glob
+    from eidos.core.workspace.project import (
+        _safe_resolve_or_none,
+        discover_polyglot_test_files,
+        is_test_binding_path_allowed,
+    )
+
+    ws = tmp_path / "glob_ws"
+    (ws / "src" / "nested").mkdir(parents=True)
+    f_one = ws / "src" / "nested" / "handler.py"
+    f_one.write_text("def handle(): return 1\n", encoding="utf-8")
+    outside_py = tmp_path / "outside.py"
+    outside_py.write_text("OUT = 1\n", encoding="utf-8")
+    (ws / "src" / "out_escape.py").symlink_to(outside_py)
+    (ws / "routes" / "[id]").mkdir(parents=True)
+    f_route = ws / "routes" / "[id]" / "page.tsx"
+    f_route.write_text("export default function Page() { return null; }\n", encoding="utf-8")
+    (ws / "tests").mkdir()
+    t_one = ws / "tests" / "test_handler.py"
+    t_one.write_text("def test_handle(): assert True\n", encoding="utf-8")
+
+    # Cyclic directory symlink inside non-Git workspace must not raise RuntimeError on Python 3.11/3.12
+    cyc_a = ws / "cyc_a"
+    cyc_b = ws / "cyc_b"
+    cyc_a.symlink_to("cyc_b")
+    cyc_b.symlink_to("cyc_a")
+
+    assert f_one in _glob_with_py312_recursive_star(ws, "**")
+    assert f_one in _glob_with_py312_recursive_star(ws, "src/**")
+    assert f_one in _safe_glob(ws, "**")
+    assert f_one in _safe_glob(ws, "src/**")
+    assert f_route in _safe_glob(ws, "routes/[id]/**")
+    assert _dir_matches_glob_variants(ws, ["routes/[id]/**"], want_files=True)
+    expanded_routes = _expand_affected_test_file_targets(["routes/[id]/**"], ws.resolve(), ())
+    assert "routes/[id]/page.tsx" in expanded_routes
+
+    missing_mem_paths, mem_specs = _check_target_paths(ws, ["src/**", "**"])
+    assert missing_mem_paths == []
+    assert ":(glob)src/**" in mem_specs
+
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        ensure_cache_schema(conn)
+        assert "src/nested/handler.py" in _expand_single_context_file_pattern(
+            ws.resolve(), conn, "**", existing_only=True
+        )
+        assert "src/nested/handler.py" in _expand_single_context_file_pattern(
+            ws.resolve(), conn, "src/**", existing_only=True
+        )
+
+    found_tests = discover_polyglot_test_files(ws)
+    assert "tests/test_handler.py" in found_tests
+    allowed_ok, _ = is_test_binding_path_allowed("cyc_a/test_loop.py", ws)
+    assert isinstance(allowed_ok, bool)
+
+    orig_resolve = Path.resolve
+
+    def _raise_eloop_on_cyc(self: Path, strict: bool = False) -> Path:
+        if "cyc_a" in self.parts:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return orig_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "resolve", _raise_eloop_on_cyc)
+        assert _safe_resolve_or_none(cyc_a) is None
+        assert is_test_binding_path_allowed("cyc_a/test_loop.py", ws) == (False, None)

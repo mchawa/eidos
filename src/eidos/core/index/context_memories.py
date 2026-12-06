@@ -25,6 +25,8 @@ from eidos.core.index.storage import (
 from eidos.core.spec.parser import scan_asciidoc_h2_sections
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
+    _glob_with_py312_recursive_star,
+    _safe_rel_parts,
     is_safe_git_ref,
     match_path_pattern,
     normalize_rel_path,
@@ -156,16 +158,12 @@ def _check_target_paths(repo_root: Path, raw_paths: list[str]) -> tuple[list[str
                 continue
             if _has_glob_magic(var):
                 matched_any = False
-                with contextlib.suppress(OSError, ValueError, NotImplementedError):
-                    for candidate in resolved_root.glob(var):
-                        try:
-                            rel_parts = candidate.resolve().relative_to(resolved_root).parts
-                        except ValueError:
-                            continue
-                        if not rel_parts or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
-                            continue
-                        matched_any = True
-                        break
+                for candidate in _glob_with_py312_recursive_star(resolved_root, var):
+                    rel_parts = _safe_rel_parts(candidate, resolved_root)
+                    if not rel_parts or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
+                        continue
+                    matched_any = True
+                    break
                 if matched_any:
                     pat_matched = True
                     sp = f":(glob){var}"

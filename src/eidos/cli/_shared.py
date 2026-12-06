@@ -1,5 +1,6 @@
 """Shared CLI primitives: the Rich console, help-panel names, path resolution, and repo config helpers (CMP-CLI-APP)."""
 
+import contextlib
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ from eidos.core.workspace.config import (
     load_repo_config_with_sources,
 )
 from eidos.core.workspace.project import (
+    _glob_with_py312_recursive_star,
     _has_eidos_markers,
     discover_nested_subproject_roots,
     expand_brace_globs,
@@ -514,18 +516,16 @@ def _dir_matches_glob_variants(base_dir: Path, variants: list[str], *, want_file
     """Return True if any brace-expanded ``variant`` matches an existing file or directory under ``base_dir``."""
     pred = Path.is_file if want_files else Path.is_dir
     for variant in variants:
-        if not any(ch in variant for ch in ("*", "?")) and pred(base_dir / variant):
-            return True
-        try:
-            matches = [p for p in base_dir.glob(variant) if pred(p)]
+        with contextlib.suppress(OSError):
+            if not any(ch in variant for ch in ("*", "?")) and pred(base_dir / variant):
+                return True
+            matches = [p for p in _glob_with_py312_recursive_star(base_dir, variant) if pred(p)]
             if not matches and "[" in variant and any(ch in variant for ch in ("*", "?")):
                 escaped = _escape_glob_brackets(variant)
                 if escaped != variant:
-                    matches = [p for p in base_dir.glob(escaped) if pred(p)]
+                    matches = [p for p in _glob_with_py312_recursive_star(base_dir, escaped) if pred(p)]
             if matches:
                 return True
-        except (OSError, ValueError, NotImplementedError):
-            continue
     return False
 
 
