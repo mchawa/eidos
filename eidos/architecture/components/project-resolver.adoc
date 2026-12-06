@@ -4,13 +4,20 @@ id: CMP-PROJECT-RESOLVER
 title: ProjectResolver
 container: CNT-EIDOS-CORE
 status: active
-source_path: src/eidos/core/workspace/project.py
+source_path:
+  - src/eidos/core/workspace/project.py
+  - src/eidos/core/workspace/project_git.py
+  - src/eidos/core/workspace/project_paths.py
+invariants:
+  - id: INV-DECOMPOSED-CORE-PIPELINE-FACADES
+    rule: "Decomposed internal pipeline submodules under CMP-INCREMENTAL-SYNC-ENGINE, CMP-MEMORY-ENGINE, CMP-HTTP-TOPOLOGY-LINKER, CMP-AST-SYMBOL-INDEXER, CMP-SEMANTIC-EMBEDDING-ENGINE, and CMP-PROJECT-RESOLVER must preserve 100% backwards-compatible public symbol re-exports on their primary facade modules with zero circular imports and zero import_boundaries violations."
+    test_binding: "tests/test_pipeline_facade_parity.py::test_decomposed_core_pipeline_facades_and_acyclic_imports"
 ---
 = Component: ProjectResolver
 :toc: left
 
 == Responsibility
-Discovers repository, monorepo sub-project, and living specification roots (`eidos/`), locates the enclosing `.git` worktree root (`find_git_root`), evaluates glob-based `source_path` ownership specificity, classifies polyglot test suites, and enumerates Git-tracked non-vendored workspace files while isolating nested child sub-projects (`discover_nested_subproject_roots`).
+Discovers repository, monorepo sub-project, and living specification roots (`eidos/`), locates the enclosing `.git` worktree root (`find_git_root`), evaluates glob-based `source_path` ownership specificity, classifies polyglot test suites, and enumerates Git-tracked non-vendored workspace files while isolating nested child sub-projects (`discover_nested_subproject_roots`) across three cohesive submodules (`project.py` primary facade & `ProjectConfig` loader, `project_git.py` Git worktree/ref/subproject traversal & tracked-file discovery, and `project_paths.py` polyglot test classification, `test_binding` parsing & glob/path matching), enforcing `INV-DECOMPOSED-CORE-PIPELINE-FACADES`.
 
 == Key Responsibilities & Collaborators
 * **Workspace, Sub-Project, Git Worktree/`HEAD`/Shallow & Symlink-Safe Atomic Write Helpers (`INV-VCS-DRIFT-AND-WORKSPACE-HARDENING`)**: Locates the nearest governing specification root and sub-project `repo_root` (`find_repo_root`, `resolve_spec_and_repo_roots` via `is_root_system_spec_file`) across nested subdirectories, anchors relative `eidos_dir` paths to `repo_root` in `load_project`, loads optional `<eidos_dir>/eidos.yaml` into `ProjectConfig.repo_config` (prepending `drift.base_ref` ahead of `base_ref_candidates`), evaluates `.agents` exclusions strictly relative to `repo_root` (never breaking checkouts cloned under `~/.agents/...`), resolves the enclosing `.git` worktree root (`find_git_root`), resolves `.git` / linked-worktree `commondir` paths (`resolve_git_dirs`), reads `HEAD` or named Git refs without subprocess overhead on loose/`packed-refs` paths (`read_git_head_sha`), detects shallow clones (`is_shallow_git_repository`), enforces ancestor-aware symlink rejection and mode-preserving atomic writes (`check_not_symlink`, `atomic_write_bytes`), and caches `.gitignore`-pruned child sub-project boundaries and prefixes (`discover_nested_subproject_roots`, `discover_nested_subproject_prefixes`, `scope_git_paths_to_subproject`).

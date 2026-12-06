@@ -8,33 +8,27 @@ import re
 from pathlib import Path
 from typing import Any, ClassVar
 
-import orjson
 from ast_grep_py import SgRoot
 
-from eidos.core.index.ast_imports import BaseAstIndexer as BaseAstIndexer
-from eidos.core.index.ast_php import (
-    extract_php_references,
-    extract_php_symbols,
-    extract_php_test_spans,
+from eidos.core.index.ast_constants import (
+    _compact_variable_signature,
+    extract_polyglot_constants_and_types,
 )
+from eidos.core.index.ast_imports import BaseAstIndexer as BaseAstIndexer
+from eidos.core.index.ast_php import extract_php_symbols
 from eidos.core.index.ast_preprocess import (
     _C_CONTROL_KEYWORDS,
-    _RUST_LIFETIME_AT_START_RE,
-    _RUST_TEST_ATTR_RE,
     AST_LANGUAGE_MAP,
     _blank_cpp_export_macros,
     _evaluate_boundary_export,
     _evaluate_symbol_visibility,
     _extract_c_declarator_name,
     _extract_header_signature,
-    _extract_preceding_context,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _extract_ts_exported_names,
     _ts_variable_binding_names,
     _unwrap_js_parens,
-    classify_python_module_constant_or_type,
-    is_valid_reference_name,
 )
 from eidos.core.index.ast_preprocess import (
     INV_OR_POL_TOKEN_RE as INV_OR_POL_TOKEN_RE,
@@ -72,14 +66,41 @@ from eidos.core.index.ast_preprocess import (
 from eidos.core.index.ast_preprocess import (
     _strip_leading_decorators_from_signature as _strip_leading_decorators_from_signature,
 )
-
-
-def _compact_variable_signature(raw_text: str, *, max_len: int = 200) -> str:
-    """Normalize whitespace and cap variable declaration signatures to prevent multi-line literal bloat."""
-    compact = re.sub(r"\s+", " ", raw_text[: max_len * 4].strip())
-    if len(compact) > max_len:
-        return f"{compact[: max_len - 3].rstrip()}..."
-    return compact
+from eidos.core.index.ast_preprocess import (
+    classify_python_module_constant_or_type as classify_python_module_constant_or_type,
+)
+from eidos.core.index.ast_preprocess import (
+    is_valid_reference_name as is_valid_reference_name,
+)
+from eidos.core.index.ast_references import (
+    enclosing_caller_symbol,
+    extract_callee_leaf,
+    extract_polyglot_references,
+    extract_sg_references_from_block,
+    resolve_callee_node_name,
+)
+from eidos.core.index.ast_test_spans import (
+    _CALLBACK_HEADER_OPEN_BRACE_RE as _CALLBACK_HEADER_OPEN_BRACE_RE,
+)
+from eidos.core.index.ast_test_spans import (
+    _RUBY_DO_BLOCK_OPEN_RE as _RUBY_DO_BLOCK_OPEN_RE,
+)
+from eidos.core.index.ast_test_spans import (
+    _has_function_level_fixture as _has_function_level_fixture,
+)
+from eidos.core.index.ast_test_spans import (
+    _strip_header_line_comment as _strip_header_line_comment,
+)
+from eidos.core.index.ast_test_spans import (
+    enclosing_class_name,
+    extract_decorator_info,
+    extract_go_subtests,
+    extract_ts_test_call_title,
+    iter_test_function_spans,
+)
+from eidos.core.index.ast_test_spans import (
+    extract_test_file_cache_payload as _extract_test_file_cache_payload_impl,
+)
 
 
 def _extract_python_docstring(node: Any) -> str | None:
@@ -120,182 +141,19 @@ class AstGrepIndexer(BaseAstIndexer):
 
     @classmethod
     def _enclosing_class_name(cls, node: Any, lang: str = "") -> str | None:
-        names: list[str] = []
-        anc = node.parent()
-        while anc is not None:
-            if anc.kind() in (
-                "class_definition",
-                "class_declaration",
-                "object_declaration",
-                "class_specifier",
-                "struct_specifier",
-                "struct_declaration",
-                "record_declaration",
-                "class",
-                "module",
-            ):
-                cname = cls._node_name(anc, lang)
-                if cname:
-                    names.append(cname)
-            anc = anc.parent()
-        return "::".join(reversed(names)) if names else None
+        return enclosing_class_name(node, lang)
 
     @staticmethod
     def _extract_decorator_info(node: Any, lang: str = "") -> tuple[int, list[str]]:
-        """Return (effective_1based_start_line, normalized_decorator_strings) for a class or function node."""
-        rng = node.range()
-        start_line = rng.start.line + 1
-        decorators: list[str] = []
-
-        # 1. Check parent wrapper node first (Python decorated_definition, TS/JS export_statement)
-        parent = node.parent()
-        if parent is not None:
-            pkind = parent.kind()
-            if pkind == "decorated_definition":
-                start_line = min(start_line, parent.range().start.line + 1)
-                for ch in parent.children():
-                    if ch.kind() == "decorator":
-                        d_txt = re.sub(r"\s+", " ", ch.text().strip())
-                        if d_txt not in decorators:
-                            decorators.append(d_txt)
-                return start_line, decorators
-            if pkind == "export_statement":
-                exp_prev_decos: list[str] = []
-                eprev = parent.prev()
-                while eprev is not None:
-                    ekind = eprev.kind()
-                    if ekind in ("decorator", "attribute_item"):
-                        start_line = min(start_line, eprev.range().start.line + 1)
-                        exp_prev_decos.append(re.sub(r"\s+", " ", eprev.text().strip()))
-                        eprev = eprev.prev()
-                    elif ekind in ("comment", "line_comment", "block_comment"):
-                        eprev = eprev.prev()
-                    else:
-                        break
-                if exp_prev_decos:
-                    exp_prev_decos.reverse()
-                    for d_txt in exp_prev_decos:
-                        if d_txt not in decorators:
-                            decorators.append(d_txt)
-                for ch in parent.children():
-                    if ch.kind() == "decorator":
-                        start_line = min(start_line, ch.range().start.line + 1)
-                        d_txt = re.sub(r"\s+", " ", ch.text().strip())
-                        if d_txt not in decorators:
-                            decorators.append(d_txt)
-
-        if lang == "python":
-            return start_line, decorators
-
-        if lang == "csharp":
-            for ch in node.children():
-                if ch.kind() == "attribute_list":
-                    start_line = min(start_line, ch.range().start.line + 1)
-                    d_txt = re.sub(r"\s+", " ", ch.text().strip())
-                    if d_txt and d_txt not in decorators:
-                        decorators.append(d_txt)
-
-        # 2. Check preceding sibling decorator / attribute_item nodes (e.g. Rust #[...], TS method @decorator)
-        sibling_decos: list[str] = []
-        prev = node.prev()
-        while prev is not None:
-            pkind = prev.kind()
-            if pkind in ("decorator", "attribute_item"):
-                start_line = min(start_line, prev.range().start.line + 1)
-                sibling_decos.append(re.sub(r"\s+", " ", prev.text().strip()))
-                prev = prev.prev()
-            elif pkind in ("comment", "line_comment", "block_comment"):
-                prev = prev.prev()
-            else:
-                break
-        if sibling_decos:
-            sibling_decos.reverse()
-            decorators.extend(sibling_decos)
-
-        return start_line, decorators
+        return extract_decorator_info(node, lang)
 
     @staticmethod
     def _extract_ts_test_call_title(c: Any) -> str | None:
-        """Extract runnable test title from TS/JS it/test (.each/.concurrent/.only) and Deno.test call_expression.
-
-        Disabled test modifiers (.skip, .todo, .fixme, xit, xtest) and suite-only describe(...) wrappers are excluded.
-        """
-        fn_ident = c.field("function")
-        if fn_ident is None:
-            return None
-        fn_text = re.sub(r"\s+", " ", fn_ident.text().strip())
-        is_deno = fn_text == "Deno.test"
-        is_direct_or_member = (
-            fn_text in ("it", "test")
-            or is_deno
-            or bool(
-                re.match(
-                    r"^(?:it|test)(?:\.(?:only|concurrent|serial|fails))+$",
-                    fn_text,
-                )
-            )
-        )
-        is_parameterized_each = bool(
-            re.match(
-                r"^(?:it|test)(?:\.(?:only|concurrent|serial|fails))*\.each\s*(?:\(|`|$)",
-                fn_text,
-            )
-        )
-        if not (is_direct_or_member or is_parameterized_each):
-            return None
-
-        args = c.field("arguments")
-        if args is None:
-            return None
-        arg_children = [ch for ch in args.children() if ch.text() not in ("(", ")", ",")]
-        first_arg = arg_children[0] if arg_children else None
-        if first_arg is None:
-            return None
-        raw_arg = first_arg.text().strip()
-        if is_deno and any(re.search(r"\bignore\s*:\s*true\b", ch.text()) for ch in arg_children):
-            return None
-        if raw_arg.startswith(("'", '"', "`")) and len(raw_arg) >= 2:
-            title = raw_arg.strip("'\"`")
-            return title if title else None
-        if is_deno:
-            m_obj = re.search(r"""\bname\s*:\s*(['"`])(.*?)\1""", raw_arg)
-            if m_obj and m_obj.group(2):
-                return m_obj.group(2)
-            m_fn = re.search(r"\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)", raw_arg)
-            if m_fn and m_fn.group(1):
-                return m_fn.group(1)
-        return None
+        return extract_ts_test_call_title(c)
 
     @staticmethod
     def _extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, int, str]]:
-        """Return (subtest_name, start_line_1based, end_line_1based, full_text) for t.Run/b.Run calls inside a Go test function."""
-        subtests: list[tuple[str, int, int, str]] = []
-        for sub_call in fn_node.find_all(kind="call_expression"):
-            sub_fn = sub_call.field("function")
-            if sub_fn is None or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\.Run$", sub_fn.text().strip()):
-                continue
-            args = sub_call.field("arguments")
-            if args is None:
-                continue
-            first_arg = next(
-                (ch for ch in args.children() if ch.text() not in ("(", ")", ",")),
-                None,
-            )
-            if first_arg is None:
-                continue
-            raw_arg = first_arg.text().strip()
-            if not (raw_arg.startswith(('"', "`", "'")) and len(raw_arg) >= 2):
-                continue
-            sub_name = raw_arg.strip("\"'`")
-            if not sub_name:
-                continue
-            srng = sub_call.range()
-            s_start = srng.start.line + 1
-            s_end = srng.end.line + 1
-            s_prefix = _extract_preceding_context(lines, s_start)
-            s_text = f"{s_prefix}\n{sub_call.text()}" if s_prefix else sub_call.text()
-            subtests.append((sub_name, s_start, s_end, s_text))
-        return subtests
+        return extract_go_subtests(fn_node, lines)
 
     def _extract_sg_symbols_from_block(
         self,
@@ -1086,437 +944,17 @@ class AstGrepIndexer(BaseAstIndexer):
         ts_exports: set[str] | None,
         class_is_public: dict[str, bool],
     ) -> None:
-        """Extract public module/package-level constants (kind='constant') and type aliases (kind='type') across languages."""
-        seen_top: set[tuple[str, str]] = {(s.parent_symbol or "", s.name) for s in symbols}
-
-        def _append_sym(
-            name: str,
-            kind: str,
-            target_node: Any,
-            sig: str,
-            *,
-            parent_symbol: str | None = None,
-        ) -> None:
-            clean = (name or "").strip()
-            key = (parent_symbol or "", clean)
-            if not clean or key in seen_top:
-                return
-            seen_top.add(key)
-            rng = target_node.range()
-            sym = CodeSymbol(
-                name=clean,
-                kind=kind,
-                file_path=rel_path,
-                line_start=rng.start.line + 1 + line_offset,
-                line_end=rng.end.line + 1 + line_offset,
-                parent_symbol=parent_symbol,
-                signature=sig,
-            )
-            sym.is_public = _evaluate_symbol_visibility(
-                sym,
-                py_dunder_all=py_dunder_all,
-                ts_exports=ts_exports,
-                class_is_public=class_is_public,
-            )
-            if not sym.is_public:
-                return
-            sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
-            symbols.append(sym)
-
-        def _is_nested_inside(ast_node: Any, forbidden_kinds: frozenset[str]) -> bool:
-            anc = ast_node.parent()
-            while anc is not None:
-                if anc.kind() in forbidden_kinds:
-                    return True
-                anc = anc.parent()
-            return False
-
-        if lang == "python":
-            wrapper_kinds = frozenset(
-                {
-                    "if_statement",
-                    "elif_clause",
-                    "else_clause",
-                    "try_statement",
-                    "except_clause",
-                    "finally_clause",
-                    "with_statement",
-                    "match_statement",
-                    "case_clause",
-                    "block",
-                }
-            )
-            py_main_guard_re = re.compile(r'__name__\s*==\s*[\'"]__main__[\'"]')
-
-            def _collect_py_assign_targets(lhs_node: Any) -> list[str]:
-                lk = lhs_node.kind()
-                if lk == "identifier":
-                    return [lhs_node.text().strip()]
-                if lk in ("pattern_list", "tuple_pattern", "list_pattern"):
-                    names: list[str] = []
-                    for ch in lhs_node.children():
-                        if ch.kind() == "identifier":
-                            names.append(ch.text().strip())
-                    return names
-                return []
-
-            def _walk_py_module_stmts(parent_node: Any) -> None:
-                for stmt in parent_node.children():
-                    sk = stmt.kind()
-                    if sk in wrapper_kinds:
-                        if sk == "if_statement":
-                            cond = stmt.field("condition")
-                            if cond is not None and py_main_guard_re.search(cond.text()):
-                                # Skip the __main__ consequence block, but still walk elif/else branches.
-                                for alt in stmt.children():
-                                    if alt.kind() in ("elif_clause", "else_clause"):
-                                        _walk_py_module_stmts(alt)
-                                continue
-                        _walk_py_module_stmts(stmt)
-                        continue
-                    if sk == "type_alias_statement":
-                        left = stmt.field("left")
-                        if left is None:
-                            type_kids = [c for c in stmt.children() if c.kind() == "type"]
-                            left = type_kids[0] if type_kids else None
-                        if left is not None:
-                            alias_name = left.text().split("[", 1)[0].strip()
-                            if alias_name.isidentifier() and (
-                                not alias_name.startswith("_")
-                                or (py_dunder_all is not None and alias_name in py_dunder_all)
-                            ):
-                                _append_sym(alias_name, "type", stmt, _compact_variable_signature(stmt.text()))
-                    elif sk == "expression_statement":
-                        assign = next((c for c in stmt.children() if c.kind() == "assignment"), None)
-                        if assign is None:
-                            continue
-                        sig = _compact_variable_signature(assign.text())
-                        cur_assign: Any = assign
-                        while cur_assign is not None and cur_assign.kind() == "assignment":
-                            left = cur_assign.field("left")
-                            type_node = cur_assign.field("type")
-                            type_ann = type_node.text().strip() if type_node is not None else ""
-                            if left is not None:
-                                for lhs_name in _collect_py_assign_targets(left):
-                                    sym_kind = classify_python_module_constant_or_type(
-                                        lhs_name, type_ann, py_dunder_all=py_dunder_all
-                                    )
-                                    if sym_kind is not None:
-                                        _append_sym(lhs_name, sym_kind, assign, sig)
-                            rhs = cur_assign.field("right")
-                            cur_assign = rhs if (rhs is not None and rhs.kind() == "assignment") else None
-
-            _walk_py_module_stmts(node)
-
-        elif lang == "rust":
-            forbidden = all_fn_kinds | frozenset(
-                {"impl_item", "trait_item", "struct_item", "enum_item", "block", "closure_expression"}
-            )
-            cfg_test_re = re.compile(r"\bcfg\s*\(\s*test\s*\)")
-
-            def _has_rust_cfg_test_attr(target: Any) -> bool:
-                sib = target.prev()
-                while sib is not None:
-                    sk = sib.kind()
-                    if sk in ("line_comment", "block_comment"):
-                        sib = sib.prev()
-                        continue
-                    if sk == "attribute_item":
-                        if cfg_test_re.search(sib.text()):
-                            return True
-                        sib = sib.prev()
-                        continue
-                    break
-                return False
-
-            def _in_private_or_test_rust_mod(target: Any) -> bool:
-                if _has_rust_cfg_test_attr(target):
-                    return True
-                anc = target.parent()
-                while anc is not None:
-                    if anc.kind() == "mod_item":
-                        if _has_rust_cfg_test_attr(anc):
-                            return True
-                        if not any(c.kind() == "visibility_modifier" for c in anc.children()):
-                            return True
-                    anc = anc.parent()
-                return False
-
-            for rkind, sym_kind in (("const_item", "constant"), ("static_item", "constant"), ("type_item", "type")):
-                for item in node.find_all(kind=rkind):
-                    if _is_nested_inside(item, forbidden) or _in_private_or_test_rust_mod(item):
-                        continue
-                    rname = self._node_name(item, lang)
-                    if rname and rname != "_":
-                        _append_sym(rname, sym_kind, item, _compact_variable_signature(item.text()))
-
-        elif lang == "go":
-            forbidden = all_fn_kinds | frozenset({"func_literal", "block"})
-            for spec in node.find_all(kind="const_spec"):
-                if _is_nested_inside(spec, forbidden):
-                    continue
-                sig = _compact_variable_signature(f"const {spec.text()}")
-                for ch in spec.children():
-                    if ch.kind() == "=" or ch.kind().endswith("_type") or ch.kind() == "type_identifier":
-                        break
-                    if ch.kind() == "identifier":
-                        _append_sym(ch.text().strip(), "constant", spec, sig)
-            for spec in node.find_all(kind="var_spec"):
-                if _is_nested_inside(spec, forbidden):
-                    continue
-                sig = _compact_variable_signature(f"var {spec.text()}")
-                for ch in spec.children():
-                    if ch.kind() == "=" or ch.kind().endswith("_type") or ch.kind() == "type_identifier":
-                        break
-                    if ch.kind() == "identifier":
-                        vname = ch.text().strip()
-                        if vname and vname[0].isupper():
-                            _append_sym(vname, "constant", spec, sig)
-            for alias in node.find_all(kind="type_alias"):
-                if _is_nested_inside(alias, forbidden):
-                    continue
-                aname = self._node_name(alias, lang)
-                if aname:
-                    _append_sym(aname, "type", alias, _compact_variable_signature(f"type {alias.text()}"))
-
-        elif lang == "ruby":
-            forbidden = all_fn_kinds | frozenset({"block", "do_block", "lambda"})
-
-            def _ruby_enclosing_chain(ast_node: Any) -> str | None:
-                parts: list[str] = []
-                anc = ast_node.parent()
-                while anc is not None:
-                    if anc.kind() in ("class", "module"):
-                        nm = self._node_name(anc, lang)
-                        if nm:
-                            parts.append(nm)
-                    anc = anc.parent()
-                return "::".join(reversed(parts)) if parts else None
-
-            private_rb_consts: set[tuple[str | None, str]] = set()
-            for call in node.find_all(kind="call"):
-                m_field = call.field("method")
-                if m_field is None or m_field.text().strip() != "private_constant":
-                    continue
-                parent_scope = _ruby_enclosing_chain(call)
-                args = call.field("arguments")
-                if args is not None:
-                    for sym_lit in args.find_all(kind="simple_symbol"):
-                        private_rb_consts.add((parent_scope, sym_lit.text().lstrip(":").strip()))
-                    for str_lit in args.find_all(kind="string"):
-                        sc = "".join(c.text() for c in str_lit.children() if c.kind() == "string_content").strip()
-                        if sc:
-                            private_rb_consts.add((parent_scope, sc))
-            for assign in node.find_all(kind="assignment"):
-                if _is_nested_inside(assign, forbidden):
-                    continue
-                left = assign.field("left")
-                if left is None or left.kind() != "constant":
-                    continue
-                cname = left.text().strip()
-                parent_cls = _ruby_enclosing_chain(assign)
-                if (parent_cls, cname) in private_rb_consts:
-                    continue
-                _append_sym(
-                    cname,
-                    "constant",
-                    assign,
-                    _compact_variable_signature(assign.text()),
-                    parent_symbol=parent_cls,
-                )
-
-        elif lang == "kotlin":
-            forbidden = all_fn_kinds | frozenset(
-                {
-                    "class_declaration",
-                    "object_declaration",
-                    "object_literal",
-                    "class_body",
-                    "lambda_literal",
-                    "anonymous_function",
-                    "function_body",
-                    "getter",
-                    "setter",
-                    "statements",
-                }
-            )
-            for prop in node.find_all(kind="property_declaration"):
-                if _is_nested_inside(prop, forbidden):
-                    continue
-                if not any(c.kind() == "binding_pattern_kind" and c.text().strip() == "val" for c in prop.children()):
-                    continue
-                vdecl = next((c for c in prop.children() if c.kind() == "variable_declaration"), None)
-                pname = self._node_name(vdecl, lang) if vdecl is not None else self._node_name(prop, lang)
-                if pname:
-                    _append_sym(pname, "constant", prop, _compact_variable_signature(prop.text().strip()))
-            for ta in node.find_all(kind="type_alias"):
-                if _is_nested_inside(ta, forbidden):
-                    continue
-                tname = self._node_name(ta, lang)
-                if tname:
-                    _append_sym(tname, "type", ta, _compact_variable_signature(ta.text()))
-
-        elif lang == "swift":
-            forbidden = all_fn_kinds | frozenset(
-                {
-                    "class_declaration",
-                    "protocol_declaration",
-                    "class_body",
-                    "function_body",
-                    "lambda_literal",
-                    "computed_property",
-                    "getter",
-                    "setter",
-                    "if_statement",
-                    "do_statement",
-                    "statements",
-                }
-            )
-
-            def _swift_pattern_names(pat_node: Any) -> list[str]:
-                out_names: list[str] = []
-                for ch in pat_node.children():
-                    ck = ch.kind()
-                    if ck == "simple_identifier":
-                        nm = ch.text().strip()
-                        if nm and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", nm):
-                            out_names.append(nm)
-                    elif ck == "pattern":
-                        out_names.extend(_swift_pattern_names(ch))
-                return out_names
-
-            for prop in node.find_all(kind="property_declaration"):
-                if _is_nested_inside(prop, forbidden):
-                    continue
-                if any(c.kind() == "computed_property" for c in prop.children()):
-                    continue
-                if not any(c.kind() == "value_binding_pattern" and c.text().strip() == "let" for c in prop.children()):
-                    continue
-                sig = _compact_variable_signature(prop.text().strip())
-                for ch in prop.children():
-                    if ch.kind() == "pattern":
-                        for pname in _swift_pattern_names(ch):
-                            _append_sym(pname, "constant", prop, sig)
-            for ta in node.find_all(kind="typealias_declaration"):
-                if _is_nested_inside(ta, forbidden):
-                    continue
-                tname = self._node_name(ta, lang)
-                if tname:
-                    _append_sym(tname, "type", ta, _compact_variable_signature(ta.text()))
-
-        elif lang in ("c", "cpp"):
-            forbidden = all_fn_kinds | frozenset(
-                {
-                    "class_specifier",
-                    "struct_specifier",
-                    "enum_specifier",
-                    "field_declaration_list",
-                    "compound_statement",
-                }
-            )
-
-            def _in_anonymous_cpp_namespace(target: Any) -> bool:
-                anc = target.parent()
-                while anc is not None:
-                    if anc.kind() == "namespace_definition":
-                        has_name = anc.field("name") is not None or any(
-                            c.kind() in ("namespace_identifier", "nested_namespace_specifier", "identifier")
-                            for c in anc.children()
-                        )
-                        if not has_name:
-                            return True
-                    anc = anc.parent()
-                return False
-
-            def _unwrap_c_leaf_name(decl_node: Any) -> str | None:
-                cur = decl_node
-                while cur is not None:
-                    ck = cur.kind()
-                    if ck == "qualified_identifier":
-                        return None
-                    if ck in ("identifier", "type_identifier"):
-                        return cur.text().strip()
-                    nxt = cur.field("declarator")
-                    if nxt is None:
-                        nxt = next(
-                            (
-                                c
-                                for c in cur.children()
-                                if c.kind() in ("identifier", "type_identifier", "qualified_identifier")
-                                or c.kind().endswith("_declarator")
-                            ),
-                            None,
-                        )
-                    cur = nxt
-                return None
-
-            def _declarator_has_const(decl_node: Any) -> bool:
-                cur = decl_node.field("declarator") if decl_node.kind() == "init_declarator" else decl_node
-                while cur is not None:
-                    if any(
-                        c.kind() == "type_qualifier" and c.text().strip() in ("const", "constexpr")
-                        for c in cur.children()
-                    ):
-                        return True
-                    cur = cur.field("declarator")
-                return False
-
-            for decl in node.find_all(kind="declaration"):
-                if _is_nested_inside(decl, forbidden) or _in_anonymous_cpp_namespace(decl):
-                    continue
-                if decl.find_all(kind="function_declarator"):
-                    continue
-                top_quals = {c.text().strip() for c in decl.children() if c.kind() == "type_qualifier"}
-                has_top_const = bool(top_quals & {"const", "constexpr"})
-                decl_kids = [
-                    c
-                    for c in decl.children()
-                    if c.kind() in ("init_declarator", "identifier") or c.kind().endswith("_declarator")
-                ]
-                if not decl_kids:
-                    continue
-                full_sig = _compact_variable_signature(decl.text())
-                decl_prefix = ""
-                if len(decl_kids) > 1:
-                    prefix_parts: list[str] = []
-                    first_dk = decl_kids[0]
-                    for ch in decl.children():
-                        if ch == first_dk:
-                            break
-                        prefix_parts.append(ch.text().strip())
-                    decl_prefix = " ".join(p for p in prefix_parts if p)
-                for dk in decl_kids:
-                    if not has_top_const and not _declarator_has_const(dk):
-                        continue
-                    dname = _unwrap_c_leaf_name(dk)
-                    if dname and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", dname):
-                        item_sig = (
-                            _compact_variable_signature(f"{decl_prefix} {dk.text().strip()}")
-                            if decl_prefix
-                            else full_sig
-                        )
-                        _append_sym(dname, "constant", decl, item_sig)
-            for td in node.find_all(kind="type_definition"):
-                if _is_nested_inside(td, forbidden) or _in_anonymous_cpp_namespace(td):
-                    continue
-                td_sig = _compact_variable_signature(td.text())
-                td_type = td.field("type")
-                td_kids = [
-                    c
-                    for c in td.children()
-                    if c != td_type and (c.kind() == "type_identifier" or c.kind().endswith("_declarator"))
-                ]
-                for tk in td_kids:
-                    tname = _unwrap_c_leaf_name(tk)
-                    if tname and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tname):
-                        _append_sym(tname, "type", td, td_sig)
-            if lang == "cpp":
-                for al in node.find_all(kind="alias_declaration"):
-                    if _is_nested_inside(al, forbidden) or _in_anonymous_cpp_namespace(al):
-                        continue
-                    aname = self._node_name(al, lang)
-                    if aname:
-                        _append_sym(aname, "type", al, _compact_variable_signature(al.text()))
+        extract_polyglot_constants_and_types(
+            node=node,
+            rel_path=rel_path,
+            lang=lang,
+            line_offset=line_offset,
+            symbols=symbols,
+            all_fn_kinds=all_fn_kinds,
+            py_dunder_all=py_dunder_all,
+            ts_exports=ts_exports,
+            class_is_public=class_is_public,
+        )
 
     def extract_symbols(self, file_path: Path | str, content: str | None = None) -> list[CodeSymbol]:
         p = Path(file_path)
@@ -1551,118 +989,15 @@ class AstGrepIndexer(BaseAstIndexer):
 
     @classmethod
     def _enclosing_caller_symbol(cls, node: Any, lang: str = "") -> str:
-        """Resolve enclosing ``Class.method`` / ``func`` / ``Class`` symbol for a reference site."""
-        fn_name = ""
-        cls_name = ""
-        anc = node.parent()
-        while anc is not None:
-            k = anc.kind()
-            if not fn_name and k in (
-                "function_definition",
-                "function_declaration",
-                "method_definition",
-                "method_declaration",
-                "function_item",
-                "method",
-                "singleton_method",
-                "constructor_declaration",
-            ):
-                fn_name = cls._node_name(anc, lang) or ""
-                if lang == "go" and k == "method_declaration" and not cls_name:
-                    recv = anc.field("receiver")
-                    if recv is not None:
-                        m = re.search(r"\*?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\)", recv.text())
-                        if m:
-                            cls_name = m.group(1)
-            elif not cls_name and k in (
-                "class_definition",
-                "class_declaration",
-                "object_declaration",
-                "class_specifier",
-                "struct_specifier",
-                "struct_declaration",
-                "record_declaration",
-                "interface_declaration",
-                "impl_item",
-                "class",
-                "module",
-            ):
-                if k == "impl_item":
-                    impl_type = anc.field("type")
-                    if impl_type is not None:
-                        raw_impl_type = impl_type.text().strip()
-                        while "<" in raw_impl_type and ">" in raw_impl_type:
-                            stripped_type = re.sub(r"<[^<>]*>", "", raw_impl_type)
-                            if stripped_type == raw_impl_type:
-                                break
-                            raw_impl_type = stripped_type
-                        type_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", raw_impl_type)
-                        cls_name = type_tokens[-1] if type_tokens else ""
-                else:
-                    cls_name = cls._node_name(anc, lang) or ""
-            anc = anc.parent()
-        if cls_name and fn_name:
-            return f"{cls_name}.{fn_name}"
-        return fn_name or cls_name
+        return enclosing_caller_symbol(node, lang)
 
     @staticmethod
     def _extract_callee_leaf(expr_text: str) -> str:
-        """Extract the trailing identifier leaf from a call or type expression (safe on chained/turbofish calls)."""
-        clean = expr_text.strip()
-        if not clean:
-            return ""
-        # Strip trailing generic arguments (`::<T>` / `<T>`) without truncating chained receivers before `.`/`::`
-        clean = re.sub(r"(?:::)?<[^<>]*>\s*$", "", clean).strip()
-        # Extract the last member/path segment outside trailing call/index syntax
-        best_sep = -1
-        depth = 0
-        for i, ch in enumerate(clean):
-            if ch in "([<":
-                depth += 1
-            elif ch in ")]>" and depth > 0:
-                depth -= 1
-            elif (depth == 0 and ch in (".", ":")) or (depth == 0 and ch == ">" and i > 0 and clean[i - 1] == "-"):
-                best_sep = i
-        tail = clean[best_sep + 1 :] if best_sep >= 0 else clean
-        tail = re.sub(r"(?:::)?<[^<>]*>.*$", "", tail)
-        tail = tail.split("(", 1)[0].split("[", 1)[0].strip()
-        return tail.lstrip("*&!?:")
+        return extract_callee_leaf(expr_text)
 
     @classmethod
     def _resolve_callee_node_name(cls, callee_node: Any) -> str:
-        """Resolve the exact trailing identifier from an AST callee expression node (handles chains & turbofish)."""
-        cur = callee_node
-        for _ in range(6):
-            if cur is None:
-                return ""
-            k = cur.kind()
-            if k in ("generic_function", "template_function", "generic_name", "type_instantiation_expression"):
-                inner = cur.field("function") or cur.field("name")
-                if inner is not None:
-                    cur = inner
-                    continue
-            if k == "attribute":
-                attr = cur.field("attribute")
-                if attr is not None:
-                    return attr.text().strip()
-            elif k == "member_expression":
-                prop = cur.field("property")
-                if prop is not None:
-                    return prop.text().strip()
-            elif k in ("field_expression", "selector_expression"):
-                fld = cur.field("field")
-                if fld is not None:
-                    return fld.text().strip()
-            elif k in ("member_access_expression", "scoped_identifier", "qualified_identifier"):
-                nm = cur.field("name")
-                if nm is not None:
-                    return nm.text().strip()
-            elif k == "navigation_expression":
-                suffixes = [c for c in cur.children() if c.kind() == "navigation_suffix"]
-                if suffixes:
-                    return cls._extract_callee_leaf(suffixes[-1].text())
-            break
-        return cls._extract_callee_leaf(cur.text()) if cur is not None else ""
+        return resolve_callee_node_name(callee_node)
 
     def _extract_sg_references_from_block(
         self,
@@ -1672,153 +1007,7 @@ class AstGrepIndexer(BaseAstIndexer):
         line_offset: int = 0,
         max_refs: int = MAX_REFS_PER_FILE,
     ) -> list[SymbolReference]:
-        if max_refs <= 0:
-            return []
-        parse_block = _blank_cpp_export_macros(block_text) if sg_lang in ("c", "cpp") else block_text
-        try:
-            root = SgRoot(parse_block, sg_lang).root()
-        except (RuntimeError, ValueError):
-            return []
-
-        refs: list[SymbolReference] = []
-        seen: set[tuple[str, str, str, int]] = set()
-
-        def _add(caller: str, raw_name: str, ref_kind: str, line_num: int) -> bool:
-            leaf = self._extract_callee_leaf(raw_name)
-            if not is_valid_reference_name(leaf) or leaf in self._C_CONTROL_KEYWORDS:
-                return False
-            key = (caller, leaf, ref_kind, line_num)
-            if key in seen:
-                return False
-            seen.add(key)
-            refs.append(
-                SymbolReference(
-                    caller_symbol=caller,
-                    referenced_symbol=leaf,
-                    ref_kind=ref_kind,
-                    line_num=line_num,
-                )
-            )
-            return len(refs) >= max_refs
-
-        def _safe_find_all(parent: Any, kind: str) -> list[Any]:
-            try:
-                return list(parent.find_all(kind=kind))
-            except RuntimeError:
-                return []
-
-        # 1. Function / method calls (plus Ruby `ClassName.new` instantiations)
-        call_kinds_by_lang: dict[str, tuple[str, ...]] = {
-            "python": ("call",),
-            "typescript": ("call_expression",),
-            "tsx": ("call_expression",),
-            "javascript": ("call_expression",),
-            "jsx": ("call_expression",),
-            "go": ("call_expression",),
-            "rust": ("call_expression",),
-            "c": ("call_expression",),
-            "cpp": ("call_expression",),
-            "kotlin": ("call_expression",),
-            "swift": ("call_expression",),
-            "java": ("method_invocation",),
-            "csharp": ("invocation_expression",),
-            "ruby": ("call", "method_call"),
-        }
-        for ckind in call_kinds_by_lang.get(sg_lang, ("call_expression",)):
-            for cnode in _safe_find_all(root, ckind):
-                line_num = cnode.range().start.line + 1 + line_offset
-                caller = self._enclosing_caller_symbol(cnode, sg_lang)
-                if sg_lang == "ruby":
-                    method_node = cnode.field("method")
-                    recv_node = cnode.field("receiver")
-                    if method_node is not None and method_node.text().strip() == "new" and recv_node is not None:
-                        if _add(caller, recv_node.text(), "instantiation", line_num):
-                            return refs
-                        continue
-                callee_node = cnode.field("function") or cnode.field("name") or cnode.field("method")
-                if callee_node is None:
-                    children = list(cnode.children())
-                    callee_node = children[0] if children else None
-                if callee_node is None:
-                    continue
-                callee_name = self._resolve_callee_node_name(callee_node)
-                if _add(caller, callee_name, "call", line_num):
-                    return refs
-
-        # 2. Instantiations (`new Foo()`, `Foo{...}`)
-        inst_kinds_by_lang: dict[str, tuple[str, ...]] = {
-            "typescript": ("new_expression",),
-            "tsx": ("new_expression",),
-            "javascript": ("new_expression",),
-            "jsx": ("new_expression",),
-            "cpp": ("new_expression",),
-            "java": ("object_creation_expression",),
-            "csharp": ("object_creation_expression",),
-            "rust": ("struct_expression",),
-            "go": ("composite_literal",),
-        }
-        for ikind in inst_kinds_by_lang.get(sg_lang, ()):
-            for inode in _safe_find_all(root, ikind):
-                target_node = inode.field("constructor") or inode.field("type") or inode.field("name")
-                if target_node is None:
-                    continue
-                line_num = inode.range().start.line + 1 + line_offset
-                caller = self._enclosing_caller_symbol(inode, sg_lang)
-                if _add(caller, target_node.text(), "instantiation", line_num):
-                    return refs
-
-        # 3. Inheritance / base class / trait implementation clauses
-        if sg_lang == "python":
-            for cls_node in _safe_find_all(root, "class_definition"):
-                caller = self._node_name(cls_node, sg_lang) or ""
-                sup = cls_node.field("superclasses")
-                if sup is None:
-                    continue
-                for ch in sup.children():
-                    if ch.kind() in ("identifier", "attribute", "subscript") and _add(
-                        caller, ch.text(), "inheritance", ch.range().start.line + 1 + line_offset
-                    ):
-                        return refs
-        elif sg_lang == "rust":
-            for impl_node in _safe_find_all(root, "impl_item"):
-                trait_node = impl_node.field("trait")
-                type_node = impl_node.field("type")
-                if trait_node is not None:
-                    caller = self._extract_callee_leaf(type_node.text()) if type_node is not None else ""
-                    if _add(caller, trait_node.text(), "inheritance", trait_node.range().start.line + 1 + line_offset):
-                        return refs
-        else:
-            inheritance_kinds_by_lang: dict[str, tuple[str, ...]] = {
-                "typescript": ("extends_clause", "implements_clause"),
-                "tsx": ("extends_clause", "implements_clause"),
-                "javascript": ("class_heritage",),
-                "jsx": ("class_heritage",),
-                "java": ("superclass", "super_interfaces"),
-                "csharp": ("base_list",),
-                "cpp": ("base_class_clause",),
-                "kotlin": ("delegation_specifier",),
-                "swift": ("inheritance_specifier",),
-                "ruby": ("superclass",),
-            }
-            ident_kinds = ("type_identifier", "identifier", "constant")
-            for hkind in inheritance_kinds_by_lang.get(sg_lang, ()):
-                for hnode in _safe_find_all(root, hkind):
-                    caller = self._enclosing_caller_symbol(hnode, sg_lang)
-                    for ik in ident_kinds:
-                        for ident in _safe_find_all(hnode, ik):
-                            # Tag identifiers nested inside generic type arguments as `type_ref` rather than `inheritance`
-                            is_type_arg = False
-                            p_anc = ident.parent()
-                            while p_anc is not None and p_anc != hnode:
-                                if p_anc.kind() in ("type_arguments", "type_argument_list", "template_argument_list"):
-                                    is_type_arg = True
-                                    break
-                                p_anc = p_anc.parent()
-                            rkind = "type_ref" if is_type_arg else "inheritance"
-                            if _add(caller, ident.text(), rkind, ident.range().start.line + 1 + line_offset):
-                                return refs
-
-        return refs
+        return extract_sg_references_from_block(block_text, sg_lang, line_offset=line_offset, max_refs=max_refs)
 
     def extract_references(
         self,
@@ -1828,163 +1017,12 @@ class AstGrepIndexer(BaseAstIndexer):
         max_refs: int = MAX_REFS_PER_FILE,
     ) -> list[SymbolReference]:
         """Extract polyglot AST call, instantiation, and inheritance symbol references."""
-        p = Path(file_path)
-        lang = self._get_lang(p)
-        if not lang:
-            return []
-
-        if content is None:
-            try:
-                content = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return []
-
-        if lang == "php":
-            return extract_php_references(str(p), content, max_refs=max_refs)
-        if lang in ("vue", "svelte"):
-            refs: list[SymbolReference] = []
-            for block_text, line_offset in _extract_sfc_script_blocks(content):
-                remaining = max_refs - len(refs)
-                if remaining <= 0:
-                    break
-                refs.extend(
-                    self._extract_sg_references_from_block(
-                        block_text,
-                        "tsx",
-                        line_offset=line_offset,
-                        max_refs=remaining,
-                    )
-                )
-            return refs
-
-        return self._extract_sg_references_from_block(content, lang, max_refs=max_refs)
+        return extract_polyglot_references(file_path, content, max_refs=max_refs)
 
     def _iter_test_function_spans(
         self, file_path: Path | str, content: str | None = None
     ) -> list[tuple[str, int, int, str]]:
-        """Yield (test_name, line_start, line_end, full_text) for every test function/subtest in file_path."""
-        p = Path(file_path)
-        lang = self._get_lang(p)
-        if not lang:
-            return []
-
-        if content is None:
-            try:
-                content = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return []
-
-        if lang == "php":
-            return extract_php_test_spans(content)
-
-        spans: list[tuple[str, int, int, str]] = []
-        sg_lang = "tsx" if lang in ("vue", "svelte") else lang
-        blocks = _extract_sfc_script_blocks(content) if lang in ("vue", "svelte") else [(content, 0)]
-
-        for block_text, line_offset in blocks:
-            block_path = p.with_suffix(".ts") if lang in ("vue", "svelte") else p
-            work_block = _strip_commented_out_code_blocks(block_text, block_path)
-            parse_block = _blank_cpp_export_macros(work_block) if sg_lang in ("c", "cpp") else work_block
-            try:
-                root = SgRoot(parse_block, sg_lang)
-                node = root.root()
-            except (RuntimeError, ValueError):
-                continue
-
-            lines = work_block.splitlines()
-            fn_nodes: list[Any] = []
-            if sg_lang == "python":
-                fn_nodes = node.find_all(kind="function_definition")
-            elif sg_lang in ("typescript", "tsx", "javascript", "jsx"):
-                fn_nodes = node.find_all(kind="function_declaration")
-                calls = node.find_all(kind="call_expression")
-                for c in calls:
-                    t_title = self._extract_ts_test_call_title(c)
-                    if t_title:
-                        rng = c.range()
-                        start_line = rng.start.line + 1
-                        prefix = _extract_preceding_context(lines, start_line)
-                        c_text = f"{prefix}\n{c.text()}" if prefix else c.text()
-                        spans.append((t_title, start_line + line_offset, rng.end.line + 1 + line_offset, c_text))
-            elif sg_lang in ("go", "kotlin", "swift"):
-                fn_nodes = node.find_all(kind="function_declaration")
-            elif sg_lang == "rust":
-                fn_nodes = node.find_all(kind="function_item")
-            elif sg_lang in ("java", "csharp"):
-                fn_nodes = node.find_all(kind="method_declaration")
-            elif sg_lang in ("c", "cpp"):
-                fn_nodes = node.find_all(kind="function_definition")
-            elif sg_lang == "ruby":
-                fn_nodes = node.find_all(kind="method") + node.find_all(kind="singleton_method")
-            elif sg_lang == "php":
-                fn_nodes = node.find_all(kind="function_definition") + node.find_all(kind="method_declaration")
-
-            for fn in fn_nodes:
-                fname = self._node_name(fn, sg_lang)
-                if not fname:
-                    continue
-                rng = fn.range()
-                dec_start, dec_list = self._extract_decorator_info(fn, sg_lang)
-                if any(
-                    re.match(
-                        r"^(?:@(?:pytest\.mark\.skip|unittest\.skip|Disabled|Ignore)(?:\s*\(|$)|#\[\s*ignore\b)",
-                        d,
-                    )
-                    or (
-                        sg_lang == "csharp"
-                        and re.match(
-                            r"^\[\s*(?:[\w.]+\.)?(?:Ignore\b|(?:Fact|Theory)\s*\([^]]*\bSkip\s*=)",
-                            d,
-                            re.IGNORECASE,
-                        )
-                    )
-                    for d in dec_list
-                ):
-                    continue
-                start_line = dec_start
-                parent = fn.parent()
-                if parent and parent.kind() in ("decorated_definition",):
-                    base_text = parent.text()
-                elif dec_list and sg_lang == "rust":
-                    base_text = f"{chr(10).join(dec_list)}\n{fn.text()}"
-                else:
-                    base_text = fn.text()
-                prefix = _extract_preceding_context(lines, start_line)
-                full_text = f"{prefix}\n{base_text}" if prefix else base_text
-
-                is_test = (
-                    fname.startswith("test_")
-                    or fname.endswith("_test")
-                    or (fname.startswith("Test") and sg_lang != "python")
-                    or (fname.startswith("test") and sg_lang != "python")
-                    or bool(_RUST_TEST_ATTR_RE.search(full_text))
-                    or "@Test" in full_text
-                    or (
-                        sg_lang == "csharp"
-                        and bool(
-                            re.search(
-                                r"\[\s*(?:[\w.]+\.)?(?:Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)(?:Attribute)?\s*(?:\(|\]|,)",
-                                base_text,
-                            )
-                        )
-                    )
-                )
-                if not is_test:
-                    continue
-
-                eff_start = start_line + line_offset
-                end_line = rng.end.line + 1 + line_offset
-                cls_name = self._enclosing_class_name(fn, sg_lang)
-                if cls_name:
-                    spans.append((f"{cls_name}::{fname}", eff_start, end_line, full_text))
-                spans.append((fname, eff_start, end_line, full_text))
-
-                if sg_lang == "go":
-                    for sub_name, s_start, s_end, sub_text in self._extract_go_subtests(fn, lines):
-                        for skey in (f"{fname}/{sub_name}", f"{fname}::{sub_name}", sub_name):
-                            spans.append((skey, s_start + line_offset, s_end + line_offset, sub_text))
-
-        return spans
+        return iter_test_function_spans(file_path, content)
 
     def list_test_functions(self, file_path: Path | str, content: str | None = None) -> dict[str, str]:
         result: dict[str, str] = {}
@@ -2053,222 +1091,17 @@ class AstGrepIndexer(BaseAstIndexer):
         )
 
 
-_CALLBACK_HEADER_OPEN_BRACE_RE = re.compile(r"(?:=>|\bfunc(?:tion)?\b|\bfn\s*\().*\{\s*$")
-_RUBY_DO_BLOCK_OPEN_RE = re.compile(r"\bdo(?:\s*\|[^|]*\|)?\s*$")
-
-
-def _strip_header_line_comment(stripped: str, *, is_rust: bool = False) -> str:
-    """Strip trailing `#`/`//` comments and blank string literal interiors while preserving Rust lifetimes/`#[...]`."""
-    in_q: str | None = None
-    out: list[str] = []
-    i = 0
-    n = len(stripped)
-    while i < n:
-        ch = stripped[i]
-        if in_q is not None:
-            if ch == "\\" and i + 1 < n:
-                out.append("  ")
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-                out.append(ch)
-            else:
-                out.append(" ")
-            i += 1
-            continue
-        if is_rust and ch == "'" and _RUST_LIFETIME_AT_START_RE.match(stripped[i : i + 64]):
-            out.append(ch)
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            in_q = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and stripped[i + 1] == "/":
-            return "".join(out).rstrip()
-        if ch == "#" and not (i == 0 and stripped.startswith("#[")):
-            return "".join(out).rstrip()
-        out.append(ch)
-        i += 1
-    return "".join(out).rstrip()
-
-
-def _has_function_level_fixture(
-    fslice: str,
-    inv_pattern: re.Pattern[str] = INVARIANT_PATTERN,
-    *,
-    rel_path: str = "",
-) -> bool:
-    """Return True if eidos:fixture appears in the function header, docstring, or leading standalone comment."""
-    if "eidos:fixture" not in fslice:
-        return False
-    lines = fslice.splitlines()
-    if not lines:
-        return False
-
-    rel_low = rel_path.lower()
-    is_py_file = rel_low.endswith((".py", ".pyi"))
-    is_rust = rel_low.endswith(".rs") or any(
-        ln.lstrip().startswith(("#[", "fn ", "pub fn ", "async fn ", "pub async fn ")) for ln in lines[:6]
-    )
-
-    idx = 0
-    seen_fn_decl = False
-    is_def_decl = False
-    decorator_depth = 0
-    sig_paren_depth = 0
-    sig_bracket_depth = 0
-    while idx < len(lines):
-        line = lines[idx]
-        if "eidos:fixture" in line:
-            return True
-        idx += 1
-        stripped = line.strip()
-        if not stripped:
-            continue
-        comment_free = _strip_header_line_comment(stripped, is_rust=is_rust)
-        if not comment_free:
-            continue
-        if not seen_fn_decl:
-            if decorator_depth > 0 or stripped.startswith("@") or stripped.startswith("#["):
-                decorator_depth += sum(1 for c in comment_free if c in "([{") - sum(
-                    1 for c in comment_free if c in ")]}"
-                )
-                if decorator_depth < 0:
-                    decorator_depth = 0
-                continue
-            seen_fn_decl = True
-            is_def_decl = bool(re.match(r"^(?:async\s+)?def\b", comment_free))
-        sig_paren_depth += comment_free.count("(") - comment_free.count(")")
-        if sig_paren_depth < 0:
-            sig_paren_depth = 0
-        sig_bracket_depth += comment_free.count("[") - comment_free.count("]")
-        if sig_bracket_depth < 0:
-            sig_bracket_depth = 0
-        if (
-            sig_paren_depth == 0
-            and sig_bracket_depth == 0
-            and (
-                comment_free.endswith(":")
-                or comment_free.endswith("{")
-                or (is_def_decl and not is_py_file and "->" not in comment_free and not comment_free.endswith("\\"))
-                or _RUBY_DO_BLOCK_OPEN_RE.search(comment_free) is not None
-            )
-        ):
-            break
-        if (
-            not is_def_decl
-            and sig_paren_depth == 1
-            and sig_bracket_depth == 0
-            and comment_free.endswith("{")
-            and not comment_free.endswith("{}")
-            and _CALLBACK_HEADER_OPEN_BRACE_RE.search(comment_free) is not None
-        ):
-            break
-
-    while idx < len(lines) and not lines[idx].strip():
-        idx += 1
-
-    if idx < len(lines):
-        stripped = lines[idx].lstrip()
-        for quote in ('"""', "'''", 'r"""', "r'''"):
-            if stripped.startswith(quote):
-                raw_quote = quote[-3:]
-                if "eidos:fixture" in lines[idx]:
-                    return True
-                rest_after_open = stripped[len(quote) :]
-                idx += 1
-                if raw_quote not in rest_after_open:
-                    while idx < len(lines):
-                        if "eidos:fixture" in lines[idx]:
-                            return True
-                        if raw_quote in lines[idx]:
-                            idx += 1
-                            break
-                        idx += 1
-                break
-
-    while idx < len(lines):
-        stripped = lines[idx].strip()
-        if not stripped:
-            idx += 1
-            continue
-        if stripped.startswith("/*"):
-            while idx < len(lines):
-                cur_line = lines[idx]
-                if "eidos:fixture" in cur_line and not inv_pattern.search(cur_line):
-                    return True
-                idx += 1
-                if "*/" in cur_line:
-                    break
-            continue
-        if stripped.startswith("#") or stripped.startswith("//"):
-            if "eidos:fixture" in stripped and not inv_pattern.search(stripped):
-                return True
-            idx += 1
-            continue
-        break
-
-    return False
-
-
 def extract_test_file_cache_payload(
     rel_path: str,
     content: str,
     ast_idx: Any = None,
 ) -> tuple[dict[str, list[str]], list[str], str, str]:
     """Extract fixture-filtered test function tokens and file-level tokens in a single AST pass."""
-    if ast_idx is None:
-        ast_idx = get_ast_indexer()
-    has_fixture = "eidos:fixture" in content
-    cleaned_content = _strip_commented_out_code_blocks(content, rel_path)
-    raw_funcs = ast_idx.list_test_functions(rel_path, cleaned_content)
-    functions: dict[str, list[str]] = {}
-    for fname, fslice in raw_funcs.items():
-        if not has_fixture:
-            fn_tokens = list(dict.fromkeys(INV_OR_POL_TOKEN_RE.findall(fslice)))
-        elif _has_function_level_fixture(fslice, INVARIANT_PATTERN, rel_path=rel_path):
-            fn_tokens = list(
-                dict.fromkeys(
-                    tok
-                    for line in fslice.splitlines()
-                    if "eidos:fixture" not in line
-                    for tok in INV_OR_POL_TOKEN_RE.findall(line)
-                    if tok.startswith("POL-")
-                )
-            )
-        else:
-            fn_tokens = list(
-                dict.fromkeys(
-                    tok
-                    for line in fslice.splitlines()
-                    if "eidos:fixture" not in line
-                    for tok in INV_OR_POL_TOKEN_RE.findall(line)
-                )
-            )
-        if fn_tokens:
-            functions[fname] = fn_tokens
-
-    if Path(rel_path).suffix.lower() == ".php":
-        file_tokens_list = list(dict.fromkeys(tok for tokens in functions.values() for tok in tokens))
-    elif not has_fixture:
-        file_tokens_list = list(dict.fromkeys(INV_OR_POL_TOKEN_RE.findall(cleaned_content)))
-    else:
-        file_tokens_list = list(
-            dict.fromkeys(
-                tok
-                for line in cleaned_content.splitlines()
-                if "eidos:fixture" not in line
-                for tok in INV_OR_POL_TOKEN_RE.findall(line)
-            )
-        )
-    return (
-        functions,
-        file_tokens_list,
-        orjson.dumps(functions, option=orjson.OPT_SORT_KEYS).decode("utf-8"),
-        orjson.dumps(file_tokens_list).decode("utf-8"),
+    return _extract_test_file_cache_payload_impl(
+        rel_path,
+        content,
+        ast_idx=ast_idx,
+        default_indexer_factory=get_ast_indexer,
     )
 
 

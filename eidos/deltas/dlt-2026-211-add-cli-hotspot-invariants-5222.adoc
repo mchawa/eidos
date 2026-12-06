@@ -1,0 +1,170 @@
+---
+type: delta/mutation
+id: DLT-2026-211-ADD-CLI-HOTSPOT-INVARIANTS-5222
+title: "Add CLI Hotspot Invariants and Decompose Heavy Core Pipeline Modules"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Close two concrete governance and maintainability gaps surfaced by eidos index health and codebase metrics: (1) eliminate zero-invariant coverage on top-15 CLI hotspot components CMP-CLI-INIT-COMMAND (risk 44.2, 0 invariants) and CMP-CLI-DELTA-COMMANDS (risk 41.1, 0 invariants); and (2) decompose the six remaining 1,790-1,980 LOC core/index/lifecycle/workspace modules along their natural internal pipeline stages under DEC-ARCH-MODULAR-COMPONENT-COHESION (zero artificial new CMP-* helper nodes, 100% backwards-compatible facade re-exports, acyclic imports) so eidos index affected-tests and eidos context -f slices stay sharp."
+mutations:
+  - operation: modify
+    target: CMP-CLI-INIT-COMMAND
+    details: "Attach component-level invariant INV-CLI-INIT-COMMAND-IDEMPOTENCY to eidos/architecture/components/cli-init-command.adoc to eliminate its zero-invariant hotspot gap in eidos index health."
+    expect:
+      frontmatter:
+        invariants.id:
+          - "INV-CLI-INIT-COMMAND-IDEMPOTENCY"
+      body:
+        contains:
+          - "INV-CLI-INIT-COMMAND-IDEMPOTENCY"
+  - operation: add
+    target: INV-CLI-INIT-COMMAND-IDEMPOTENCY
+    details: "Bind INV-CLI-INIT-COMMAND-IDEMPOTENCY to tests/test_cli_init_delta_invariants.py::test_cli_init_command_idempotency_and_path_normalization."
+    expect:
+      frontmatter:
+        rule: "eidos init (CMP-CLI-INIT-COMMAND) must enforce non-destructive re-initialization without --force, accept cache-only eidos/.cache directories without --force, normalize trailing eidos target paths to prevent nested eidos/eidos trees, preserve existing system.adoc on --force without --title, and fail closed with exit code 1 on unsupported --ci providers."
+        test_binding: "tests/test_cli_init_delta_invariants.py::test_cli_init_command_idempotency_and_path_normalization"
+  - operation: modify
+    target: CMP-CLI-DELTA-COMMANDS
+    details: "Attach component-level invariant INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS to eidos/architecture/components/cli-delta-commands.adoc to eliminate its zero-invariant hotspot gap in eidos index health."
+    expect:
+      frontmatter:
+        invariants.id:
+          - "INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS"
+      body:
+        contains:
+          - "INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS"
+  - operation: add
+    target: INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS
+    details: "Bind INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS to tests/test_cli_init_delta_invariants.py::test_cli_delta_commands_lifecycle_guards_and_json_envelope."
+    expect:
+      frontmatter:
+        rule: "eidos delta subcommands (CMP-CLI-DELTA-COMMANDS) must reject non-delta living specs across show/delete, inspect both active and archived SpecDeltas via show/status, gate eidos delta apply on mutation verification by default (--verify) with exit code 1 on unverified targets, and emit pure JSON error envelopes under --json."
+        test_binding: "tests/test_cli_init_delta_invariants.py::test_cli_delta_commands_lifecycle_guards_and_json_envelope"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Add src/eidos/core/index/sync_dirty.py to source_path (extracting check_index_dirty, reconcile_code_ownership, _extract_test_include_targets, _discover_sibling_test_dirs, and _compute_php_composer_manifests_sha256 from sync.py while re-exporting all public symbols from sync.py)."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/sync_dirty.py"
+      body:
+        contains:
+          - "sync_dirty.py"
+  - operation: modify
+    target: CMP-MEMORY-ENGINE
+    details: "Add src/eidos/core/lifecycle/memory_format.py and src/eidos/core/lifecycle/memory_overlaps.py to source_path (extracting AsciiDoc sanitization/summary helpers and BM25/semantic overlap + audit stages from memory_engine.py while preserving every public facade symbol in memory_engine.py)."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/lifecycle/memory_format.py"
+          - "src/eidos/core/lifecycle/memory_overlaps.py"
+      body:
+        contains:
+          - "memory_format.py"
+          - "memory_overlaps.py"
+  - operation: modify
+    target: CMP-HTTP-TOPOLOGY-LINKER
+    details: "Add src/eidos/core/index/ast_http_expr.py and src/eidos/core/index/ast_http_frameworks.py to source_path (extracting URL expression evaluators and ASP.NET Core / Spring / NestJS / FastAPI auth/endpoint extractors from ast_http.py while preserving every public facade symbol in ast_http.py)."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/ast_http_expr.py"
+          - "src/eidos/core/index/ast_http_frameworks.py"
+      body:
+        contains:
+          - "ast_http_expr.py"
+          - "ast_http_frameworks.py"
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Add src/eidos/core/index/ast_constants.py, src/eidos/core/index/ast_references.py, and src/eidos/core/index/ast_test_spans.py to source_path (extracting polyglot constant/type-alias extraction, AST reference-site extraction, and polyglot test-span/fixture extraction from ast_indexer.py while keeping AstGrepIndexer and all public facade symbols intact)."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/ast_constants.py"
+          - "src/eidos/core/index/ast_references.py"
+          - "src/eidos/core/index/ast_test_spans.py"
+      body:
+        contains:
+          - "ast_constants.py"
+          - "ast_references.py"
+          - "ast_test_spans.py"
+  - operation: modify
+    target: CMP-SEMANTIC-EMBEDDING-ENGINE
+    details: "Add src/eidos/core/index/semantic_model.py and src/eidos/core/index/semantic_sync.py to source_path (extracting ONNX model/session setup and detached background worker/batch sync from semantic.py while preserving every public facade symbol in semantic.py)."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/semantic_model.py"
+          - "src/eidos/core/index/semantic_sync.py"
+      body:
+        contains:
+          - "semantic_model.py"
+          - "semantic_sync.py"
+  - operation: modify
+    target: CMP-PROJECT-RESOLVER
+    details: "Add src/eidos/core/workspace/project_git.py and src/eidos/core/workspace/project_paths.py to source_path (extracting Git/subproject helpers and polyglot test/glob matching from project.py while re-exporting all public symbols from project.py) and attach INV-DECOMPOSED-CORE-PIPELINE-FACADES."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/workspace/project_git.py"
+          - "src/eidos/core/workspace/project_paths.py"
+        invariants.id:
+          - "INV-DECOMPOSED-CORE-PIPELINE-FACADES"
+      body:
+        contains:
+          - "project_git.py"
+          - "project_paths.py"
+          - "INV-DECOMPOSED-CORE-PIPELINE-FACADES"
+  - operation: add
+    target: INV-DECOMPOSED-CORE-PIPELINE-FACADES
+    details: "Bind INV-DECOMPOSED-CORE-PIPELINE-FACADES to tests/test_pipeline_facade_parity.py::test_decomposed_core_pipeline_facades_and_acyclic_imports."
+    expect:
+      frontmatter:
+        rule: "Decomposed internal pipeline submodules under CMP-INCREMENTAL-SYNC-ENGINE, CMP-MEMORY-ENGINE, CMP-HTTP-TOPOLOGY-LINKER, CMP-AST-SYMBOL-INDEXER, CMP-SEMANTIC-EMBEDDING-ENGINE, and CMP-PROJECT-RESOLVER must preserve 100% backwards-compatible public symbol re-exports on their primary facade modules with zero circular imports and zero import_boundaries violations."
+        test_binding: "tests/test_pipeline_facade_parity.py::test_decomposed_core_pipeline_facades_and_acyclic_imports"
+vcs:
+  branch: main
+  base_commit: 427b5a958cd38b8c3592c331e1e88130810cbeb5
+---
+= SpecDelta: Add CLI Hotspot Invariants and Decompose Heavy Core Pipeline Modules
+:toc: left
+
+== Problem Statement
+
+Two concrete internal health gaps remain after the `DLT-2026-202`..`205` consolidation wave:
+
+1. **Zero-Invariant CLI Hotspots (`eidos index health`)**: `CMP-CLI-INIT-COMMAND` (`risk_score: 44.2`, `invariant_count: 0`) and `CMP-CLI-DELTA-COMMANDS` (`risk_score: 41.1`, `invariant_count: 0`) appear in the top 15 architectural hotspots solely because their CLI boundary behaviors lack directly bound component-level invariants.
+2. **Oversized Multi-Stage Core Modules (`1,790–1,980 LOC`)**: Six core/index files remain near 2,000 lines—`sync.py` (`1,977`), `memory_engine.py` (`1,968`), `ast_http.py` (`1,903`), `ast_indexer.py` (`1,853`), `semantic.py` (`1,847`), and `project.py` (`1,793`)—mixing distinct internal pipeline stages (dirty checking vs. WAL execution, AsciiDoc formatting vs. overlap auditing, URL expression parsing vs. framework auth extractors, symbol extraction vs. reference/test extraction, ONNX model setup vs. detached sync workers, Git/subproject traversal vs. glob/test matching). This coarsens `eidos index affected-tests` and `eidos context -f` slices and slows human/agent review.
+
+NOTE: Because this SpecDelta refactors `sync.py` (`CMP-INCREMENTAL-SYNC-ENGINE`) and `ast_indexer.py` (`CMP-AST-SYMBOL-INDEXER`), execute and apply `DLT-2026-208` (constants/type-alias indexing) **before** applying `DLT-2026-211` to avoid merge friction.
+
+== Proposed Specification Changes
+
+1. **Component-Level CLI Hotspot Invariants (`CMP-CLI-INIT-COMMAND`, `CMP-CLI-DELTA-COMMANDS`)**:
+   * Attach `INV-CLI-INIT-COMMAND-IDEMPOTENCY` directly in `CMP-CLI-INIT-COMMAND` `invariants:` (`eidos/architecture/components/cli-init-command.adoc`).
+   * Attach `INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS` directly in `CMP-CLI-DELTA-COMMANDS` `invariants:` (`eidos/architecture/components/cli-delta-commands.adoc`).
+   * Both CLI modules remain behaviorally unchanged (`src/eidos/cli/init_command.py` and `src/eidos/cli/delta_commands.py` — body-only/no code changes needed unless minor edge-case hardening arises; tested directly via `CliRunner`).
+2. **Acyclic Multi-File Pipeline Decomposition Under `DEC-ARCH-MODULAR-COMPONENT-COHESION`**:
+   * Preserve exact C4 Level 3 component boundaries (zero artificial new `CMP-*` boxes); append each cohesive internal submodule to its owning `CMP-*` `source_path` array and keep 100% of existing public symbols re-exported from the original facade module with unidirectional acyclic imports:
+     - `CMP-INCREMENTAL-SYNC-ENGINE`: `sync.py` -> extract `sync_dirty.py` (dirty detection, sibling test-dir discovery, Composer digest, ownership reconciliation).
+     - `CMP-MEMORY-ENGINE`: `memory_engine.py` -> extract `memory_format.py` (sanitization, summary derivation, field validation) and `memory_overlaps.py` (BM25/semantic overlap scanning and audit).
+     - `CMP-HTTP-TOPOLOGY-LINKER`: `ast_http.py` -> extract `ast_http_expr.py` (URL expression/argument evaluation) and `ast_http_frameworks.py` (ASP.NET Core, Spring, NestJS, FastAPI endpoint/auth enrichment).
+     - `CMP-AST-SYMBOL-INDEXER`: `ast_indexer.py` -> extract `ast_constants.py` (polyglot public module constants & type aliases), `ast_references.py` (polyglot AST reference-site extraction), and `ast_test_spans.py` (polyglot test-function/subtest/fixture span extraction).
+     - `CMP-SEMANTIC-EMBEDDING-ENGINE`: `semantic.py` -> extract `semantic_model.py` (ONNX model directory/download/GQA strip/session engine) and `semantic_sync.py` (batch embedding sync and detached background worker lifecycle).
+     - `CMP-PROJECT-RESOLVER`: `project.py` -> extract `project_git.py` (Git root/ref/HEAD/subproject scoping and tracked-file discovery) and `project_paths.py` (polyglot test classification, test-binding parsing, and glob/path normalization), and attach `INV-DECOMPOSED-CORE-PIPELINE-FACADES`.
+
+== Implementation Plan
+
+1. **Zero-Invariant CLI Hotspot Tests (`CMP-CLI-INIT-COMMAND`, `CMP-CLI-DELTA-COMMANDS`)**:
+   * `tests/test_cli_init_delta_invariants.py` — Add `test_cli_init_command_idempotency_and_path_normalization` (bound to `INV-CLI-INIT-COMMAND-IDEMPOTENCY`, exercising `src/eidos/cli/init_command.py` via `CliRunner`) and `test_cli_delta_commands_lifecycle_guards_and_json_envelope` (bound to `INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS`, exercising `src/eidos/cli/delta_commands.py` via `CliRunner`).
+2. **Stage-by-Stage Internal Pipeline Decomposition**:
+   * `src/eidos/core/index/sync_dirty.py` + `src/eidos/core/index/sync.py` (`CMP-INCREMENTAL-SYNC-ENGINE`).
+   * `src/eidos/core/lifecycle/memory_format.py` + `src/eidos/core/lifecycle/memory_overlaps.py` + `src/eidos/core/lifecycle/memory_engine.py` (`CMP-MEMORY-ENGINE`).
+   * `src/eidos/core/index/ast_http_expr.py` + `src/eidos/core/index/ast_http_frameworks.py` + `src/eidos/core/index/ast_http.py` (`CMP-HTTP-TOPOLOGY-LINKER`).
+   * `src/eidos/core/index/ast_constants.py` + `src/eidos/core/index/ast_references.py` + `src/eidos/core/index/ast_test_spans.py` + `src/eidos/core/index/ast_indexer.py` (`CMP-AST-SYMBOL-INDEXER`).
+   * `src/eidos/core/index/semantic_model.py` + `src/eidos/core/index/semantic_sync.py` + `src/eidos/core/index/semantic.py` (`CMP-SEMANTIC-EMBEDDING-ENGINE`).
+   * `src/eidos/core/workspace/project_git.py` + `src/eidos/core/workspace/project_paths.py` + `src/eidos/core/workspace/project.py` (`CMP-PROJECT-RESOLVER`).
+3. **Facade Parity Tests, Living Specs & Verification**:
+   * `tests/test_pipeline_facade_parity.py` — Add `test_decomposed_core_pipeline_facades_and_acyclic_imports` bound to `INV-DECOMPOSED-CORE-PIPELINE-FACADES`, asserting backwards-compatible facade exports, acyclic submodule imports, zero `import_boundaries` regressions, and that every decomposed file stays comfortably below `1,200` LOC.
+   * Update the 8 owning `CMP-*` component specs (`cli-init-command.adoc`, `cli-delta-commands.adoc`, `incremental-sync-engine.adoc`, `memory-engine.adoc`, `http-topology-linker.adoc`, `ast-symbol-indexer.adoc`, `semantic-embedding-engine.adoc`, `project-resolver.adoc`), verify `eidos index health --json` confirms `invariant_count > 0` for `CMP-CLI-INIT-COMMAND` and `CMP-CLI-DELTA-COMMANDS`, maintain `>= 90%` per-file diff statement coverage (`POL-STATEMENT-TEST-COVERAGE`), and verify via `pytest`, `ruff`, `ty check src`, `eidos delta verify`, `eidos delta apply`, and `eidos drift --uncommitted --json`.

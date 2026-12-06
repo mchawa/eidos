@@ -5,6 +5,10 @@ title: DeltaCommands
 container: CNT-EIDOS-CLI
 status: active
 source_path: src/eidos/cli/delta_commands.py
+invariants:
+  - id: INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS
+    rule: "eidos delta subcommands (CMP-CLI-DELTA-COMMANDS) must reject non-delta living specs across show/delete, inspect both active and archived SpecDeltas via show/status, gate eidos delta apply on mutation verification by default (--verify) with exit code 1 on unverified targets, and emit pure JSON error envelopes under --json."
+    test_binding: "tests/test_cli_init_delta_invariants.py::test_cli_delta_commands_lifecycle_guards_and_json_envelope"
 ---
 = Component: DeltaCommands
 :toc: left
@@ -21,4 +25,4 @@ Implements the `eidos delta` subcommand group (`status`, `list`, `show`, `create
 * `delta_status_cmd(...)`, `delta_list_cmd(...)`, `delta_show_cmd(...)`, `delta_create_cmd(...)`, `delta_verify_cmd(...)`, `delta_conflicts_cmd(...)`, `delta_audit_cmd(...)`, `delta_apply_cmd(...)`, `delta_delete_cmd(...)`, `delta_archive_cmd(...)`, `delta_changelog_cmd(...)`
 
 == Design Constraints & Operational Notes
-* **Verify-Gated Application**: `eidos delta apply` runs post-condition verification by default (`--verify/--no-verify`) and exits with code `1` if any declared mutation is unverified.
+* **Verify-Gated Application (`INV-CLI-DELTA-COMMANDS-LIFECYCLE-GUARDS`)**: `eidos delta apply` runs post-condition verification by default (`--verify/--no-verify`) and exits with code `1` if any declared mutation is unverified, while `show`/`delete` reject living specs and `--json` errors emit pure JSON envelopes.

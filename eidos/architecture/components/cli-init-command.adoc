@@ -5,6 +5,10 @@ title: InitCommand
 container: CNT-EIDOS-CLI
 status: active
 source_path: src/eidos/cli/init_command.py
+invariants:
+  - id: INV-CLI-INIT-COMMAND-IDEMPOTENCY
+    rule: "eidos init (CMP-CLI-INIT-COMMAND) must enforce non-destructive re-initialization without --force, accept cache-only eidos/.cache directories without --force, normalize trailing eidos target paths to prevent nested eidos/eidos trees, preserve existing system.adoc on --force without --title, and fail closed with exit code 1 on unsupported --ci providers."
+    test_binding: "tests/test_cli_init_delta_invariants.py::test_cli_init_command_idempotency_and_path_normalization"
 ---
 = Component: InitCommand
 :toc: left
@@ -20,4 +24,4 @@ Exposes the `eidos init` CLI command for bootstrapping repositories with the liv
 * `init_cmd(target_path: Path | None, title: str | None, force: bool, ci: str | None = None) -> None`
 
 == Design Constraints & Operational Notes
-* **Safe Default Execution**: Exits with code `1` if `eidos/` is already populated and `--force` is not supplied, and normalizes a target path ending in `eidos` to its parent project directory so `eidos init eidos` never nests `eidos/eidos/`.
+* **Safe Default Execution (`INV-CLI-INIT-COMMAND-IDEMPOTENCY`)**: Exits with code `1` if `eidos/` is already populated and `--force` is not supplied, accepts cache-only `eidos/.cache/` directories without `--force`, preserves existing `system.adoc` on `--force` without `--title`, fails closed on unsupported `--ci` providers, and normalizes a target path ending in `eidos` to its parent project directory so `eidos init eidos` never nests `eidos/eidos/`.

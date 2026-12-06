@@ -4,7 +4,10 @@ id: CMP-MEMORY-ENGINE
 title: MemoryEngine
 container: CNT-EIDOS-CORE
 status: active
-source_path: src/eidos/core/lifecycle/memory_engine.py
+source_path:
+  - src/eidos/core/lifecycle/memory_engine.py
+  - src/eidos/core/lifecycle/memory_format.py
+  - src/eidos/core/lifecycle/memory_overlaps.py
 decisions:
   - id: DEC-MEMORY-CAPTURE-ERGONOMICS-AND-ADVISORY-SURFACING
     title: "Low-Friction Auto-Anchored Memory Capture, Presentation-Tier --from-diff Isolation, and Strictly Non-Blocking Drift/Doctor Memory Advisories"
@@ -23,7 +26,7 @@ decisions:
 :toc: left
 
 == Responsibility
-Manages the Git-native team operational memory lifecycle (`type: agent/memory`, `MEM-*`) under `eidos/memory/` and `eidos/memory/archive/`: collision-resistant ID generation, optional summary auto-derivation, deterministic path-to-entity auto-anchoring (`infer_memory_entities_for_paths`), in-place editing (`update_memory`), zero-warning AsciiDoc sanitization, calibrated duplicate and formal-spec overlap detection, freshness verification, non-blocking auditing, archiving, and graduation into formal `DEC-*`, `INV-*`, or `POL-*` specifications (`DEC-CORE-MEMORY-ENGINE-SANITIZER-AND-OVERLAP`, `DEC-MEMORY-CAPTURE-ERGONOMICS-AND-ADVISORY-SURFACING`).
+Manages the Git-native team operational memory lifecycle (`type: agent/memory`, `MEM-*`) under `eidos/memory/` and `eidos/memory/archive/` across three cohesive submodules (`memory_engine.py` facade & CRUD/verify/archive/promote orchestration, `memory_format.py` AsciiDoc sanitization, summary derivation & field validation, and `memory_overlaps.py` BM25/semantic overlap detection & auditing): collision-resistant ID generation, optional summary auto-derivation, deterministic path-to-entity auto-anchoring (`infer_memory_entities_for_paths`), in-place editing (`update_memory`), zero-warning AsciiDoc sanitization, calibrated duplicate and formal-spec overlap detection, freshness verification, non-blocking auditing, archiving, and graduation into formal `DEC-*`, `INV-*`, or `POL-*` specifications (`DEC-CORE-MEMORY-ENGINE-SANITIZER-AND-OVERLAP`, `DEC-MEMORY-CAPTURE-ERGONOMICS-AND-ADVISORY-SURFACING`).
 
 == Key Responsibilities & Collaborators
 * **Collision-Resistant IDs, Auto-Anchoring, In-Place Updates & Zero-Warning AsciiDoc Sanitization (`INV-MEMORY-LIFECYCLE-AND-SANITIZER`, `INV-ASCIIDOC-ZERO-WARNING-HYGIENE`, `DEC-MEMORY-CAPTURE-ERGONOMICS-AND-ADVISORY-SURFACING`)**: Generates word-boundary-trimmed `MEM-<SLUG>-<4HEX>` identifiers with on-disk re-roll across active and archived directories (`generate_memory_id`), auto-derives concise single-line summaries (`<= 220` chars) from `guidance` or `title` when `summary` is omitted on `add_memory`, resolves owning `CMP-*`/`CNT-*` entities deterministically from paths/globs via synced `index.db` (`infer_memory_entities_for_paths` using `expand_brace_globs` and `normalize_rel_path`, enabled by default via `auto_entities=True`), supports lossless in-place editing and re-verification of active/draft entries via `update_memory` (scanning raw H2 sections via `scan_asciidoc_h2_sections` and rejecting archived/promoted entries and personal `category: user` via `_validate_memory_fields`), normalizes Markdown code fences, `include::` directives, `---` dividers, ATX/AsciiDoc headings, and nested bullets into zero-warning AsciiDoc (`sanitize_memory_asciidoc_body`), and validates and persists every write against `agent/memory.schema.yaml` via `_persist_validated_memory_doc` before touching disk.

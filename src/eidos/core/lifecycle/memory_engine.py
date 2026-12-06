@@ -11,9 +11,6 @@ from __future__ import annotations
 
 import logging
 import re
-import secrets
-import sqlite3
-import struct
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
@@ -27,497 +24,126 @@ from eidos.core.index.context_memories import (
     extract_memory_sections,
     resolve_memory_freshness_batch,
 )
-from eidos.core.index.fts_query import FTS_COLUMN_WEIGHTS, build_fts_match_query, execute_fts_query
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.fts_query import execute_fts_query
 from eidos.core.index.traversal import resolve_symbol_or_path_in_db
 from eidos.core.lifecycle.catalog import resolve_safe_archive_dest
-from eidos.core.spec.models import SpecDocument
-from eidos.core.spec.parser import dump_spec_document, parse_spec_file, scan_asciidoc_h2_sections
-from eidos.core.spec.validator import SpecValidator
+from eidos.core.lifecycle.memory_format import (
+    _ABBREV_END_RE as _ABBREV_END_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _ADOC_ATTR_BLOCK_RE as _ADOC_ATTR_BLOCK_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _ADOC_BULLET_PREFIX_RE as _ADOC_BULLET_PREFIX_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _ADOC_DELIM_RE as _ADOC_DELIM_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _ADOC_HEADING_RE as _ADOC_HEADING_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _ADOC_ORD_PREFIX_RE as _ADOC_ORD_PREFIX_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _BULLET_RE as _BULLET_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _CALLOUT_LINE_RE as _CALLOUT_LINE_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _DASH_RUN_RE as _DASH_RUN_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _MD_FENCE_RE as _MD_FENCE_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _MD_HEADING_RE as _MD_HEADING_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _ORDERED_LIST_RE as _ORDERED_LIST_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _PREPROC_RE as _PREPROC_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _PROMOTE_KIND_ENTITY_TYPE,
+    _PROMOTE_KIND_PREFIX,
+    VALID_MEMORY_CATEGORIES,
+    VALID_MEMORY_PROMOTE_KINDS,
+    VALID_MEMORY_STATUSES,
+    _check_memory_write_dirs_not_symlink,
+    _derive_memory_summary,
+    _extract_raw_memory_sections,
+    _iter_memory_files,
+    _memory_dirs,
+    _normalize_memory_path,
+    _persist_validated_memory_doc,
+    _render_memory_body,
+    _render_memory_body_from_sections,
+    _resolve_repo_root,
+    _safe_target_lists,
+    _sync_index_silently,
+    _validate_iso_date,
+    _validate_memory_fields,
+    generate_memory_id,
+)
+from eidos.core.lifecycle.memory_format import (
+    _SUMMARY_MAX_LEN as _SUMMARY_MAX_LEN,
+)
+from eidos.core.lifecycle.memory_format import (
+    _VALID_LANG_RE as _VALID_LANG_RE,
+)
+from eidos.core.lifecycle.memory_format import (
+    _escape_code_line as _escape_code_line,
+)
+from eidos.core.lifecycle.memory_format import (
+    _first_sentence as _first_sentence,
+)
+from eidos.core.lifecycle.memory_format import (
+    _has_symlink_component as _has_symlink_component,
+)
+from eidos.core.lifecycle.memory_format import (
+    _normalize_code_lang as _normalize_code_lang,
+)
+from eidos.core.lifecycle.memory_format import (
+    _truncate_word_boundary as _truncate_word_boundary,
+)
+from eidos.core.lifecycle.memory_format import (
+    sanitize_memory_asciidoc_body as sanitize_memory_asciidoc_body,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    DUP_MEMORY_BM25_THRESHOLD as DUP_MEMORY_BM25_THRESHOLD,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    DUP_MEMORY_SEMANTIC_THRESHOLD as DUP_MEMORY_SEMANTIC_THRESHOLD,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    SPEC_OVERLAP_BM25_THRESHOLD as SPEC_OVERLAP_BM25_THRESHOLD,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    SPEC_OVERLAP_SEMANTIC_THRESHOLD as SPEC_OVERLAP_SEMANTIC_THRESHOLD,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    _audit_overlaps_for_active_memories,
+    detect_memory_overlaps,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    _load_normalized_spec_embeddings as _load_normalized_spec_embeddings,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    _scan_bm25_overlaps as _scan_bm25_overlaps,
+)
+from eidos.core.lifecycle.memory_overlaps import (
+    _scan_precomputed_semantic_overlaps as _scan_precomputed_semantic_overlaps,
+)
+from eidos.core.spec.parser import parse_spec_file
 from eidos.core.workspace.project import (
-    atomic_write_bytes,
-    check_not_symlink,
     expand_brace_globs,
-    find_repo_root,
-    normalize_rel_path,
     read_git_head_sha,
 )
 
 _logger = logging.getLogger(__name__)
-
-VALID_MEMORY_CATEGORIES: tuple[str, ...] = ("feedback", "project", "reference")
-VALID_MEMORY_STATUSES: tuple[str, ...] = ("draft", "active", "promoted", "archived")
-VALID_MEMORY_PROMOTE_KINDS: tuple[str, ...] = ("decision", "invariant", "policy")
-
-_PROMOTE_KIND_PREFIX: dict[str, str] = {
-    "decision": "DEC-",
-    "invariant": "INV-",
-    "policy": "POL-",
-}
-_PROMOTE_KIND_ENTITY_TYPE: dict[str, str] = {
-    "invariant": "invariant",
-    "policy": "product/policy",
-}
-
-# Empirically calibrated thresholds from EXP-2026-012 Spike 3.
-DUP_MEMORY_BM25_THRESHOLD = 13.5
-SPEC_OVERLAP_BM25_THRESHOLD = 26.0
-DUP_MEMORY_SEMANTIC_THRESHOLD = 0.56
-SPEC_OVERLAP_SEMANTIC_THRESHOLD = 0.59
-
-_MD_FENCE_RE = re.compile(r"^(`{3,}|~{3,})\s*([^\s`~]*)(.*)$")
-_PREPROC_RE = re.compile(r"^(\s*)(include|ifdef|ifndef|ifeval|endif)::", re.IGNORECASE)
-_MD_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
-_ADOC_HEADING_RE = re.compile(r"^={1,6}\s+(.+)$")
-_BULLET_RE = re.compile(r"^(\s*)([-*])\s+(.+)$")
-_ORDERED_LIST_RE = re.compile(r"^\s*\d+\.\s+(.+)$")
-_CALLOUT_LINE_RE = re.compile(r"^<(\d+)>\s+(.*)$")
-_VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
-_ADOC_DELIM_RE = re.compile(r"^(?:={4,}|\|={3,}|\+{4,}|/{4,}|\*{4,}|_{4,}|--)$")
-_DASH_RUN_RE = re.compile(r"^-{4,}$")
-
-
-def _resolve_repo_root(eidos_dir: Path) -> Path:
-    resolved = eidos_dir.resolve()
-    return resolved.parent if resolved.name == "eidos" else find_repo_root(resolved)
-
-
-def _memory_dirs(eidos_dir: Path) -> tuple[Path, Path]:
-    mem_dir = eidos_dir / "memory"
-    return mem_dir, mem_dir / "archive"
-
-
-def _check_memory_write_dirs_not_symlink(eidos_dir: Path) -> None:
-    """Reject symlinked ``eidos_dir`` (or symlinked ancestors) and ``eidos/memory`` before write/mkdir operations."""
-    import contextlib
-    import tempfile
-
-    if eidos_dir.is_symlink():
-        raise ValueError(f"Specifications directory '{eidos_dir}' cannot be a symbolic link.")
-    stop_ancestors: set[Path] = set()
-    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
-        stop_ancestors.add(base)
-        with contextlib.suppress(OSError):
-            stop_ancestors.add(base.resolve())
-    for anc in eidos_dir.parents:
-        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
-            break
-        if anc.is_symlink():
-            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
-        if anc in stop_ancestors or anc.absolute() in stop_ancestors or (anc / ".git").exists():
-            break
-    mem_dir, arch_dir = _memory_dirs(eidos_dir)
-    check_not_symlink(mem_dir, root=eidos_dir, error_cls=ValueError)
-    check_not_symlink(arch_dir, root=eidos_dir, error_cls=ValueError)
-
-
-def _validate_iso_date(raw: str, field_name: str) -> str:
-    cleaned = raw.strip()
-    try:
-        date.fromisoformat(cleaned)
-    except ValueError as exc:
-        raise ValueError(f"Invalid {field_name} '{raw}': expected ISO date YYYY-MM-DD.") from exc
-    return cleaned
-
-
-def generate_memory_id(
-    title: str,
-    eidos_dir: Path | None = None,
-    *,
-    max_slug_len: int = 36,
-) -> tuple[str, str]:
-    """Generate a collision-resistant ``(MEM-<SLUG>-<4HEX>, mem-<slug>-<4hex>.adoc)`` pair."""
-    raw_slug = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")
-    if len(raw_slug) > max_slug_len:
-        window = raw_slug[: max_slug_len + 1]
-        cut = window.rfind("-")
-        slug = window[:cut].strip("-") if cut >= 6 else raw_slug[:max_slug_len].strip("-")
-    else:
-        slug = raw_slug
-    slug = slug or "note"
-
-    existing_names: set[str] = set()
-    if eidos_dir is not None:
-        mem_dir, arch_dir = _memory_dirs(eidos_dir)
-        for d in (mem_dir, arch_dir):
-            if d.is_dir():
-                existing_names.update(p.name.lower() for p in d.glob("*.adoc"))
-
-    for _ in range(64):
-        suffix = secrets.token_hex(2)
-        filename = f"mem-{slug}-{suffix}.adoc"
-        if filename.lower() not in existing_names:
-            return f"MEM-{slug.upper()}-{suffix.upper()}", filename
-    suffix = secrets.token_hex(3)
-    return f"MEM-{slug.upper()}-{suffix.upper()}", f"mem-{slug}-{suffix}.adoc"
-
-
-def _safe_target_lists(fm: dict[str, Any]) -> tuple[list[str], list[str]]:
-    raw_targets = fm.get("targets")
-    targets = raw_targets if isinstance(raw_targets, dict) else {}
-    raw_entities = targets.get("entities")
-    raw_paths = targets.get("paths")
-    entities = (
-        [str(e).strip() for e in raw_entities if isinstance(e, str) and e.strip()]
-        if isinstance(raw_entities, list)
-        else []
-    )
-    paths = (
-        [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip()] if isinstance(raw_paths, list) else []
-    )
-    return entities, paths
-
-
-def _has_symlink_component(path: Path, stop_at: Path) -> bool:
-    """Return True if ``path`` or any ancestor up to ``stop_at`` is a symbolic link."""
-    try:
-        check_not_symlink(path, stop_at=stop_at)
-        return False
-    except ValueError:
-        return True
-
-
-def _normalize_code_lang(raw_lang: str) -> str:
-    cleaned = (raw_lang or "").strip()
-    if cleaned.lower() == "c#":
-        return "csharp"
-    if cleaned.lower() == "f#":
-        return "fsharp"
-    return cleaned if cleaned and _VALID_LANG_RE.match(cleaned) else "text"
-
-
-def _escape_code_line(line: str) -> str:
-    if _PREPROC_RE.match(line):
-        return f"\\{line}"
-    return line
-
-
-def sanitize_memory_asciidoc_body(raw_text: str) -> str:
-    """Normalize agent-supplied Markdown or AsciiDoc prose into zero-warning AsciiDoc (INV-ASCIIDOC-ZERO-WARNING-HYGIENE)."""
-    lines = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    out: list[str] = []
-    prev_list_depth = 0
-    idx = 0
-    total = len(lines)
-
-    while idx < total:
-        line = lines[idx]
-        stripped = line.strip()
-
-        # 1. Markdown fenced code blocks (``` or ~~~ with optional trailing info/metadata)
-        m_fence = _MD_FENCE_RE.match(stripped)
-        if m_fence:
-            prev_list_depth = 0
-            fence_token = m_fence.group(1)
-            fence_char = fence_token[0]
-            fence_len = len(fence_token)
-            lang = _normalize_code_lang(m_fence.group(2))
-            close_re = re.compile(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$")
-            buf: list[str] = []
-            max_dash = 0
-            idx += 1
-            while idx < total:
-                inner = lines[idx]
-                if close_re.match(inner.strip()):
-                    idx += 1
-                    break
-                escaped = _escape_code_line(inner)
-                buf.append(escaped)
-                if _DASH_RUN_RE.match(escaped.strip()):
-                    max_dash = max(max_dash, len(escaped.strip()))
-                idx += 1
-            delim = "-" * max(4, max_dash + 1)
-            if out and out[-1] != "":
-                out.append("")
-            out.append(f"[source,{lang}]")
-            out.append(delim)
-            out.extend(buf)
-            out.append(delim)
-            out.append("")
-            continue
-
-        # 2. Native AsciiDoc listing blocks (exact-length ---- / ----- pairing)
-        if _DASH_RUN_RE.match(stripped):
-            prev_list_depth = 0
-            delim_len = len(stripped)
-            close_idx: int | None = None
-            for scan in range(idx + 1, total):
-                if lines[scan].strip() == stripped:
-                    close_idx = scan
-                    break
-            if close_idx is not None:
-                inner_lines = [_escape_code_line(lines[k]) for k in range(idx + 1, close_idx)]
-                out.append(stripped)
-                out.extend(inner_lines)
-                out.append(stripped)
-                out.append("")
-                idx = close_idx + 1
-                continue
-            # Standalone ---- / Setext underline (no closing delimiter) -> safe horizontal rule
-            if out and out[-1] != "":
-                out.append("")
-            if delim_len >= 4:
-                out.append("'''")
-                out.append("")
-            idx += 1
-            continue
-
-        # 3. Preprocessor directives (include::, ifdef::, ifndef::, ifeval::, endif::)
-        if _PREPROC_RE.match(line):
-            prev_list_depth = 0
-            out.append(f"`{stripped}`")
-            idx += 1
-            continue
-
-        # 4. AsciiDoc delimited block markers & Setext === underlines
-        if _ADOC_DELIM_RE.match(stripped):
-            prev_list_depth = 0
-            close_idx = None
-            if stripped in ("====", "****", "____", "////"):
-                for scan in range(idx + 1, total):
-                    if lines[scan].strip() == stripped:
-                        close_idx = scan
-                        break
-            if close_idx is not None:
-                out.append(stripped)
-                for k in range(idx + 1, close_idx):
-                    inner_k = lines[k]
-                    out.append(f"`{inner_k.strip()}`" if _PREPROC_RE.match(inner_k) else inner_k)
-                out.append(stripped)
-                out.append("")
-                idx = close_idx + 1
-                continue
-            if re.fullmatch(r"={4,}", stripped):
-                if out and out[-1] != "":
-                    out.append("")
-                out.append("'''")
-                out.append("")
-                idx += 1
-                continue
-            out.append(f"`{stripped}`")
-            idx += 1
-            continue
-
-        if stripped == "---":
-            prev_list_depth = 0
-            if out and out[-1] != "":
-                out.append("")
-            out.append("'''")
-            out.append("")
-            idx += 1
-            continue
-
-        m_md_h = _MD_HEADING_RE.match(stripped)
-        if m_md_h:
-            prev_list_depth = 0
-            if out and out[-1] != "":
-                out.append("")
-            out.append(f"*{m_md_h.group(1).strip()}*")
-            out.append("")
-            idx += 1
-            continue
-
-        m_adoc_h = _ADOC_HEADING_RE.match(stripped)
-        if m_adoc_h:
-            prev_list_depth = 0
-            if out and out[-1] != "":
-                out.append("")
-            out.append(f"*{m_adoc_h.group(1).strip()}*")
-            out.append("")
-            idx += 1
-            continue
-
-        m_list = _BULLET_RE.match(line)
-        if m_list:
-            indent_len = len(m_list.group(1).replace("\t", "  "))
-            desired_depth = min(3, (indent_len // 2) + 1)
-            depth = min(desired_depth, prev_list_depth + 1) if prev_list_depth > 0 else 1
-            if prev_list_depth == 0 and out and out[-1] != "":
-                out.append("")
-            out.append(f"{'*' * depth} {m_list.group(3).strip()}")
-            prev_list_depth = depth
-            idx += 1
-            continue
-
-        m_ord = _ORDERED_LIST_RE.match(line)
-        if m_ord:
-            if prev_list_depth == 0 and out and out[-1] != "":
-                out.append("")
-            out.append(f". {m_ord.group(1).strip()}")
-            prev_list_depth = 1
-            idx += 1
-            continue
-
-        m_callout = _CALLOUT_LINE_RE.match(stripped)
-        if m_callout:
-            prev_list_depth = 0
-            out.append(f"\\<{m_callout.group(1)}> {m_callout.group(2)}")
-            idx += 1
-            continue
-
-        if stripped:
-            prev_list_depth = 0
-        out.append(line)
-        idx += 1
-
-    return "\n".join(out).strip()
-
-
-_SUMMARY_MAX_LEN = 220
-_ADOC_ATTR_BLOCK_RE = re.compile(r"^\[[^\]\n]+\]$")
-_ADOC_BULLET_PREFIX_RE = re.compile(r"^\s*(?:\*{1,5}|[-+])\s+(.+)$")
-_ADOC_ORD_PREFIX_RE = re.compile(r"^\s*(?:\.{1,5}|\d+\.)\s+(.+)$")
-_ABBREV_END_RE = re.compile(r"(?:^|[\s(\[])(?:e\.g|i\.e|vs|etc|cf|fig|no|dr|mr|ms|v)\.$", re.IGNORECASE)
-
-
-def _truncate_word_boundary(text: str, max_len: int = _SUMMARY_MAX_LEN) -> str:
-    """Collapse whitespace and cleanly truncate ``text`` on word boundaries to ``<= max_len`` chars."""
-    collapsed = " ".join((text or "").split()).strip()
-    if len(collapsed) <= max_len:
-        return collapsed
-    budget = max(1, max_len - 3)
-    cut = collapsed[: budget + 1].rfind(" ")
-    prefix = collapsed[:cut].rstrip(" ,;:-") if cut >= max(1, budget // 2) else collapsed[:budget].rstrip()
-    return f"{prefix}..."
-
-
-def _first_sentence(text: str) -> str:
-    """Return the first sentence of ``text`` without splitting inside parentheses or on common abbreviations."""
-    paren_depth = 0
-    n = len(text)
-    for idx, ch in enumerate(text):
-        if ch == "(":
-            paren_depth += 1
-        elif ch == ")" and paren_depth > 0:
-            paren_depth -= 1
-        elif ch in ".!?" and paren_depth == 0 and idx + 1 < n and text[idx + 1].isspace():
-            prefix = text[: idx + 1]
-            if ch == "." and _ABBREV_END_RE.search(prefix):
-                continue
-            return prefix.strip()
-    return text.strip()
-
-
-def _derive_memory_summary(title: str, guidance: str) -> str:
-    """Deterministically derive a concise single-line summary (<= 220 chars) from guidance or title."""
-    lines = (guidance or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    total = len(lines)
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
-
-    for idx, raw_line in enumerate(lines):
-        stripped = raw_line.strip()
-        if in_fence_char is not None:
-            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
-                in_fence_char = None
-            continue
-        if in_adoc_delim is not None:
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
-            continue
-        if not stripped:
-            continue
-        m_fence = _MD_FENCE_RE.match(stripped)
-        if m_fence:
-            in_fence_char = m_fence.group(1)[0]
-            in_fence_len = len(m_fence.group(1))
-            continue
-        if _DASH_RUN_RE.match(stripped) or stripped in ("====", "****", "____", "////", "....", "++++"):
-            if any(lines[scan].strip() == stripped for scan in range(idx + 1, total)):
-                in_adoc_delim = stripped
-            continue
-        if (
-            stripped in ("---", "'''")
-            or stripped.startswith("//")
-            or _ADOC_ATTR_BLOCK_RE.match(stripped)
-            or _PREPROC_RE.match(raw_line)
-        ):
-            continue
-
-        candidate = stripped
-        m_md_h = _MD_HEADING_RE.match(candidate)
-        if m_md_h:
-            candidate = m_md_h.group(1).strip()
-        else:
-            m_adoc_h = _ADOC_HEADING_RE.match(candidate)
-            if m_adoc_h:
-                candidate = m_adoc_h.group(1).strip()
-            else:
-                m_bul = _ADOC_BULLET_PREFIX_RE.match(raw_line)
-                if m_bul:
-                    candidate = m_bul.group(1).strip()
-                else:
-                    m_ord = _ADOC_ORD_PREFIX_RE.match(raw_line)
-                    if m_ord:
-                        candidate = m_ord.group(1).strip()
-
-        candidate = " ".join(candidate.split()).strip()
-        if any(ch.isalnum() for ch in candidate):
-            first_sent = _first_sentence(candidate)
-            return _truncate_word_boundary(first_sent or candidate, _SUMMARY_MAX_LEN)
-
-    return _truncate_word_boundary(title, _SUMMARY_MAX_LEN)
-
-
-def _extract_raw_memory_sections(body: str) -> tuple[str, str, str, str, list[tuple[str, str]]]:
-    """Losslessly extract ``(preamble, guidance, why, why_heading, extra_sections)`` ignoring headings in code blocks."""
-    scanned, _has_h2 = scan_asciidoc_h2_sections(body)
-    preamble = ""
-    h2_items = scanned
-    if scanned and scanned[0][0] == "":
-        preamble = scanned[0][1]
-        h2_items = scanned[1:]
-    guidance_raw = ""
-    why_raw = ""
-    why_heading = "Why"
-    extra: list[tuple[str, str]] = []
-    for heading_orig, content in h2_items:
-        heading_low = heading_orig.lower()
-        if heading_low == "guidance" and not guidance_raw:
-            guidance_raw = content
-        elif heading_low in ("why", "rationale", "context") and not why_raw:
-            why_raw = content
-            why_heading = heading_orig
-        elif content:
-            extra.append((heading_orig, content))
-    return preamble, guidance_raw, why_raw, why_heading, extra
-
-
-def _render_memory_body_from_sections(
-    title: str,
-    guidance: str,
-    why: str,
-    extra_sections: list[tuple[str, str]] | None = None,
-    *,
-    preamble: str = "",
-    why_heading: str = "Why",
-) -> str:
-    safe_title = " ".join((title or "").split()).strip()
-    parts = [f"= Memory: {safe_title}", ":toc: left"]
-    clean_preamble = (preamble or "").strip()
-    clean_guidance = (guidance or "").strip()
-    clean_why = (why or "").strip()
-    if clean_preamble:
-        parts.append(f"\n{clean_preamble}")
-    if clean_guidance:
-        parts.append(f"\n== Guidance\n\n{clean_guidance}")
-    if clean_why:
-        parts.append(f"\n== {why_heading.strip() or 'Why'}\n\n{clean_why}")
-    for heading, content in extra_sections or ():
-        if heading.strip() and content.strip():
-            parts.append(f"\n== {heading.strip()}\n\n{content.strip()}")
-    return "\n".join(parts).rstrip() + "\n"
-
-
-def _render_memory_body(title: str, guidance: str, why: str) -> str:
-    clean_guidance = sanitize_memory_asciidoc_body(guidance)
-    clean_why = sanitize_memory_asciidoc_body(why)
-    return _render_memory_body_from_sections(title, clean_guidance, clean_why)
-
-
-def _normalize_memory_path(raw: str) -> str:
-    return normalize_rel_path(raw, strip_leading_slash=False, strip_trailing_slash=False)
 
 
 def infer_memory_entities_for_paths(eidos_dir: Path, paths: Sequence[str]) -> list[str]:
@@ -595,34 +221,6 @@ def infer_memory_entities_for_paths(eidos_dir: Path, paths: Sequence[str]) -> li
     return sorted(inferred)
 
 
-def _iter_memory_files(eidos_dir: Path, *, include_archived: bool = True) -> list[tuple[Path, bool]]:
-    mem_dir, arch_dir = _memory_dirs(eidos_dir)
-    found: list[tuple[Path, bool]] = []
-    if mem_dir.is_symlink() or not mem_dir.is_dir():
-        return found
-    mem_root = mem_dir.resolve()
-    for p in sorted(mem_dir.glob("*.adoc")):
-        if p.is_symlink() or not p.is_file():
-            continue
-        if p.name.startswith("_") or p.name.lower() == "readme.adoc":
-            continue
-        if not p.resolve().is_relative_to(mem_root):
-            continue
-        found.append((p, False))
-    if include_archived and arch_dir.is_dir() and not arch_dir.is_symlink():
-        arch_root = arch_dir.resolve()
-        if arch_root.is_relative_to(mem_root):
-            for p in sorted(arch_dir.glob("*.adoc")):
-                if p.is_symlink() or not p.is_file():
-                    continue
-                if p.name.startswith("_") or p.name.lower() == "readme.adoc":
-                    continue
-                if not p.resolve().is_relative_to(arch_root):
-                    continue
-                found.append((p, True))
-    return found
-
-
 def find_memory_by_id_or_path(
     eidos_dir: Path,
     target: str,
@@ -689,13 +287,6 @@ def find_memory_by_id_or_path(
         ids = ", ".join(mid for mid, _ in prefix_matches[:5])
         raise ValueError(f"Ambiguous memory prefix '{target}' matched multiple memories: {ids}")
     raise ValueError(f"Memory '{target}' not found under '{eidos_dir / 'memory'}'.")
-
-
-def _sync_index_silently(eidos_dir: Path) -> Any:
-    repo_root = _resolve_repo_root(eidos_dir)
-    idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
-    idx.sync(force=False)
-    return idx
 
 
 def resolve_promotion_target(
@@ -779,345 +370,6 @@ def resolve_promotion_target(
         f"Promotion target '{spec_id}' does not exist in the living specification catalog. "
         "Record the DEC-*, INV-*, or POL-* in its owning spec first, then run 'eidos memory promote'."
     )
-
-
-def _load_normalized_spec_embeddings(
-    conn: Any,
-    *,
-    exclude_id: str | None = None,
-    expected_blob_len: int | None = None,
-) -> list[tuple[str, str, str, str, Any]] | None:
-    """Load and L2-normalize ``spec_embeddings`` rows when the semantic index is complete and consistent."""
-    import numpy as np
-
-    from eidos.core.index.semantic import is_semantic_index_complete, unpack_embedding_f32
-
-    if not is_semantic_index_complete(conn):
-        return None
-
-    expected_rows = conn.execute(
-        """
-        SELECT COUNT(*) FROM entities e
-        JOIN specs_fts f ON f.entity_id = e.id
-        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-          AND (e.type != 'agent/memory' OR e.status = 'active')
-          AND (? IS NULL OR e.id != ?);
-        """,
-        (exclude_id, exclude_id),
-    ).fetchone()
-    expected_count = int(expected_rows[0]) if expected_rows else 0
-
-    rows = conn.execute(
-        """
-        SELECT s.entity_id, s.embedding, e.type, e.title, e.file_path
-        FROM spec_embeddings s
-        JOIN entities e ON e.id = s.entity_id
-        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-          AND (e.type != 'agent/memory' OR e.status = 'active')
-          AND (? IS NULL OR e.id != ?);
-        """,
-        (exclude_id, exclude_id),
-    ).fetchall()
-    if len(rows) < expected_count:
-        return None
-
-    expected_dim: int | None = (expected_blob_len // 4) if expected_blob_len is not None else None
-    out: list[tuple[str, str, str, str, Any]] = []
-    for row in rows:
-        blob = row["embedding"]
-        if not isinstance(blob, (bytes, bytearray, memoryview)) or len(blob) == 0 or len(blob) % 4 != 0:
-            return None
-        if expected_blob_len is not None and len(blob) != expected_blob_len:
-            return None
-        try:
-            vec = np.asarray(unpack_embedding_f32(blob), dtype=np.float32)
-        except (ValueError, TypeError, struct.error):
-            return None
-        if expected_dim is None:
-            expected_dim = int(vec.shape[0])
-        elif int(vec.shape[0]) != expected_dim:
-            return None
-        v_norm = float(np.linalg.norm(vec))
-        if v_norm <= 1e-12:
-            return None
-        out.append(
-            (
-                str(row["entity_id"]),
-                str(row["type"]),
-                str(row["title"] or row["entity_id"]),
-                str(row["file_path"] or ""),
-                vec / v_norm,
-            )
-        )
-    return out
-
-
-def _scan_precomputed_semantic_overlaps(
-    conn: Any,
-    eidos_dir: Path,
-    query_text: str,
-    *,
-    exclude_id: str | None = None,
-) -> dict[str, list[dict[str, Any]]] | None:
-    """Scan pre-computed ``spec_embeddings`` BLOBs (encoding only 1 query) without ever re-embedding specs."""
-    try:
-        import numpy as np
-
-        from eidos.core.index.semantic import (
-            get_semantic_engine,
-            is_semantic_index_complete,
-            unpack_embedding_f32,
-        )
-    except ImportError:  # pragma: no cover
-        return None
-
-    if not is_semantic_index_complete(conn):
-        return None
-    engine = get_semantic_engine(eidos_dir)
-    if engine is None:
-        return None
-
-    try:
-        q_blob = engine.encode_texts([query_text], is_query=True)[0]
-        expected_blob_len = len(q_blob)
-        q_vec = np.asarray(unpack_embedding_f32(q_blob), dtype=np.float32)
-        q_norm = float(np.linalg.norm(q_vec))
-        if q_norm <= 1e-12:
-            return None
-        q_vec = q_vec / q_norm
-    except Exception as exc:  # pragma: no cover
-        # onnxruntime pybind11 and tokenizers Rust FFI exceptions inherit directly from Exception
-        _logger.debug("Semantic query encoding failed during memory overlap scan; falling back to lexical: %s", exc)
-        return None
-
-    loaded = _load_normalized_spec_embeddings(conn, exclude_id=exclude_id, expected_blob_len=expected_blob_len)
-    if loaded is None:
-        return None
-
-    dup_memories: list[dict[str, Any]] = []
-    spec_overlaps: list[dict[str, Any]] = []
-    for eid, etype, etitle, epath, uvec in loaded:
-        cos = float(np.dot(uvec, q_vec))
-        if etype == "agent/memory" and cos >= DUP_MEMORY_SEMANTIC_THRESHOLD:
-            dup_memories.append(
-                {
-                    "id": eid,
-                    "title": etitle,
-                    "file_path": epath,
-                    "score": round(cos, 4),
-                    "method": "semantic",
-                }
-            )
-        elif etype in ("product/policy", "invariant") and cos >= SPEC_OVERLAP_SEMANTIC_THRESHOLD:
-            spec_overlaps.append(
-                {
-                    "id": eid,
-                    "type": etype,
-                    "title": etitle,
-                    "file_path": epath,
-                    "score": round(cos, 4),
-                    "method": "semantic",
-                }
-            )
-
-    dup_memories.sort(key=lambda r: (-r["score"], r["id"]))
-    spec_overlaps.sort(key=lambda r: (-r["score"], r["id"]))
-    return {"duplicate_memories": dup_memories[:3], "spec_overlaps": spec_overlaps[:3]}
-
-
-def _scan_bm25_overlaps(
-    conn: Any,
-    query_text: str,
-    *,
-    exclude_id: str | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    """Scan raw FTS5 BM25 scores (without synthetic -1000/-50 search boosts) against calibrated Spike 3 thresholds."""
-    fts_query = build_fts_match_query(query_text, operator="OR", expand_synonyms=False)
-    if not fts_query:
-        return {"duplicate_memories": [], "spec_overlaps": []}
-
-    weights_sql = ", ".join(str(w) for w in FTS_COLUMN_WEIGHTS)
-    dup_memories: list[dict[str, Any]] = []
-    spec_overlaps: list[dict[str, Any]] = []
-
-    try:
-        mem_rows = conn.execute(
-            f"""
-            SELECT e.id, e.title, e.file_path, bm25(specs_fts, {weights_sql}) AS raw_rank
-            FROM specs_fts
-            JOIN entities e ON e.id = specs_fts.entity_id
-            WHERE specs_fts MATCH ?
-              AND e.type = 'agent/memory'
-              AND e.status = 'active'
-              AND (? IS NULL OR e.id != ?)
-            ORDER BY raw_rank ASC
-            LIMIT 5;
-            """,
-            (fts_query, exclude_id, exclude_id),
-        ).fetchall()
-    except sqlite3.Error:
-        mem_rows = []
-
-    for row in mem_rows:
-        hid = str(row["id"] or "")
-        if not hid:
-            continue
-        score = abs(float(row["raw_rank"] or 0.0))
-        if score >= DUP_MEMORY_BM25_THRESHOLD:
-            dup_memories.append(
-                {
-                    "id": hid,
-                    "title": str(row["title"] or hid),
-                    "file_path": str(row["file_path"] or ""),
-                    "score": round(score, 2),
-                    "method": "bm25",
-                }
-            )
-
-    try:
-        spec_rows = conn.execute(
-            f"""
-            SELECT e.id, e.type, e.title, e.file_path, bm25(specs_fts, {weights_sql}) AS raw_rank
-            FROM specs_fts
-            JOIN entities e ON e.id = specs_fts.entity_id
-            WHERE specs_fts MATCH ?
-              AND e.type IN ('product/policy', 'invariant')
-            ORDER BY raw_rank ASC
-            LIMIT 5;
-            """,
-            (fts_query,),
-        ).fetchall()
-    except sqlite3.Error:
-        spec_rows = []
-
-    for row in spec_rows:
-        hid = str(row["id"] or "")
-        if not hid:
-            continue
-        score = abs(float(row["raw_rank"] or 0.0))
-        if score >= SPEC_OVERLAP_BM25_THRESHOLD:
-            spec_overlaps.append(
-                {
-                    "id": hid,
-                    "type": str(row["type"] or ""),
-                    "title": str(row["title"] or hid),
-                    "file_path": str(row["file_path"] or ""),
-                    "score": round(score, 2),
-                    "method": "bm25",
-                }
-            )
-
-    return {"duplicate_memories": dup_memories[:3], "spec_overlaps": spec_overlaps[:3]}
-
-
-def detect_memory_overlaps(
-    eidos_dir: Path,
-    title: str,
-    summary: str,
-    *,
-    exclude_id: str | None = None,
-    use_semantic: bool = True,
-) -> dict[str, list[dict[str, Any]]]:
-    """Detect potential duplicate ``MEM-*`` notes and overlaps with formal ``POL-*``/``INV-*`` specs."""
-    query_text = f"{title.strip()} {summary.strip()}".strip()
-    if not query_text:
-        return {"duplicate_memories": [], "spec_overlaps": []}
-
-    idx = _sync_index_silently(eidos_dir)
-    conn = idx._get_connection()
-
-    if use_semantic:
-        sem_result = _scan_precomputed_semantic_overlaps(conn, eidos_dir, query_text, exclude_id=exclude_id)
-        if sem_result is not None:
-            return sem_result
-    return _scan_bm25_overlaps(conn, query_text, exclude_id=exclude_id)
-
-
-def _validate_memory_fields(
-    *,
-    title: str | None = None,
-    category: str | None = None,
-    summary: str | None = None,
-    status: str | None = None,
-    status_label: str = "status",
-) -> tuple[str | None, str | None, str | None, str | None]:
-    """Validate optional memory scalar fields, returning normalized ``(title, category, summary, status)``."""
-    norm_title: str | None = None
-    if title is not None:
-        norm_title = " ".join(title.split()).strip()
-        if not norm_title:
-            raise ValueError("Memory --title cannot be empty.")
-
-    norm_cat: str | None = None
-    if category is not None:
-        norm_cat = category.strip().lower()
-        if norm_cat == "user":
-            raise ValueError(
-                "Category 'user' is excluded from Git-tracked eidos/memory/. "
-                "Keep personal developer preferences in client-native memory; use feedback, project, or reference for shared team knowledge."
-            )
-        if norm_cat not in VALID_MEMORY_CATEGORIES:
-            raise ValueError(f"Invalid category '{category}'. Expected one of: {', '.join(VALID_MEMORY_CATEGORIES)}.")
-
-    norm_summary: str | None = None
-    if summary is not None:
-        norm_summary = " ".join(summary.split()).strip()
-        if not norm_summary:
-            raise ValueError("Memory --summary cannot be empty.")
-        if len(norm_summary) > _SUMMARY_MAX_LEN:
-            raise ValueError(
-                f"Memory --summary exceeds {_SUMMARY_MAX_LEN} characters ({len(norm_summary)} chars); keep summaries concise."
-            )
-
-    norm_status: str | None = None
-    if status is not None:
-        norm_status = status.strip().lower()
-        if norm_status not in ("active", "draft"):
-            raise ValueError(f"Invalid {status_label} '{status}'. Expected 'active' or 'draft'.")
-
-    return norm_title, norm_cat, norm_summary, norm_status
-
-
-def _persist_validated_memory_doc(
-    eidos_dir: Path,
-    target_file: Path,
-    fm: dict[str, Any],
-    body: str,
-    *,
-    doc_id: str,
-    error_prefix: str,
-    unlink_source: Path | None = None,
-) -> tuple[Any, Path, str]:
-    """Schema-validate, write ``target_file``, optionally unlink ``unlink_source``, sync index, and return ``(idx, repo_root, rel_path)``."""
-    _check_memory_write_dirs_not_symlink(eidos_dir)
-    check_not_symlink(target_file, root=eidos_dir, error_cls=ValueError)
-    doc = SpecDocument(
-        file_path=target_file,
-        frontmatter=fm,
-        body=body,
-        doc_type="agent/memory",
-        doc_id=doc_id,
-    )
-    errors = SpecValidator().validate_document(doc, root_dir=eidos_dir)
-    if errors:
-        raise ValueError(f"{error_prefix}: {'; '.join(errors)}")
-
-    atomic_write_bytes(
-        target_file,
-        dump_spec_document(fm, body).encode("utf-8"),
-        root=eidos_dir,
-        error_cls=ValueError,
-    )
-    if unlink_source is not None and unlink_source.resolve() != target_file.resolve() and unlink_source.exists():
-        unlink_source.unlink()
-
-    idx = _sync_index_silently(eidos_dir)
-    repo_root = _resolve_repo_root(eidos_dir)
-    try:
-        rel_path = target_file.resolve().relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        rel_path = target_file.as_posix()
-    return idx, repo_root, rel_path
 
 
 def add_memory(
@@ -1804,96 +1056,6 @@ def promote_memory(
         "path": str(dest_path),
         "relative_path": rel_path,
     }
-
-
-def _audit_overlaps_for_active_memories(
-    conn: Any,
-    active_entries: list[dict[str, Any]],
-    *,
-    use_semantic: bool = True,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Compute non-blocking duplicate memory pairs and formal spec overlaps across active memories."""
-    if not active_entries:
-        return [], []
-
-    # Fast pre-computed semantic BLOB scan (0 ONNX inference calls!) when embeddings are complete
-    if use_semantic:
-        try:
-            import numpy as np
-
-            loaded = _load_normalized_spec_embeddings(conn)
-            if loaded is not None:
-                active_ids = {e["id"] for e in active_entries}
-                mem_vecs = [
-                    (eid, etitle, uvec)
-                    for eid, etype, etitle, _epath, uvec in loaded
-                    if etype == "agent/memory" and eid in active_ids
-                ]
-                spec_vecs = [
-                    (eid, etype, etitle, uvec)
-                    for eid, etype, etitle, _epath, uvec in loaded
-                    if etype in ("product/policy", "invariant")
-                ]
-                if len(mem_vecs) == len(active_entries):
-                    dup_pairs: list[dict[str, Any]] = []
-                    for i in range(len(mem_vecs)):
-                        for j in range(i + 1, len(mem_vecs)):
-                            cos = float(np.dot(mem_vecs[i][2], mem_vecs[j][2]))
-                            if cos >= DUP_MEMORY_SEMANTIC_THRESHOLD:
-                                a_id, b_id = sorted((mem_vecs[i][0], mem_vecs[j][0]))
-                                dup_pairs.append(
-                                    {"memory_a": a_id, "memory_b": b_id, "score": round(cos, 4), "method": "semantic"}
-                                )
-                    spec_overlaps: list[dict[str, Any]] = []
-                    for mid, _mtitle, mvec in mem_vecs:
-                        for sid, stype, stitle, svec in spec_vecs:
-                            cos = float(np.dot(mvec, svec))
-                            if cos >= SPEC_OVERLAP_SEMANTIC_THRESHOLD:
-                                spec_overlaps.append(
-                                    {
-                                        "memory_id": mid,
-                                        "spec_id": sid,
-                                        "spec_type": stype,
-                                        "spec_title": stitle,
-                                        "score": round(cos, 4),
-                                        "method": "semantic",
-                                    }
-                                )
-                    dup_pairs.sort(key=lambda r: (-r["score"], r["memory_a"], r["memory_b"]))
-                    spec_overlaps.sort(key=lambda r: (-r["score"], r["memory_id"], r["spec_id"]))
-                    return dup_pairs, spec_overlaps
-        except (ImportError, sqlite3.Error, ValueError, TypeError, struct.error, OSError) as exc:
-            _logger.debug("Semantic audit overlap scan unavailable; falling back to lexical: %s", exc)
-
-    # Deterministic FTS5 BM25 fallback
-    seen_pairs: set[tuple[str, str]] = set()
-    dup_pairs = []
-    spec_overlaps = []
-    for entry in active_entries:
-        mid = entry["id"]
-        q = f"{entry['title']} {entry['summary']}".strip()
-        if not q:
-            continue
-        overlaps = _scan_bm25_overlaps(conn, q, exclude_id=mid)
-        for dup in overlaps["duplicate_memories"]:
-            pair = (min(mid, dup["id"]), max(mid, dup["id"]))
-            if pair not in seen_pairs:
-                seen_pairs.add(pair)
-                dup_pairs.append({"memory_a": pair[0], "memory_b": pair[1], "score": dup["score"], "method": "bm25"})
-        for ov in overlaps["spec_overlaps"]:
-            spec_overlaps.append(
-                {
-                    "memory_id": mid,
-                    "spec_id": ov["id"],
-                    "spec_type": ov["type"],
-                    "spec_title": ov["title"],
-                    "score": ov["score"],
-                    "method": "bm25",
-                }
-            )
-    dup_pairs.sort(key=lambda r: (-r["score"], r["memory_a"], r["memory_b"]))
-    spec_overlaps.sort(key=lambda r: (-r["score"], r["memory_id"], r["spec_id"]))
-    return dup_pairs, spec_overlaps
 
 
 def audit_memories(
