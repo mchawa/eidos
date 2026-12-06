@@ -1,0 +1,33 @@
+---
+type: agent/memory
+id: MEM-NEVER-LIST-PRIVATE-UNDERSCORE-2239
+title: Never list private underscore symbols in Python facade __all__
+category: feedback
+status: active
+summary: "When re-exporting symbols from decomposed internal submodules on a Python facade module, use PEP 484 redundant alias imports (from mod import _sym as _sym) instead of putting underscore-prefixed names in __all__."
+targets:
+  entities:
+    - CMP-AST-SYMBOL-INDEXER
+    - CMP-HTTP-TOPOLOGY-LINKER
+    - CMP-INCREMENTAL-SYNC-ENGINE
+    - CMP-MEMORY-ENGINE
+    - CMP-SEMANTIC-EMBEDDING-ENGINE
+  paths:
+    - src/eidos/core/index/ast_preprocess.py
+    - src/eidos/core/index/semantic.py
+    - src/eidos/core/index/sync.py
+    - src/eidos/core/index/ast_http.py
+    - src/eidos/core/lifecycle/memory_engine.py
+verified_at: "2026-12-06"
+verified_commit: 222f623888f6144a938c68df1d060616c0ee8072
+---
+= Memory: Never list private underscore symbols in Python facade __all__
+:toc: left
+
+== Guidance
+
+When re-exporting symbols from decomposed internal submodules on a Python facade module, use PEP 484 redundant alias imports (from mod import _sym as _sym) instead of putting underscore-prefixed names in __all__. Never place private helpers or mutable globals inside __all__.
+
+== Why
+
+ast_preprocess._evaluate_symbol_visibility and _evaluate_boundary_export treat every name listed in __all__ as is_public=True and is_boundary_export=True. Listing private underscore symbols in __all__ promotes internal helpers into public API/boundary exports, pollutes specs_fts.symbols and repo-map, and turns private edits into structural drift triggers.

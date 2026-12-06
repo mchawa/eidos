@@ -1,0 +1,29 @@
+---
+type: agent/memory
+id: MEM-QUERY-SYMBOL-REFERENCES-WITH-COLLATE-D2F8
+title: Query symbol_references with COLLATE NOCASE to hit idx_symrefs_symbol_test
+category: feedback
+status: active
+summary: Always match symbol_references.referenced_symbol with COLLATE NOCASE (for example WHERE referenced_symbol = ? COLLATE NOCASE or WHERE referenced_symbol COLLATE NOCASE IN (...)) instead of LOWER(referenced_symbol) =...
+targets:
+  entities:
+    - CMP-GRAPH-STORAGE
+    - CMP-GRAPH-TRAVERSAL-ENGINE
+    - CMP-TIERED-CONTEXT-COMPRESSOR
+  paths:
+    - src/eidos/core/index/storage.py
+    - src/eidos/core/index/traversal.py
+    - src/eidos/core/index/context.py
+verified_at: "2026-12-06"
+verified_commit: 222f623888f6144a938c68df1d060616c0ee8072
+---
+= Memory: Query symbol_references with COLLATE NOCASE to hit idx_symrefs_symbol_test
+:toc: left
+
+== Guidance
+
+Always match symbol_references.referenced_symbol with COLLATE NOCASE (for example WHERE referenced_symbol = ? COLLATE NOCASE or WHERE referenced_symbol COLLATE NOCASE IN (...)) instead of LOWER(referenced_symbol) = LOWER(?). Verify new SQL queries on symbol_references with EXPLAIN QUERY PLAN so SQLite uses SEARCH ... USING INDEX idx_symrefs_symbol_test.
+
+== Why
+
+idx_symrefs_symbol_test indexes (referenced_symbol COLLATE NOCASE, is_test). Wrapping referenced_symbol in LOWER() bypasses the covering index and causes full-table SCAN symbol_references regressions during blast-radius and task context slicing.
