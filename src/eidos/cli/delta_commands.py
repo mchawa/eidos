@@ -1,18 +1,22 @@
 """SpecDelta lifecycle commands (`eidos delta ...`)."""
 
 from pathlib import Path
+from typing import Any
 
-import orjson
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
-    _looks_like_path_hint,
     console,
-    is_explicit_cli_path,
-    normalize_cli_spec_target,
+    echo_json,
+    fail_cli,
+    load_cli_repo_config,
     require_cli_eidos_dir,
+    resolve_cli_repo_root,
+    resolve_cli_spec_target_and_dir,
+    resolve_param_from_config,
 )
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
@@ -35,6 +39,35 @@ delta_app = typer.Typer(
     help="Manage SpecDeltas through their mutation lifecycle (list, show, create, status, verify, conflicts, audit, apply, archive, delete, changelog).",
     add_completion=False,
 )
+
+
+def _resolve_delta_doc_or_fail(
+    eidos_dir: Path,
+    delta_id: str,
+    *,
+    include_archived: bool = True,
+    json_output: bool = False,
+) -> tuple[Path, Any]:
+    """Locate and parse a SpecDelta document (including archived SpecDeltas by default) or fail closed."""
+    try:
+        file_path = find_spec_by_id_or_path(eidos_dir / "deltas", delta_id, include_archived=include_archived) or (
+            find_spec_by_id_or_path(eidos_dir, delta_id, include_archived=include_archived)
+        )
+    except ValueError as exc:
+        fail_cli(str(exc), json_output=json_output)
+
+    if not file_path or not file_path.exists():
+        fail_cli(f"SpecDelta '{delta_id}' not found under '{eidos_dir}/deltas'.", json_output=json_output)
+
+    doc = parse_spec_file(file_path)
+    if doc.doc_type != "delta/mutation":
+        living_id = doc.doc_id or delta_id
+        fail_cli(
+            f"'{living_id}' is a living specification ({doc.doc_type}), not a SpecDelta. "
+            f"Use 'eidos spec show {living_id}' instead.",
+            json_output=json_output,
+        )
+    return file_path, doc
 
 
 @delta_app.command("list")
@@ -66,28 +99,11 @@ def delta_list_cmd(
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     deltas = list_deltas(eidos_dir, status_filter=status_filter, include_archived=include_archived)
     if json_output:
-        serializable = [
-            {
-                "id": d["id"],
-                "title": d["title"],
-                "status": d["status"],
-                "kind": d["kind"],
-                "is_active": d["is_active"],
-                "is_archived": d.get("is_archived", False),
-                "path": str(d["path"]),
-                "relative_path": str(d["relative_path"]),
-            }
-            for d in deltas
-        ]
-        typer.echo(
-            orjson.dumps({"count": len(serializable), "deltas": serializable}, option=orjson.OPT_INDENT_2).decode(
-                "utf-8"
-            )
-        )
+        echo_json({"count": len(deltas), "deltas": deltas})
         return
 
     if not deltas:
-        console.print(f"[yellow]No SpecDeltas found under '{eidos_dir}/deltas'.[/yellow]")
+        console.print(f"[yellow]No SpecDeltas found under '{escape(str(eidos_dir))}/deltas'.[/yellow]")
         return
 
     table = Table(title=f"Eidos SpecDeltas ({len(deltas)} found)", show_header=True)
@@ -106,12 +122,12 @@ def delta_list_cmd(
         else:
             state_str = "[dim]APPLIED[/dim]"
         table.add_row(
-            d["id"],
-            str(d["status"]),
-            d["kind"],
-            d["title"],
+            escape(str(d["id"])),
+            escape(str(d["status"])),
+            escape(str(d["kind"])),
+            escape(str(d["title"])),
             state_str,
-            str(d["relative_path"]),
+            escape(str(d["relative_path"])),
         )
     console.print(table)
 
@@ -135,45 +151,11 @@ def delta_show_cmd(
     ),
 ):
     """Display frontmatter metadata, composable mutations, and AsciiDoc body of an active or archived SpecDelta."""
-    from eidos.core.workspace.project import find_repo_root
-
-    path_hints = [delta_id] if (_looks_like_path_hint(delta_id) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    delta_id = normalize_cli_spec_target(delta_id, eidos_dir)
-    try:
-        file_path = find_spec_by_id_or_path(eidos_dir / "deltas", delta_id, include_archived=True) or (
-            find_spec_by_id_or_path(eidos_dir, delta_id, include_archived=True)
-        )
-    except ValueError as exc:
-        if json_output:
-            typer.echo(orjson.dumps({"error": str(exc)}, option=orjson.OPT_INDENT_2).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
-
-    if not file_path or not file_path.exists():
-        err_msg = f"SpecDelta '{delta_id}' not found under '{eidos_dir}/deltas'."
-        if json_output:
-            typer.echo(orjson.dumps({"error": err_msg}, option=orjson.OPT_INDENT_2).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {err_msg}")
-        raise typer.Exit(code=1)
-
-    doc = parse_spec_file(file_path)
-    if doc.doc_type != "delta/mutation":
-        living_id = doc.doc_id or delta_id
-        err_msg = (
-            f"'{living_id}' is a living specification ({doc.doc_type}), not a SpecDelta. "
-            f"Use 'eidos spec show {living_id}' instead."
-        )
-        if json_output:
-            typer.echo(orjson.dumps({"error": err_msg}, option=orjson.OPT_INDENT_2).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {err_msg}")
-        raise typer.Exit(code=1)
+    eidos_dir, delta_id = resolve_cli_spec_target_and_dir(delta_id, path, json_output=json_output)
+    file_path, doc = _resolve_delta_doc_or_fail(eidos_dir, delta_id, include_archived=True, json_output=json_output)
 
     resolved_eidos = eidos_dir.resolve()
-    repo_root = resolved_eidos.parent if resolved_eidos.name == "eidos" else find_repo_root(resolved_eidos)
+    repo_root = resolve_cli_repo_root(resolved_eidos)
     resolved_fp = file_path.resolve()
     rel_to_eidos = resolved_fp.relative_to(resolved_eidos) if resolved_fp.is_relative_to(resolved_eidos) else file_path
     rel_to_repo = (
@@ -195,35 +177,36 @@ def delta_show_cmd(
     body_str = doc.body or ""
 
     if json_output:
-        payload = {
-            "id": doc_id_str,
-            "type": doc.doc_type,
-            "title": title_str,
-            "status": status_str,
-            "kind": kind_str,
-            "is_archived": is_archived,
-            "path": str(resolved_fp),
-            "relative_path": rel_to_repo,
-            "frontmatter": fm,
-            "mutations": mutations,
-            "body": body_str,
-        }
-        typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(
+            {
+                "id": doc_id_str,
+                "type": doc.doc_type,
+                "title": title_str,
+                "status": status_str,
+                "kind": kind_str,
+                "is_archived": is_archived,
+                "path": str(resolved_fp),
+                "relative_path": rel_to_repo,
+                "frontmatter": fm,
+                "mutations": mutations,
+                "body": body_str,
+            }
+        )
         return
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold cyan", justify="right")
     grid.add_column(style="white")
-    grid.add_row("Delta ID:", f"[bold green]{doc_id_str}[/bold green]")
-    grid.add_row("Title:", title_str)
-    grid.add_row("Status:", status_str)
-    grid.add_row("Kind:", kind_str)
+    grid.add_row("Delta ID:", f"[bold green]{escape(doc_id_str)}[/bold green]")
+    grid.add_row("Title:", escape(title_str))
+    grid.add_row("Status:", escape(status_str))
+    grid.add_row("Kind:", escape(kind_str))
     grid.add_row("Archived:", "yes" if is_archived else "no")
-    grid.add_row("Path:", rel_to_repo)
+    grid.add_row("Path:", escape(rel_to_repo))
     if motivation_str:
-        grid.add_row("Motivation:", motivation_str)
+        grid.add_row("Motivation:", escape(motivation_str))
 
-    console.print(Panel(grid, title=f"[bold blue]{title_str}[/bold blue]", expand=False))
+    console.print(Panel(grid, title=f"[bold blue]{escape(title_str)}[/bold blue]", expand=False))
 
     if mutations:
         mut_table = Table(
@@ -239,7 +222,7 @@ def delta_show_cmd(
                 op = str(m.get("operation") or m.get("action") or "")
                 tgt = str(m.get("target") or "")
                 det = str(m.get("details") or "")
-                mut_table.add_row(op, tgt, det)
+                mut_table.add_row(escape(op), escape(tgt), escape(det))
         console.print(mut_table)
 
     if body_str.strip():
@@ -289,13 +272,12 @@ def delta_create_cmd(
             slug_suffix=slug,
         )
         rel = dest_file.relative_to(eidos_dir) if dest_file.is_relative_to(eidos_dir) else dest_file
-        console.print(f"[bold green]✓ Created SpecDelta:[/bold green] [bold]{dest_file.name}[/bold]")
-        console.print(f"  [dim]Location: {rel}[/dim]")
+        console.print(f"[bold green]✓ Created SpecDelta:[/bold green] [bold]{escape(dest_file.name)}[/bold]")
+        console.print(f"  [dim]Location: {escape(str(rel))}[/dim]")
         console.print("  [dim]Status: proposed[/dim]")
-        console.print(f"  [dim]Next step: Edit mutations in {rel} and update living specs.[/dim]")
+        console.print(f"  [dim]Next step: Edit mutations in {escape(str(rel))} and update living specs.[/dim]")
     except Exception as e:
-        console.print(f"[bold red]Failed to create SpecDelta:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="Failed to create SpecDelta")
 
 
 @delta_app.command("verify")
@@ -317,25 +299,23 @@ def delta_verify_cmd(
     ),
 ):
     """Verify that all semantic mutations declared in a SpecDelta exist in the living specifications."""
-    path_hints = [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    target = normalize_cli_spec_target(target, eidos_dir)
+    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
     is_verified, msg, report = verify_delta_mutations(eidos_dir, target)
+    if not report:
+        fail_cli(
+            msg,
+            json_output=json_output,
+            label="✗ Verification Failed",
+            extra_json={"is_verified": False},
+        )
     if json_output:
-        if report:
-            typer.echo(orjson.dumps(report.to_dict(), option=orjson.OPT_INDENT_2).decode("utf-8"))
-        else:
-            typer.echo(orjson.dumps({"error": msg, "is_verified": False}).decode("utf-8"))
+        echo_json(report.to_dict())
         if not is_verified:
             raise typer.Exit(code=1)
         return
 
-    if not report:
-        console.print(f"[bold red]✗ Verification Failed:[/bold red] {msg}")
-        raise typer.Exit(code=1)
-
     table = Table(
-        title=f"SpecDelta Mutation Verification: {report.delta_id}",
+        title=f"SpecDelta Mutation Verification: {escape(str(report.delta_id))}",
         show_header=True,
         header_style="bold magenta",
     )
@@ -346,16 +326,20 @@ def delta_verify_cmd(
     table.add_column("Details", style="dim")
 
     for m in report.mutations:
-        status_label = f"[bold green]{m.status}[/bold green]" if m.verified else f"[bold red]{m.status}[/bold red]"
+        escaped_status = escape(str(m.status))
+        status_label = (
+            f"[bold green]{escaped_status}[/bold green]" if m.verified else f"[bold red]{escaped_status}[/bold red]"
+        )
         ver_label = "[bold green]PASS[/bold green]" if m.verified else "[bold red]FAIL[/bold red]"
+        truncated_details = m.details[:50] + ("..." if len(m.details) > 50 else "")
         detail_label = (
-            f"[red]{m.failure_reason}[/red]"
+            f"[red]{escape(str(m.failure_reason))}[/red]"
             if (not m.verified and m.failure_reason)
-            else (m.details[:50] + ("..." if len(m.details) > 50 else ""))
+            else escape(truncated_details)
         )
         table.add_row(
-            m.action,
-            m.target,
+            escape(str(m.action)),
+            escape(str(m.target)),
             status_label,
             ver_label,
             detail_label,
@@ -363,10 +347,10 @@ def delta_verify_cmd(
 
     console.print(table)
     if not is_verified:
-        console.print(f"\n[bold red]✗ Verification Incomplete:[/bold red] {msg}")
+        console.print(f"\n[bold red]✗ Verification Incomplete:[/bold red] {escape(msg)}")
         raise typer.Exit(code=1)
 
-    console.print(f"\n[bold green]✓ Verification Passed:[/bold green] {msg}")
+    console.print(f"\n[bold green]✓ Verification Passed:[/bold green] {escape(msg)}")
 
 
 @delta_app.command("audit")
@@ -394,11 +378,7 @@ def delta_audit_cmd(
     ),
 ):
     """Audit entities removed or deprecated by a SpecDelta for dangling references and active leaks."""
-    from eidos.cli._shared import load_cli_repo_config
-
-    path_hints = [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    target = normalize_cli_spec_target(target, eidos_dir)
+    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     engine = AuditEngine(eidos_dir=eidos_dir)
     result = engine.audit_delta(target)
@@ -412,18 +392,17 @@ def delta_audit_cmd(
         return
 
     if result.status == "ERROR":
-        console.print(f"[bold red]✗ Audit Error:[/bold red] {result.error_message}")
-        raise typer.Exit(code=1)
+        fail_cli(str(result.error_message or ""), label="✗ Audit Error")
 
-    targets_display = ", ".join(result.targets_audited) if result.targets_audited else "None"
+    targets_display = escape(", ".join(result.targets_audited)) if result.targets_audited else "None"
     header_text = f"[bold]Target Entities Audited:[/bold] {targets_display}"
     if result.search_tokens:
-        header_text += f"\n[dim]Additional Search Tokens: {', '.join(result.search_tokens)}[/dim]"
+        header_text += f"\n[dim]Additional Search Tokens: {escape(', '.join(result.search_tokens))}[/dim]"
 
     console.print(
         Panel(
             header_text,
-            title=f"[bold blue]Eidos SpecDelta Deletion Audit: {result.delta_id}[/bold blue]",
+            title=f"[bold blue]Eidos SpecDelta Deletion Audit: {escape(str(result.delta_id))}[/bold blue]",
             expand=False,
         )
     )
@@ -441,7 +420,7 @@ def delta_audit_cmd(
         g_table.add_column("Target ID", style="yellow")
         g_table.add_column("Source Spec Path", style="dim")
         for g in result.graph_violations:
-            g_table.add_row(g.source_id, g.rel_type, g.target_id, g.source_file)
+            g_table.add_row(escape(g.source_id), escape(g.rel_type), escape(g.target_id), escape(g.source_file))
         console.print(g_table)
 
     # Unacknowledged active leaks table
@@ -461,10 +440,10 @@ def delta_audit_cmd(
                 else ("[bold yellow]HIGH[/bold yellow]" if u.risk_level == "high" else "[dim]MEDIUM[/dim]")
             )
             u_table.add_row(
-                f"{u.file_path}:{u.line_number}",
-                u.matched_term,
-                u.classification,
-                u.line_snippet[:55],
+                escape(f"{u.file_path}:{u.line_number}"),
+                escape(u.matched_term),
+                escape(u.classification),
+                escape(u.line_snippet[:55]),
                 risk_style,
             )
         console.print(u_table)
@@ -526,30 +505,28 @@ def delta_apply_cmd(
     ),
 ):
     """Reconcile a SpecDelta in-place, updating status to 'applied'."""
-    path_hints = [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    target = normalize_cli_spec_target(target, eidos_dir)
+    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
     success, msg, applied_file = apply_delta(eidos_dir, target, verify=verify)
     if json_output:
-        payload = {
-            "success": success,
-            "message": msg,
-            "target": target,
-            "applied_file": str(applied_file) if applied_file else None,
-        }
-        typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(
+            {
+                "success": success,
+                "message": msg,
+                "target": target,
+                "applied_file": str(applied_file) if applied_file else None,
+            }
+        )
         if not success:
             raise typer.Exit(code=1)
         return
 
     if not success:
-        console.print(f"[bold red]✗ Failed to apply SpecDelta:[/bold red] {msg}")
-        raise typer.Exit(code=1)
+        fail_cli(msg, label="✗ Failed to apply SpecDelta")
 
-    console.print(f"[bold green]✓[/bold green] {msg}")
+    console.print(f"[bold green]✓[/bold green] {escape(msg)}")
     if applied_file:
         rel = applied_file.relative_to(eidos_dir) if applied_file.is_relative_to(eidos_dir) else applied_file
-        console.print(f"  [dim]Updated in-place: {rel}[/dim]")
+        console.print(f"  [dim]Updated in-place: {escape(str(rel))}[/dim]")
 
 
 @delta_app.command("status")
@@ -575,81 +552,53 @@ def delta_status_cmd(
     ),
 ):
     """Display a status summary of all SpecDeltas or transition a specific SpecDelta's lifecycle status."""
-    path_hints = (
-        [delta_id] if (delta_id and _looks_like_path_hint(delta_id) and not is_explicit_cli_path(path)) else None
-    )
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
     if delta_id:
-        delta_id = normalize_cli_spec_target(delta_id, eidos_dir)
+        eidos_dir, delta_id = resolve_cli_spec_target_and_dir(delta_id, path, json_output=json_output)
+    else:
+        eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     if delta_id and new_status:
         ok, msg, file_path, old_status = set_delta_status(eidos_dir, delta_id, new_status)
         if json_output:
-            payload = {
-                "success": ok,
-                "message": msg,
-                "delta_id": delta_id,
-                "previous_status": old_status,
-                "status": new_status.strip().lower(),
-                "path": str(file_path) if file_path else None,
-            }
-            typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+            echo_json(
+                {
+                    "success": ok,
+                    "message": msg,
+                    "delta_id": delta_id,
+                    "previous_status": old_status,
+                    "status": new_status.strip().lower(),
+                    "path": str(file_path) if file_path else None,
+                }
+            )
             if not ok:
                 raise typer.Exit(code=1)
             return
         if not ok:
-            console.print(f"[bold red]✗ Failed to update SpecDelta status:[/bold red] {msg}")
-            raise typer.Exit(code=1)
-        console.print(f"[bold green]✓[/bold green] {msg}")
+            fail_cli(msg, label="✗ Failed to update SpecDelta status")
+        console.print(f"[bold green]✓[/bold green] {escape(msg)}")
         return
 
     if delta_id:
-        try:
-            file_path = find_spec_by_id_or_path(eidos_dir / "deltas", delta_id) or find_spec_by_id_or_path(
-                eidos_dir, delta_id
-            )
-        except ValueError as exc:
-            if json_output:
-                typer.echo(orjson.dumps({"error": str(exc)}, option=orjson.OPT_INDENT_2).decode("utf-8"))
-            else:
-                console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=1) from exc
-        if not file_path or not file_path.exists():
-            if json_output:
-                typer.echo(
-                    orjson.dumps({"error": f"SpecDelta '{delta_id}' not found."}, option=orjson.OPT_INDENT_2).decode(
-                        "utf-8"
-                    )
-                )
-            else:
-                console.print(f"[bold red]Error:[/bold red] SpecDelta '{delta_id}' not found.")
-            raise typer.Exit(code=1)
-        doc = parse_spec_file(file_path)
-        if doc.doc_type != "delta/mutation":
-            living_id = doc.doc_id or delta_id
-            err_msg = (
-                f"'{living_id}' is a living specification ({doc.doc_type}), not a SpecDelta. "
-                f"Use 'eidos spec show {living_id}' instead."
-            )
-            if json_output:
-                typer.echo(orjson.dumps({"error": err_msg}, option=orjson.OPT_INDENT_2).decode("utf-8"))
-            else:
-                console.print(f"[bold red]Error:[/bold red] {err_msg}")
-            raise typer.Exit(code=1)
+        file_path, doc = _resolve_delta_doc_or_fail(
+            eidos_dir,
+            delta_id,
+            include_archived=True,
+            json_output=json_output,
+        )
         current_status = str(doc.frontmatter.get("status", "proposed")).strip().lower()
         if json_output:
-            typer.echo(
-                orjson.dumps(
-                    {
-                        "id": doc.doc_id,
-                        "title": doc.title or "Untitled",
-                        "status": current_status,
-                        "path": str(file_path),
-                    },
-                    option=orjson.OPT_INDENT_2,
-                ).decode("utf-8")
+            echo_json(
+                {
+                    "id": doc.doc_id,
+                    "title": doc.title or "Untitled",
+                    "status": current_status,
+                    "path": str(file_path),
+                }
             )
             return
-        console.print(f"[bold cyan]{doc.doc_id}[/bold cyan]: [bold yellow]{current_status}[/bold yellow] — {doc.title}")
+        console.print(
+            f"[bold cyan]{escape(str(doc.doc_id))}[/bold cyan]: "
+            f"[bold yellow]{escape(current_status)}[/bold yellow] — {escape(str(doc.title or 'Untitled'))}"
+        )
         return
 
     summary = get_delta_status_summary(eidos_dir)
@@ -667,23 +616,20 @@ def delta_status_cmd(
                     "status": d["status"],
                     "kind": d["kind"],
                     "is_active": d["is_active"],
-                    "path": str(d["path"]),
-                    "relative_path": str(d["relative_path"]),
+                    "path": d["path"],
+                    "relative_path": d["relative_path"],
                 }
                 for d in items
             ]
             for st, items in by_status.items()
         }
-        typer.echo(
-            orjson.dumps(
-                {
-                    "total": total,
-                    "active_count": active_count,
-                    "archived_count": archived_count,
-                    "by_status": serializable_by_status,
-                },
-                option=orjson.OPT_INDENT_2,
-            ).decode("utf-8")
+        echo_json(
+            {
+                "total": total,
+                "active_count": active_count,
+                "archived_count": archived_count,
+                "by_status": serializable_by_status,
+            }
         )
         return
 
@@ -720,7 +666,12 @@ def delta_status_cmd(
         active_table.add_column("Kind", style="dim")
         active_table.add_column("Title", style="white")
         for d in active_deltas:
-            active_table.add_row(d["id"], str(d["status"]), str(d["kind"]), d["title"])
+            active_table.add_row(
+                escape(str(d["id"])),
+                escape(str(d["status"])),
+                escape(str(d["kind"])),
+                escape(str(d["title"])),
+            )
         console.print(active_table)
     else:
         console.print("\n[dim]No in-flight SpecDeltas. Living specifications are up to date.[/dim]")
@@ -751,14 +702,12 @@ def delta_conflicts_cmd(
     ),
 ):
     """Detect direct mutation target collisions and 1-hop blast-radius overlaps across open SpecDeltas."""
-    from eidos.cli._shared import load_cli_repo_config
-
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     result = detect_delta_conflicts(eidos_dir, include_blast_radius=blast_radius)
 
     if json_output:
-        typer.echo(orjson.dumps(result, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(result)
         if strict and result["has_direct_conflicts"]:
             raise typer.Exit(code=1)
         return
@@ -782,7 +731,13 @@ def delta_conflicts_cmd(
         table.add_column("Reason", style="dim")
         for c in direct:
             sev_badge = "[bold red]HIGH[/bold red]" if c["severity"] == "high" else "[bold yellow]MEDIUM[/bold yellow]"
-            table.add_row(sev_badge, c["target"], c["delta_a"], c["delta_b"], c["reason"])
+            table.add_row(
+                sev_badge,
+                escape(str(c["target"])),
+                escape(str(c["delta_a"])),
+                escape(str(c["delta_b"])),
+                escape(str(c["reason"])),
+            )
         console.print(table)
 
     if overlaps:
@@ -791,7 +746,11 @@ def delta_conflicts_cmd(
         otable.add_column("Delta B", style="cyan")
         otable.add_column("Shared Neighbors", style="dim")
         for ov in overlaps:
-            otable.add_row(ov["delta_a"], ov["delta_b"], ", ".join(ov["shared_entities"]))
+            otable.add_row(
+                escape(str(ov["delta_a"])),
+                escape(str(ov["delta_b"])),
+                escape(", ".join(ov["shared_entities"])),
+            )
         console.print(otable)
 
     if strict and result["has_direct_conflicts"]:
@@ -818,14 +777,11 @@ def delta_delete_cmd(
     ),
 ):
     """Delete a SpecDelta file."""
-    path_hints = [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints)
-    target = normalize_cli_spec_target(target, eidos_dir)
+    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
     success, msg, _ = delete_delta(eidos_dir, target, force=force)
     if not success:
-        console.print(f"[bold red]✗ Failed to delete SpecDelta:[/bold red] {msg}")
-        raise typer.Exit(code=1)
-    console.print(f"[bold green]✓[/bold green] {msg}")
+        fail_cli(msg, label="✗ Failed to delete SpecDelta")
+    console.print(f"[bold green]✓[/bold green] {escape(msg)}")
 
 
 @delta_app.command("changelog")
@@ -859,11 +815,8 @@ def delta_changelog_cmd(
     ),
 ):
     """Generate an auditable, SpecDelta-backed changelog partitioned by Git release tags."""
-    from eidos.core.workspace.project import find_repo_root
-
     eidos_dir = require_cli_eidos_dir(path)
-    resolved_eidos = eidos_dir.resolve()
-    repo_root = resolved_eidos.parent if resolved_eidos.name == "eidos" else find_repo_root(resolved_eidos)
+    repo_root = resolve_cli_repo_root(eidos_dir)
     gen = ChangelogGenerator(repo_root=repo_root, eidos_dir=eidos_dir)
 
     if stdout:
@@ -877,11 +830,11 @@ def delta_changelog_cmd(
     )
 
     console.print(
-        f"[bold green]✓ Changelog generated:[/bold green] {res['output_file']} ({res['bytes_written']} bytes)"
+        f"[bold green]✓ Changelog generated:[/bold green] {escape(str(res['output_file']))} ({res['bytes_written']} bytes)"
     )
     if res.get("docs_file"):
         link_mode = "symlinked" if res.get("symlink_created") else "mirrored"
-        console.print(f"  [dim]Documentation {link_mode}: {res['docs_file']}[/dim]")
+        console.print(f"  [dim]Documentation {link_mode}: {escape(str(res['docs_file']))}[/dim]")
 
 
 @delta_app.command("archive")
@@ -915,8 +868,6 @@ def delta_archive_cmd(
     ),
 ):
     """Partition and slim older terminal SpecDeltas and Explorations into archive/ subdirectories."""
-    from eidos.cli._shared import load_cli_repo_config, resolve_param_from_config
-
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_keep_recent = int(resolve_param_from_config("keep_recent", keep_recent, repo_cfg.lifecycle.archive.keep_recent))
@@ -930,7 +881,7 @@ def delta_archive_cmd(
         dry_run=dry_run,
     )
     if json_output:
-        typer.echo(orjson.dumps(res, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(res)
         return
 
     mode_label = "[bold yellow](DRY RUN)[/bold yellow] " if dry_run else ""

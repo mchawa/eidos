@@ -8,21 +8,18 @@ import {
   ArrowRight,
   GitPullRequest,
   Gauge,
-  BookOpen,
   Filter,
   ChevronRight,
-  ExternalLink,
   Archive,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
-import { hasSpecBodyOrChunk } from "@/lib/specChunks";
-import { requestSpecNavigation } from "@/lib/specNav";
+import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
 import {
   formatDisplayTitle,
   formatStatus,
   humanizeToken,
+  isArchivedSpecItem,
   resolveEntityTitle,
   useEntityLabels,
 } from "@/lib/presentation";
@@ -61,11 +58,7 @@ export function getExplorationRecommendation(exp: SpecExploration): string {
 }
 
 export function isExplorationArchived(exp: SpecExploration): boolean {
-  return Boolean(
-    exp.is_archived ||
-      exp.status === "archived" ||
-      (exp.path && exp.path.replace(/\\/g, "/").includes("explorations/archive/"))
-  );
+  return isArchivedSpecItem(exp, "explorations/archive/");
 }
 
 export function ExplorationsView({
@@ -461,19 +454,14 @@ export function ExplorationsView({
                     );
                   })}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = selectedExp.id;
+                <OpenInReaderButton
+                  specId={selectedExp.id}
+                  label="Open in Full Reader"
+                  onBeforeNavigate={() => {
                     setSelectedExp(null);
                     onClearSelected?.();
-                    requestSpecNavigation(id, { mode: "reader" });
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 cursor-pointer transition-colors"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Open in Full Reader</span>
-                </button>
+                />
               </div>
 
               {/* Core Hypothesis */}
@@ -537,20 +525,11 @@ export function ExplorationsView({
               )}
 
               {/* Full Document */}
-              {hasSpecBodyOrChunk(selectedExp.id, selectedExp.body) && (
-                <div className="space-y-2 pt-1">
-                  <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                    <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                    Full Exploration Document
-                  </h4>
-                  <AsciiDocRenderer
-                    specId={selectedExp.id}
-                    content={selectedExp.body || ""}
-                    measure="full"
-                    hideLeadingTitle={true}
-                  />
-                </div>
-              )}
+              <DrawerSpecDocumentSection
+                specId={selectedExp.id}
+                content={selectedExp.body}
+                heading="Full Exploration Document"
+              />
             </div>
           );
         })()}

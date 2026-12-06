@@ -3,17 +3,20 @@
 from pathlib import Path
 from typing import Annotated
 
-import orjson
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
     console,
+    echo_json,
+    fail_cli,
     get_global_cli_path,
     has_eidos_markers,
     load_cli_repo_config,
     resolve_cli_eidos_dir,
+    resolve_cli_repo_root,
 )
 from eidos.core.workspace.config import EidosConfig
 from eidos.plugin.installer import (
@@ -56,8 +59,29 @@ def _load_plugin_repo_config(project_dir: Path | None) -> EidosConfig:
         cfg_root = cfg_eidos.parent
     else:
         cfg_eidos = resolve_cli_eidos_dir(None).resolve()
-        cfg_root = cfg_eidos.parent if cfg_eidos.name == "eidos" else Path.cwd().resolve()
+        cfg_root = resolve_cli_repo_root(cfg_eidos, fallback_start=Path.cwd())
     return load_cli_repo_config(cfg_eidos, repo_root=cfg_root)
+
+
+def _resolve_plugin_bundle_dir(plugin_path: Path | None) -> Path:
+    """Resolve explicit ``plugin_path`` or locate the bundled/reference Agent Skills package."""
+    if plugin_path is not None:
+        return plugin_path
+    try:
+        return locate_plugin_bundle()
+    except FileNotFoundError:
+        return Path("assets/plugin_reference")
+
+
+def _normalize_target_list(raw_targets: list[str]) -> tuple[list[str], str]:
+    """Validate and normalize one or more plugin target slugs, exiting with code 2 on invalid names."""
+    normalized: list[str] = []
+    for raw_t in raw_targets:
+        try:
+            normalized.append(normalize_plugin_target(raw_t))
+        except ValueError as exc:
+            fail_cli(str(exc), exit_code=2)
+    return normalized, ", ".join(normalized)
 
 
 def _resolve_plugin_targets(
@@ -67,20 +91,13 @@ def _resolve_plugin_targets(
 ) -> tuple[list[str], str]:
     raw_list = list(targets) if targets else list(repo_cfg.plugin.targets)
     if not raw_list:
-        console.print(
-            f"[bold red]Error:[/bold red] Missing argument 'TARGETS' and no 'plugin.targets' configured in eidos/eidos.yaml. "
+        fail_cli(
+            f"Missing argument 'TARGETS' and no 'plugin.targets' configured in eidos/eidos.yaml. "
             f"Pass one or more targets (e.g. 'eidos plugin {command_label} cursor' or 'eidos plugin {command_label} claude windsurf') "
-            f"or configure plugin.targets."
+            f"or configure plugin.targets.",
+            exit_code=2,
         )
-        raise typer.Exit(code=2)
-    normalized: list[str] = []
-    for raw_t in raw_list:
-        try:
-            normalized.append(normalize_plugin_target(raw_t))
-        except ValueError as exc:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=2) from exc
-    return normalized, ", ".join(normalized)
+    return _normalize_target_list(raw_list)
 
 
 @plugin_app.command("install")
@@ -133,11 +150,9 @@ def plugin_install(
         console.print("\n[bold green]Success![/bold green] The Eidos Agent Plugin is installed and ready.")
         console.print("AI agents can now discover Eidos living specifications, C4 architectures, and Agent Skills.\n")
     except FileExistsError as e:
-        console.print(f"[bold red]✗ Error:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="✗ Error")
     except Exception as e:
-        console.print(f"[bold red]Installation Failed:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="Installation Failed")
 
 
 @plugin_app.command("uninstall")
@@ -157,14 +172,7 @@ def plugin_uninstall(
 ):
     """Uninstall / remove the Eidos agent plugin from project scope."""
     eff_project_dir = _resolve_plugin_project_dir(project_dir)
-    normalized: list[str] = []
-    for raw_t in targets:
-        try:
-            normalized.append(normalize_plugin_target(raw_t))
-        except ValueError as exc:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=2) from exc
-    target_label = ", ".join(normalized)
+    normalized, target_label = _normalize_target_list(list(targets))
     console.print(
         f"[bold cyan]Uninstalling Eidos Agent Plugin[/bold cyan] (scope: [bold green]project[/bold green], target: [bold green]{target_label}[/bold green])...\n"
     )
@@ -179,8 +187,7 @@ def plugin_uninstall(
 
         console.print("\n[bold green]Success![/bold green] Plugin cleanup complete.")
     except Exception as e:
-        console.print(f"[bold red]Uninstall Failed:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="Uninstall Failed")
 
 
 @plugin_app.command("version")
@@ -289,11 +296,9 @@ def plugin_update(
                 f"\n[bold green]Success![/bold green] Upgraded Eidos Agent Plugin from [bold yellow]v{prev_ver}[/bold yellow] to [bold cyan]v{current_ver}[/bold cyan]!\n"
             )
     except FileExistsError as e:
-        console.print(f"[bold red]✗ Error:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="✗ Error")
     except Exception as e:
-        console.print(f"[bold red]Update Failed:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="Update Failed")
 
 
 @plugin_app.command("validate")
@@ -304,39 +309,34 @@ def plugin_validate(
     ),
 ):
     """Validate bundled or project Agent Skills package (agentskills.io)."""
-    target_dir = plugin_path
-    if target_dir is None:
-        try:
-            target_dir = locate_plugin_bundle()
-        except FileNotFoundError:
-            target_dir = Path("assets/plugin_reference")
+    target_dir = _resolve_plugin_bundle_dir(plugin_path)
 
-    console.print(f"[bold cyan]Validating Agent Skills package at:[/bold cyan] {target_dir.resolve()}\n")
+    console.print(f"[bold cyan]Validating Agent Skills package at:[/bold cyan] {escape(str(target_dir.resolve()))}\n")
     report = validate_plugin_package(target_dir)
 
     table = Table(title="Agent Skills Package Conformance (agentskills.io)", show_header=True)
     table.add_column("Property", style="bold cyan")
     table.add_column("Value", style="white")
 
-    table.add_row("Package Name", str(report.plugin_name or "N/A"))
-    table.add_row("Package Version", str(report.plugin_version or "N/A"))
+    table.add_row("Package Name", escape(str(report.plugin_name or "N/A")))
+    table.add_row("Package Version", escape(str(report.plugin_version or "N/A")))
     table.add_row(
         "Overall Status",
         "[bold green]CONFORMANT[/bold green]" if report.is_valid else "[bold red]NON-CONFORMANT[/bold red]",
     )
-    table.add_row("Discovered Skills", ", ".join(report.skills) if report.skills else "None")
+    table.add_row("Discovered Skills", escape(", ".join(report.skills)) if report.skills else "None")
 
     console.print(table)
 
     if report.warnings:
         console.print("\n[bold yellow]Warnings:[/bold yellow]")
         for w in report.warnings:
-            console.print(f"  [yellow]![/yellow] {w}")
+            console.print(f"  [yellow]![/yellow] {escape(str(w))}")
 
     if not report.is_valid:
         console.print("\n[bold red]Validation Errors:[/bold red]")
         for err in report.errors:
-            console.print(f"  [red]✗[/red] {err}")
+            console.print(f"  [red]✗[/red] {escape(str(err))}")
         raise typer.Exit(code=1)
 
     console.print("\n[bold green]Success![/bold green] Agent Skills package strictly satisfies agentskills.io.")
@@ -355,27 +355,23 @@ def plugin_info(
     ),
 ):
     """Display metadata, skills, and supported native targets for the Eidos Agent Skills package."""
-    target_dir = plugin_path
-    if target_dir is None:
-        try:
-            target_dir = locate_plugin_bundle()
-        except FileNotFoundError:
-            target_dir = Path("assets/plugin_reference")
+    target_dir = _resolve_plugin_bundle_dir(plugin_path)
 
     report = validate_plugin_package(target_dir)
     native_targets = list_supported_targets()
     ext_note = "Other lowercase skills.sh slugs are also supported when 'npx-skills' or 'npx' is on PATH."
 
     if json_output:
-        payload = {
-            "package_name": report.plugin_name or "eidos",
-            "version": str(report.plugin_version or get_bundled_plugin_version()),
-            "specification": "agentskills.io",
-            "skills": list(report.skills),
-            "native_targets": native_targets,
-            "external_targets_note": ext_note,
-        }
-        typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(
+            {
+                "package_name": report.plugin_name or "eidos",
+                "version": str(report.plugin_version or get_bundled_plugin_version()),
+                "specification": "agentskills.io",
+                "skills": list(report.skills),
+                "native_targets": native_targets,
+                "external_targets_note": ext_note,
+            }
+        )
         return
 
     grid = Table.grid(padding=(0, 2))

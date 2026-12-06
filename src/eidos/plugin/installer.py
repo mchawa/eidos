@@ -7,11 +7,14 @@ import enum
 import hashlib
 import re
 import shutil
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from eidos.core.spec.parser import split_yaml_inline_comment
 from eidos.core.workspace.assets import get_plugin_reference_dir
+from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
@@ -35,6 +38,7 @@ from eidos.plugin.skills_lock import (
 from eidos.plugin.version import (
     get_bundled_plugin_version,
     get_installed_plugin_version,
+    resolve_plugin_root,
 )
 
 
@@ -289,78 +293,29 @@ _TOP_KEY_LINE_RE = re.compile(r"^[^\s#-][^:]*:")
 
 
 def _split_yaml_value_and_comment(raw: str) -> tuple[str, str]:
-    """Split a single-line YAML scalar/flow value into `(value_part, inline_comment_with_leading_ws)`."""
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(raw):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and in_double:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or raw[idx - 1] in (" ", "\t")):
-            ws_start = idx
-            while ws_start > 0 and raw[ws_start - 1] in (" ", "\t"):
-                ws_start -= 1
-            return raw[:ws_start].strip(), raw[ws_start:]
-    return raw.strip(), ""
+    """Split a single-line YAML scalar/flow value into ``(value_part, inline_comment_with_leading_ws)``."""
+    val_part, comment_part = split_yaml_inline_comment(raw)
+    return val_part.strip(), comment_part
 
 
 def _unquote_yaml_scalar(val: str) -> str:
     """Strip matching surrounding single or double YAML quotes from a scalar token."""
     cleaned = val.strip()
     if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
-        return cleaned[1:-1]
+        inner = cleaned[1:-1]
+        return inner.replace("''", "'") if cleaned[0] == "'" else inner
     return cleaned
 
 
-def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_MD_FILENAME) -> Path:
-    """Ensure `conventions_path` is listed under `read:` in `.aider.conf.yml` while preserving all YAML `#` comments."""
-    _check_not_symlink(file_path)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    text = file_path.read_text(encoding="utf-8") if file_path.exists() else ""
-    nl = "\r\n" if "\r\n" in text else "\n"
-
-    if not text.strip():
-        file_path.write_text(f"read:{nl}  - {conventions_path}{nl}", encoding="utf-8")
-        return file_path
-
-    lines = text.splitlines(keepends=True)
+def _parse_aider_read_section(lines: list[str]) -> tuple[int, str, str, list[tuple[int, str, str]]] | None:
+    """Locate the top-level ``read:`` entry and any block-sequence items in ``.aider.conf.yml``."""
     for idx, line in enumerate(lines):
-        stripped_nl = line.rstrip("\r\n")
-        m_read = _TOP_READ_KEY_RE.match(stripped_nl)
+        m_read = _TOP_READ_KEY_RE.match(line.rstrip("\r\n"))
         if not m_read:
             continue
-
         val_str, inline_comment = _split_yaml_value_and_comment(m_read.group("rest"))
-        if val_str.startswith("[") and val_str.endswith("]"):
-            inner_flow = val_str[1:-1]
-            raw_tokens = [tok.strip() for tok in inner_flow.split(",") if tok.strip()]
-            unquoted = [_unquote_yaml_scalar(tok) for tok in raw_tokens]
-            if conventions_path in unquoted:
-                return file_path
-            new_flow = ", ".join([*raw_tokens, conventions_path])
-            lines[idx] = f"read: [{new_flow}]{inline_comment}{nl}"
-            file_path.write_text("".join(lines), encoding="utf-8")
-            return file_path
-
         if val_str and val_str not in ("null", "~"):
-            if _unquote_yaml_scalar(val_str) == conventions_path:
-                return file_path
-            lines[idx : idx + 1] = [
-                f"read:{inline_comment}{nl}",
-                f"  - {val_str}{nl}",
-                f"  - {conventions_path}{nl}",
-            ]
-            file_path.write_text("".join(lines), encoding="utf-8")
-            return file_path
-
+            return idx, val_str, inline_comment, []
         item_positions: list[tuple[int, str, str]] = []
         scan_idx = idx + 1
         while scan_idx < len(lines):
@@ -378,30 +333,90 @@ def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
             if _TOP_KEY_LINE_RE.match(s_line) or not s_line.startswith((" ", "\t")):
                 break
             scan_idx += 1
+        return idx, val_str, inline_comment, item_positions
+    return None
+
+
+def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_MD_FILENAME) -> Path:
+    """Ensure `conventions_path` is listed under `read:` in `.aider.conf.yml` while preserving all YAML `#` comments."""
+    _check_not_symlink(file_path)
+    text = file_path.read_text(encoding="utf-8") if file_path.exists() else ""
+    nl = "\r\n" if "\r\n" in text else "\n"
+
+    if not text.strip():
+        atomic_write_bytes(
+            file_path,
+            f"read:{nl}  - {conventions_path}{nl}".encode(),
+            root=file_path.parent,
+            error_cls=FileExistsError,
+        )
+        return file_path
+
+    lines = text.splitlines(keepends=True)
+    parsed = _parse_aider_read_section(lines)
+    if parsed is not None:
+        idx, val_str, inline_comment, item_positions = parsed
+        if val_str.startswith("[") and val_str.endswith("]"):
+            raw_tokens = [tok.strip() for tok in val_str[1:-1].split(",") if tok.strip()]
+            if conventions_path in [_unquote_yaml_scalar(tok) for tok in raw_tokens]:
+                return file_path
+            lines[idx] = f"read: [{', '.join([*raw_tokens, conventions_path])}]{inline_comment}{nl}"
+            atomic_write_bytes(
+                file_path,
+                "".join(lines).encode("utf-8"),
+                root=file_path.parent,
+                error_cls=FileExistsError,
+            )
+            return file_path
+
+        if val_str and val_str not in ("null", "~"):
+            if _unquote_yaml_scalar(val_str) == conventions_path:
+                return file_path
+            lines[idx : idx + 1] = [
+                f"read:{inline_comment}{nl}",
+                f"  - {val_str}{nl}",
+                f"  - {conventions_path}{nl}",
+            ]
+            atomic_write_bytes(
+                file_path,
+                "".join(lines).encode("utf-8"),
+                root=file_path.parent,
+                error_cls=FileExistsError,
+            )
+            return file_path
 
         if any(item_scalar == conventions_path for _, _, item_scalar in item_positions):
             return file_path
-
         if item_positions:
             last_pos, last_indent, _ = item_positions[-1]
-            use_indent = last_indent
             if not lines[last_pos].endswith(("\n", "\r\n")):
                 lines[last_pos] += nl
-            lines.insert(last_pos + 1, f"{use_indent}- {conventions_path}{nl}")
+            lines.insert(last_pos + 1, f"{last_indent}- {conventions_path}{nl}")
         else:
             lines[idx] = f"read:{inline_comment}{nl}"
             lines.insert(idx + 1, f"  - {conventions_path}{nl}")
-        file_path.write_text("".join(lines), encoding="utf-8")
+        atomic_write_bytes(
+            file_path,
+            "".join(lines).encode("utf-8"),
+            root=file_path.parent,
+            error_cls=FileExistsError,
+        )
         return file_path
 
     prefix = text if text.endswith(("\n", "\r\n")) else text + nl
-    file_path.write_text(f"{prefix}read:{nl}  - {conventions_path}{nl}", encoding="utf-8")
+    atomic_write_bytes(
+        file_path,
+        f"{prefix}read:{nl}  - {conventions_path}{nl}".encode(),
+        root=file_path.parent,
+        error_cls=FileExistsError,
+    )
     return file_path
 
 
 def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_MD_FILENAME) -> bool:
     """Remove `conventions_path` from `read:` in `.aider.conf.yml` while preserving user `#` comments and keys."""
-    if not file_path.exists() or file_path.is_symlink():
+    check_not_symlink(file_path, stop_at=file_path.parent, error_cls=FileExistsError)
+    if not file_path.exists():
         return False
     try:
         text = file_path.read_text(encoding="utf-8")
@@ -410,62 +425,33 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
 
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
-    changed = False
+    parsed = _parse_aider_read_section(lines)
+    if parsed is None:
+        return False
 
-    for idx, line in enumerate(lines):
-        stripped_nl = line.rstrip("\r\n")
-        m_read = _TOP_READ_KEY_RE.match(stripped_nl)
-        if not m_read:
-            continue
-
-        val_str, inline_comment = _split_yaml_value_and_comment(m_read.group("rest"))
-        if val_str.startswith("[") and val_str.endswith("]"):
-            inner_flow = val_str[1:-1]
-            raw_tokens = [tok.strip() for tok in inner_flow.split(",") if tok.strip()]
-            kept_tokens = [tok for tok in raw_tokens if _unquote_yaml_scalar(tok) != conventions_path]
-            if len(kept_tokens) == len(raw_tokens):
-                return False
-            changed = True
-            if kept_tokens:
-                lines[idx] = f"read: [{', '.join(kept_tokens)}]{inline_comment}{nl}"
-            elif inline_comment.strip():
-                lines[idx] = f"{inline_comment.lstrip()}{nl}"
-            else:
-                del lines[idx]
-            break
-
-        if val_str and val_str not in ("null", "~"):
-            if _unquote_yaml_scalar(val_str) != conventions_path:
-                return False
-            changed = True
-            if inline_comment.strip():
-                lines[idx] = f"{inline_comment.lstrip()}{nl}"
-            else:
-                del lines[idx]
-            break
-
-        item_positions: list[tuple[int, str]] = []
-        scan_idx = idx + 1
-        while scan_idx < len(lines):
-            s_line = lines[scan_idx].rstrip("\r\n")
-            s_trim = s_line.strip()
-            if not s_trim or s_trim.startswith("#"):
-                scan_idx += 1
-                continue
-            m_item = _LIST_ITEM_RE.match(s_line)
-            if m_item:
-                item_val, _ = _split_yaml_value_and_comment(m_item.group("item"))
-                item_positions.append((scan_idx, _unquote_yaml_scalar(item_val)))
-                scan_idx += 1
-                continue
-            if _TOP_KEY_LINE_RE.match(s_line) or not s_line.startswith((" ", "\t")):
-                break
-            scan_idx += 1
-
-        remove_indices = [pos for pos, scalar in item_positions if scalar == conventions_path]
+    idx, val_str, inline_comment, item_positions = parsed
+    if val_str.startswith("[") and val_str.endswith("]"):
+        raw_tokens = [tok.strip() for tok in val_str[1:-1].split(",") if tok.strip()]
+        kept_tokens = [tok for tok in raw_tokens if _unquote_yaml_scalar(tok) != conventions_path]
+        if len(kept_tokens) == len(raw_tokens):
+            return False
+        if kept_tokens:
+            lines[idx] = f"read: [{', '.join(kept_tokens)}]{inline_comment}{nl}"
+        elif inline_comment.strip():
+            lines[idx] = f"{inline_comment.lstrip()}{nl}"
+        else:
+            del lines[idx]
+    elif val_str and val_str not in ("null", "~"):
+        if _unquote_yaml_scalar(val_str) != conventions_path:
+            return False
+        if inline_comment.strip():
+            lines[idx] = f"{inline_comment.lstrip()}{nl}"
+        else:
+            del lines[idx]
+    else:
+        remove_indices = [pos for pos, _indent, scalar in item_positions if scalar == conventions_path]
         if not remove_indices:
             return False
-        changed = True
         remaining_count = len(item_positions) - len(remove_indices)
         for pos in reversed(remove_indices):
             del lines[pos]
@@ -474,16 +460,12 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
                 lines[idx] = f"{inline_comment.lstrip()}{nl}"
             else:
                 del lines[idx]
-        break
-
-    if not changed:
-        return False
 
     new_text = "".join(lines)
     if not new_text.strip():
         file_path.unlink()
     else:
-        file_path.write_text(new_text, encoding="utf-8")
+        atomic_write_bytes(file_path, new_text.encode("utf-8"), root=file_path.parent, error_cls=FileExistsError)
     return True
 
 
@@ -1057,19 +1039,30 @@ def _get_adapter_for_target(target_slug: str) -> TargetAdapter:
     return _make_agents_skills_adapter(slug, slug, slug, requires_external_cli=True)
 
 
-def _resolve_plugin_project_root(project_dir: Path | None) -> Path:
-    """Resolve the target project root for plugin operations (redirecting monorepo sub-projects to git_root)."""
-    from eidos.core.workspace.project import _has_eidos_markers, find_git_root, find_repo_root
+_resolve_plugin_project_root = resolve_plugin_root
 
-    base_dir = (project_dir or Path.cwd()).resolve()
-    git_root = find_git_root(base_dir)
+
+def _validate_plugin_project_dir_not_symlink(project_dir: Path | None) -> None:
+    """Refuse symlinked ``project_dir`` or symlinked ancestors up to repo/cwd/home/temp/OS roots."""
     if project_dir is None:
-        return git_root or base_dir
-    if git_root is not None and git_root != base_dir:
-        sub_root = find_repo_root(base_dir)
-        if sub_root != git_root and _has_eidos_markers(sub_root / "eidos"):
-            return git_root
-    return base_dir
+        return
+    raw_dir = Path(project_dir)
+    if raw_dir.is_symlink():
+        raise FileExistsError(f"Project directory '{raw_dir}' is a symlink; refusing to operate through symlink.")
+    stop_ancestors: set[Path] = set()
+    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+        stop_ancestors.add(base)
+        with contextlib.suppress(OSError):
+            stop_ancestors.add(base.resolve())
+    for anc in raw_dir.parents:
+        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+            break
+        if anc.is_symlink():
+            raise FileExistsError(
+                f"Parent directory '{anc}' of '{raw_dir}' is a symlink; refusing to operate through symlink."
+            )
+        if anc in stop_ancestors or anc.absolute() in stop_ancestors or (anc / ".git").exists():
+            break
 
 
 def _raise_batch_errors(errors: list[tuple[str, Exception]]) -> None:
@@ -1193,21 +1186,22 @@ def _maybe_run_external_skills_install(
     return True
 
 
-def install_plugin(
+def _run_install_targets_batch(
     target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
-    project_dir: Path | None = None,
-    force: bool = False,
-    force_blocks: bool | None = None,
+    project_dir: Path | None,
     *,
-    copy: bool = False,
-    allow_external_cli: bool = True,
+    force: bool,
+    force_blocks: bool | None,
+    copy: bool,
+    allow_external_cli: bool,
 ) -> list[InstallResult]:
-    """Install Eidos Agent Skills and root AGENTS.md strictly inside project scope (at the enclosing Git root)."""
+    """Shared multi-target execution loop for ``install_plugin`` and ``update_plugin``."""
+    _validate_plugin_project_dir_not_symlink(project_dir)
     source_dir = locate_plugin_bundle()
     root = _resolve_plugin_project_root(project_dir)
     overwrite_blocks = force if force_blocks is None else force_blocks
-    results: list[InstallResult] = []
     targets_to_run, batch_mode = _normalize_install_targets(target)
+    results: list[InstallResult] = []
     errors: list[tuple[str, Exception]] = []
 
     external_used = _maybe_run_external_skills_install(
@@ -1251,6 +1245,26 @@ def install_plugin(
     return results
 
 
+def install_plugin(
+    target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
+    project_dir: Path | None = None,
+    force: bool = False,
+    force_blocks: bool | None = None,
+    *,
+    copy: bool = False,
+    allow_external_cli: bool = True,
+) -> list[InstallResult]:
+    """Install Eidos Agent Skills and root AGENTS.md strictly inside project scope (at the enclosing Git root)."""
+    return _run_install_targets_batch(
+        target,
+        project_dir,
+        force=force,
+        force_blocks=force_blocks,
+        copy=copy,
+        allow_external_cli=allow_external_cli,
+    )
+
+
 def uninstall_plugin(
     target: PluginInstallTarget | str | Sequence[PluginInstallTarget | str],
     project_dir: Path | None = None,
@@ -1258,6 +1272,7 @@ def uninstall_plugin(
     allow_external_cli: bool = True,
 ) -> list[UninstallResult]:
     """Uninstall / remove Eidos Agent Skills strictly from project scope (at the enclosing Git root)."""
+    _validate_plugin_project_dir_not_symlink(project_dir)
     root = _resolve_plugin_project_root(project_dir)
     results: list[UninstallResult] = []
     targets_to_run, batch_mode = _normalize_install_targets(target)
@@ -1285,50 +1300,15 @@ def update_plugin(
     allow_external_cli: bool = True,
 ) -> tuple[str | None, str, list[InstallResult]]:
     """Update installed Eidos Agent Skills to the latest bundled version without clobbering hand-edited AGENTS.md blocks."""
+    _validate_plugin_project_dir_not_symlink(project_dir)
     prev_version = get_installed_plugin_version(project_dir=project_dir)
     bundled_version = get_bundled_plugin_version()
-    root = _resolve_plugin_project_root(project_dir)
-    source_dir = locate_plugin_bundle()
-    targets_to_run, batch_mode = _normalize_install_targets(target)
-    results: list[InstallResult] = []
-    errors: list[tuple[str, Exception]] = []
-
-    external_used = _maybe_run_external_skills_install(
-        root,
-        source_dir,
-        targets_to_run,
+    results = _run_install_targets_batch(
+        target,
+        project_dir,
         force=True,
+        force_blocks=False,
         copy=copy,
         allow_external_cli=allow_external_cli,
     )
-
-    for slug in targets_to_run:
-        adapter = _get_adapter_for_target(slug)
-        if not batch_mode:
-            results.append(
-                adapter.install(
-                    root,
-                    source_dir,
-                    force=True,
-                    force_blocks=False,
-                    copy=copy,
-                    external_used=external_used,
-                )
-            )
-            continue
-        try:
-            results.append(
-                adapter.install(
-                    root,
-                    source_dir,
-                    force=True,
-                    force_blocks=False,
-                    copy=copy,
-                    external_used=external_used,
-                )
-            )
-        except Exception as exc:
-            errors.append((adapter.name, exc))
-
-    _raise_batch_errors(errors)
     return prev_version, bundled_version, results

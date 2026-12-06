@@ -28,7 +28,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 from eidos.portal.assets import _get_portal_html_bundle_bytes, get_portal_favicon_svg
-from eidos.portal.generator import _resolve_portal_roots, _to_repo_rel_posix, get_portal_data
+from eidos.portal.generator import _resolve_portal_roots, build_validation_summary, get_portal_data
 
 logger = logging.getLogger("eidos.portal")
 
@@ -389,7 +389,6 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 EidosPortalHandler._cache_key == snap
                 and cached_data is not None
                 and isinstance(cached_data.get("validation"), dict)
-                and EidosPortalHandler._cache_key == snap
             ):
                 res = dict(cached_data["validation"])
                 EidosPortalHandler._cached_validation_key = snap
@@ -397,19 +396,7 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 return res
             validator = SpecValidator()
             report = validator.validate_directory(self.eidos_dir)
-            normalized_errors: dict[str, list[str]] = {}
-            for raw_k, err_list in (report.schema_errors or {}).items():
-                norm_k = _to_repo_rel_posix(raw_k, repo_root_resolved)
-                normalized_errors.setdefault(norm_k, []).extend(err_list)
-            res = {
-                "total_docs": report.total_docs,
-                "valid_docs": report.valid_docs,
-                "is_clean": report.is_clean,
-                "schema_errors": normalized_errors,
-                "broken_references": report.broken_references,
-                "warnings": list(report.warnings),
-                "warning_count": len(report.warnings),
-            }
+            res = build_validation_summary(report, repo_root_resolved)
             EidosPortalHandler._cached_validation_key = snap
             EidosPortalHandler._cached_validation_res = res
             return res

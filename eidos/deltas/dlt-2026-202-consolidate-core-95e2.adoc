@@ -1,0 +1,176 @@
+---
+type: delta/mutation
+id: DLT-2026-202-CONSOLIDATE-CORE-95E2
+title: "Consolidate Core Spec, Workspace, Lifecycle, and Plugin Shared Primitives"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate duplicated brace-glob parsers, root system.adoc detectors, AsciiDoc comment/section scanners, YAML inline-comment splitters, local JSON Schema $ref resolvers, Git worktree/HEAD/shallow helpers, symlink/atomic-write utilities, contract parity loaders/scanners, and lifecycle archive/delta/memory boilerplate across CNT-EIDOS-CORE and CNT-EIDOS-PLUGIN while fixing latent divergences (0o600 permission clobbering, symlinked-root bypass, single-H2 contract wipeout, missing MEM prefix, unguarded audit_delta ambiguity, and upward core->vcs lazy import)."
+mutations:
+  - operation: modify
+    target: CMP-SPEC-PARSER
+    details: "Export canonical extract_frontmatter, is_root_system_spec_file, strip_asciidoc_comments, scan_asciidoc_h2_sections, extract_asciidoc_section_summary, split_yaml_inline_comment, and resolve_local_schema_ref in src/eidos/core/spec/parser.py."
+    expect:
+      body:
+        contains:
+          - "is_root_system_spec_file"
+          - "strip_asciidoc_comments"
+          - "scan_asciidoc_h2_sections"
+          - "split_yaml_inline_comment"
+          - "resolve_local_schema_ref"
+  - operation: modify
+    target: CMP-DOMAIN-MODELS
+    details: "Deduplicate infer_entity_type_from_path subdirectory dispatch (_infer_from_subdir_segments) and _SpecBaseModel list-coercion helpers in src/eidos/core/spec/models.py."
+    expect:
+      body:
+        contains:
+          - "_infer_from_subdir_segments"
+  - operation: modify
+    target: CMP-REPO-CONFIG
+    details: "Export canonical parse_first_brace_group, has_brace_glob, and expand_brace_globs in src/eidos/core/workspace/config.py, unify _read_and_validate_config_file, reuse resolve_local_schema_ref, and preserve file permissions in init_config_file."
+    expect:
+      body:
+        contains:
+          - "parse_first_brace_group"
+          - "expand_brace_globs"
+  - operation: modify
+    target: CMP-PROJECT-RESOLVER
+    details: "Re-export has_brace_glob and expand_brace_globs and expose canonical resolve_git_dirs, read_git_head_sha, is_shallow_git_repository, check_not_symlink, atomic_write_bytes, discover_polyglot_test_files, discover_container_package_paths, discover_nested_subproject_prefixes, scope_git_paths_to_subproject, parse_test_binding, and is_test_binding_path_allowed in src/eidos/core/workspace/project.py."
+    expect:
+      body:
+        contains:
+          - "read_git_head_sha"
+          - "is_shallow_git_repository"
+          - "atomic_write_bytes"
+          - "discover_polyglot_test_files"
+          - "parse_test_binding"
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Unify strip_asciidoc_comments delegation, single-H2-safe iter_contract_interface_sections, test-pruned collect_protocol_source_files (using is_polyglot_test_file and applied to rest_http), load_contract_mapping_file (5x), headerless-table-safe C# auth contradiction checking, and MCP/JSON-RPC .tool/.registerTool scanning."
+    expect:
+      body:
+        contains:
+          - "load_contract_mapping_file"
+          - "collect_protocol_source_files"
+  - operation: modify
+    target: CMP-ARCHITECTURE-BOUNDARY-VALIDATOR
+    details: "Derive _PROSE_ENTITY_PREFIXES dynamically from ENTITY_ID_PREFIXES (including MEM), export shared resolve_all_source_paths and resolve_source_path in surface_validator.py, and delegate comment stripping and path normalization."
+    expect:
+      body:
+        contains:
+          - "resolve_all_source_paths"
+          - "ENTITY_ID_PREFIXES"
+  - operation: modify
+    target: CMP-SPEC-VALIDATOR
+    details: "Consume is_root_system_spec_file, resolve_all_source_paths, and resolve_local_schema_ref in validator.py and merge duplicated tech/container and tech/component source_path validation blocks."
+    expect:
+      body:
+        contains:
+          - "is_root_system_spec_file"
+          - "resolve_all_source_paths"
+  - operation: modify
+    target: CMP-LIFECYCLE-SCAFFOLDER
+    details: "Expose resolve_safe_archive_dest and unlink_spec_with_ref_check_and_prune_parent in catalog.py and delegate _split_yaml_inline_comment, _resolve_schema_node, entity ID checks, and is_polyglot_test_file in catalog.py and scaffolder.py."
+    expect:
+      body:
+        contains:
+          - "resolve_safe_archive_dest"
+          - "unlink_spec_with_ref_check_and_prune_parent"
+  - operation: modify
+    target: CMP-DELTA-ENGINE
+    details: "Consolidate archive_explorations and archive_deltas via _archive_spec_collection (lazy SpecValidator and resolve_safe_archive_dest), replace delta_verifier.py upward eidos.vcs.diff lazy import and subprocess git rev-parse with project.py helpers, cache shallow-clone delta creation probes, unify op == 'modify' digest checks, and share unlink_spec_with_ref_check_and_prune_parent and _transition_delta_status."
+    expect:
+      body:
+        contains:
+          - "_archive_spec_collection"
+          - "read_git_head_sha"
+  - operation: modify
+    target: CMP-DELTA-AUDITOR
+    details: "Reuse _resolve_delta_lookup in AuditEngine.audit_delta (returning structured ERROR on ambiguous DLT prefixes instead of raising ValueError) and project.normalize_rel_path."
+    expect:
+      body:
+        contains:
+          - "_resolve_delta_lookup"
+  - operation: modify
+    target: CMP-MEMORY-ENGINE
+    details: "Delegate symlink, archive-destination, brace-glob, Git HEAD, and path normalization helpers in memory_engine.py and consolidate _validate_memory_fields, _persist_validated_memory_doc, and _load_normalized_spec_embeddings."
+    expect:
+      body:
+        contains:
+          - "resolve_safe_archive_dest"
+          - "_persist_validated_memory_doc"
+  - operation: modify
+    target: CMP-PLUGIN-INSTALLER
+    details: "Adopt check_not_symlink (blocking symlinked root and guarding remove_skills_lock_entry) and mode-preserving atomic_write_bytes (fixing 0o600 permission clobbering), parser.split_yaml_inline_comment, shared _parse_aider_read_section, shared resolve_plugin_root, and unified install/update batch execution."
+    expect:
+      body:
+        contains:
+          - "atomic_write_bytes"
+          - "split_yaml_inline_comment"
+  - operation: modify
+    target: CMP-PLUGIN-VALIDATOR
+    details: "Delegate SKILL.md frontmatter extraction in validate_plugin_package to parser.extract_frontmatter for UTF-8 BOM and multiline '---' parity."
+    expect:
+      body:
+        contains:
+          - "extract_frontmatter"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE to 1.26.0 and bind INV-CORE-SHARED-PRIMITIVES-DEDUP."
+    expect:
+      frontmatter:
+        version: "1.26.0"
+        technical.invariants.id:
+          - "INV-CORE-SHARED-PRIMITIVES-DEDUP"
+      body:
+        contains:
+          - "INV-CORE-SHARED-PRIMITIVES-DEDUP"
+  - operation: add
+    target: INV-CORE-SHARED-PRIMITIVES-DEDUP
+    details: "Bind INV-CORE-SHARED-PRIMITIVES-DEDUP to tests/test_dedup_wave1_core_plugin.py::test_inv_core_shared_primitives_dedup."
+    expect:
+      frontmatter:
+        rule: "SpecParser, DomainModels, RepoConfig, ProjectResolver, SpecValidator, PublicSurfaceValidator, and ContractParityValidator must share single canonical implementations of root system.adoc detection (including memory/ and nested design/systems/*/system.adoc exclusions), brace-glob parsing/expansion, cycle-safe local #/$defs schema reference resolution, fence-aware AsciiDoc comment/section scanning, ENTITY_ID_PREFIXES-derived prose prefix recognition (including MEM), single-H2-safe contract interface section splitting, test-pruned rest_http directory scanning, and headerless-table-safe auth contradiction verification."
+        test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_core_shared_primitives_dedup"
+  - operation: modify
+    target: CAP-SPEC-DELTA-MUTATIONS
+    details: "Bump CAP-SPEC-DELTA-MUTATIONS to 2.6.0 and bind INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP."
+    expect:
+      frontmatter:
+        version: "2.6.0"
+        technical.invariants.id:
+          - "INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP"
+      body:
+        contains:
+          - "INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP"
+  - operation: add
+    target: INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP
+    details: "Bind INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP to tests/test_dedup_wave1_core_plugin.py::test_inv_lifecycle_plugin_atomic_and_archive_dedup."
+    expect:
+      frontmatter:
+        rule: "Workspace, Lifecycle, and Plugin operations must enforce symlink rejection (including symlinked target roots and skills-lock removal), preserve existing file permissions (or apply umask-compatible 0o666 defaults instead of 0o600) across atomic writes to skills-lock.json, AGENTS.md/CLAUDE.md, and eidos/eidos.yaml, resolve Git worktree/HEAD/shallow state in CNT-EIDOS-CORE without upward imports into CNT-EIDOS-VCS, handle ambiguous SpecDelta prefixes cleanly in AuditEngine.audit_delta without uncaught ValueError, and parse SKILL.md frontmatter and .aider.conf.yml inline comments via canonical SpecParser primitives."
+        test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_lifecycle_plugin_atomic_and_archive_dedup"
+vcs:
+  branch: main
+  base_commit: ecc58bd69ce5abe1aca53c4590a8bd0355a91869
+---
+= SpecDelta: Consolidate Core Spec, Workspace, Lifecycle, and Plugin Shared Primitives
+:toc: left
+
+== Problem Statement
+Across `src/eidos/core/{spec,workspace,lifecycle}/` and `src/eidos/plugin/`, duplicated parsing, globbing, Git worktree/HEAD, symlink/atomic-write, contract parity, and lifecycle helpers have diverged across copies—causing `0o600` file-permission clobbering in `skills_lock.py` and `config.py`, symlinked-root write bypasses in `managed_block.py`, single-H2 contract section wipeouts in `schema_contract_parity.py`, test-route ingestion in `rest_http` directory contracts, missing `MEM` prose entity prefixes in `surface_validator.py`, unguarded `ValueError` crashes on ambiguous `DLT-*` prefixes in `audit.py`, and an upward lazy runtime import from `delta_verifier.py` (`CNT-EIDOS-CORE`) into `eidos.vcs.diff` (`CNT-EIDOS-VCS`).
+
+== Proposed Specification Changes
+* Promote shared parsing, AsciiDoc section/comment, YAML inline-comment, root `system.adoc`, and `#/$defs` `$ref` helpers into `CMP-SPEC-PARSER` (`src/eidos/core/spec/parser.py`), brace-glob primitives into `CMP-REPO-CONFIG` (`src/eidos/core/workspace/config.py`), and Git worktree/HEAD/shallow, symlink/atomic-write, polyglot test discovery, subproject path scoping, and `test_binding` helpers into `CMP-PROJECT-RESOLVER` (`src/eidos/core/workspace/project.py`).
+* Deduplicate `CMP-DOMAIN-MODELS`, `CMP-CONTRACT-PARITY-VALIDATOR`, `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, `CMP-SPEC-VALIDATOR`, `CMP-LIFECYCLE-SCAFFOLDER`, `CMP-DELTA-ENGINE`, `CMP-DELTA-AUDITOR`, `CMP-MEMORY-ENGINE`, `CMP-PLUGIN-INSTALLER`, and `CMP-PLUGIN-VALIDATOR` onto those canonical foundations.
+* Bump `CAP-LIVING-SPEC-ENGINE` to `1.26.0` (`INV-CORE-SHARED-PRIMITIVES-DEDUP`) and `CAP-SPEC-DELTA-MUTATIONS` to `2.6.0` (`INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP`), keeping all modified Python modules above `>90%` statement coverage (`POL-STATEMENT-TEST-COVERAGE`).
+
+== Implementation Plan
+1. **SpecParser, DomainModels, RepoConfig & ProjectResolver Foundations**:
+   * `src/eidos/core/spec/parser.py` (`CMP-SPEC-PARSER`), `src/eidos/core/spec/models.py` (`CMP-DOMAIN-MODELS`), `src/eidos/core/workspace/config.py` (`CMP-REPO-CONFIG`), `src/eidos/core/workspace/project.py` (`CMP-PROJECT-RESOLVER`) — Implement canonical parsing, brace-glob, Git `commondir`/`HEAD`/shallow, symlink-safe mode-preserving `atomic_write_bytes`, polyglot test discovery, and `test_binding` helpers (`CNT-EIDOS-CORE` covered via child `CMP-*` mutations).
+2. **Spec & Contract Parity Validators**:
+   * `src/eidos/core/spec/schema_contract_parity.py`, `src/eidos/core/spec/source_contract_parity.py`, `src/eidos/core/spec/cli_contract_parity.py`, `src/eidos/core/spec/contract_parity.py` (`CMP-CONTRACT-PARITY-VALIDATOR`), `src/eidos/core/spec/surface_validator.py`, `src/eidos/core/spec/boundary_validator.py` (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`), `src/eidos/core/spec/validator.py`, `src/eidos/core/spec/design_validation.py` (unchanged) (`CMP-SPEC-VALIDATOR`) — Replace duplicated strippers, section splitters, YAML loaders, source-path resolvers, and entity prefix sets while preserving existing test-imported aliases.
+3. **Lifecycle & Plugin Deduplication**:
+   * `src/eidos/core/lifecycle/catalog.py`, `src/eidos/core/lifecycle/scaffolder.py` (`CMP-LIFECYCLE-SCAFFOLDER`), `src/eidos/core/lifecycle/archiver.py`, `src/eidos/core/lifecycle/delta_verifier.py`, `src/eidos/core/lifecycle/delta_engine.py` (`CMP-DELTA-ENGINE`), `src/eidos/core/lifecycle/audit.py` (`CMP-DELTA-AUDITOR`), `src/eidos/core/lifecycle/memory_engine.py` (`CMP-MEMORY-ENGINE`), `src/eidos/plugin/installer.py`, `src/eidos/plugin/managed_block.py`, `src/eidos/plugin/skills_lock.py`, `src/eidos/plugin/version.py` (`CMP-PLUGIN-INSTALLER`), `src/eidos/plugin/validator.py` (`CMP-PLUGIN-VALIDATOR`) — Consolidate archive pipelines, delta lookup/verification/deletion, memory persistence/embeddings, and plugin atomic writes/frontmatter/YAML scanning (`CNT-EIDOS-PLUGIN` covered via child `CMP-*` mutations).
+4. **Invariants & Regression Coverage**:
+   * Add `tests/test_dedup_wave1_core_plugin.py` verifying `INV-CORE-SHARED-PRIMITIVES-DEDUP` and `INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP` with `>90%` per-file coverage.

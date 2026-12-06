@@ -1,16 +1,12 @@
 import * as React from "react";
 import {
   Brain,
-  CheckCircle2,
   AlertTriangle,
   Clock,
-  HelpCircle,
   Archive,
   Award,
   Filter,
   ArrowRight,
-  BookOpen,
-  ExternalLink,
   Link2,
   Copy,
   ShieldAlert,
@@ -19,10 +15,9 @@ import {
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
-import { hasSpecBodyOrChunk } from "@/lib/specChunks";
+import { MemoryFreshnessIcon } from "@/components/ui/EntityMemoriesStrip";
+import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDisplayTitle,
@@ -32,6 +27,7 @@ import {
   formatMemoryFreshnessReason,
   formatMemoryScopePath,
   formatStatus,
+  isArchivedSpecItem,
   resolveEntityTitle,
   useEntityLabels,
 } from "@/lib/presentation";
@@ -47,12 +43,7 @@ export interface MemoryViewProps {
 }
 
 export function isMemoryArchived(mem: PortalMemory): boolean {
-  return Boolean(
-    mem.is_archived ||
-      mem.status === "archived" ||
-      (mem.relative_path && mem.relative_path.replace(/\\/g, "/").includes("memory/archive/")) ||
-      (mem.path && mem.path.replace(/\\/g, "/").includes("memory/archive/"))
-  );
+  return isArchivedSpecItem(mem, "memory/archive/");
 }
 
 function getFreshnessBadge(mem: PortalMemory) {
@@ -82,36 +73,27 @@ function getFreshnessBadge(mem: PortalMemory) {
     );
   }
 
-  switch ((mem.freshness || "fresh").toLowerCase()) {
-    case "stale":
-      return (
-        <Badge variant="warning" className="flex items-center gap-1">
-          <AlertTriangle aria-hidden="true" className="h-3 w-3" />
-          <span>{formatMemoryFreshness("stale")}</span>
-        </Badge>
-      );
-    case "expired":
-      return (
-        <Badge variant="danger" className="flex items-center gap-1">
-          <Clock aria-hidden="true" className="h-3 w-3" />
-          <span>{formatMemoryFreshness("expired")}</span>
-        </Badge>
-      );
-    case "unverifiable":
-      return (
-        <Badge variant="outline" className="flex items-center gap-1 text-muted-foreground">
-          <HelpCircle aria-hidden="true" className="h-3 w-3" />
-          <span>{formatMemoryFreshness("unverifiable")}</span>
-        </Badge>
-      );
-    default:
-      return (
-        <Badge variant="success" className="flex items-center gap-1">
-          <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-          <span>{formatMemoryFreshness("fresh")}</span>
-        </Badge>
-      );
-  }
+  const normFreshness = (mem.freshness || "fresh").toLowerCase();
+  const variant =
+    normFreshness === "stale"
+      ? "warning"
+      : normFreshness === "expired"
+      ? "danger"
+      : normFreshness === "unverifiable"
+      ? "outline"
+      : "success";
+  return (
+    <Badge
+      variant={variant}
+      className={cn(
+        "flex items-center gap-1",
+        normFreshness === "unverifiable" && "text-muted-foreground"
+      )}
+    >
+      <MemoryFreshnessIcon freshness={normFreshness} inheritColor />
+      <span>{formatMemoryFreshness(normFreshness)}</span>
+    </Badge>
+  );
 }
 
 function getCategoryBadge(category: string) {
@@ -573,13 +555,11 @@ export function MemoryView({
                         : "border-border text-muted-foreground"
                     )}
                   >
-                    {mem.freshness === "expired" ? (
-                      <Clock aria-hidden="true" className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                    ) : mem.freshness === "stale" ? (
-                      <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                    ) : (
-                      <HelpCircle aria-hidden="true" className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                    )}
+                    <MemoryFreshnessIcon
+                      freshness={mem.freshness}
+                      className="h-3.5 w-3.5 mt-0.5 shrink-0"
+                      inheritColor
+                    />
                     <span>{cleanReason}</span>
                   </div>
                 )}
@@ -677,20 +657,7 @@ export function MemoryView({
                   )}
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const id = selectedMem.id;
-                    closeMemory();
-                    requestSpecNavigation(id, { mode: "reader" });
-                  }}
-                  className="h-7 text-[11px] gap-1.5"
-                >
-                  <ExternalLink aria-hidden="true" className="h-3 w-3" />
-                  <span>Open in Full Reader</span>
-                </Button>
+                <OpenInReaderButton specId={selectedMem.id} onBeforeNavigate={closeMemory} />
               </div>
 
               {/* Summary */}
@@ -778,20 +745,13 @@ export function MemoryView({
               )}
 
               {/* Full Rendered AsciiDoc Note */}
-              {hasSpecBodyOrChunk(selectedMem.id, selectedMem.body) && (
-                <div className="space-y-2 pt-2 border-t border-border/60">
-                  <h3 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
-                    <BookOpen aria-hidden="true" className="h-3.5 w-3.5 text-teal-500" />
-                    <span>Full Operational Note</span>
-                  </h3>
-                  <AsciiDocRenderer
-                    measure="full"
-                    hideLeadingTitle={true}
-                    specId={selectedMem.id}
-                    content={selectedMem.body || ""}
-                  />
-                </div>
-              )}
+              <DrawerSpecDocumentSection
+                specId={selectedMem.id}
+                content={selectedMem.body}
+                heading="Full Operational Note"
+                iconClassName="text-teal-500"
+                className="pt-2 border-t border-border/60"
+              />
             </div>
           );
         })()}

@@ -3,7 +3,6 @@
 import contextlib
 import hashlib
 import logging
-import re
 import sqlite3
 import subprocess
 from dataclasses import dataclass, field
@@ -17,8 +16,18 @@ from eidos.core.lifecycle.catalog import (
     find_spec_by_id_or_path,
 )
 from eidos.core.spec.models import InvariantModel, resolve_entity_prefix_meta
-from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
-from eidos.core.workspace.project import is_safe_git_ref
+from eidos.core.spec.parser import (
+    extract_frontmatter,
+    parse_spec_file,
+    split_frontmatter_and_body,
+    strip_asciidoc_comments,
+)
+from eidos.core.workspace.project import (
+    find_git_root,
+    is_safe_git_ref,
+    is_shallow_git_repository,
+    read_git_head_sha,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -107,8 +116,6 @@ def _digest_dict(data: dict[str, Any]) -> str:
 
 def _resolve_git_repo_root(eidos_dir: Path) -> Path | None:
     """Return the enclosing Git repository root for eidos_dir across ancestor directories (including monorepo sub-projects)."""
-    from eidos.core.workspace.project import find_git_root
-
     resolved = eidos_dir.resolve()
     start = resolved if resolved.exists() else resolved.parent
     return find_git_root(start)
@@ -117,19 +124,7 @@ def _resolve_git_repo_root(eidos_dir: Path) -> Path | None:
 def _resolve_git_head_sha(eidos_dir: Path) -> str | None:
     """Resolve the current Git HEAD commit SHA for eidos_dir, or None if not in a Git repository with commits."""
     repo_root = _resolve_git_repo_root(eidos_dir)
-    if repo_root is None:
-        return None
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        res = subprocess.run(
-            ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip()
-    return None
+    return read_git_head_sha(repo_root) if repo_root is not None else None
 
 
 def _resolve_delta_lookup(eidos_dir: Path, target: str) -> tuple[Path | None, str | None]:
@@ -150,9 +145,57 @@ def _digest_normalized_bytes(raw_bytes: bytes) -> str:
 
 def _is_shallow_git_repo(repo_root: Path) -> bool:
     """Return True if repo_root is a shallow Git repository (--depth / fetch-depth)."""
-    from eidos.vcs.diff import _is_shallow_repository
+    return is_shallow_git_repository(repo_root)
 
-    return _is_shallow_repository(repo_root)
+
+def _inspect_delta_git_creation(
+    repo_root: Path,
+    rel_delta: str,
+    *,
+    check_in_head: bool,
+    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] | None = None,
+) -> tuple[bool, str | None, bool]:
+    """Return cached ``(delta_in_head, earliest_commit, has_parent)`` for ``rel_delta``."""
+    cache_key = (repo_root, rel_delta, check_in_head)
+    if creation_cache is not None and cache_key in creation_cache:
+        return creation_cache[cache_key]
+
+    delta_in_head = False
+    earliest_commit: str | None = None
+    has_parent = False
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if check_in_head:
+            cat_res = subprocess.run(
+                ["git", "-C", str(repo_root), "cat-file", "-e", f"HEAD:{rel_delta}"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            delta_in_head = cat_res.returncode == 0
+        log_res = subprocess.run(
+            ["git", "-C", str(repo_root), "log", "--diff-filter=A", "--format=%H", "--", rel_delta],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        commits = [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()]
+        probe_commit = commits[-1] if commits else ("HEAD" if check_in_head and delta_in_head else None)
+        earliest_commit = commits[-1] if commits else None
+        if probe_commit is not None:
+            parent_res = subprocess.run(
+                ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{probe_commit}~1"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            has_parent = parent_res.returncode == 0
+
+    result = (delta_in_head, earliest_commit, has_parent)
+    if creation_cache is not None:
+        creation_cache[cache_key] = result
+    return result
 
 
 def _git_rel_path(
@@ -183,6 +226,7 @@ def _resolve_git_baseline_sha(
     *,
     rev_cache: dict[Path, list[str]] | None = None,
     blob_cache: dict[tuple[str, str], tuple[bytes | None, dict[str, Any] | None]] | None = None,
+    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] | None = None,
     git_repo_root: Path | None = None,
     snapshot_root: Path | None = None,
     git_sub_prefix: str = "",
@@ -208,36 +252,16 @@ def _resolve_git_baseline_sha(
             if cand and cand not in fb_revs:
                 fb_revs.append(cand)
 
-        with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
-            rel_delta = _git_rel_path(delta_file, repo_root, snapshot_root=snapshot_root, git_sub_prefix=git_sub_prefix)
-            if rel_delta is None:
-                raise ValueError("delta outside repo_root")
-            if is_shallow:
-                cat_res = subprocess.run(
-                    ["git", "-C", str(repo_root), "cat-file", "-e", f"HEAD:{rel_delta}"],
-                    capture_output=True,
-                    timeout=5,
-                    check=False,
-                )
-                delta_in_head = cat_res.returncode == 0
-            log_res = subprocess.run(
-                ["git", "-C", str(repo_root), "log", "--diff-filter=A", "--format=%H", "--", rel_delta],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
+        rel_delta = _git_rel_path(delta_file, repo_root, snapshot_root=snapshot_root, git_sub_prefix=git_sub_prefix)
+        if rel_delta is not None:
+            delta_in_head, first_commit, has_parent = _inspect_delta_git_creation(
+                repo_root,
+                rel_delta,
+                check_in_head=is_shallow,
+                creation_cache=creation_cache,
             )
-            commits = [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()]
-            if commits:
-                first_commit = commits[-1]
-                parent_check = subprocess.run(
-                    ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{first_commit}~1"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                if parent_check.returncode == 0:
+            if first_commit is not None:
+                if has_parent:
                     _add_fb(f"{first_commit}~1")
                     _add_fb(first_commit)
                 elif not (is_shallow and delta_in_head):
@@ -417,34 +441,20 @@ def _resolve_frontmatter_path(target_dict: dict[str, Any], key_path: str) -> tup
 
 def _strip_spec_comments(raw_text: str) -> str:
     """Strip YAML frontmatter '#' comment lines and AsciiDoc '//' comment lines/blocks."""
-    lines = raw_text.splitlines()
-    out: list[str] = []
-    in_fm = False
-    fm_delims = 0
-    block_comment_delim: str | None = None
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if block_comment_delim is None and stripped == "---" and fm_delims < 2 and (idx == 0 or in_fm):
-            fm_delims += 1
-            in_fm = fm_delims == 1
-            out.append(line)
-            continue
-        if in_fm:
-            if stripped.startswith("#"):
-                continue
-            out.append(line)
-            continue
-        if block_comment_delim is not None:
-            if stripped == block_comment_delim:
-                block_comment_delim = None
-            continue
-        if re.fullmatch(r"/{4,}", stripped):
-            block_comment_delim = stripped
-            continue
-        if stripped.startswith("//"):
-            continue
-        out.append(line)
-    return "\n".join(out)
+    raw_yaml, body = split_frontmatter_and_body(raw_text)
+    if raw_yaml is not None:
+        fm_lines = [ln for ln in raw_yaml.splitlines() if not ln.strip().startswith("#")]
+        fm_out = ["---", *fm_lines, "---"]
+        body_clean = strip_asciidoc_comments(body)
+        if body_clean:
+            return "\n".join(fm_out) + "\n" + body_clean
+        return "\n".join(fm_out)
+    cleaned_no_bom = raw_text.lstrip("\ufeff")
+    lines = cleaned_no_bom.splitlines()
+    if lines and lines[0].strip() == "---":
+        fm_unclosed = [lines[0], *[ln for ln in lines[1:] if not ln.strip().startswith("#")]]
+        return "\n".join(fm_unclosed)
+    return strip_asciidoc_comments(raw_text)
 
 
 def _normalize_expect_spec(
@@ -631,6 +641,7 @@ def _is_shallow_committed_delta(
     eidos_dir: Path,
     delta_file: Path,
     *,
+    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] | None = None,
     git_repo_root: Path | None = None,
     snapshot_root: Path | None = None,
     git_sub_prefix: str = "",
@@ -639,35 +650,16 @@ def _is_shallow_committed_delta(
     repo_root = git_repo_root.resolve() if git_repo_root is not None else _resolve_git_repo_root(eidos_dir)
     if repo_root is None or not _is_shallow_git_repo(repo_root):
         return False
-    with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
-        rel_delta = _git_rel_path(delta_file, repo_root, snapshot_root=snapshot_root, git_sub_prefix=git_sub_prefix)
-        if rel_delta is None:
-            return False
-        cat_res = subprocess.run(
-            ["git", "-C", str(repo_root), "cat-file", "-e", f"HEAD:{rel_delta}"],
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-        if cat_res.returncode != 0:
-            return False
-        log_res = subprocess.run(
-            ["git", "-C", str(repo_root), "log", "--diff-filter=A", "--format=%H", "--", rel_delta],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        commits = [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()]
-        earliest = commits[-1] if commits else "HEAD"
-        parent_res = subprocess.run(
-            ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{earliest}~1"],
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-        return parent_res.returncode != 0
-    return False
+    rel_delta = _git_rel_path(delta_file, repo_root, snapshot_root=snapshot_root, git_sub_prefix=git_sub_prefix)
+    if rel_delta is None:
+        return False
+    delta_in_head, _earliest, has_parent = _inspect_delta_git_creation(
+        repo_root,
+        rel_delta,
+        check_in_head=True,
+        creation_cache=creation_cache,
+    )
+    return bool(delta_in_head and not has_parent)
 
 
 def _extract_decision_ids(raw_decisions: Any) -> set[str]:
@@ -701,6 +693,65 @@ def _extract_expected_decision_ids(mutation: dict[str, Any]) -> set[str]:
     raw_decs = exp_fm.get("decisions")
     ids.update(_extract_decision_ids(raw_decs))
     return ids
+
+
+def _verify_modify_target_digest(
+    *,
+    cur_sha: str,
+    decl_ok: bool | None,
+    diag: list[str],
+    delta_status: str,
+    shallow_committed: bool,
+    target_label: str,
+    lookup_target: str,
+    eidos_dir: Path,
+    delta_file: Path,
+    target_file: Path,
+    rev_cache: dict[Path, list[str]],
+    blob_cache: dict[tuple[str, str], tuple[bytes | None, dict[str, Any] | None]],
+    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]],
+    git_repo_root: Path | None,
+    snapshot_root: Path | None,
+    git_sub_prefix: str,
+) -> tuple[bool, str, str | None]:
+    """Evaluate post-condition + pre-delta Git baseline digest comparison for ``op == 'modify'``."""
+    unchanged_msg = f"{target_label} '{lookup_target}' digest matches pre-delta baseline (no modification detected)."
+    if decl_ok is not None:
+        if not decl_ok:
+            return False, "UNMODIFIED", ("; ".join(diag) if diag else "Declarative expect post-condition failed.")
+        if delta_status == "applied":
+            return True, "FOUND", None
+        base_sha = _resolve_git_baseline_sha(
+            eidos_dir,
+            delta_file,
+            lookup_target,
+            target_file,
+            rev_cache=rev_cache,
+            blob_cache=blob_cache,
+            creation_cache=creation_cache,
+            git_repo_root=git_repo_root,
+            snapshot_root=snapshot_root,
+            git_sub_prefix=git_sub_prefix,
+        )
+        if base_sha is not None and cur_sha == base_sha:
+            return False, "UNMODIFIED", unchanged_msg
+        return True, "MODIFIED", None
+
+    base_sha = _resolve_git_baseline_sha(
+        eidos_dir,
+        delta_file,
+        lookup_target,
+        target_file,
+        rev_cache=rev_cache,
+        blob_cache=blob_cache,
+        creation_cache=creation_cache,
+        git_repo_root=git_repo_root,
+        snapshot_root=snapshot_root,
+        git_sub_prefix=git_sub_prefix,
+    )
+    mod_ok = (cur_sha != base_sha) if base_sha is not None else (delta_status == "applied" or shallow_committed)
+    status = ("FOUND" if delta_status == "applied" else "MODIFIED") if mod_ok else "UNMODIFIED"
+    return mod_ok, status, (None if mod_ok else unchanged_msg)
 
 
 def verify_delta_mutations(
@@ -738,9 +789,11 @@ def verify_delta_mutations(
         return False, f"SpecDelta '{doc.doc_id}' declares zero mutations (mutations: []).", empty_report
 
     delta_status = str(doc.frontmatter.get("status", "proposed")).strip().lower()
+    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] = {}
     shallow_committed = _is_shallow_committed_delta(
         eidos_dir,
         file_path,
+        creation_cache=creation_cache,
         git_repo_root=git_repo_root,
         snapshot_root=snapshot_root,
         git_sub_prefix=git_sub_prefix,
@@ -914,60 +967,27 @@ def verify_delta_mutations(
                 failure_reason = f"Invariant '{lookup_target}' not found on parent specification."
             else:
                 inv_file, inv_dict = invariant_map[lookup_target]
-                inv_sha = _digest_dict(inv_dict)
                 decl_ok = _evaluate_declarative_postcondition(
                     m, lookup_target, specs_by_id, invariant_map, diagnostics=diag
                 )
-                if decl_ok is not None:
-                    if not decl_ok:
-                        verified = False
-                        status = "UNMODIFIED"
-                        failure_reason = "; ".join(diag) if diag else "Declarative expect post-condition failed."
-                    elif delta_status == "applied":
-                        verified = True
-                        status = "FOUND"
-                    else:
-                        base_sha = _resolve_git_baseline_sha(
-                            eidos_dir,
-                            file_path,
-                            lookup_target,
-                            inv_file,
-                            rev_cache=rev_cache,
-                            blob_cache=blob_cache,
-                            git_repo_root=git_repo_root,
-                            snapshot_root=snapshot_root,
-                            git_sub_prefix=git_sub_prefix,
-                        )
-                        if base_sha is not None and inv_sha == base_sha:
-                            verified = False
-                            status = "UNMODIFIED"
-                            failure_reason = f"Invariant '{lookup_target}' digest matches pre-delta baseline (no modification detected)."
-                        else:
-                            verified = True
-                            status = "MODIFIED"
-                else:
-                    base_sha = _resolve_git_baseline_sha(
-                        eidos_dir,
-                        file_path,
-                        lookup_target,
-                        inv_file,
-                        rev_cache=rev_cache,
-                        blob_cache=blob_cache,
-                        git_repo_root=git_repo_root,
-                        snapshot_root=snapshot_root,
-                        git_sub_prefix=git_sub_prefix,
-                    )
-                    mod_ok = (
-                        (inv_sha != base_sha)
-                        if base_sha is not None
-                        else (delta_status == "applied" or shallow_committed)
-                    )
-                    verified = mod_ok
-                    status = ("FOUND" if delta_status == "applied" else "MODIFIED") if mod_ok else "UNMODIFIED"
-                    if not mod_ok:
-                        failure_reason = (
-                            f"Invariant '{lookup_target}' digest matches pre-delta baseline (no modification detected)."
-                        )
+                verified, status, failure_reason = _verify_modify_target_digest(
+                    cur_sha=_digest_dict(inv_dict),
+                    decl_ok=decl_ok,
+                    diag=diag,
+                    delta_status=delta_status,
+                    shallow_committed=shallow_committed,
+                    target_label="Invariant",
+                    lookup_target=lookup_target,
+                    eidos_dir=eidos_dir,
+                    delta_file=file_path,
+                    target_file=inv_file,
+                    rev_cache=rev_cache,
+                    blob_cache=blob_cache,
+                    creation_cache=creation_cache,
+                    git_repo_root=git_repo_root,
+                    snapshot_root=snapshot_root,
+                    git_sub_prefix=git_sub_prefix,
+                )
 
         elif op == "modify":
             target_file: Path | None = None
@@ -993,8 +1013,6 @@ def verify_delta_mutations(
                 status = "MISSING"
                 failure_reason = f"Target specification '{lookup_target}' not found."
             else:
-                cur_sha = _digest_normalized_bytes(target_file.read_bytes())
-
                 decl_ok = _evaluate_declarative_postcondition(
                     m,
                     lookup_target,
@@ -1003,56 +1021,24 @@ def verify_delta_mutations(
                     target_file=target_file,
                     diagnostics=diag,
                 )
-                if decl_ok is not None:
-                    if not decl_ok:
-                        verified = False
-                        status = "UNMODIFIED"
-                        failure_reason = "; ".join(diag) if diag else "Declarative expect post-condition failed."
-                    elif delta_status == "applied":
-                        verified = True
-                        status = "FOUND"
-                    else:
-                        base_sha = _resolve_git_baseline_sha(
-                            eidos_dir,
-                            file_path,
-                            lookup_target,
-                            target_file,
-                            rev_cache=rev_cache,
-                            blob_cache=blob_cache,
-                            git_repo_root=git_repo_root,
-                            snapshot_root=snapshot_root,
-                            git_sub_prefix=git_sub_prefix,
-                        )
-                        if base_sha is not None and cur_sha == base_sha:
-                            verified = False
-                            status = "UNMODIFIED"
-                            failure_reason = f"Target '{lookup_target}' digest matches pre-delta baseline (no modification detected)."
-                        else:
-                            verified = True
-                            status = "MODIFIED"
-                else:
-                    base_sha = _resolve_git_baseline_sha(
-                        eidos_dir,
-                        file_path,
-                        lookup_target,
-                        target_file,
-                        rev_cache=rev_cache,
-                        blob_cache=blob_cache,
-                        git_repo_root=git_repo_root,
-                        snapshot_root=snapshot_root,
-                        git_sub_prefix=git_sub_prefix,
-                    )
-                    mod_ok = (
-                        (cur_sha != base_sha)
-                        if base_sha is not None
-                        else (delta_status == "applied" or shallow_committed)
-                    )
-                    verified = mod_ok
-                    status = ("FOUND" if delta_status == "applied" else "MODIFIED") if mod_ok else "UNMODIFIED"
-                    if not mod_ok:
-                        failure_reason = (
-                            f"Target '{lookup_target}' digest matches pre-delta baseline (no modification detected)."
-                        )
+                verified, status, failure_reason = _verify_modify_target_digest(
+                    cur_sha=_digest_normalized_bytes(target_file.read_bytes()),
+                    decl_ok=decl_ok,
+                    diag=diag,
+                    delta_status=delta_status,
+                    shallow_committed=shallow_committed,
+                    target_label="Target",
+                    lookup_target=lookup_target,
+                    eidos_dir=eidos_dir,
+                    delta_file=file_path,
+                    target_file=target_file,
+                    rev_cache=rev_cache,
+                    blob_cache=blob_cache,
+                    creation_cache=creation_cache,
+                    git_repo_root=git_repo_root,
+                    snapshot_root=snapshot_root,
+                    git_sub_prefix=git_sub_prefix,
+                )
 
         items.append(
             MutationVerificationItem(

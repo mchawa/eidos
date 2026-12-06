@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from eidos.core.spec.parser import safe_load_yaml
+from eidos.core.spec.parser import extract_frontmatter, split_frontmatter_and_body
 from eidos.plugin.version import PLUGIN_VERSION_FILENAME, get_bundled_plugin_version, is_valid_semver
 
 PLUGIN_NAME_PATTERN = re.compile(r"^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
@@ -83,42 +83,38 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
 
                 try:
                     content = skill_md.read_text(encoding="utf-8")
-                    if re.match(r"\A---[ \t]*(?:\r?\n|\Z)", content):
-                        m_fm = re.match(
-                            r"\A---[ \t]*\r?\n(.*?\r?\n)?---[ \t]*(?:\r?\n|\Z)",
-                            content,
-                            re.DOTALL,
-                        )
-                        if m_fm:
-                            fm = safe_load_yaml(m_fm.group(1) or "")
-                            if isinstance(fm, dict):
-                                s_name = fm.get("name")
-                                s_desc = fm.get("description")
-                                if not s_name or not isinstance(s_name, str):
-                                    report.add_error(f"Skill '{item.name}' SKILL.md missing 'name' in frontmatter.")
-                                else:
-                                    if not PLUGIN_NAME_PATTERN.match(s_name) or len(s_name) > 64:
-                                        report.add_error(
-                                            f"Skill name '{s_name}' violates naming constraints: must be 1-64 chars, "
-                                            "lowercase alphanumeric/hyphens/dots, starting/ending with alphanumeric, no '--' or '..'"
-                                        )
-                                    if s_name != item.name:
-                                        report.add_error(
-                                            f"Skill '{item.name}' SKILL.md frontmatter name '{s_name}' does not match directory name '{item.name}'."
-                                        )
-                                if not s_desc:
-                                    report.add_warning(
-                                        f"Skill '{item.name}' SKILL.md missing 'description' in frontmatter."
-                                    )
-                                report.skills.append(str(s_name) if s_name else item.name)
-                                body_text = content[m_fm.end() :]
-                                _validate_skill_references(item, body_text, report)
-                            else:
-                                report.add_error(f"Skill '{item.name}' SKILL.md frontmatter is not a dictionary.")
-                        else:
-                            report.add_error(f"Skill '{item.name}' SKILL.md has malformed YAML frontmatter delimiters.")
-                    else:
+                    cleaned = content.lstrip("\ufeff")
+                    if not re.match(r"\A---[ \t]*(?:\r?\n|\Z)", cleaned):
                         report.add_error(f"Skill '{item.name}' SKILL.md missing required YAML frontmatter.")
+                        continue
+                    raw_yaml, _ = split_frontmatter_and_body(cleaned)
+                    if raw_yaml is None:
+                        report.add_error(f"Skill '{item.name}' SKILL.md has malformed YAML frontmatter delimiters.")
+                        continue
+                    fm, body_text, fm_err = extract_frontmatter(content)
+                    if fm_err == "Frontmatter must be a YAML mapping (key-value dictionary)":
+                        report.add_error(f"Skill '{item.name}' SKILL.md frontmatter is not a dictionary.")
+                    elif fm_err is not None:
+                        report.add_error(f"Error parsing skill '{item.name}' SKILL.md: {fm_err}")
+                    elif isinstance(fm, dict):
+                        s_name = fm.get("name")
+                        s_desc = fm.get("description")
+                        if not s_name or not isinstance(s_name, str):
+                            report.add_error(f"Skill '{item.name}' SKILL.md missing 'name' in frontmatter.")
+                        else:
+                            if not PLUGIN_NAME_PATTERN.match(s_name) or len(s_name) > 64:
+                                report.add_error(
+                                    f"Skill name '{s_name}' violates naming constraints: must be 1-64 chars, "
+                                    "lowercase alphanumeric/hyphens/dots, starting/ending with alphanumeric, no '--' or '..'"
+                                )
+                            if s_name != item.name:
+                                report.add_error(
+                                    f"Skill '{item.name}' SKILL.md frontmatter name '{s_name}' does not match directory name '{item.name}'."
+                                )
+                        if not s_desc:
+                            report.add_warning(f"Skill '{item.name}' SKILL.md missing 'description' in frontmatter.")
+                        report.skills.append(str(s_name) if s_name else item.name)
+                        _validate_skill_references(item, body_text, report)
                 except Exception as e:
                     report.add_error(f"Error parsing skill '{item.name}' SKILL.md: {e}")
 

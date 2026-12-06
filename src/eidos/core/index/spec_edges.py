@@ -13,6 +13,7 @@ from typing import Any
 import orjson
 
 from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+from eidos.core.index.ast_preprocess import matches_bound_test_symbol
 from eidos.core.index.code_graph import (
     _CODE_EXTS,
     _SOURCE_AST_MEM_CACHE,
@@ -20,21 +21,26 @@ from eidos.core.index.code_graph import (
     _can_use_ast_mem_cache,
     _derive_ast_import_edges,
     _find_import_line,
-    _json_dumps,
     _normalize_rel_path,
     _upsert_file_tokens_fts,
     store_code_symbols,
 )
 from eidos.core.index.fts_query import compound_identifier_subtokens
-from eidos.core.index.storage import build_spec_path_resolver, upsert_edge
+from eidos.core.index.storage import (
+    SQLITE_IN_CHUNK,
+    build_spec_path_resolver,
+    escape_sql_like,
+    iter_sqlite_chunks,
+    json_dumps,
+    parse_json_dict,
+    upsert_edge,
+)
+from eidos.core.workspace.project import is_test_binding_path_allowed
 
-_SQLITE_ID_BATCH_SIZE = 400
+_SQLITE_ID_BATCH_SIZE = SQLITE_IN_CHUNK
 _SPEC_REF_TOKEN_RE = re.compile(r"\b[A-Z]{2,5}-[A-Z0-9_-]+\b")
 
-
-def _iter_id_chunks(ids: list[str], chunk_size: int = _SQLITE_ID_BATCH_SIZE) -> list[list[str]]:
-    """Split ``ids`` into bounded slices well below SQLite's variable and expression-tree limits."""
-    return [ids[i : i + chunk_size] for i in range(0, len(ids), chunk_size)]
+_iter_id_chunks = iter_sqlite_chunks
 
 
 def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | None = None) -> None:
@@ -469,7 +475,7 @@ def index_test_bindings(
     mtime_ns: int | None = None,
 ) -> None:
     """Persist 'file::func' -> INV-* test-binding edges and test_binding_cache row for a single test file."""
-    prefix_like = rel_test.replace("%", "\\%").replace("_", "\\_") + "::%"
+    prefix_like = f"{escape_sql_like(rel_test)}::%"
     conn.execute(
         "DELETE FROM edges WHERE rel_type = 'asserts' AND source_id LIKE ? ESCAPE '\\';",
         (prefix_like,),
@@ -598,13 +604,13 @@ def index_test_bindings(
             )
             inv_row = conn.execute("SELECT data_json FROM entities WHERE id = ?", (inv_id,)).fetchone()
             if inv_row:
-                idata = orjson.loads(inv_row["data_json"])
+                idata = parse_json_dict(inv_row["data_json"])
                 idata["has_test_coverage"] = True
                 if identifier not in idata.get("matching_tests", []):
                     idata.setdefault("matching_tests", []).append(identifier)
                 conn.execute(
                     "UPDATE entities SET data_json = ? WHERE id = ?",
-                    (_json_dumps(idata), inv_id),
+                    (json_dumps(idata), inv_id),
                 )
 
 
@@ -653,25 +659,18 @@ def _reconcile_invariant_coverage(
     if not inv_rows:
         return
 
-    from eidos.core.workspace.project import is_excluded_by_config
-
     root_res = index.root.resolve()
-    ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
-    tests_exclude = repo_config.workspace.tests.exclude if repo_config is not None else ()
 
     def _is_tb_allowed(tb_rel: str) -> tuple[bool, Path | None, str]:
-        if not tb_rel:
+        allowed, abs_p = is_test_binding_path_allowed(
+            tb_rel,
+            index.root,
+            eidos_dir=index.eidos_dir,
+            repo_config=repo_config,
+        )
+        if not allowed or abs_p is None:
             return False, None, ""
-        try:
-            abs_p = (index.root / tb_rel).resolve()
-            norm_rel = abs_p.relative_to(root_res).as_posix()
-        except (OSError, ValueError):
-            return False, None, ""
-        if ws_exclude and is_excluded_by_config(norm_rel, ws_exclude):
-            return False, None, norm_rel
-        if tests_exclude and is_excluded_by_config(norm_rel, tests_exclude):
-            return False, None, norm_rel
-        return True, abs_p, norm_rel
+        return True, abs_p, abs_p.relative_to(root_res).as_posix()
 
     assert_edges: dict[str, list[str]] = {}
     for source_id, target_id in conn.execute(
@@ -712,11 +711,8 @@ def _reconcile_invariant_coverage(
 
     for row in inv_rows:
         iid = row["id"]
-        try:
-            inv_data = orjson.loads(row["data_json"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(inv_data, dict):
+        inv_data = parse_json_dict(row["data_json"])
+        if not inv_data:
             continue
 
         ast_matches = list(dict.fromkeys(assert_edges.get(iid, [])))
@@ -744,14 +740,11 @@ def _reconcile_invariant_coverage(
                         tb_verified = True
                     elif abs_tb is not None and abs_tb.is_file():
                         funcs, _ = _get_cached_test_tokens(norm_tb, abs_tb)
-                        candidate_token_lists: list[list[str]] = []
-                        if tb_func in funcs:
-                            candidate_token_lists.append(funcs[tb_func])
-                        elif "::" not in tb_func and Path(norm_tb).suffix.lower() != ".php":
-                            suffix = f"::{parts[-1]}"
-                            candidate_token_lists.extend(
-                                toks for k, toks in funcs.items() if k == parts[-1] or k.endswith(suffix)
-                            )
+                        candidate_token_lists = (
+                            [funcs[tb_func]]
+                            if tb_func in funcs
+                            else [toks for k, toks in funcs.items() if matches_bound_test_symbol(k, tb_func, norm_tb)]
+                        )
                         tb_verified = any(iid in toks for toks in candidate_token_lists)
                         if tb_verified:
                             upsert_edge(conn, target_ref, iid, "asserts", "ast_symbol", target_ref)
@@ -774,7 +767,7 @@ def _reconcile_invariant_coverage(
             inv_data["matching_tests"] = matching
             conn.execute(
                 "UPDATE entities SET data_json = ? WHERE id = ?;",
-                (_json_dumps(inv_data), iid),
+                (json_dumps(inv_data), iid),
             )
 
 

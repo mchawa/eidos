@@ -227,6 +227,53 @@ def _looks_like_commented_out_code_line(body: str) -> bool:
     return bool(stripped) and (stripped in ("{", "}", "};", ");") or bool(_LINE_COMMENT_CODE_RE.search(stripped)))
 
 
+def _skip_cs_special_string(text: str, pos: int, *, allow_raw: bool = True) -> int:
+    """If ``text[pos:]`` starts a C# verbatim (``@"..."``, ``$@"..."``, ``@$"..."``) or C# 11 raw string (``$*"{3,}``), return index past closing delimiter (or ``len(text)`` if unclosed), else ``-1``."""
+    n = len(text)
+    if pos < 0 or pos >= n:
+        return -1
+    ch = text[pos]
+    if ch not in ('"', "@", "$"):
+        return -1
+    if text.startswith(('$@"', '@$"', '@"'), pos):
+        i = pos + (3 if ch != "@" else 2)
+        while i < n:
+            if text[i] == '"':
+                if i + 1 < n and text[i + 1] == '"':
+                    i += 2
+                    continue
+                return i + 1
+            i += 1
+        return n
+    if not allow_raw:
+        return -1
+    j = pos
+    while j < n and text[j] == "$":
+        j += 1
+    q_start = j
+    while j < n and text[j] == '"':
+        j += 1
+    q_len = j - q_start
+    if q_len < 3:
+        return -1
+    if q_start == pos and q_len == 6:
+        nl = text.find("\n", j)
+        line_end = n if nl == -1 else nl
+        if '""""""' not in text[j:line_end]:
+            return pos + 6
+    i = j
+    while i < n:
+        if text[i] == '"':
+            run_start = i
+            while i < n and text[i] == '"':
+                i += 1
+            if i - run_start >= q_len:
+                return i
+            continue
+        i += 1
+    return n
+
+
 def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str:
     """Blank commented-out code blocks and ``#if false`` regions in C-family test files.
 
@@ -251,17 +298,11 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
     i = 0
     while i < n:
         ch = content[i]
-        if ext in (".cs", ".csx") and content.startswith(('$@"', '@$"', '@"'), i):
-            i += 3 if content[i] != "@" else 2
-            while i < n:
-                if content[i] == '"':
-                    if i + 1 < n and content[i + 1] == '"':
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            continue
+        if ext in (".cs", ".csx"):
+            cs_end = _skip_cs_special_string(content, i)
+            if cs_end != -1:
+                i = cs_end
+                continue
         if ext in _RAW_TRIPLE_QUOTE_EXTS and content.startswith('"""', i):
             close = content.find('"""', i + 3)
             i = n if close == -1 else close + 3
@@ -338,6 +379,233 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
         return content
     chunks.append(content[last:])
     return "".join(chunks)
+
+
+AST_LANGUAGE_MAP: dict[str, str] = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "jsx",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".rs": "rust",
+    ".go": "go",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".c": "c",
+    ".cpp": "cpp",
+    ".h": "cpp",
+    ".hpp": "cpp",
+    ".cs": "csharp",
+    ".rb": "ruby",
+    ".php": "php",
+    ".swift": "swift",
+    ".vue": "vue",
+    ".svelte": "svelte",
+}
+
+_HASH_COMMENT_EXTS = frozenset({".py", ".pyi", ".rb", ".sh", ".yaml", ".yml", ".toml"})
+_IDENT_NODE_KINDS = (
+    "identifier",
+    "simple_identifier",
+    "property_identifier",
+    "field_identifier",
+    "type_identifier",
+    "shorthand_property_identifier",
+    "constant",
+    "name",
+)
+_SKIP_SUBTREE_KINDS = frozenset(
+    {
+        "comment",
+        "line_comment",
+        "block_comment",
+        "string",
+        "string_literal",
+        "line_string_literal",
+        "multi_line_string_literal",
+        "template_string",
+        "interpreted_string_literal",
+        "raw_string_literal",
+        "verbatim_string_literal",
+        "concatenated_string",
+    }
+)
+
+
+def _normalize_ext(ext: str) -> str:
+    clean = (ext or "").strip().lower()
+    if not clean:
+        return ""
+    if clean.startswith(".") and "/" not in clean and "\\" not in clean and "." not in clean[1:]:
+        return clean
+    suffix = Path(clean).suffix.lower()
+    return suffix if suffix else f".{clean.lstrip('.')}"
+
+
+def blank_comments_outside_strings(
+    text: str,
+    ext: str = "",
+    *,
+    hash_comments: bool | None = None,
+    rust_lifetimes: bool | None = None,
+) -> str:
+    """Blank line/block comments outside quoted/verbatim strings while preserving exact 1-based line offsets."""
+    if not text:
+        return text
+    norm_ext = _normalize_ext(ext)
+    use_hash = (norm_ext in _HASH_COMMENT_EXTS) if hash_comments is None else hash_comments
+    check_rust_lt = (norm_ext == ".rs" if norm_ext else (not use_hash)) if rust_lifetimes is None else rust_lifetimes
+    allow_cs_verbatim = (not use_hash) and (not norm_ext or norm_ext in (".cs", ".csx"))
+    allow_cs_raw = (not use_hash) and norm_ext in (".cs", ".csx")
+    allow_raw_triple = norm_ext in _RAW_TRIPLE_QUOTE_EXTS and norm_ext not in (".cs", ".csx")
+
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    in_q: str | None = None
+    triple_q: str | None = None
+    while i < n:
+        ch = text[i]
+        if triple_q is not None:
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            if text.startswith(triple_q, i):
+                out.append(triple_q)
+                i += 3
+                triple_q = None
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n and not (in_q == "`" and norm_ext == ".go"):
+                out.append(text[i : i + 2])
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            out.append(ch)
+            i += 1
+            continue
+        if allow_cs_verbatim:
+            cs_end = _skip_cs_special_string(text, i, allow_raw=allow_cs_raw)
+            if cs_end != -1:
+                out.append(text[i:cs_end])
+                i = cs_end
+                continue
+        if (use_hash and (text.startswith('"""', i) or text.startswith("'''", i))) or (
+            allow_raw_triple and text.startswith('"""', i)
+        ):
+            triple_q = text[i : i + 3]
+            out.append(triple_q)
+            i += 3
+            continue
+        if ch in ("'", '"', "`"):
+            if check_rust_lt and ch == "'":
+                m_lt = _RUST_LIFETIME_AT_START_RE.match(text[i : i + 64])
+                if m_lt is not None and not text.startswith("://", i + m_lt.end()):
+                    out.append(ch)
+                    i += 1
+                    continue
+            in_q = ch
+            out.append(ch)
+            i += 1
+            continue
+        if use_hash and ch == "#":
+            while i < n and text[i] not in ("\n", "\r"):
+                out.append(" ")
+                i += 1
+            continue
+        if not use_hash and ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                while i < n and text[i] not in ("\n", "\r"):
+                    out.append(" ")
+                    i += 1
+                continue
+            if nxt == "*":
+                out.append("  ")
+                i += 2
+                while i < n and not text.startswith("*/", i):
+                    out.append(text[i] if text[i] in ("\n", "\r") else " ")
+                    i += 1
+                if i < n:
+                    out.append("  ")
+                    i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def matches_bound_test_symbol(candidate_name: str, bound_func_part: str, rel_file: str) -> bool:
+    """Return True when ``candidate_name`` matches ``bound_func_part`` (exact or non-PHP ``::``/``.`` suffix)."""
+    cand = (candidate_name or "").strip()
+    bound = (bound_func_part or "").strip()
+    if not cand or not bound:
+        return False
+    if cand == bound:
+        return True
+    if _normalize_ext(rel_file) == ".php":
+        return False
+    if "::" not in bound and ("." not in bound or " " in bound):
+        return cand.endswith((f"::{bound}", f".{bound}"))
+    norm_cand = cand.replace(".", "::")
+    norm_bound = bound.replace(".", "::")
+    return norm_cand == norm_bound or norm_cand.endswith(f"::{norm_bound}")
+
+
+def _collect_ast_non_comment_idents_optional(content: str, ext: str) -> set[str] | None:
+    """Return AST identifier tokens outside comments/strings, or ``None`` if unsupported or every block failed ``SgRoot``."""
+    lang = AST_LANGUAGE_MAP.get(_normalize_ext(ext))
+    if not lang:
+        return None
+    if not content:
+        return set()
+    sg_lang = "tsx" if lang in ("vue", "svelte") else lang
+    blocks = [b for b, _ in _extract_sfc_script_blocks(content)] if lang in ("vue", "svelte") else [content]
+    idents: set[str] = set()
+    parsed_any = False
+    for blk in blocks:
+        try:
+            root_node = SgRoot(blk, sg_lang).root()
+        except (RuntimeError, ValueError):
+            continue
+        parsed_any = True
+        for ik in _IDENT_NODE_KINDS:
+            try:
+                found = root_node.find_all(kind=ik)
+            except RuntimeError:
+                continue
+            for nd in found:
+                in_skipped = False
+                anc = nd.parent()
+                while anc is not None:
+                    ak = anc.kind()
+                    if ak in _SKIP_SUBTREE_KINDS or (ak == "import_statement" and sg_lang == "python"):
+                        in_skipped = True
+                        break
+                    anc = anc.parent()
+                if not in_skipped:
+                    txt = nd.text().strip()
+                    if txt:
+                        idents.add(txt)
+    if blocks and not parsed_any:
+        return None
+    return idents
+
+
+def collect_ast_non_comment_idents(content: str, ext: str) -> set[str]:
+    """Collect AST identifier tokens outside comments, string literals, and Python module-only ``import`` paths."""
+    res = _collect_ast_non_comment_idents_optional(content, ext)
+    return res if res is not None else set()
 
 
 def _extract_preceding_context(lines: list[str], start_line_1based: int) -> str:
@@ -420,6 +688,55 @@ _JAVA_KT_PRIVATE_RE = re.compile(r"(?:^|\s)(?:private|internal)\s+")
 _TS_PRIVATE_METHOD_RE = re.compile(r"^(?:private\s+|protected\s+|#)")
 
 
+def _find_matching_delimiter(text: str, open_ch: str, close_ch: str) -> int:
+    """Return index of matching ``close_ch`` balancing ``open_ch`` outside quotes/escapes, or -1."""
+    depth = 0
+    in_q: str | None = None
+    triple_q: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if triple_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if text.startswith(triple_q, i):
+                triple_q = None
+                i += 3
+                continue
+            i += 1
+            continue
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        cs_end = _skip_cs_special_string(text, i, allow_raw=(open_ch == "["))
+        if cs_end != -1:
+            i = cs_end
+            continue
+        if text.startswith(('"""', "'''"), i):
+            triple_q = text[i : i + 3]
+            i += 3
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
 def _strip_leading_decorators_from_signature(sig: str) -> str:
     """Strip leading @decorator(...) / #[attribute] / C# [Attribute] prefixes from a signature string before visibility analysis."""
     if not sig or not sig.startswith(("@", "#[", "#![", "[")):
@@ -427,31 +744,7 @@ def _strip_leading_decorators_from_signature(sig: str) -> str:
     s = sig
     while s:
         if s.startswith(("#[", "#![", "[")):
-            depth = 0
-            in_q: str | None = None
-            esc = False
-            end_idx = -1
-            for i, ch in enumerate(s):
-                if esc:
-                    esc = False
-                    continue
-                if ch == "\\":
-                    esc = True
-                    continue
-                if in_q is not None:
-                    if ch == in_q:
-                        in_q = None
-                    continue
-                if ch in ("'", '"', "`"):
-                    in_q = ch
-                    continue
-                if ch == "[":
-                    depth += 1
-                elif ch == "]":
-                    depth -= 1
-                    if depth == 0:
-                        end_idx = i
-                        break
+            end_idx = _find_matching_delimiter(s, "[", "]")
             if end_idx == -1:
                 break
             s = s[end_idx + 1 :].lstrip()
@@ -462,31 +755,7 @@ def _strip_leading_decorators_from_signature(sig: str) -> str:
                 break
             rest = s[m.end() :].lstrip()
             if rest.startswith("("):
-                depth = 0
-                in_q = None
-                esc = False
-                end_idx = -1
-                for i, ch in enumerate(rest):
-                    if esc:
-                        esc = False
-                        continue
-                    if ch == "\\":
-                        esc = True
-                        continue
-                    if in_q is not None:
-                        if ch == in_q:
-                            in_q = None
-                        continue
-                    if ch in ("'", '"', "`"):
-                        in_q = ch
-                        continue
-                    if ch == "(":
-                        depth += 1
-                    elif ch == ")":
-                        depth -= 1
-                        if depth == 0:
-                            end_idx = i
-                            break
+                end_idx = _find_matching_delimiter(rest, "(", ")")
                 if end_idx == -1:
                     break
                 s = rest[end_idx + 1 :].lstrip()
@@ -574,34 +843,43 @@ _C_CONTROL_KEYWORDS: frozenset[str] = frozenset(
 )
 
 
+def _extract_c_declarator_name(node: Any) -> str | None:
+    """Unwrap a C/C++ ``function_declarator`` and return its (optionally ``::``-qualified) declarator name."""
+    fdecl = node.field("declarator")
+    while fdecl is not None and fdecl.kind() != "function_declarator":
+        fdecl = fdecl.field("declarator") or next(
+            (c for c in fdecl.children() if c.kind() == "function_declarator" or c.kind().endswith("_declarator")),
+            None,
+        )
+    if fdecl is None:
+        return None
+    inner = fdecl.field("declarator")
+    while inner is not None and inner.kind() not in (
+        "identifier",
+        "field_identifier",
+        "qualified_identifier",
+        "destructor_name",
+    ):
+        inner = inner.field("declarator") or next(
+            (
+                c
+                for c in inner.children()
+                if c.kind() in ("identifier", "field_identifier", "qualified_identifier", "destructor_name")
+                or c.kind().endswith("_declarator")
+            ),
+            None,
+        )
+    if inner is None:
+        return None
+    full_txt = inner.text().strip()
+    leaf = full_txt.split("::")[-1].strip()
+    return full_txt if leaf and leaf not in _C_CONTROL_KEYWORDS else None
+
+
 def _extract_sg_node_name(node: Any, lang: str = "") -> str | None:
     if lang in ("c", "cpp") and node.kind() in ("function_definition", "declaration", "field_declaration"):
-        fdecl = node.field("declarator")
-        while fdecl is not None and fdecl.kind() != "function_declarator":
-            fdecl = fdecl.field("declarator") or next(
-                (c for c in fdecl.children() if c.kind() == "function_declarator"),
-                None,
-            )
-        if fdecl is not None:
-            inner = fdecl.field("declarator")
-            while inner is not None and inner.kind() not in (
-                "identifier",
-                "field_identifier",
-                "qualified_identifier",
-                "destructor_name",
-            ):
-                inner = inner.field("declarator") or next(
-                    (
-                        c
-                        for c in inner.children()
-                        if c.kind() in ("identifier", "field_identifier", "qualified_identifier")
-                    ),
-                    None,
-                )
-            if inner is not None:
-                name_txt = inner.text().split("::")[-1].strip()
-                return name_txt if name_txt and name_txt not in _C_CONTROL_KEYWORDS else None
-        return None
+        decl_name = _extract_c_declarator_name(node)
+        return decl_name.split("::")[-1].strip() if decl_name else None
     if lang == "csharp" and node.kind() == "indexer_declaration":
         return "this"
     if lang == "csharp" and node.kind() in ("event_field_declaration", "field_declaration"):

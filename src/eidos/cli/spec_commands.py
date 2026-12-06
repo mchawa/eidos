@@ -1,24 +1,29 @@
 """Living specification commands: validate and spec CRUD (`eidos spec ...`)."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
-import orjson
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
-    _looks_like_path_hint,
     console,
     discover_workspace_eidos_dirs,
+    echo_json,
+    fail_cli,
     format_rel_eidos_paths,
     get_global_cli_path,
     is_explicit_cli_path,
-    normalize_cli_spec_target,
+    load_cli_repo_config,
+    prefix_project_item,
+    prefix_project_path,
     require_cli_eidos_dir,
     resolve_cli_eidos_dir,
+    resolve_cli_repo_root,
+    resolve_cli_spec_target_and_dir,
     resolve_param_from_config,
 )
 from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
@@ -39,6 +44,100 @@ spec_app = typer.Typer(
     help="Manage living specifications (list, show, schema, create, delete, discover).",
     add_completion=False,
 )
+
+
+def _display_doc_path(file_path: Path, cwd_res: Path) -> str:
+    """Format a validated specification document path relative to ``cwd_res`` when contained inside it."""
+    res = file_path.resolve() if file_path.is_absolute() else (cwd_res / file_path).resolve()
+    return str(res.relative_to(cwd_res)) if res.is_relative_to(cwd_res) else str(file_path)
+
+
+def _build_validation_json_payload(report: Any, cwd_res: Path) -> dict[str, Any]:
+    """Construct the canonical JSON validation report dictionary for a single project."""
+    return {
+        "is_clean": report.is_clean,
+        "total_docs": report.total_docs,
+        "valid_docs": report.valid_docs,
+        "broken_references": report.broken_references,
+        "warnings": report.warnings,
+        "warning_count": len(report.warnings),
+        "schema_errors": {str(k): v for k, v in report.schema_errors.items()},
+        "documents": [
+            {
+                "id": doc.doc_id,
+                "type": doc.doc_type,
+                "is_valid": doc.is_valid,
+                "path": _display_doc_path(doc.file_path, cwd_res),
+            }
+            for doc in report.documents
+            if not doc.is_valid
+        ],
+    }
+
+
+def _render_validation_report(
+    report: Any,
+    target_path: Path,
+    cwd_res: Path,
+    eff_fail_on_warnings: bool,
+    *,
+    show_success_banner: bool,
+) -> None:
+    """Render Rich validation table, advisory warnings, schema/ref errors, and optional pass banner."""
+    console.print(
+        f"[bold cyan]Validating specifications in:[/bold cyan] {escape(str(target_path.resolve()))}\n",
+        soft_wrap=True,
+    )
+
+    table = Table(title="Eidos Specification Validation", show_header=True, header_style="bold magenta")
+    table.add_column("Document ID", style="bold cyan")
+    table.add_column("Type", style="yellow")
+    table.add_column("Status", justify="center")
+    table.add_column("Path", style="dim")
+
+    for doc in report.documents:
+        status_label = "[bold green]PASS[/bold green]" if doc.is_valid else "[bold red]FAIL[/bold red]"
+        table.add_row(
+            escape(str(doc.doc_id)),
+            escape(str(doc.doc_type)),
+            status_label,
+            escape(str(_display_doc_path(doc.file_path, cwd_res))),
+        )
+
+    console.print(table)
+
+    if report.warnings:
+        console.print("\n[bold yellow]Advisory Validation Warnings:[/bold yellow]")
+        for warn in report.warnings:
+            console.print(f"  [yellow]⚠[/yellow] {escape(str(warn))}")
+
+    if not report.is_clean:
+        console.print("\n[bold red]Validation Failures Detected:[/bold red]")
+        for file_path, errors in report.schema_errors.items():
+            console.print(f"\n[bold yellow]{escape(str(file_path))}:[/bold yellow]")
+            for err in errors:
+                console.print(f"  [red]✗[/red] {escape(str(err))}")
+
+        if report.broken_references:
+            console.print("\n[bold red]Broken Cross-References:[/bold red]")
+            for ref in report.broken_references:
+                console.print(f"  [red]✗[/red] {escape(str(ref))}")
+
+        console.print(f"\n[bold red]Summary:[/bold red] {report.valid_docs}/{report.total_docs} valid documents.")
+    elif eff_fail_on_warnings and report.warnings:
+        console.print(
+            f"\n[bold red]Failure (--fail-on-warnings):[/bold red] {len(report.warnings)} advisory validation warning(s) detected."
+        )
+    elif show_success_banner:
+        console.print(f"\n[bold green]Success![/bold green] All {report.total_docs} specification documents are valid.")
+
+
+def _fail_is_spec_delta(resolved_id: str) -> NoReturn:
+    """Reject SpecDelta documents in ``eidos spec show`` with actionable ``eidos delta`` subcommand hints."""
+    fail_cli(
+        f"'{resolved_id}' is a SpecDelta (`delta/mutation`). "
+        f"Use `eidos delta show {resolved_id}`, `eidos delta status {resolved_id}`, or `eidos delta verify {resolved_id}` instead."
+    )
 
 
 def validate(
@@ -82,105 +181,51 @@ def validate(
                         proj_rel = str(repo_root.resolve())
                     if not report.is_clean or (eff_fail_warn and report.warnings):
                         any_failed = True
-                    project_payloads.append(
-                        {
-                            "project_root": proj_rel,
-                            "eidos_dir": rel_ed,
-                            "is_clean": report.is_clean,
-                            "total_docs": report.total_docs,
-                            "valid_docs": report.valid_docs,
-                            "broken_references": report.broken_references,
-                            "warnings": report.warnings,
-                            "warning_count": len(report.warnings),
-                            "schema_errors": {str(k): v for k, v in report.schema_errors.items()},
-                            "documents": [
-                                {
-                                    "id": doc.doc_id,
-                                    "type": doc.doc_type,
-                                    "is_valid": doc.is_valid,
-                                    "path": (
-                                        str(doc.file_path.relative_to(cwd_res))
-                                        if doc.file_path.is_relative_to(cwd_res)
-                                        else str(doc.file_path)
-                                    ),
-                                }
-                                for doc in report.documents
-                                if not doc.is_valid
-                            ],
-                        }
-                    )
+                    proj_payload = {
+                        "project_root": proj_rel,
+                        "eidos_dir": rel_ed,
+                        **_build_validation_json_payload(report, cwd_res),
+                    }
+                    project_payloads.append(proj_payload)
                     if not json_output:
-                        console.print(f"[bold magenta]=== Project: {proj_rel} ({rel_ed}) ===[/bold magenta]")
-                        console.print(f"[bold cyan]Validating specifications in:[/bold cyan] {proj_eidos.resolve()}\n")
-                        table = Table(
-                            title="Eidos Specification Validation", show_header=True, header_style="bold magenta"
+                        console.print(
+                            f"[bold magenta]=== Project: {escape(proj_rel)} ({escape(rel_ed)}) ===[/bold magenta]"
                         )
-                        table.add_column("Document ID", style="bold cyan")
-                        table.add_column("Type", style="yellow")
-                        table.add_column("Status", justify="center")
-                        table.add_column("Path", style="dim")
-                        for doc in report.documents:
-                            status_label = (
-                                "[bold green]PASS[/bold green]" if doc.is_valid else "[bold red]FAIL[/bold red]"
-                            )
-                            rel_p = (
-                                str(doc.file_path.relative_to(cwd_res))
-                                if doc.file_path.is_relative_to(cwd_res)
-                                else str(doc.file_path)
-                            )
-                            table.add_row(doc.doc_id, doc.doc_type, status_label, rel_p)
-                        console.print(table)
-                        if report.warnings:
-                            console.print("\n[bold yellow]Advisory Validation Warnings:[/bold yellow]")
-                            for warn in report.warnings:
-                                console.print(f"  [yellow]⚠[/yellow] {warn}")
-                        if not report.is_clean:
-                            console.print("\n[bold red]Validation Failures Detected:[/bold red]")
-                            for fp, errs in report.schema_errors.items():
-                                console.print(f"\n[bold yellow]{fp}:[/bold yellow]")
-                                for err in errs:
-                                    console.print(f"  [red]✗[/red] {err}")
-                            if report.broken_references:
-                                console.print("\n[bold red]Broken Cross-References:[/bold red]")
-                                for ref in report.broken_references:
-                                    console.print(f"  [red]✗[/red] {ref}")
-                            console.print(
-                                f"\n[bold red]Summary:[/bold red] {report.valid_docs}/{report.total_docs} valid documents."
-                            )
-                        elif eff_fail_warn and report.warnings:
-                            console.print(
-                                f"\n[bold red]Failure (--fail-on-warnings):[/bold red] {len(report.warnings)} advisory validation warning(s) detected."
-                            )
+                        _render_validation_report(
+                            report,
+                            proj_eidos,
+                            cwd_res,
+                            eff_fail_warn,
+                            show_success_banner=False,
+                        )
                 if json_output:
                     agg_payload = {
                         "is_clean": all(bool(p["is_clean"]) for p in project_payloads),
                         "total_docs": sum(int(p["total_docs"]) for p in project_payloads),
                         "valid_docs": sum(int(p["valid_docs"]) for p in project_payloads),
                         "broken_references": [
-                            f"[{p['project_root']}] {ref}" if p["project_root"] not in ("", ".") else ref
+                            prefix_project_item(p["project_root"], ref)
                             for p in project_payloads
                             for ref in p["broken_references"]
                         ],
                         "warnings": [
-                            f"[{p['project_root']}] {w}" if p["project_root"] not in ("", ".") else w
-                            for p in project_payloads
-                            for w in p["warnings"]
+                            prefix_project_item(p["project_root"], w) for p in project_payloads for w in p["warnings"]
                         ],
                         "warning_count": sum(int(p["warning_count"]) for p in project_payloads),
                         "schema_errors": {
-                            f"{p['project_root']}/{k}" if p["project_root"] not in ("", ".") else k: v
+                            prefix_project_path(p["project_root"], k): v
                             for p in project_payloads
                             for k, v in p["schema_errors"].items()
                         },
                         "documents": [doc for p in project_payloads for doc in p["documents"]],
                         "monorepo_projects": project_payloads,
                     }
-                    typer.echo(orjson.dumps(agg_payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+                    echo_json(agg_payload)
                 elif any_failed:
                     failed_projects = [str(p["eidos_dir"]) for p in project_payloads if not p["is_clean"]]
                     if failed_projects:
                         console.print(
-                            f"\n[bold red]Validation Failed[/bold red] in monorepo project(s): {', '.join(failed_projects)}."
+                            f"\n[bold red]Validation Failed[/bold red] in monorepo project(s): {escape(', '.join(failed_projects))}."
                         )
                     else:
                         console.print(
@@ -201,13 +246,11 @@ def validate(
         target_path = resolve_cli_eidos_dir(target_path)
 
     if not target_path.exists():
-        if json_output:
-            typer.echo(
-                orjson.dumps({"error": f"Directory '{target_path}' not found.", "is_clean": False}).decode("utf-8")
-            )
-            raise typer.Exit(code=1)
-        console.print(f"[bold red]Error:[/bold red] Directory '{target_path}' not found.")
-        raise typer.Exit(code=1)
+        fail_cli(
+            f"Directory '{target_path}' not found.",
+            json_output=json_output,
+            extra_json={"is_clean": False},
+        )
 
     spec_root, repo_root = resolve_spec_and_repo_roots(target_path)
     repo_cfg, _ = load_repo_config_with_errors(eidos_dir=spec_root, repo_root=repo_root)
@@ -215,85 +258,24 @@ def validate(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, repo_cfg.drift.fail_on_warnings)
     )
 
-    if not json_output:
-        console.print(f"[bold cyan]Validating specifications in:[/bold cyan] {target_path.resolve()}\n")
-
     validator = SpecValidator()
     report = validator.validate_directory(target_path)
 
     if json_output:
-        payload = {
-            "is_clean": report.is_clean,
-            "total_docs": report.total_docs,
-            "valid_docs": report.valid_docs,
-            "broken_references": report.broken_references,
-            "warnings": report.warnings,
-            "warning_count": len(report.warnings),
-            "schema_errors": {str(k): v for k, v in report.schema_errors.items()},
-            "documents": [
-                {
-                    "id": doc.doc_id,
-                    "type": doc.doc_type,
-                    "is_valid": doc.is_valid,
-                    "path": (
-                        str(doc.file_path.relative_to(Path.cwd()))
-                        if doc.file_path.is_relative_to(Path.cwd())
-                        else str(doc.file_path)
-                    ),
-                }
-                for doc in report.documents
-                if not doc.is_valid
-            ],
-        }
-        typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(_build_validation_json_payload(report, cwd_res))
         if not report.is_clean or (effective_fail_on_warnings and report.warnings):
             raise typer.Exit(code=1)
         return
 
-    table = Table(title="Eidos Specification Validation", show_header=True, header_style="bold magenta")
-    table.add_column("Document ID", style="bold cyan")
-    table.add_column("Type", style="yellow")
-    table.add_column("Status", justify="center")
-    table.add_column("Path", style="dim")
-
-    for doc in report.documents:
-        status_label = "[bold green]PASS[/bold green]" if doc.is_valid else "[bold red]FAIL[/bold red]"
-        rel_path = (
-            str(doc.file_path.relative_to(Path.cwd()))
-            if doc.file_path.is_relative_to(Path.cwd())
-            else str(doc.file_path)
-        )
-        table.add_row(doc.doc_id, doc.doc_type, status_label, rel_path)
-
-    console.print(table)
-
-    if report.warnings:
-        console.print("\n[bold yellow]Advisory Validation Warnings:[/bold yellow]")
-        for warn in report.warnings:
-            console.print(f"  [yellow]⚠[/yellow] {warn}")
-
-    if not report.is_clean:
-        console.print("\n[bold red]Validation Failures Detected:[/bold red]")
-        for file_path, errors in report.schema_errors.items():
-            console.print(f"\n[bold yellow]{file_path}:[/bold yellow]")
-            for err in errors:
-                console.print(f"  [red]✗[/red] {err}")
-
-        if report.broken_references:
-            console.print("\n[bold red]Broken Cross-References:[/bold red]")
-            for ref in report.broken_references:
-                console.print(f"  [red]✗[/red] {ref}")
-
-        console.print(f"\n[bold red]Summary:[/bold red] {report.valid_docs}/{report.total_docs} valid documents.")
+    _render_validation_report(
+        report,
+        target_path,
+        cwd_res,
+        effective_fail_on_warnings,
+        show_success_banner=True,
+    )
+    if not report.is_clean or (effective_fail_on_warnings and report.warnings):
         raise typer.Exit(code=1)
-
-    if effective_fail_on_warnings and report.warnings:
-        console.print(
-            f"\n[bold red]Failure (--fail-on-warnings):[/bold red] {len(report.warnings)} advisory validation warning(s) detected."
-        )
-        raise typer.Exit(code=1)
-
-    console.print(f"\n[bold green]Success![/bold green] All {report.total_docs} specification documents are valid.")
 
 
 @spec_app.command("list")
@@ -340,34 +322,14 @@ def spec_list_cmd(
             include_archived=include_archived,
         )
     except ValueError as e:
-        if json_output:
-            typer.echo(orjson.dumps({"error": str(e)}).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), json_output=json_output)
 
     if json_output:
-        serializable = [
-            {
-                "id": s["id"],
-                "type": s["type"],
-                "status": s["status"],
-                "title": s["title"],
-                "is_archived": s.get("is_archived", False),
-                "path": str(s["path"]),
-                "relative_path": str(s["relative_path"]),
-            }
-            for s in specs
-        ]
-        typer.echo(
-            orjson.dumps({"count": len(serializable), "specs": serializable}, option=orjson.OPT_INDENT_2).decode(
-                "utf-8"
-            )
-        )
+        echo_json({"count": len(specs), "specs": specs})
         return
 
     if not specs:
-        console.print(f"[yellow]No specifications found under '{eidos_dir}'.[/yellow]")
+        console.print(f"[yellow]No specifications found under '{escape(str(eidos_dir))}'.[/yellow]")
         return
 
     table = Table(title=f"Eidos Living Specifications ({len(specs)} found)", show_header=True)
@@ -379,11 +341,11 @@ def spec_list_cmd(
 
     for s in specs:
         table.add_row(
-            s["id"],
-            s["type"],
-            str(s["status"]),
-            s["title"],
-            str(s["relative_path"]),
+            escape(str(s["id"])),
+            escape(str(s["type"])),
+            escape(str(s["status"])),
+            escape(str(s["title"])),
+            escape(str(s["relative_path"])),
         )
     console.print(table)
 
@@ -402,9 +364,7 @@ def spec_show_cmd(
     ),
 ):
     """Display frontmatter metadata and preview of a living specification document."""
-    path_hints = [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints)
-    target = normalize_cli_spec_target(target, eidos_dir)
+    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
     target_clean = target.strip()
     if target_clean.upper().startswith("DLT-"):
         try:
@@ -412,46 +372,32 @@ def spec_show_cmd(
                 find_spec_by_id_or_path(eidos_dir, target_clean, include_archived=True)
             )
         except ValueError as exc:
-            console.print(
-                f"[bold red]Error:[/bold red] {exc} Use `eidos delta show <ID>` with a specific SpecDelta ID."
-            )
-            raise typer.Exit(code=1) from exc
+            fail_cli(f"{exc} Use `eidos delta show <ID>` with a specific SpecDelta ID.")
         resolved_id = (parse_spec_file(dlt_path).doc_id if dlt_path else None) or target_clean
-        console.print(
-            f"[bold red]Error:[/bold red] '{resolved_id}' is a SpecDelta (`delta/mutation`). "
-            f"Use `eidos delta show {resolved_id}`, `eidos delta status {resolved_id}`, or `eidos delta verify {resolved_id}` instead."
-        )
-        raise typer.Exit(code=1)
+        _fail_is_spec_delta(resolved_id)
 
     try:
         file_path = find_spec_by_id_or_path(eidos_dir, target)
     except ValueError as exc:
-        console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+        fail_cli(str(exc))
     if not file_path:
-        console.print(f"[bold red]Error:[/bold red] Specification '{target}' not found under '{eidos_dir}'.")
-        raise typer.Exit(code=1)
+        fail_cli(f"Specification '{target}' not found under '{eidos_dir}'.")
 
     doc = parse_spec_file(file_path)
     if doc.doc_type == "delta/mutation":
-        resolved_id = doc.doc_id or target_clean
-        console.print(
-            f"[bold red]Error:[/bold red] '{resolved_id}' is a SpecDelta (`delta/mutation`). "
-            f"Use `eidos delta show {resolved_id}`, `eidos delta status {resolved_id}`, or `eidos delta verify {resolved_id}` instead."
-        )
-        raise typer.Exit(code=1)
+        _fail_is_spec_delta(doc.doc_id or target_clean)
 
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold cyan", justify="right")
     grid.add_column(style="white")
 
-    grid.add_row("Document ID:", f"[bold green]{doc.doc_id}[/bold green]")
-    grid.add_row("Type:", doc.doc_type)
-    grid.add_row("Title:", doc.title or "N/A")
-    grid.add_row("Status:", str(doc.frontmatter.get("status", "N/A")))
-    grid.add_row("Path:", str(file_path))
+    grid.add_row("Document ID:", f"[bold green]{escape(str(doc.doc_id))}[/bold green]")
+    grid.add_row("Type:", escape(str(doc.doc_type)))
+    grid.add_row("Title:", escape(str(doc.title or "N/A")))
+    grid.add_row("Status:", escape(str(doc.frontmatter.get("status", "N/A"))))
+    grid.add_row("Path:", escape(str(file_path)))
 
-    console.print(Panel(grid, title=f"[bold blue]{doc.title or doc.doc_id}[/bold blue]", expand=False))
+    console.print(Panel(grid, title=f"[bold blue]{escape(str(doc.title or doc.doc_id))}[/bold blue]", expand=False))
 
 
 @spec_app.command("create")
@@ -507,12 +453,11 @@ def spec_create_cmd(
         parsed_doc = parse_spec_file(dest_file)
         display_id = parsed_doc.doc_id or doc_id
         console.print(
-            f"[bold green]✓ Created and validated specification ({display_id}):[/bold green] [bold]{dest_file.name}[/bold]"
+            f"[bold green]✓ Created and validated specification ({escape(str(display_id))}):[/bold green] [bold]{escape(dest_file.name)}[/bold]"
         )
-        console.print(f"  [dim]Location: {rel}[/dim]")
+        console.print(f"  [dim]Location: {escape(str(rel))}[/dim]")
     except Exception as e:
-        console.print(f"[bold red]Failed to create specification:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), label="Failed to create specification")
 
 
 @spec_app.command("delete")
@@ -535,20 +480,18 @@ def spec_delete_cmd(
     ),
 ):
     """Safely delete a living specification with reference checks."""
-    path_hints = [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints)
-    target = normalize_cli_spec_target(target, eidos_dir)
+    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
     success, msg, refs = delete_spec(eidos_dir, target, force=force)
     if not success:
-        console.print(f"[bold red]✗ Deletion Blocked:[/bold red] {msg}")
+        console.print(f"[bold red]✗ Deletion Blocked:[/bold red] {escape(msg)}", soft_wrap=True)
         if refs:
             console.print("\n[yellow]Referencing specifications:[/yellow]")
             for r in refs:
                 rel = r.relative_to(eidos_dir) if r.is_relative_to(eidos_dir) else r
-                console.print(f"  • {rel}")
+                console.print(f"  • {escape(str(rel))}")
         raise typer.Exit(code=1)
 
-    console.print(f"[bold green]✓[/bold green] {msg}")
+    console.print(f"[bold green]✓[/bold green] {escape(msg)}")
     if refs:
         console.print(f"[yellow]Warning:[/yellow] Deleted despite {len(refs)} reference(s) (--force used).")
 
@@ -572,11 +515,7 @@ def spec_schema_cmd(
     try:
         info = get_spec_schema_info(doc_type)
     except ValueError as e:
-        if json_output:
-            typer.echo(orjson.dumps({"error": str(e)}).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {e}")
-        raise typer.Exit(code=1) from e
+        fail_cli(str(e), json_output=json_output)
 
     if isinstance(info, list):
         if json_output:
@@ -593,11 +532,7 @@ def spec_schema_cmd(
                 }
                 for s in info
             ]
-            typer.echo(
-                orjson.dumps({"count": len(summary_list), "schemas": summary_list}, option=orjson.OPT_INDENT_2).decode(
-                    "utf-8"
-                )
-            )
+            echo_json({"count": len(summary_list), "schemas": summary_list})
             return
 
         table = Table(
@@ -624,7 +559,7 @@ def spec_schema_cmd(
         return
 
     if json_output:
-        typer.echo(orjson.dumps(info, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(info)
         return
 
     grid = Table.grid(padding=(0, 2))
@@ -699,31 +634,25 @@ def spec_discover_cmd(
         resolved = effective_path.resolve()
         if resolved.name == "eidos" or (resolved / "system.adoc").is_file():
             eidos_dir = resolved
-            repo_root = resolved.parent
+            repo_root = resolve_cli_repo_root(resolved)
         else:
             repo_root = resolved
             eidos_dir = resolved / "eidos"
-
-    from eidos.cli._shared import load_cli_repo_config
 
     load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
     try:
         blueprint = discover_repository_blueprint(repo_root=repo_root, eidos_dir=eidos_dir)
     except FileNotFoundError as exc:
-        if json_output:
-            typer.echo(orjson.dumps({"error": str(exc)}).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        typer.echo(orjson.dumps(blueprint, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(blueprint)
         return
 
     summary = blueprint["summary"]
     console.print(
         Panel(
-            f"[bold]Repository:[/bold] {blueprint['repo_root']}\n"
+            f"[bold]Repository:[/bold] {escape(str(blueprint['repo_root']))}\n"
             f"[bold]Containers:[/bold] {summary['containers_found']} ({summary['containers_unmapped']} unmapped)  "
             f"[bold]Contracts:[/bold] {summary['contracts_found']} ({summary['contracts_unmapped']} unmapped)  "
             f"[bold]Test Roots:[/bold] {summary['test_roots_found']}  "
@@ -743,10 +672,10 @@ def spec_discover_cmd(
         for cnt in blueprint["containers"]:
             mapped_lbl = "[green]yes[/green]" if cnt["already_mapped"] else "[yellow]no[/yellow]"
             c_table.add_row(
-                cnt["suggested_id"],
-                cnt["container_type"],
-                cnt["runtime"],
-                cnt["source_path"],
+                escape(str(cnt["suggested_id"])),
+                escape(str(cnt["container_type"])),
+                escape(str(cnt["runtime"])),
+                escape(str(cnt["source_path"])),
                 mapped_lbl,
             )
         console.print(c_table)
@@ -759,13 +688,20 @@ def spec_discover_cmd(
         k_table.add_column("Mapped", justify="center")
         for ctr in blueprint["contracts"]:
             mapped_lbl = "[green]yes[/green]" if ctr["already_mapped"] else "[yellow]no[/yellow]"
-            k_table.add_row(ctr["suggested_id"], ctr["protocol"], ctr["specification_file"], mapped_lbl)
+            k_table.add_row(
+                escape(str(ctr["suggested_id"])),
+                escape(str(ctr["protocol"])),
+                escape(str(ctr["specification_file"])),
+                mapped_lbl,
+            )
         console.print(k_table)
 
     if blueprint["test_roots"]:
-        console.print(f"\n[bold cyan]Test Roots:[/bold cyan] {', '.join(blueprint['test_roots'])}")
+        console.print(f"\n[bold cyan]Test Roots:[/bold cyan] {escape(', '.join(blueprint['test_roots']))}")
     if blueprint["unmapped_code_roots"]:
-        console.print(f"[bold yellow]Unmapped Code Roots:[/bold yellow] {', '.join(blueprint['unmapped_code_roots'])}")
+        console.print(
+            f"[bold yellow]Unmapped Code Roots:[/bold yellow] {escape(', '.join(blueprint['unmapped_code_roots']))}"
+        )
 
 
 def register(app: typer.Typer) -> None:

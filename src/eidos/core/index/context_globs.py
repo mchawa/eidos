@@ -7,26 +7,16 @@ import re
 from pathlib import Path
 from typing import Any
 
-from eidos.core.workspace.project import match_path_pattern
-
-_GLOB_EXCLUDED_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "node_modules",
-        "__pycache__",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".tox",
-        "dist",
-        "build",
-        ".cache",
-    }
+from eidos.core.workspace.project import (
+    STANDARD_EXCLUDED_DIRS,
+    has_brace_glob,
+    match_path_pattern,
 )
+from eidos.core.workspace.project import (
+    expand_brace_globs as expand_brace_globs,
+)
+
+_GLOB_EXCLUDED_DIRS = frozenset(STANDARD_EXCLUDED_DIRS | {".hg", ".svn"})
 
 
 def split_brace_aware_csv(raw: str) -> list[str]:
@@ -57,43 +47,8 @@ def split_brace_aware_csv(raw: str) -> list[str]:
     return parts
 
 
-def expand_brace_globs(pattern: str) -> list[str]:
-    """Deterministically expand balanced ``{a,b}`` brace groups containing commas."""
-    if "{" not in pattern or "}" not in pattern:
-        return [pattern]
-    depth = 0
-    start_idx = -1
-    options: list[str] = []
-    opt_start = 0
-    for idx, ch in enumerate(pattern):
-        if ch == "{":
-            if depth == 0:
-                start_idx = idx
-                opt_start = idx + 1
-                options = []
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-            if depth == 0 and start_idx != -1:
-                options.append(pattern[opt_start:idx])
-                if len(options) >= 2:
-                    prefix = pattern[:start_idx]
-                    suffix = pattern[idx + 1 :]
-                    expanded: list[str] = []
-                    for opt in options:
-                        for sub in expand_brace_globs(f"{prefix}{opt}{suffix}"):
-                            if sub not in expanded:
-                                expanded.append(sub)
-                    return expanded
-                start_idx = -1
-        elif ch == "," and depth == 1:
-            options.append(pattern[opt_start:idx])
-            opt_start = idx + 1
-    return [pattern]
-
-
 def _has_glob_magic(path_str: str) -> bool:
-    return any(ch in path_str for ch in "*?[") or len(expand_brace_globs(path_str)) > 1
+    return any(ch in path_str for ch in ("*", "?", "[")) or has_brace_glob(path_str)
 
 
 def _concretize_glob_segment(seg: str) -> str:

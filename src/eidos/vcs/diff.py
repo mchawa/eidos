@@ -8,27 +8,26 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import os
-import re
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from eidos.core.index.code_graph import resolve_unindexed_file_owners
+from eidos.core.index.storage import is_active_entity_status
 from eidos.core.workspace.config import CONFIG_FILENAME, EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
-    _is_dir_excluded_by_patterns,
-    discover_nested_subproject_roots,
-    extract_entity_paths,
+    discover_container_package_paths,
+    discover_nested_subproject_prefixes,
+    discover_polyglot_test_files,
     find_git_root,
-    get_tracked_files,
-    is_dotnet_bin_dir,
     is_excluded_by_config,
     is_generated_or_vendored,
     is_polyglot_test_file,
     is_safe_git_ref,
-    matches_owned_paths,
+    is_shallow_git_repository,
+    scope_git_paths_to_subproject,
 )
 
 
@@ -94,11 +93,6 @@ _DOCS_STATIC_EXTENSIONS = frozenset(
         ".json",
     }
 )
-_PACKAGE_PATH_LINE_RE = re.compile(r"^source_path:[ \t]*[\"']?([^\"'\n#\[\]-][^\"'\n#]*)", re.MULTILINE)
-_PACKAGE_PATH_BLOCK_RE = re.compile(
-    r"^source_path:[ \t]*(.*?)$((?:\r?\n[ \t]+-[ \t]+.*$)*)",
-    re.MULTILINE,
-)
 
 
 def _stdout_str(res: object) -> str:
@@ -112,34 +106,7 @@ def _stdout_str(res: object) -> str:
 
 def _is_shallow_repository(git_root: Path) -> bool:
     """Return True when git_root (standard checkout or linked Git worktree) is a shallow repository."""
-    try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--is-shallow-repository"],
-            cwd=git_root,
-            capture_output=True,
-            check=False,
-        )
-        if res.returncode == 0:
-            return _stdout_str(res).lower() == "true"
-    except OSError:
-        pass
-    dot_git = git_root / ".git"
-    if dot_git.is_dir():
-        return (dot_git / "shallow").is_file()
-    if dot_git.is_file():
-        with contextlib.suppress(OSError):
-            raw = dot_git.read_text(encoding="utf-8", errors="replace").strip()
-            if raw.startswith("gitdir:"):
-                gitdir = Path(raw.split(":", 1)[1].strip())
-                if not gitdir.is_absolute():
-                    gitdir = (git_root / gitdir).resolve()
-                if (gitdir / "shallow").is_file():
-                    return True
-                commondir_file = gitdir / "commondir"
-                if commondir_file.is_file():
-                    rel_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
-                    return ((gitdir / rel_common).resolve() / "shallow").is_file()
-    return False
+    return is_shallow_git_repository(git_root)
 
 
 def _git_commit_count(repo: Path, rev: str = "HEAD") -> int | None:
@@ -426,28 +393,18 @@ def _scope_git_paths_to_subproject(
     raw_paths: Iterable[str],
     repo: Path,
     git_root: Path | None,
-    nested_prefixes: tuple[str, ...],
+    nested_prefixes: tuple[str, ...] | None = None,
+    *,
+    repo_config: EidosConfig | None = None,
 ) -> list[str]:
     """Filter worktree-relative Git paths to ``repo`` and strip the sub-project prefix."""
-    prefix_with_slash = ""
-    if git_root is not None and repo != git_root and repo.is_relative_to(git_root):
-        rel_prefix = str(repo.relative_to(git_root)).replace("\\", "/").strip("/")
-        if rel_prefix:
-            prefix_with_slash = f"{rel_prefix}/"
-
-    scoped: set[str] = set()
-    for raw in raw_paths:
-        norm = raw.strip("\r\n").replace("\\", "/")
-        if not norm:
-            continue
-        if prefix_with_slash:
-            if not norm.startswith(prefix_with_slash):
-                continue
-            norm = norm[len(prefix_with_slash) :]
-        if not norm or (nested_prefixes and norm.startswith(nested_prefixes)):
-            continue
-        scoped.add(norm)
-    return sorted(scoped)
+    return scope_git_paths_to_subproject(
+        raw_paths,
+        git_root=git_root,
+        repo_root=repo,
+        nested_prefixes=nested_prefixes,
+        repo_config=repo_config,
+    )
 
 
 def _parse_porcelain_v1_z(raw_output: str) -> list[str]:
@@ -495,10 +452,7 @@ def get_git_diff_files(
     repo = repo_root.resolve()
     git_root = find_git_root(repo)
     scan_root = snapshot_root.resolve() if snapshot_root is not None else repo
-    nested_roots = discover_nested_subproject_roots(scan_root, repo_config=repo_config)
-    nested_prefixes: tuple[str, ...] = tuple(
-        f"{nr.relative_to(scan_root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(scan_root)
-    )
+    nested_prefixes = discover_nested_subproject_prefixes(scan_root, repo_config=repo_config)
 
     if uncommitted:
         # Check uncommitted changes (working tree + staging + untracked) via NUL-delimited Git plumbing
@@ -650,110 +604,17 @@ def collect_polyglot_test_files(
 ) -> dict[str, str]:
     """Scan the repository for test files across Python, TS/JS, Go, Rust, Java/Kotlin, and .NET/C#."""
     all_tests_content: dict[str, str] = {}
-    root = repo_root.resolve()
-
-    if not root.exists():
-        return all_tests_content
-
-    eff_eidos = eidos_dir.resolve() if eidos_dir is not None else (root / "eidos")
-    cfg = (
-        repo_config if repo_config is not None else load_repo_config_with_errors(eidos_dir=eff_eidos, repo_root=root)[0]
-    )
-    ws_exclude = cfg.workspace.exclude
-    pkg_paths = _discover_container_package_paths(eff_eidos) if eff_eidos.is_dir() else None
-
-    if find_git_root(root) is not None:
-        tracked_rels = get_tracked_files(root, eidos_dir=eff_eidos, repo_config=cfg)
-        if tracked_rels:
-            for rel in tracked_rels:
-                rel_parts = Path(rel).parts
-                if any(d in STANDARD_EXCLUDED_DIRS or d.startswith(".") for d in rel_parts[:-1]):
-                    continue
-                if is_polyglot_test_file(
-                    Path(rel),
-                    repo_root=root,
-                    package_paths=pkg_paths,
-                    eidos_dir=eff_eidos,
-                    repo_config=cfg,
-                ):
-                    try:
-                        all_tests_content[rel] = (root / rel).read_text(encoding="utf-8", errors="replace")
-                    except OSError:
-                        continue
-            return all_tests_content
-
-    nested_roots = set(discover_nested_subproject_roots(root, repo_config=cfg))
-    for dirpath, dirnames, filenames in os.walk(root):
-        cur = Path(dirpath)
-        next_dirs: list[str] = []
-        for d in dirnames:
-            child = cur / d
-            if (
-                d in STANDARD_EXCLUDED_DIRS
-                or d.startswith(".")
-                or child.resolve() in nested_roots
-                or is_dotnet_bin_dir(child)
-            ):
-                continue
-            if ws_exclude:
-                try:
-                    rel_child = child.relative_to(root).as_posix()
-                except ValueError:
-                    rel_child = d
-                if _is_dir_excluded_by_patterns(rel_child, ws_exclude):
-                    continue
-            next_dirs.append(d)
-        dirnames[:] = next_dirs
-
-        for fn in filenames:
-            file_path = cur / fn
-            rel = str(file_path.relative_to(root))
-            norm_rel = rel.replace("\\", "/")
-            if ws_exclude and is_excluded_by_config(norm_rel, ws_exclude):
-                continue
-            if is_polyglot_test_file(
-                Path(rel),
-                repo_root=root,
-                package_paths=pkg_paths,
-                eidos_dir=eff_eidos,
-                repo_config=cfg,
-            ):
-                try:
-                    all_tests_content[rel] = file_path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-
+    for rel, file_path in discover_polyglot_test_files(
+        repo_root,
+        eidos_dir=eidos_dir,
+        repo_config=repo_config,
+    ).items():
+        with contextlib.suppress(OSError):
+            all_tests_content[rel] = file_path.read_text(encoding="utf-8", errors="replace")
     return all_tests_content
 
 
-def _discover_container_package_paths(eidos_dir: Path) -> list[str]:
-    """Fast scan of container specs for declared package_path prefixes."""
-    cnt_dir = eidos_dir / "architecture" / "containers"
-    if not cnt_dir.is_dir():
-        return []
-    pkg_paths: list[str] = []
-    for adoc in cnt_dir.glob("*.adoc"):
-        with contextlib.suppress(OSError):
-            content = adoc.read_text(encoding="utf-8", errors="replace")
-            for m in _PACKAGE_PATH_BLOCK_RE.finditer(content):
-                inline_val = m.group(1).split("#", 1)[0].strip()
-                block_items = m.group(2)
-                candidates: list[str] = []
-                if inline_val:
-                    if inline_val.startswith("[") and inline_val.endswith("]"):
-                        candidates.extend(inline_val[1:-1].split(","))
-                    else:
-                        candidates.append(inline_val)
-                if block_items:
-                    for line in block_items.splitlines():
-                        stripped = line.split("#", 1)[0].strip()
-                        if stripped.startswith("-"):
-                            candidates.append(stripped[1:].strip())
-                for cand in candidates:
-                    val = cand.strip().strip("\"'").strip().rstrip("/")
-                    if val and val not in pkg_paths:
-                        pkg_paths.append(val)
-    return pkg_paths
+_discover_container_package_paths = discover_container_package_paths
 
 
 def _is_onboarding_governance_file(parts: list[str]) -> bool:
@@ -960,31 +821,29 @@ def map_code_to_components(
 
     idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
     components = idx.get_components()
+    comp_by_id = {str(c.get("id") or ""): c for c in components if c.get("id")}
 
     mappings: list[tuple[str, str, str]] = []
     for cf in code_files:
-        matched = False
         matches = idx.resolve_symbol_or_path(cf)
-        for m in matches:
-            if m.get("type") in ("tech/container", "tech/component"):
-                mappings.append((cf, m["entity_id"], m["file_path"]))
-                matched = True
-                break
+        c4_matches = [m for m in matches if m.get("type") in ("tech/container", "tech/component")]
+        c4_matches = [
+            m for m in c4_matches if is_active_entity_status((m.get("data") or {}).get("status", "active"))
+        ] or c4_matches
+        cmp_match = next((m for m in c4_matches if m.get("type") == "tech/component"), None)
+        if cmp_match is not None:
+            mappings.append((cf, cmp_match["entity_id"], cmp_match["file_path"]))
+            continue
 
-        if not matched:
-            best_score = 0
-            best_match: tuple[str, str, str] | None = None
-            for c in components:
-                cid = c.get("id", "")
-                path = c.get("file_path", "")
-                owned = extract_entity_paths(c)
-                if owned:
-                    is_match, score = matches_owned_paths(cf, owned)
-                    if is_match and score > best_score:
-                        best_score = score
-                        best_match = (cf, cid, str(path))
-            if best_match is not None:
-                mappings.append(best_match)
+        owner_ids = resolve_unindexed_file_owners(cf, components)
+        if owner_ids:
+            chosen_comp = comp_by_id.get(owner_ids[0])
+            if chosen_comp is not None:
+                mappings.append((cf, owner_ids[0], str(chosen_comp.get("file_path") or "")))
+                continue
+
+        if c4_matches:
+            mappings.append((cf, c4_matches[0]["entity_id"], c4_matches[0]["file_path"]))
 
     return mappings
 

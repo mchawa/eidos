@@ -12,12 +12,17 @@ from eidos.core.lifecycle.catalog import (
     VALID_SPEC_TYPES,
     _render_spec,
     _single_line,
-    find_references_to_spec,
     find_spec_by_id_or_path,
     normalize_id,
+    unlink_spec_with_ref_check_and_prune_parent,
 )
-from eidos.core.lifecycle.design_engine import DESIGN_SPEC_KEYS, _default_tokens_payload, build_design_spec
-from eidos.core.spec.parser import _parse_spec_content, parse_spec_file
+from eidos.core.lifecycle.design_engine import (
+    DESIGN_SPEC_KEYS,
+    _default_tokens_payload,
+    _validate_design_doc_id,
+    build_design_spec,
+)
+from eidos.core.spec.parser import _parse_spec_content, parse_spec_file, resolve_local_schema_ref
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
 from eidos.core.workspace.project import (
@@ -26,6 +31,7 @@ from eidos.core.workspace.project import (
     _is_test_dir_segment,
     extract_entity_paths,
     is_dotnet_bin_dir,
+    is_polyglot_test_file,
     match_path_pattern,
 )
 
@@ -58,9 +64,6 @@ def _scan_live_specs_by_id(eidos_dir: Path) -> dict[str, tuple[Path, str, dict[s
     return specs_by_id
 
 
-_STRICT_SCAFFOLD_ID_RE = re.compile(r"^[A-Z]+-[A-Z0-9_-]+$")
-
-
 def _validate_scaffold_entity_id(raw_id: str, doc_id: str) -> None:
     """Reject path traversal, control chars, malformed IDs, and empty post-prefix slugs before computing paths."""
     raw_str = str(raw_id or "")
@@ -73,13 +76,7 @@ def _validate_scaffold_entity_id(raw_id: str, doc_id: str) -> None:
         raise ValueError(
             f"Invalid specification identifier '{raw_id}': must not contain path separators, '..', or control characters."
         )
-    if not _STRICT_SCAFFOLD_ID_RE.fullmatch(doc_id):
-        raise ValueError(
-            f"Invalid specification identifier '{doc_id}': must match '^[A-Z]+-[A-Z0-9_-]+$' with a non-empty post-prefix slug."
-        )
-    post_prefix = doc_id.split("-", 1)[1].strip("_-")
-    if not post_prefix or not re.search(r"[A-Z0-9]", post_prefix):
-        raise ValueError(f"Invalid specification identifier '{doc_id}': post-prefix slug cannot be empty.")
+    _validate_design_doc_id(doc_id)
 
 
 def _strip_type_prefix(slug: str, prefix: str) -> str:
@@ -464,31 +461,13 @@ def delete_spec(eidos_dir: Path, target: str, force: bool = False) -> tuple[bool
             [],
         )
 
-    references = find_references_to_spec(eidos_dir, doc_id, file_path)
-    if references and not force:
-        refs_str = ", ".join(p.name for p in references[:5])
-        return (
-            False,
-            f"Cannot delete '{doc_id}': referenced by {len(references)} specification(s) ({refs_str}). Use --force to delete anyway.",
-            references,
-        )
-
-    file_path.unlink()
-
-    # Clean up empty parent directory if strictly inside eidos_dir (never eidos_dir itself)
-    parent = file_path.parent
-    eidos_resolved = eidos_dir.resolve()
-    parent_resolved = parent.resolve()
-    if (
-        parent_resolved != eidos_resolved
-        and parent_resolved.is_relative_to(eidos_resolved)
-        and parent.exists()
-        and not any(parent.iterdir())
-    ):
-        with contextlib.suppress(OSError):
-            parent.rmdir()
-
-    return True, f"Successfully deleted specification '{doc_id}' ({file_path.name}).", references
+    return unlink_spec_with_ref_check_and_prune_parent(
+        eidos_dir,
+        file_path,
+        doc_id,
+        entity_noun="specification",
+        force=force,
+    )
 
 
 def list_specs(
@@ -563,23 +542,7 @@ def list_specs(
     return sorted(results, key=lambda x: str(x.get("id", "")))
 
 
-def _resolve_schema_node(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
-    """Resolve top-level $ref to #/$defs/... if present while preserving sibling annotations."""
-    if not isinstance(node, dict):
-        return {}
-    current = dict(node)
-    seen: set[str] = set()
-    while isinstance(current.get("$ref"), str) and str(current["$ref"]).startswith("#/$defs/"):
-        def_key = str(current["$ref"]).removeprefix("#/$defs/")
-        if def_key in seen:
-            break
-        seen.add(def_key)
-        resolved = dict(defs.get(def_key) or {})
-        for k, v in current.items():
-            if k != "$ref":
-                resolved[k] = v
-        current = resolved
-    return current
+_resolve_schema_node = resolve_local_schema_ref
 
 
 def _extract_id_prefix(id_pattern: str) -> str:
@@ -1150,20 +1113,6 @@ _REST_HTTP_GENERIC_PARENTS: frozenset[str] = frozenset(
 )
 
 
-def _is_test_source_filename(filename: str) -> bool:
-    """Return True when a filename follows common polyglot unit/integration test naming conventions."""
-    raw_stem = Path(filename).stem
-    lower = filename.lower()
-    stem = raw_stem.lower()
-    return (
-        stem.startswith("test_")
-        or stem.endswith(("_test", "_tests", ".test", ".spec"))
-        or raw_stem.endswith(("Test", "Tests"))
-        or ".test." in lower
-        or ".spec." in lower
-    )
-
-
 def _has_modern_http_route_hint(suffix: str, content: str) -> bool:
     """Fast substring pre-filter before AST HTTP route extraction (DEC-CORE-MODERN-REST-PARITY-ONLY)."""
     if not content:
@@ -1400,7 +1349,12 @@ def discover_repository_blueprint(
                 suffix = Path(fn).suffix.lower()
                 if suffix in _POLYGLOT_TEST_CODE_EXTS and cur_rel != "." and not in_non_code_top:
                     code_top_dirs.add(top_seg)
-                if suffix in _REST_HTTP_DISCOVERY_EXTS and not in_non_code_top and not _is_test_source_filename(fn):
+                if (
+                    suffix in _REST_HTTP_DISCOVERY_EXTS
+                    and not in_non_code_top
+                    and not is_polyglot_test_file(Path(rel_file), repo_root=root, eidos_dir=spec_dir)
+                    and not is_polyglot_test_file(Path(fn))
+                ):
                     full_file = cur / fn
                     try:
                         if full_file.stat().st_size > 262_144:

@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import orjson
 import typer
 from rich.markup import escape
 from rich.table import Table
@@ -16,16 +15,18 @@ import eidos
 from eidos.cli._shared import (
     PANEL_SETUP,
     console,
+    echo_json,
     get_global_cli_path,
     has_eidos_markers,
     resolve_cli_eidos_dir,
+    resolve_cli_repo_root,
 )
 from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_deltas
 from eidos.core.lifecycle.memory_engine import list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME, find_config_file, load_repo_config_with_errors
-from eidos.core.workspace.project import find_git_root, find_repo_root, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import find_git_root
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
 from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
 from eidos.plugin.version import (
@@ -307,12 +308,7 @@ def doctor_cmd(
 ):
     """Run health checks on the Eidos CLI installation, Git repository, living specs, index, and agent plugin."""
     eidos_dir = resolve_cli_eidos_dir(path).resolve()
-    if eidos_dir.name == "eidos":
-        repo_root = eidos_dir.parent
-    elif eidos_dir.exists():
-        _, repo_root = resolve_spec_and_repo_roots(eidos_dir)
-    else:
-        repo_root = find_repo_root((path or get_global_cli_path() or Path.cwd()).resolve())
+    repo_root = resolve_cli_repo_root(eidos_dir, fallback_start=path or get_global_cli_path() or Path.cwd())
 
     path_bin = shutil.which("eidos")
     venv_bin = Path(sys.executable).resolve().parent / ("eidos.exe" if sys.platform == "win32" else "eidos")
@@ -493,7 +489,7 @@ def doctor_cmd(
     )
 
     if json_output:
-        typer.echo(orjson.dumps({"healthy": overall_ok, "checks": checks}, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json({"healthy": overall_ok, "checks": checks})
         if not overall_ok:
             raise typer.Exit(code=1)
         return

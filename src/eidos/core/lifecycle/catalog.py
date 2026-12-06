@@ -14,8 +14,10 @@ from eidos.core.spec.parser import (
     YamlError,
     dump_spec_document,
     extract_frontmatter,
+    parse_spec_file,
     safe_load_yaml,
     split_frontmatter_and_body,
+    split_yaml_inline_comment,
 )
 
 
@@ -84,76 +86,7 @@ def _format_yaml_scalar_value(value: str) -> str:
     return val
 
 
-def _split_yaml_inline_comment(val_and_comment: str) -> tuple[str, str]:
-    """Split a single-line YAML scalar value from a trailing '# ...' comment while respecting YAML node-start quotes."""
-    in_single = False
-    in_double = False
-    flow_depth = 0
-    at_node_start = True
-    idx = 0
-    n = len(val_and_comment)
-    while idx < n:
-        ch = val_and_comment[idx]
-        if in_single:
-            if ch == "'":
-                if idx + 1 < n and val_and_comment[idx + 1] == "'":
-                    idx += 2
-                    continue
-                in_single = False
-            idx += 1
-            continue
-        if in_double:
-            if ch == "\\":
-                idx += 2
-                continue
-            if ch == '"':
-                in_double = False
-            idx += 1
-            continue
-        if ch == "#" and (idx == 0 or val_and_comment[idx - 1] in (" ", "\t")):
-            ws_start = idx
-            while ws_start > 0 and val_and_comment[ws_start - 1] in (" ", "\t"):
-                ws_start -= 1
-            return val_and_comment[:ws_start], val_and_comment[ws_start:]
-        if at_node_start:
-            if ch in (" ", "\t"):
-                idx += 1
-                continue
-            if ch in ("&", "!"):
-                idx += 1
-                while idx < n and val_and_comment[idx] not in (" ", "\t", ",", "]", "}"):
-                    idx += 1
-                continue
-            if ch == "'":
-                in_single = True
-                at_node_start = False
-            elif ch == '"':
-                in_double = True
-                at_node_start = False
-            elif ch in ("{", "["):
-                flow_depth += 1
-                at_node_start = True
-            else:
-                at_node_start = False
-        else:
-            if flow_depth > 0:
-                if ch in ("{", "["):
-                    flow_depth += 1
-                    at_node_start = True
-                elif ch in ("}", "]"):
-                    flow_depth = max(0, flow_depth - 1)
-                    at_node_start = False
-                elif ch == "," or (
-                    ch == ":"
-                    and (
-                        idx + 1 == n
-                        or val_and_comment[idx + 1] in (" ", "\t")
-                        or val_and_comment[idx - 1] in ("'", '"')
-                    )
-                ):
-                    at_node_start = True
-        idx += 1
-    return val_and_comment.rstrip(" \t"), ""
+_split_yaml_inline_comment = split_yaml_inline_comment
 
 
 _YAML_BLOCK_ITEM_OR_KEY_RE = re.compile(
@@ -611,6 +544,104 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
             continue
 
     return referencing_files
+
+
+def resolve_safe_archive_dest(
+    archive_dir: Path,
+    src_name: str,
+    doc_id: str = "",
+    *,
+    create_dir: bool = True,
+    src_path: Path | None = None,
+    strict_primary_symlink: bool = True,
+    filename_label: str = "archive",
+) -> Path:
+    """Resolve an archive destination inside ``archive_dir``, refusing symlinks and disambiguating ID/name collisions."""
+    if archive_dir.is_symlink():
+        raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link (symlink).")
+    if Path(src_name).name != src_name or src_name in ("", ".", ".."):
+        raise ValueError(f"Invalid {filename_label} filename '{src_name}'.")
+    if create_dir:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        if archive_dir.is_symlink():
+            raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link (symlink).")
+
+    arch_root = archive_dir.resolve(strict=False)
+    doc_id_upper = str(doc_id or "").strip().upper()
+    same_src_resolved = (
+        src_path.resolve() if (src_path is not None and not src_path.is_symlink() and src_path.exists()) else None
+    )
+
+    def _check_candidate(cand: Path, *, strict_symlink_error: bool) -> Path | None:
+        if cand.is_symlink():
+            if strict_symlink_error:
+                raise ValueError(f"Archive destination '{cand}' cannot be a symbolic link (symlink).")
+            return None
+        cand_res = cand.resolve(strict=False)
+        if not cand_res.is_relative_to(arch_root) or cand_res == arch_root:
+            raise ValueError(f"Archive destination '{cand}' resolves outside '{archive_dir}'.")
+        if same_src_resolved is not None and cand_res == same_src_resolved:
+            return cand_res if create_dir else cand
+        if not cand.exists() and not cand_res.exists():
+            return cand_res if (src_path is not None and create_dir) else cand
+        if doc_id_upper:
+            existing_doc = parse_spec_file(cand)
+            if str(existing_doc.doc_id or "").strip().upper() == doc_id_upper:
+                return cand
+        return None
+
+    primary = _check_candidate(archive_dir / src_name, strict_symlink_error=strict_primary_symlink)
+    if primary is not None:
+        return primary
+
+    stem = Path(src_name).stem
+    id_slug = re.sub(r"[^a-z0-9_-]+", "-", doc_id_upper.lower()).strip("-_") if doc_id_upper else ""
+    fallback_names: list[str] = []
+    if id_slug and id_slug != stem.lower():
+        fallback_names.append(f"{id_slug}.adoc")
+        fallback_names.append(f"{stem}-{id_slug}.adoc")
+    fallback_names.extend(f"{stem}-{idx}.adoc" for idx in range(1, 256))
+
+    for fname in fallback_names:
+        alt_ok = _check_candidate(archive_dir / fname, strict_symlink_error=False)
+        if alt_ok is not None:
+            return alt_ok
+
+    raise ValueError(f"Archive destination collision for '{src_name}' ('{doc_id}') under '{archive_dir}'.")
+
+
+def unlink_spec_with_ref_check_and_prune_parent(
+    eidos_dir: Path,
+    file_path: Path,
+    doc_id: str,
+    *,
+    entity_noun: str,
+    force: bool = False,
+) -> tuple[bool, str, list[Path]]:
+    """Verify no active cross-references (unless ``force``), unlink ``file_path``, and prune empty parent dir."""
+    references = find_references_to_spec(eidos_dir, doc_id, file_path)
+    if references and not force:
+        refs_str = ", ".join(p.name for p in references[:5])
+        return (
+            False,
+            f"Cannot delete '{doc_id}': referenced by {len(references)} specification(s) ({refs_str}). Use --force to delete anyway.",
+            references,
+        )
+
+    file_path.unlink()
+    parent = file_path.parent
+    eidos_resolved = eidos_dir.resolve()
+    parent_resolved = parent.resolve()
+    if (
+        parent_resolved != eidos_resolved
+        and parent_resolved.is_relative_to(eidos_resolved)
+        and parent.exists()
+        and not any(parent.iterdir())
+    ):
+        with contextlib.suppress(OSError):
+            parent.rmdir()
+
+    return True, f"Successfully deleted {entity_noun} '{doc_id}' ({file_path.name}).", references
 
 
 def _build_spec_catalog(

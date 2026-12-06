@@ -18,11 +18,14 @@ from eidos.core.index.ast_php import (
     extract_php_test_spans,
 )
 from eidos.core.index.ast_preprocess import (
+    _C_CONTROL_KEYWORDS,
     _RUST_LIFETIME_AT_START_RE,
     _RUST_TEST_ATTR_RE,
+    AST_LANGUAGE_MAP,
     _blank_cpp_export_macros,
     _evaluate_boundary_export,
     _evaluate_symbol_visibility,
+    _extract_c_declarator_name,
     _extract_header_signature,
     _extract_preceding_context,
     _extract_sfc_script_blocks,
@@ -104,36 +107,8 @@ def _extract_python_docstring(node: Any) -> str | None:
 class AstGrepIndexer(BaseAstIndexer):
     """High-performance polyglot AST indexer backed by ast-grep (Tree-sitter core)."""
 
-    LANGUAGE_MAP: ClassVar[dict[str, str]] = {
-        ".py": "python",
-        ".ts": "typescript",
-        ".tsx": "tsx",
-        ".mts": "typescript",
-        ".cts": "typescript",
-        ".js": "javascript",
-        ".jsx": "jsx",
-        ".mjs": "javascript",
-        ".cjs": "javascript",
-        ".rs": "rust",
-        ".go": "go",
-        ".java": "java",
-        ".kt": "kotlin",
-        ".kts": "kotlin",
-        ".c": "c",
-        ".cpp": "cpp",
-        ".h": "cpp",
-        ".hpp": "cpp",
-        ".cs": "csharp",
-        ".rb": "ruby",
-        ".php": "php",
-        ".swift": "swift",
-        ".vue": "vue",
-        ".svelte": "svelte",
-    }
-
-    _C_CONTROL_KEYWORDS: ClassVar[frozenset[str]] = frozenset(
-        {"if", "for", "while", "switch", "return", "sizeof", "catch", "else", "do"}
-    )
+    LANGUAGE_MAP: ClassVar[dict[str, str]] = AST_LANGUAGE_MAP
+    _C_CONTROL_KEYWORDS: ClassVar[frozenset[str]] = _C_CONTROL_KEYWORDS
 
     def _get_lang(self, path: Path) -> str | None:
         return self.LANGUAGE_MAP.get(path.suffix.lower())
@@ -756,38 +731,17 @@ class AstGrepIndexer(BaseAstIndexer):
                         anc_impl = anc_impl.parent()
 
                 elif parent_cls is None and lang == "cpp":
-                    fdecl = m.field("declarator")
-                    while fdecl is not None and fdecl.kind() != "function_declarator":
-                        fdecl = fdecl.field("declarator") or next(
-                            (c for c in fdecl.children() if c.kind() == "function_declarator"),
-                            None,
-                        )
-                    if fdecl is not None:
-                        q_inner = fdecl.field("declarator")
-                        while q_inner is not None and q_inner.kind() not in (
-                            "identifier",
-                            "field_identifier",
-                            "qualified_identifier",
-                            "destructor_name",
-                        ):
-                            q_inner = q_inner.field("declarator") or next(
-                                (
-                                    c
-                                    for c in q_inner.children()
-                                    if c.kind() in ("identifier", "field_identifier", "qualified_identifier")
-                                ),
-                                None,
-                            )
-                        if q_inner is not None and q_inner.kind() == "qualified_identifier" and "::" in q_inner.text():
-                            qual_prefix = q_inner.text().rsplit("::", 1)[0]
-                            qual_prefix_no_tpl = re.sub(r"<[^<>]*>", "", qual_prefix)
-                            qual_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", qual_prefix_no_tpl)
-                            for qtok in reversed(qual_tokens):
-                                if qtok in class_nodes:
-                                    parent_cls = qtok
-                                    break
-                            if parent_cls is None and qual_tokens and qual_tokens[-1][0].isupper():
-                                parent_cls = qual_tokens[-1]
+                    decl_name = _extract_c_declarator_name(m)
+                    if decl_name and "::" in decl_name:
+                        qual_prefix = decl_name.rsplit("::", 1)[0]
+                        qual_prefix_no_tpl = re.sub(r"<[^<>]*>", "", qual_prefix)
+                        qual_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", qual_prefix_no_tpl)
+                        for qtok in reversed(qual_tokens):
+                            if qtok in class_nodes:
+                                parent_cls = qtok
+                                break
+                        if parent_cls is None and qual_tokens and qual_tokens[-1][0].isupper():
+                            parent_cls = qual_tokens[-1]
 
                 if lang in ("typescript", "tsx"):
                     ts_target_key = (parent_cls or "", fname)

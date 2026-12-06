@@ -1,7 +1,6 @@
 """Multi-protocol bidirectional CTR-* interface contract parity validator (CMP-CONTRACT-PARITY-VALIDATOR)."""
 
 import ast
-import os
 import re
 from pathlib import Path
 from typing import ClassVar
@@ -19,25 +18,31 @@ from eidos.core.index.ast_http import (
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.spec.cli_contract_parity import _parse_python_ast, verify_cli_contract_commands
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.parser import YamlError, safe_load_yaml
+from eidos.core.spec.parser import strip_asciidoc_comments
+from eidos.core.spec.schema_contract_parity import (
+    CONTRAST_CUE_RE as _CONTRAST_CUE_RE,
+)
 from eidos.core.spec.schema_contract_parity import (
     check_forward_and_reverse_symbols,
+    collect_protocol_source_files,
+    iter_contract_interface_sections,
+    iter_section_lines_with_auth_column,
+    load_contract_mapping_file,
     strip_c_comments,
-    strip_fenced_code_blocks,
     verify_avro_contract,
     verify_sql_ddl_contract,
     verify_wsdl_contract,
 )
 from eidos.core.spec.source_contract_parity import (
     _extract_brace_body,
-    _extract_decorator_explicit_name,
+    extract_json_rpc_methods_from_text,
+    find_auth_contradictions,
     verify_code_interface_contract,
     verify_mcp_contract,
     verify_polyglot_cli_contract,
     verify_trpc_contract,
     verify_websocket_contract,
 )
-from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS
 
 _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _REST_HTTP_SOURCE_EXTS = frozenset(
@@ -59,16 +64,6 @@ _REST_HTTP_SOURCE_EXTS = frozenset(
         ".cs",
     }
 )
-_REST_HTTP_SKIP_DIRS = STANDARD_EXCLUDED_DIRS | {"bin", "obj"}
-_NON_IFACE_HEADING_RE = re.compile(
-    r"\b(?:architectural\s+boundary|boundary|context|background|non[- ]goals?|out[- ]of[- ]scope|exclusions?|excluded|notes?|operational\s+notes|design\s+constraints|quality\s+attributes|migration|deprecated|history|rationale|alternatives?)\b",
-    re.IGNORECASE,
-)
-_CONTRAST_CUE_RE = re.compile(
-    r"\b(?:unlike|out[- ]of[- ]scope|exclud(?:ed|es|ing)|instead\s+of|rather\s+than|does\s+not\s+expose|not\s+exposed|do\s+not\s+(?:call|expose|use)|not\s+part\s+of|handled\s+by|owned\s+by|belongs?\s+to|delegated\s+to|legacy|deprecated)\b",
-    re.IGNORECASE,
-)
-_AUTH_HEADER_RE = re.compile(r"\b(?:auth|authorization|security|access)\b", re.IGNORECASE)
 _AUTH_EXPLICIT_ALLOW_ANON_RE = re.compile(r"(?:\[\s*AllowAnonymous\s*\]|\bAllowAnonymous\b)")
 _AUTH_EXPLICIT_AUTHORIZE_RE = re.compile(
     r"(?:\[\s*Authorize(?:\s*\(([^)]*)\))?\s*\]|\b(?:Authorize|RequireAuthorization)\s*\(([^)]*)\))"
@@ -88,13 +83,7 @@ class ContractParityValidator:
     @staticmethod
     def _strip_asciidoc_comments(body: str) -> str:
         """Strip AsciiDoc block comments (//// ... ////) and single-line comments (// ...) from contract body."""
-        cleaned = re.sub(
-            r"^[ \t]*/{4,}[ \t]*\r?\n(?:.*?\r?\n)?[ \t]*/{4,}[ \t]*$",
-            "",
-            body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        return re.sub(r"^[ \t]*//[^\r\n]*$", "", cleaned, flags=re.MULTILINE)
+        return strip_asciidoc_comments(body)
 
     def _verify_python_protocol_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between Python Protocol / ABC classes/methods in specification_file and the contract (DLT-2026-082)."""
@@ -150,17 +139,8 @@ class ContractParityValidator:
 
     def _verify_rest_openapi_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between OpenAPI specification_file paths/webhooks and documented routes in the contract."""
-        try:
-            data = safe_load_yaml(spec_file.read_text(encoding="utf-8"))
-        except (OSError, YamlError) as exc:
-            report.broken_references.append(
-                f"Invalid OpenAPI specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
-            )
-            return
-        if not isinstance(data, dict):
-            report.broken_references.append(
-                f"Invalid OpenAPI specification_file in {doc.file_path.name}: '{spec_file.name}' root must be a mapping"
-            )
+        data = load_contract_mapping_file(doc, spec_file, "OpenAPI", report)
+        if data is None:
             return
         paths = data.get("paths")
         webhooks = data.get("webhooks")
@@ -247,17 +227,8 @@ class ContractParityValidator:
 
     def _verify_json_schema_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional JSON Schema parity across top-level properties, $defs/definitions, and nested sub-schema properties."""
-        try:
-            data = safe_load_yaml(spec_file.read_text(encoding="utf-8"))
-        except (OSError, YamlError) as exc:
-            report.broken_references.append(
-                f"Invalid JSON Schema specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
-            )
-            return
-        if not isinstance(data, dict):
-            report.broken_references.append(
-                f"Invalid JSON Schema specification_file in {doc.file_path.name}: '{spec_file.name}' root must be a mapping"
-            )
+        data = load_contract_mapping_file(doc, spec_file, "JSON Schema", report)
+        if data is None:
             return
         props = data.get("properties")
         has_props = isinstance(props, dict) and bool(props)
@@ -478,44 +449,12 @@ class ContractParityValidator:
     @staticmethod
     def _iter_contract_interface_sections(body: str) -> list[str]:
         """Strip fenced code blocks and non-interface/contrastive H2 sections from a contract body."""
-        stripped_for_rev = strip_fenced_code_blocks(body)
-        h2_matches = list(re.finditer(r"^==\s+([^\r\n]+)", stripped_for_rev, re.MULTILINE))
-        sections_to_scan: list[str] = []
-        if not h2_matches:
-            sections_to_scan.append(stripped_for_rev)
-        else:
-            if h2_matches[0].start() > 0:
-                preamble = stripped_for_rev[: h2_matches[0].start()]
-                if preamble.strip():
-                    sections_to_scan.append(preamble)
-            for idx_h, hm in enumerate(h2_matches):
-                sec_end = h2_matches[idx_h + 1].start() if idx_h + 1 < len(h2_matches) else len(stripped_for_rev)
-                heading_txt = hm.group(1).strip()
-                if (len(h2_matches) > 1 or sections_to_scan) and _NON_IFACE_HEADING_RE.search(heading_txt):
-                    continue
-                sections_to_scan.append(stripped_for_rev[hm.end() : sec_end])
-        return sections_to_scan
+        return iter_contract_interface_sections(body)
 
     @staticmethod
     def _collect_rest_http_source_files(spec_target: Path | list[Path]) -> list[Path]:
-        """Expand a file, directory, or path list into deduplicated modern REST HTTP source files."""
-        targets = [spec_target] if isinstance(spec_target, Path) else list(spec_target)
-        files: list[Path] = []
-        seen: set[Path] = set()
-        for target in targets:
-            if target.is_file():
-                if target.suffix.lower() in _REST_HTTP_SOURCE_EXTS and target not in seen:
-                    seen.add(target)
-                    files.append(target)
-            elif target.is_dir():
-                for dirpath, dirnames, filenames in os.walk(target):
-                    dirnames[:] = sorted(d for d in dirnames if d not in _REST_HTTP_SKIP_DIRS and not d.startswith("."))
-                    for fname in sorted(filenames):
-                        cand = Path(dirpath) / fname
-                        if cand.suffix.lower() in _REST_HTTP_SOURCE_EXTS and cand not in seen:
-                            seen.add(cand)
-                            files.append(cand)
-        return files
+        """Expand a file, directory, or path list into deduplicated non-test REST HTTP source files."""
+        return collect_protocol_source_files(spec_target, _REST_HTTP_SOURCE_EXTS, skip_tests=True)
 
     @staticmethod
     def _parse_doc_auth_expectation(
@@ -585,39 +524,15 @@ class ContractParityValidator:
             if key not in documented or (documented[key] is None and auth_exp is not None):
                 documented[key] = auth_exp
 
-        for sec_chunk in self._iter_contract_interface_sections(body):
-            in_table = False
-            auth_col_idx: int | None = None
-            header_seen = False
-            for raw_line in sec_chunk.splitlines():
-                stripped_line = raw_line.strip()
-                if stripped_line.startswith("|==="):
-                    in_table = not in_table
-                    auth_col_idx = None
-                    header_seen = False
-                    continue
-                if stripped_line.startswith("|"):
-                    cells = [c.strip() for c in stripped_line.split("|")[1:]]
-                    clean_cells = [c.strip("`*") for c in cells]
-                    if in_table and not header_seen:
-                        header_seen = True
-                        for idx, c in enumerate(clean_cells):
-                            if _AUTH_HEADER_RE.search(c):
-                                auth_col_idx = idx
-                                break
-                        # If this first row already looks like a header (no HTTP verb + path), skip to data rows.
-                        if not any(re.fullmatch(r"/[A-Za-z0-9._~/{}:-]*", c) for c in clean_cells) and not re.search(
-                            r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/",
-                            stripped_line,
-                        ):
-                            continue
-                    auth_cell = (
-                        clean_cells[auth_col_idx]
-                        if auth_col_idx is not None and auth_col_idx < len(clean_cells)
-                        else ""
-                    )
-                    row_auth = self._parse_doc_auth_expectation(stripped_line, auth_cell)
+        def _is_route_row(clean_cells: list[str], stripped_line: str) -> bool:
+            return any(re.fullmatch(r"/[A-Za-z0-9._~/{}:-]*", c) for c in clean_cells) or bool(
+                re.search(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/", stripped_line)
+            )
 
+        for sec_chunk in self._iter_contract_interface_sections(body):
+            for raw_line, clean_cells, auth_cell in iter_section_lines_with_auth_column(sec_chunk, _is_route_row):
+                if clean_cells is not None:
+                    row_auth = self._parse_doc_auth_expectation(raw_line.strip(), auth_cell)
                     row_methods: list[str] = []
                     row_paths: list[str] = []
                     for cell in clean_cells:
@@ -705,45 +620,33 @@ class ContractParityValidator:
             if auth_exp is None or route_key not in code_endpoints:
                 continue
             method, norm_path = route_key
-            exp_mode, exp_policies, exp_roles = auth_exp
             cs_eps = [ep for ep in code_endpoints[route_key] if ep.auth_mode is not None]
             if not cs_eps:
                 continue
             ep = cs_eps[0]
-            if exp_mode == "authorize":
-                if ep.auth_mode != "authorize":
+            assert ep.auth_mode is not None
+            for kind, val in find_auth_contradictions(auth_exp, ep.auth_mode, ep.auth_policies, ep.auth_roles):
+                if kind == "expected_authorize":
                     report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [Authorize] but code in '{display_label}' has effective auth '{ep.auth_mode}'"
+                        f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [Authorize] but code in '{display_label}' has effective auth '{val}'"
                     )
-                    continue
-                for pol in exp_policies:
-                    if pol not in ep.auth_policies:
-                        report.broken_references.append(
-                            f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [Authorize(Policy = \"{pol}\")] not matched in '{display_label}'"
-                        )
-                for role in exp_roles:
-                    if role not in ep.auth_roles:
-                        report.broken_references.append(
-                            f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [Authorize(Roles = \"{role}\")] not matched in '{display_label}'"
-                        )
-            elif exp_mode == "allow_anonymous" and ep.auth_mode == "authorize":
-                report.broken_references.append(
-                    f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [AllowAnonymous] but code in '{display_label}' enforces [Authorize]"
-                )
+                elif kind == "missing_policy":
+                    report.broken_references.append(
+                        f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [Authorize(Policy = \"{val}\")] not matched in '{display_label}'"
+                    )
+                elif kind == "missing_role":
+                    report.broken_references.append(
+                        f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [Authorize(Roles = \"{val}\")] not matched in '{display_label}'"
+                    )
+                elif kind == "expected_anonymous":
+                    report.broken_references.append(
+                        f"Contract drift in {doc.file_path.name}: REST HTTP endpoint '{method} {norm_path}' in contract '{doc.doc_id}' documents [AllowAnonymous] but code in '{display_label}' enforces [Authorize]"
+                    )
 
     def _verify_asyncapi_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
         """Verify bidirectional parity between AsyncAPI 2.x/3.x channels & operations and the contract (DLT-2026-147)."""
-        try:
-            data = safe_load_yaml(spec_file.read_text(encoding="utf-8"))
-        except (OSError, YamlError) as exc:
-            report.broken_references.append(
-                f"Invalid AsyncAPI specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
-            )
-            return
-        if not isinstance(data, dict):
-            report.broken_references.append(
-                f"Invalid AsyncAPI specification_file in {doc.file_path.name}: '{spec_file.name}' root must be a mapping"
-            )
+        data = load_contract_mapping_file(doc, spec_file, "AsyncAPI", report)
+        if data is None:
             return
 
         channels_raw = data.get("channels")
@@ -842,17 +745,8 @@ class ContractParityValidator:
         defined_methods: list[str] = []
 
         if suffix in (".yaml", ".yml", ".json"):
-            try:
-                data = safe_load_yaml(spec_file.read_text(encoding="utf-8"))
-            except (OSError, YamlError) as exc:
-                report.broken_references.append(
-                    f"Invalid JSON-RPC specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
-                )
-                return
-            if not isinstance(data, dict):
-                report.broken_references.append(
-                    f"Invalid JSON-RPC specification_file in {doc.file_path.name}: '{spec_file.name}' root must be a mapping"
-                )
+            data = load_contract_mapping_file(doc, spec_file, "JSON-RPC", report)
+            if data is None:
                 return
             raw_methods = data.get("methods")
             if isinstance(raw_methods, list):
@@ -873,40 +767,7 @@ class ContractParityValidator:
                 text = spec_file.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 return
-            if suffix == ".py":
-                # @mcp.tool("name") / @server.tool(name="name") / @mcp.tool()\nasync def func_name
-                for m_dec in re.finditer(
-                    r"@[A-Za-z_][A-Za-z0-9_.]*\.(?:tool|method|rpc_method)\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
-                    text,
-                ):
-                    args_s, fn_name = m_dec.group(1) or "", m_dec.group(2)
-                    explicit_sym = _extract_decorator_explicit_name(
-                        args_s,
-                        allow_uri=False,
-                        token_re=r"[A-Za-z0-9_./:-]+",
-                    )
-                    defined_methods.append(explicit_sym if explicit_sym else fn_name)
-                for m_reg in re.finditer(
-                    r"\.(?:register_method|register_tool|add_tool)\s*\(\s*[\"']([A-Za-z0-9_./:-]+)[\"']",
-                    text,
-                ):
-                    defined_methods.append(m_reg.group(1))
-                for m_cmp in re.finditer(
-                    r"\bmethod\s*==\s*[\"']([A-Za-z0-9_./:-]+)[\"']|\bcase\s+[\"']([A-Za-z0-9_./:-]+)[\"']\s*:",
-                    text,
-                ):
-                    defined_methods.append(m_cmp.group(1) or m_cmp.group(2))
-            else:
-                for m_ts in re.finditer(
-                    r"\.(?:tool|registerTool|method|registerMethod)\s*\(\s*[\"']([A-Za-z0-9_./:-]+)[\"']",
-                    text,
-                ):
-                    defined_methods.append(m_ts.group(1))
-                for m_cmp in re.finditer(
-                    r"\bmethod\s*===?\s*[\"']([A-Za-z0-9_./:-]+)[\"']|\bcase\s+[\"']([A-Za-z0-9_./:-]+)[\"']\s*:",
-                    text,
-                ):
-                    defined_methods.append(m_cmp.group(1) or m_cmp.group(2))
+            defined_methods.extend(extract_json_rpc_methods_from_text(suffix, text))
         else:
             return
 

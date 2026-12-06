@@ -268,7 +268,7 @@ def get_bundled_plugin_version(bundle_dir: Path | None = None) -> str:
     return get_cli_release_semver()
 
 
-def _resolve_plugin_root(project_dir: Path | None = None) -> Path:
+def resolve_plugin_root(project_dir: Path | None = None) -> Path:
     """Resolve the enclosing Git root for plugin operations in monorepos."""
     from eidos.core.workspace.project import _has_eidos_markers, find_git_root, find_repo_root
 
@@ -281,6 +281,9 @@ def _resolve_plugin_root(project_dir: Path | None = None) -> Path:
         if sub_root != git_root and _has_eidos_markers(sub_root / "eidos"):
             return git_root
     return base_dir
+
+
+_resolve_plugin_root = resolve_plugin_root
 
 
 def _resolve_installed_eidos_skill_dir(

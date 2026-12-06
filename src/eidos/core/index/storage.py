@@ -15,14 +15,65 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import orjson
 
 if TYPE_CHECKING:
     from eidos.core.spec.models import SpecDocument
+
+_T = TypeVar("_T")
+
+SQLITE_IN_CHUNK = 400
+_INACTIVE_ENTITY_STATUSES: frozenset[str] = frozenset({"deprecated", "retired", "archived", "superseded", "rejected"})
+
+
+def iter_sqlite_chunks(items: Iterable[_T], chunk_size: int = SQLITE_IN_CHUNK) -> list[list[_T]]:
+    """Split ``items`` into bounded lists well below SQLite's bound-parameter and expression-tree limits."""
+    seq = items if isinstance(items, list) else list(items)
+    step = max(1, chunk_size)
+    return [seq[i : i + step] for i in range(0, len(seq), step)]
+
+
+def escape_sql_like(raw: str) -> str:
+    """Escape ``\\``, ``%``, and ``_`` metacharacters for ``LIKE ? ESCAPE '\\'`` predicates."""
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def is_conn_read_only(conn: sqlite3.Connection) -> bool:
+    """Return True when ``conn`` has ``PRAGMA query_only = ON``."""
+    try:
+        row = conn.execute("PRAGMA query_only;").fetchone()
+        return bool(row and int(row[0]) != 0)
+    except sqlite3.Error:
+        return False
+
+
+def parse_json_dict(raw: Any) -> dict[str, Any]:
+    """Safely deserialize a JSON payload into a ``dict`` (returning ``{}`` on empty, invalid, or non-dict inputs)."""
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = orjson.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def json_dumps(obj: Any, *, sort_keys: bool = False) -> str:
+    """Serialize ``obj`` to UTF-8 JSON via ``orjson`` with ``OPT_NON_STR_KEYS`` and ``default=str``."""
+    opts = orjson.OPT_NON_STR_KEYS | (orjson.OPT_SORT_KEYS if sort_keys else 0)
+    return orjson.dumps(obj, default=str, option=opts).decode("utf-8")
+
+
+def is_active_entity_status(status: Any) -> bool:
+    """Return True when ``status`` represents an active living-specification entity."""
+    return str(status or "active").strip().lower() not in _INACTIVE_ENTITY_STATUSES
+
 
 # Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-194).
 SCHEMA_VERSION = "2.26.0"
@@ -295,13 +346,23 @@ def _format_lock_wait_message(lock_path: Path) -> str:
 _WIN_DB_LOCK_OFFSET = 4096
 
 
-def _try_os_lock(fd: int, *, blocking: bool) -> bool:
+def _is_memory_db_path(db_path: Path | None) -> bool:
+    """Return True when ``db_path`` is ``None`` or designates an in-memory SQLite database."""
+    return db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:"
+
+
+def _acquire_os_file_lock(
+    fd: int,
+    *,
+    blocking: bool = True,
+    win_offset: int = _WIN_DB_LOCK_OFFSET,
+) -> bool:
     """Acquire an OS advisory lock on ``fd``; return False if non-blocking and contended."""
     if os.name == "nt":  # pragma: no cover
         import msvcrt
 
-        # Lock byte at offset 4096 so bytes 0..4095 stay readable for _read_lock_holder without WinError 33.
-        os.lseek(fd, _WIN_DB_LOCK_OFFSET, os.SEEK_SET)
+        # Lock byte at offset 4096 so bytes 0..4095 stay readable without WinError 33.
+        os.lseek(fd, win_offset, os.SEEK_SET)
         mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
         try:
             msvcrt.locking(fd, mode, 1)
@@ -322,6 +383,36 @@ def _try_os_lock(fd: int, *, blocking: bool) -> bool:
         raise
 
 
+def _release_os_file_lock(
+    fd: int,
+    *,
+    clear_payload: bool = False,
+    win_offset: int = _WIN_DB_LOCK_OFFSET,
+) -> None:
+    """Release an OS advisory lock acquired via ``_acquire_os_file_lock``."""
+    if os.name == "nt":  # pragma: no cover
+        import msvcrt
+
+        if clear_payload:
+            with contextlib.suppress(OSError):
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, b"\n")
+        with contextlib.suppress(OSError):
+            os.lseek(fd, win_offset, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        if clear_payload:
+            with contextlib.suppress(OSError):
+                os.ftruncate(fd, 0)
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+_try_os_lock = _acquire_os_file_lock
+
+
 @contextlib.contextmanager
 def _advisory_db_lock(
     db_path: Path | None,
@@ -333,9 +424,10 @@ def _advisory_db_lock(
 
     Records holder PID metadata in ``index.db.lock`` and emits optional ``sys.stderr`` lock-wait diagnostics before blocking.
     """
-    if db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:":
+    if _is_memory_db_path(db_path):
         yield True
         return
+    assert db_path is not None
 
     lock_path = _db_lock_path(db_path)
     held: dict[Path, int] | None = getattr(_HELD_DB_LOCKS, "counts", None)
@@ -372,7 +464,7 @@ def _advisory_db_lock(
     os_locked = False
     try:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
-        os_locked = _try_os_lock(fd, blocking=False)
+        os_locked = _acquire_os_file_lock(fd, blocking=False)
         if not os_locked:
             if non_blocking:
                 with contextlib.suppress(OSError):
@@ -386,7 +478,7 @@ def _advisory_db_lock(
                 sys.stderr.write(f"{_format_lock_wait_message(lock_path)}\n")
                 sys.stderr.flush()
                 notified = True
-            os_locked = _try_os_lock(fd, blocking=True)
+            os_locked = _acquire_os_file_lock(fd, blocking=True)
         _write_lock_holder(fd)
         held[lock_path] = 1
         yield True
@@ -394,16 +486,7 @@ def _advisory_db_lock(
         if os_locked:
             held.pop(lock_path, None)
         if os_locked and fd >= 0:
-            with contextlib.suppress(OSError):
-                if os.name == "nt":  # pragma: no cover
-                    import msvcrt
-
-                    os.lseek(fd, _WIN_DB_LOCK_OFFSET, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+            _release_os_file_lock(fd)
         if fd >= 0:
             with contextlib.suppress(OSError):
                 os.close(fd)
@@ -420,12 +503,22 @@ def _resolve_conn_db_path(conn: sqlite3.Connection, fallback_db_path: Path | Non
             return None
         if main_file:
             return Path(main_file).resolve()
-    if (
-        fallback_db_path is not None
-        and str(fallback_db_path) != ":memory:"
-        and Path(fallback_db_path).name != ":memory:"
-    ):
+    if fallback_db_path is not None and not _is_memory_db_path(fallback_db_path):
         return Path(fallback_db_path).resolve()
+    return None
+
+
+def resolve_repo_root_from_conn(conn: sqlite3.Connection, fallback: Path | None = None) -> Path | None:
+    """Resolve ``repo_root`` from an explicit ``fallback`` or from ``<repo_root>/<spec_dir>/.cache/index.db``."""
+    if fallback is not None:
+        return Path(fallback).resolve()
+    db_file = _resolve_conn_db_path(conn)
+    if (
+        db_file is not None
+        and db_file.parent.name == ".cache"
+        and db_file.parent.parent.name in ("eidos", ".spec", "specs", "spec")
+    ):
+        return db_file.parents[2]
     return None
 
 
@@ -775,7 +868,7 @@ def get_cached_spec_document(
     cached_row: sqlite3.Row | dict[str, Any] | None = None,
 ) -> tuple[SpecDocument | None, str, int]:
     """Return ``(SpecDocument, sha256, mtime_ns)`` using unified in-memory and SQLite spec_validation_cache state."""
-    from eidos.core.spec.parser import _NON_ROOT_SPEC_SUBDIRS, SpecDocument, _parse_spec_content
+    from eidos.core.spec.parser import SpecDocument, _parse_spec_content, is_root_system_spec_file
 
     try:
         res_fp = file_path.resolve()
@@ -799,7 +892,7 @@ def get_cached_spec_document(
 
     if st_size == 0 and not raw_bytes:
         empty_sha = hashlib.sha256(b"").hexdigest()
-        is_root_system = file_path.name == "system.adoc" and file_path.parent.name.lower() not in _NON_ROOT_SPEC_SUBDIRS
+        is_root_system = is_root_system_spec_file(file_path)
         empty_doc = (
             SpecDocument(
                 file_path=file_path,
@@ -845,17 +938,57 @@ def get_cached_spec_document(
     return doc, sha256, mtime_ns
 
 
+@contextlib.contextmanager
+def _opportunistic_cache_read(db_path: Path | None) -> Generator[sqlite3.Connection | None, None, None]:
+    """Open a non-blocking read-only SQLite cache connection, or yield ``None`` if ``:memory:``, missing, or contended."""
+    if _is_memory_db_path(db_path):
+        yield None
+        return
+    assert db_path is not None
+    yielded = False
+    try:
+        with contextlib.closing(open_cache_connection(db_path, allow_ddl=False, sqlite_timeout=0.5)) as conn:
+            yielded = True
+            yield conn
+    except (OSError, sqlite3.Error):
+        if not yielded:
+            yield None
+
+
+@contextlib.contextmanager
+def _opportunistic_cache_write(db_path: Path | None) -> Generator[sqlite3.Connection | None, None, None]:
+    """Acquire non-blocking advisory DB lock and open an immediate write transaction, or yield ``None``."""
+    if _is_memory_db_path(db_path):
+        yield None
+        return
+    assert db_path is not None
+    yielded = False
+    try:
+        with _advisory_db_lock(db_path, non_blocking=True) as acquired:
+            if not acquired:
+                yielded = True
+                yield None
+                return
+            with (
+                contextlib.closing(open_cache_connection(db_path, sqlite_timeout=0.5)) as conn,
+                _immediate_write_transaction(conn),
+            ):
+                yielded = True
+                yield conn
+    except (OSError, sqlite3.Error):
+        if not yielded:
+            yield None
+
+
 def load_spec_validation_cache(db_path: Path) -> dict[str, sqlite3.Row]:
     """Load cached spec validation rows from ``db_path`` without blocking on DDL locks (falls back to live disk parsing)."""
     cached_rows: dict[str, sqlite3.Row] = {}
-    with (
-        contextlib.suppress(OSError, sqlite3.Error),
-        contextlib.closing(open_cache_connection(db_path, allow_ddl=False, sqlite_timeout=0.5)) as conn,
-    ):
-        for row in conn.execute(
-            "SELECT file_path, mtime_ns, sha256, schema_hash, doc_json FROM spec_validation_cache;"
-        ):
-            cached_rows[row["file_path"]] = row
+    with _opportunistic_cache_read(db_path) as conn:
+        if conn is not None:
+            for row in conn.execute(
+                "SELECT file_path, mtime_ns, sha256, schema_hash, doc_json FROM spec_validation_cache;"
+            ):
+                cached_rows[row["file_path"]] = row
     return cached_rows
 
 
@@ -867,42 +1000,34 @@ def save_spec_validation_cache(
     """Opportunistically upsert and prune ``spec_validation_cache`` entries without blocking on contended locks."""
     if not to_upsert and not deleted_keys:
         return
-    if db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:":
-        return
-    with contextlib.suppress(OSError, sqlite3.Error), _advisory_db_lock(db_path, non_blocking=True) as acquired:
-        if not acquired:
+    with _opportunistic_cache_write(db_path) as conn:
+        if conn is None:
             return
-        with (
-            contextlib.closing(open_cache_connection(db_path, sqlite_timeout=0.5)) as conn,
-            _immediate_write_transaction(conn),
-        ):
-            if deleted_keys:
-                conn.executemany(
-                    "DELETE FROM spec_validation_cache WHERE file_path = ?;",
-                    [(k,) for k in deleted_keys],
-                )
-            if to_upsert:
-                conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO spec_validation_cache
-                    (file_path, mtime_ns, sha256, schema_hash, doc_json)
-                    VALUES (?, ?, ?, ?, ?);
-                    """,
-                    to_upsert,
-                )
+        if deleted_keys:
+            conn.executemany(
+                "DELETE FROM spec_validation_cache WHERE file_path = ?;",
+                [(k,) for k in deleted_keys],
+            )
+        if to_upsert:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO spec_validation_cache
+                (file_path, mtime_ns, sha256, schema_hash, doc_json)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                to_upsert,
+            )
 
 
 def load_test_binding_cache(db_path: Path) -> dict[str, sqlite3.Row]:
     """Load cached test binding rows from ``db_path`` without blocking on DDL locks (falls back to live disk parsing)."""
     cached_rows: dict[str, sqlite3.Row] = {}
-    with (
-        contextlib.suppress(OSError, sqlite3.Error),
-        contextlib.closing(open_cache_connection(db_path, allow_ddl=False, sqlite_timeout=0.5)) as conn,
-    ):
-        for row in conn.execute(
-            "SELECT file_path, mtime_ns, sha256, functions_json, file_tokens_json FROM test_binding_cache;"
-        ):
-            cached_rows[row["file_path"]] = row
+    with _opportunistic_cache_read(db_path) as conn:
+        if conn is not None:
+            for row in conn.execute(
+                "SELECT file_path, mtime_ns, sha256, functions_json, file_tokens_json FROM test_binding_cache;"
+            ):
+                cached_rows[row["file_path"]] = row
     return cached_rows
 
 
@@ -914,33 +1039,27 @@ def save_test_binding_cache(
     """Opportunistically upsert and prune ``test_binding_cache`` entries without blocking on contended locks."""
     if not to_upsert and not deleted_keys:
         return
-    if db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:":
-        return
-    with contextlib.suppress(OSError, sqlite3.Error), _advisory_db_lock(db_path, non_blocking=True) as acquired:
-        if not acquired:
+    with _opportunistic_cache_write(db_path) as conn:
+        if conn is None:
             return
-        with (
-            contextlib.closing(open_cache_connection(db_path, sqlite_timeout=0.5)) as conn,
-            _immediate_write_transaction(conn),
-        ):
-            if deleted_keys:
-                conn.executemany(
-                    "DELETE FROM test_binding_cache WHERE file_path = ?;",
-                    [(k,) for k in deleted_keys],
-                )
-            if to_upsert:
-                conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO test_binding_cache
-                    (file_path, mtime_ns, sha256, functions_json, file_tokens_json)
-                    VALUES (?, ?, ?, ?, ?);
-                    """,
-                    to_upsert,
-                )
-            conn.execute(
-                "INSERT OR REPLACE INTO metadata (key, value) VALUES ('test_binding_cache_ver', ?);",
-                (_TEST_BINDING_CACHE_VERSION,),
+        if deleted_keys:
+            conn.executemany(
+                "DELETE FROM test_binding_cache WHERE file_path = ?;",
+                [(k,) for k in deleted_keys],
             )
+        if to_upsert:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO test_binding_cache
+                (file_path, mtime_ns, sha256, functions_json, file_tokens_json)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                to_upsert,
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata (key, value) VALUES ('test_binding_cache_ver', ?);",
+            (_TEST_BINDING_CACHE_VERSION,),
+        )
 
 
 def load_public_surface_cache(
@@ -950,27 +1069,25 @@ def load_public_surface_cache(
 ) -> dict[str, tuple[int, int, str, str]]:
     """Load cached Public Surface AST symbol rows from ``db_path`` without blocking on DDL locks."""
     cached_rows: dict[str, tuple[int, int, str, str]] = {}
-    with (
-        contextlib.suppress(OSError, sqlite3.Error),
-        contextlib.closing(open_cache_connection(db_path, allow_ddl=False, sqlite_timeout=0.5)) as conn,
-    ):
-        if extractor_version is not None:
-            cursor = conn.execute(
-                "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json "
-                "FROM public_surface_cache WHERE extractor_version = ?;",
-                (extractor_version,),
-            )
-        else:
-            cursor = conn.execute(
-                "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json FROM public_surface_cache;"
-            )
-        for row in cursor:
-            cached_rows[str(row["file_path"])] = (
-                int(row["mtime_ns"]),
-                int(row["st_size"]),
-                str(row["extractor_version"]),
-                str(row["payload_json"]),
-            )
+    with _opportunistic_cache_read(db_path) as conn:
+        if conn is not None:
+            if extractor_version is not None:
+                cursor = conn.execute(
+                    "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json "
+                    "FROM public_surface_cache WHERE extractor_version = ?;",
+                    (extractor_version,),
+                )
+            else:
+                cursor = conn.execute(
+                    "SELECT file_path, mtime_ns, st_size, extractor_version, payload_json FROM public_surface_cache;"
+                )
+            for row in cursor:
+                cached_rows[str(row["file_path"])] = (
+                    int(row["mtime_ns"]),
+                    int(row["st_size"]),
+                    str(row["extractor_version"]),
+                    str(row["payload_json"]),
+                )
     return cached_rows
 
 
@@ -982,29 +1099,23 @@ def save_public_surface_cache(
     """Opportunistically upsert and prune ``public_surface_cache`` entries without blocking on contended locks."""
     if not to_upsert and not deleted_keys:
         return
-    if db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:":
-        return
-    with contextlib.suppress(OSError, sqlite3.Error), _advisory_db_lock(db_path, non_blocking=True) as acquired:
-        if not acquired:
+    with _opportunistic_cache_write(db_path) as conn:
+        if conn is None:
             return
-        with (
-            contextlib.closing(open_cache_connection(db_path, sqlite_timeout=0.5)) as conn,
-            _immediate_write_transaction(conn),
-        ):
-            if deleted_keys:
-                conn.executemany(
-                    "DELETE FROM public_surface_cache WHERE file_path = ?;",
-                    [(k,) for k in deleted_keys],
-                )
-            if to_upsert:
-                conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO public_surface_cache
-                    (file_path, mtime_ns, st_size, extractor_version, payload_json)
-                    VALUES (?, ?, ?, ?, ?);
-                    """,
-                    to_upsert,
-                )
+        if deleted_keys:
+            conn.executemany(
+                "DELETE FROM public_surface_cache WHERE file_path = ?;",
+                [(k,) for k in deleted_keys],
+            )
+        if to_upsert:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO public_surface_cache
+                (file_path, mtime_ns, st_size, extractor_version, payload_json)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                to_upsert,
+            )
 
 
 def load_memory_freshness_cache(
@@ -1012,22 +1123,18 @@ def load_memory_freshness_cache(
 ) -> dict[str, tuple[str, str, str, str, str]]:
     """Load cached HEAD-keyed team memory freshness verdicts from ``db_path`` without blocking on DDL locks."""
     cached_rows: dict[str, tuple[str, str, str, str, str]] = {}
-    if db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:":
-        return cached_rows
-    with (
-        contextlib.suppress(OSError, sqlite3.Error),
-        contextlib.closing(open_cache_connection(db_path, allow_ddl=False, sqlite_timeout=0.5)) as conn,
-    ):
-        for row in conn.execute(
-            "SELECT memory_id, head_sha, mem_sha256, freshness, reason, checked_at FROM memory_freshness_cache;"
-        ):
-            cached_rows[str(row["memory_id"])] = (
-                str(row["head_sha"]),
-                str(row["mem_sha256"]),
-                str(row["freshness"]),
-                str(row["reason"]),
-                str(row["checked_at"]),
-            )
+    with _opportunistic_cache_read(db_path) as conn:
+        if conn is not None:
+            for row in conn.execute(
+                "SELECT memory_id, head_sha, mem_sha256, freshness, reason, checked_at FROM memory_freshness_cache;"
+            ):
+                cached_rows[str(row["memory_id"])] = (
+                    str(row["head_sha"]),
+                    str(row["mem_sha256"]),
+                    str(row["freshness"]),
+                    str(row["reason"]),
+                    str(row["checked_at"]),
+                )
     return cached_rows
 
 
@@ -1039,29 +1146,23 @@ def save_memory_freshness_cache(
     """Opportunistically upsert and prune ``memory_freshness_cache`` entries without blocking on contended locks."""
     if not to_upsert and not deleted_keys:
         return
-    if db_path is None or str(db_path) == ":memory:" or Path(db_path).name == ":memory:":
-        return
-    with contextlib.suppress(OSError, sqlite3.Error), _advisory_db_lock(db_path, non_blocking=True) as acquired:
-        if not acquired:
+    with _opportunistic_cache_write(db_path) as conn:
+        if conn is None:
             return
-        with (
-            contextlib.closing(open_cache_connection(db_path, sqlite_timeout=0.5)) as conn,
-            _immediate_write_transaction(conn),
-        ):
-            if deleted_keys:
-                conn.executemany(
-                    "DELETE FROM memory_freshness_cache WHERE memory_id = ?;",
-                    [(k,) for k in deleted_keys],
-                )
-            if to_upsert:
-                conn.executemany(
-                    """
-                    INSERT OR REPLACE INTO memory_freshness_cache
-                    (memory_id, head_sha, mem_sha256, freshness, reason, checked_at)
-                    VALUES (?, ?, ?, ?, ?, ?);
-                    """,
-                    to_upsert,
-                )
+        if deleted_keys:
+            conn.executemany(
+                "DELETE FROM memory_freshness_cache WHERE memory_id = ?;",
+                [(k,) for k in deleted_keys],
+            )
+        if to_upsert:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO memory_freshness_cache
+                (memory_id, head_sha, mem_sha256, freshness, reason, checked_at)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                to_upsert,
+            )
 
 
 def load_mermaid_validation_cache(
@@ -1070,15 +1171,13 @@ def load_mermaid_validation_cache(
 ) -> dict[str, tuple[bool, str]]:
     """Load cached Mermaid syntax validation verdicts from ``db_path`` without blocking on DDL locks."""
     cached_rows: dict[str, tuple[bool, str]] = {}
-    with (
-        contextlib.suppress(OSError, sqlite3.Error),
-        contextlib.closing(open_cache_connection(db_path, allow_ddl=False, sqlite_timeout=0.5)) as conn,
-    ):
-        for row in conn.execute(
-            "SELECT diagram_sha256, is_valid, error_message FROM mermaid_validation_cache WHERE engine_version = ?;",
-            (engine_version,),
-        ):
-            cached_rows[str(row["diagram_sha256"])] = (bool(row["is_valid"]), str(row["error_message"] or ""))
+    with _opportunistic_cache_read(db_path) as conn:
+        if conn is not None:
+            for row in conn.execute(
+                "SELECT diagram_sha256, is_valid, error_message FROM mermaid_validation_cache WHERE engine_version = ?;",
+                (engine_version,),
+            ):
+                cached_rows[str(row["diagram_sha256"])] = (bool(row["is_valid"]), str(row["error_message"] or ""))
     return cached_rows
 
 
@@ -1089,21 +1188,17 @@ def save_mermaid_validation_cache(
     """Opportunistically persist ``mermaid_validation_cache`` verdicts without blocking on contended locks."""
     if not rows:
         return
-    with contextlib.suppress(OSError, sqlite3.Error), _advisory_db_lock(db_path, non_blocking=True) as acquired:
-        if not acquired:
+    with _opportunistic_cache_write(db_path) as conn:
+        if conn is None:
             return
-        with (
-            contextlib.closing(open_cache_connection(db_path, sqlite_timeout=0.5)) as conn,
-            _immediate_write_transaction(conn),
-        ):
-            conn.executemany(
-                """
-                INSERT OR REPLACE INTO mermaid_validation_cache
-                (diagram_sha256, engine_version, is_valid, error_message)
-                VALUES (?, ?, ?, ?);
-                """,
-                rows,
-            )
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO mermaid_validation_cache
+            (diagram_sha256, engine_version, is_valid, error_message)
+            VALUES (?, ?, ?, ?);
+            """,
+            rows,
+        )
 
 
 EDGE_PROVENANCE_PRECEDENCE: dict[str, int] = {

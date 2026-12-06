@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from eidos.core.index.ast_http import _parse_cs_authorize_args
@@ -12,13 +12,14 @@ from eidos.core.spec.cli_contract_parity import (
     verify_cli_contract_commands_multi,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.parser import YamlError, safe_load_yaml
 from eidos.core.spec.schema_contract_parity import (
     CONTRAST_CUE_RE,
     check_forward_and_reverse_symbols,
     collect_protocol_source_files,
     format_spec_target_label,
     iter_contract_interface_sections,
+    iter_section_lines_with_auth_column,
+    load_contract_mapping_file,
     strip_asciidoc_comments,
     strip_c_comments,
 )
@@ -279,6 +280,29 @@ def _extract_cs_attr_auth(attr_block: str) -> tuple[str | None, tuple[str, ...],
     return ("authorize", tuple(dict.fromkeys(policies)), tuple(dict.fromkeys(roles)))
 
 
+def find_auth_contradictions(
+    doc_auth: tuple[str, tuple[str, ...], tuple[str, ...]],
+    code_mode: str,
+    code_policies: Sequence[str],
+    code_roles: Sequence[str],
+) -> list[tuple[str, str]]:
+    """Return structured ``(mismatch_kind, value)`` contradictions between documented and effective code auth."""
+    doc_mode, doc_pols, doc_roles = doc_auth
+    mismatches: list[tuple[str, str]] = []
+    if doc_mode == "authorize":
+        if code_mode != "authorize":
+            return [("expected_authorize", code_mode)]
+        for pol in doc_pols:
+            if pol not in code_policies:
+                mismatches.append(("missing_policy", pol))
+        for role in doc_roles:
+            if role not in code_roles:
+                mismatches.append(("missing_role", role))
+    elif doc_mode == "allow_anonymous" and code_mode == "authorize":
+        mismatches.append(("expected_anonymous", code_mode))
+    return mismatches
+
+
 def verify_websocket_contract(
     doc: SpecDocument,
     spec_file: Path | list[Path],
@@ -343,62 +367,40 @@ def verify_websocket_contract(
 
     # Opt-in contradiction-only authorization parity for SignalR Hub methods
     if hub_method_auth and parse_doc_auth is not None:
-        auth_header_re = re.compile(r"\b(?:auth|authorization|security|access)\b", re.IGNORECASE)
+
+        def _has_hub_method(_cells: list[str], line: str) -> bool:
+            return any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(m)}(?![A-Za-z0-9_])", line) for m in hub_method_auth)
+
         for sec_chunk in iter_contract_interface_sections(body):
-            in_table = False
-            auth_col_idx: int | None = None
-            header_seen = False
-            for raw_line in sec_chunk.splitlines():
-                stripped = raw_line.strip()
-                if not stripped:
-                    continue
-                if stripped.startswith("|==="):
-                    in_table = not in_table
-                    auth_col_idx = None
-                    header_seen = False
-                    continue
-                auth_cell = ""
-                if stripped.startswith("|"):
-                    cells = [c.strip().strip("`*") for c in stripped.split("|")[1:]]
-                    if in_table and not header_seen:
-                        header_seen = True
-                        for idx, c in enumerate(cells):
-                            if auth_header_re.search(c):
-                                auth_col_idx = idx
-                                break
-                        continue
-                    if auth_col_idx is not None and auth_col_idx < len(cells):
-                        auth_cell = cells[auth_col_idx]
+            for raw_line, _cells, auth_cell in iter_section_lines_with_auth_column(sec_chunk, _has_hub_method):
                 auth_exp = parse_doc_auth(raw_line, auth_cell)
                 if auth_exp is None:
                     continue
-                doc_mode, doc_pols, doc_roles = auth_exp
                 for mname, (code_mode, code_pols, code_roles) in hub_method_auth.items():
                     if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(mname)}(?![A-Za-z0-9_])", raw_line):
                         continue
-                    if doc_mode == "authorize" and code_mode == "allow_anonymous":
-                        report.broken_references.append(
-                            f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents authorization "
-                            f"but code marks it [AllowAnonymous] in '{target_label}'"
-                        )
-                    elif doc_mode == "allow_anonymous" and code_mode == "authorize":
-                        report.broken_references.append(
-                            f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents anonymous access "
-                            f"but code requires [Authorize] in '{target_label}'"
-                        )
-                    elif doc_mode == "authorize" and code_mode == "authorize":
-                        for pol in doc_pols:
-                            if pol not in code_pols:
-                                report.broken_references.append(
-                                    f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents policy '{pol}' "
-                                    f"not present on [Authorize] in '{target_label}'"
-                                )
-                        for role in doc_roles:
-                            if role not in code_roles:
-                                report.broken_references.append(
-                                    f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents role '{role}' "
-                                    f"not present on [Authorize] in '{target_label}'"
-                                )
+                    for kind, val in find_auth_contradictions(auth_exp, code_mode, code_pols, code_roles):
+                        if kind == "expected_authorize":
+                            detail = "[AllowAnonymous]" if val == "allow_anonymous" else f"effective auth '{val}'"
+                            report.broken_references.append(
+                                f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents authorization "
+                                f"but code marks it {detail} in '{target_label}'"
+                            )
+                        elif kind == "expected_anonymous":
+                            report.broken_references.append(
+                                f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents anonymous access "
+                                f"but code requires [Authorize] in '{target_label}'"
+                            )
+                        elif kind == "missing_policy":
+                            report.broken_references.append(
+                                f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents policy '{val}' "
+                                f"not present on [Authorize] in '{target_label}'"
+                            )
+                        elif kind == "missing_role":
+                            report.broken_references.append(
+                                f"Contract auth drift in {doc.file_path.name}: SignalR hub method '{mname}' documents role '{val}' "
+                                f"not present on [Authorize] in '{target_label}'"
+                            )
 
 
 def _extract_decorator_explicit_name(args_s: str, *, allow_uri: bool, token_re: str) -> str | None:
@@ -413,48 +415,81 @@ def _extract_decorator_explicit_name(args_s: str, *, allow_uri: bool, token_re: 
     return None
 
 
+def _scan_registered_handler_symbols(
+    suffix: str,
+    text: str,
+    *,
+    py_decorators: str,
+    py_registrations: str,
+    js_registrations: str,
+    allow_uri: bool,
+    token_re: str,
+) -> list[tuple[str, str]]:
+    """Scan Python decorator/registration calls or JS/TS ``.tool``/``.registerTool`` calls returning ``(verb, symbol)``."""
+    found: list[tuple[str, str]] = []
+    if suffix == ".py":
+        for m_dec in re.finditer(
+            rf"@[A-Za-z_][A-Za-z0-9_.]*\.({py_decorators})\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
+            text,
+        ):
+            kind, args_s, fn_name = m_dec.group(1), m_dec.group(2) or "", m_dec.group(3)
+            explicit_sym = _extract_decorator_explicit_name(args_s, allow_uri=allow_uri, token_re=token_re)
+            found.append((kind, explicit_sym if explicit_sym else fn_name))
+        for m_reg in re.finditer(rf"\.({py_registrations})\s*\(\s*[\"']({token_re})[\"']", text):
+            found.append((m_reg.group(1), m_reg.group(2)))
+    else:
+        for m_ts in re.finditer(rf"\.({js_registrations})\s*\(\s*[\"']({token_re})[\"']", text):
+            found.append((m_ts.group(1), m_ts.group(2)))
+    return found
+
+
 def extract_mcp_symbols_from_text(suffix: str, text: str) -> tuple[list[str], list[str], list[str]]:
     """Extract (tools, resources, prompts) from Python or JS/TS MCP server source code."""
     tools: list[str] = []
     resources: list[str] = []
     prompts: list[str] = []
-    if suffix == ".py":
-        for m_dec in re.finditer(
-            r"@[A-Za-z_][A-Za-z0-9_.]*\.(tool|resource|prompt)\s*(?:\(((?:[^()]|\([^()]*\))*)\))?\s*\r?\n\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)",
-            text,
-        ):
-            kind, args_s, fn_name = m_dec.group(1), m_dec.group(2) or "", m_dec.group(3)
-            explicit_sym = _extract_decorator_explicit_name(
-                args_s,
-                allow_uri=True,
-                token_re=r"[A-Za-z0-9_./:{}-]+",
-            )
-            sym = explicit_sym if explicit_sym else fn_name
-            {"tool": tools, "resource": resources, "prompt": prompts}[kind].append(sym)
-        for m_reg in re.finditer(
-            r"\.(add_tool|register_tool|add_resource|register_resource|add_prompt|register_prompt)\s*\(\s*[\"']([A-Za-z0-9_./:{}-]+)[\"']",
-            text,
-        ):
-            verb, sym = m_reg.group(1), m_reg.group(2)
-            if "tool" in verb:
-                tools.append(sym)
-            elif "resource" in verb:
-                resources.append(sym)
-            else:
-                prompts.append(sym)
-    else:
-        for m_ts in re.finditer(
-            r"\.(tool|registerTool|resource|registerResource|prompt|registerPrompt)\s*\(\s*[\"']([A-Za-z0-9_./:{}-]+)[\"']",
-            text,
-        ):
-            verb, sym = m_ts.group(1), m_ts.group(2)
-            if "tool" in verb.lower():
-                tools.append(sym)
-            elif "resource" in verb.lower():
-                resources.append(sym)
-            else:
-                prompts.append(sym)
+    for verb, sym in _scan_registered_handler_symbols(
+        suffix,
+        text,
+        py_decorators="tool|resource|prompt",
+        py_registrations="add_tool|register_tool|add_resource|register_resource|add_prompt|register_prompt",
+        js_registrations="tool|registerTool|resource|registerResource|prompt|registerPrompt",
+        allow_uri=True,
+        token_re=r"[A-Za-z0-9_./:{}-]+",
+    ):
+        v_low = verb.lower()
+        if "tool" in v_low:
+            tools.append(sym)
+        elif "resource" in v_low:
+            resources.append(sym)
+        else:
+            prompts.append(sym)
     return tools, resources, prompts
+
+
+def extract_json_rpc_methods_from_text(suffix: str, text: str) -> list[str]:
+    """Extract JSON-RPC / MCP stdio method & tool names from Python or JS/TS handler source code."""
+    token_re = r"[A-Za-z0-9_./:-]+"
+    methods = [
+        sym
+        for _verb, sym in _scan_registered_handler_symbols(
+            suffix,
+            text,
+            py_decorators="tool|method|rpc_method",
+            py_registrations="register_method|register_tool|add_tool",
+            js_registrations="tool|registerTool|method|registerMethod",
+            allow_uri=False,
+            token_re=token_re,
+        )
+    ]
+    cmp_pat = (
+        rf"\bmethod\s*==\s*[\"']({token_re})[\"']|\bcase\s+[\"']({token_re})[\"']\s*:"
+        if suffix == ".py"
+        else rf"\bmethod\s*===?\s*[\"']({token_re})[\"']|\bcase\s+[\"']({token_re})[\"']\s*:"
+    )
+    for m_cmp in re.finditer(cmp_pat, text):
+        methods.append(m_cmp.group(1) or m_cmp.group(2))
+    return methods
 
 
 def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
@@ -467,17 +502,8 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
     for path in source_files:
         suffix = path.suffix.lower()
         if suffix in (".json", ".yaml", ".yml"):
-            try:
-                data = safe_load_yaml(path.read_text(encoding="utf-8"))
-            except (OSError, YamlError) as exc:
-                report.broken_references.append(
-                    f"Invalid MCP specification_file in {doc.file_path.name}: '{path.name}' failed to parse ({exc})"
-                )
-                return
-            if not isinstance(data, dict):
-                report.broken_references.append(
-                    f"Invalid MCP specification_file in {doc.file_path.name}: '{path.name}' root must be a mapping"
-                )
+            data = load_contract_mapping_file(doc, path, "MCP", report)
+            if data is None:
                 return
             for section, name_keys in (
                 ("tools", ("name",)),

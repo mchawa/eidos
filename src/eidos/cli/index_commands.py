@@ -1,26 +1,44 @@
 """Architectural knowledge graph commands (`eidos index ...`)."""
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, TypeVar
 
-import orjson
 import typer
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
+    _escape_glob_brackets,
+    _has_cli_glob_magic,
     _looks_like_path_hint,
     console,
     echo_json,
+    ensure_single_subproject_hints,
+    fail_cli,
     format_rel_eidos_paths,
+    has_eidos_markers,
     is_explicit_cli_path,
     load_cli_repo_config,
+    normalize_cli_repo_paths,
     require_cli_eidos_dir,
+    resolve_cli_repo_root,
     resolve_param_from_config,
+    route_git_diff_subproject,
 )
+from eidos.core.index.context_globs import split_brace_aware_csv
 from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.index.storage import normalize_confidence_level, provenance_to_confidence
-from eidos.core.workspace.project import discover_nested_subproject_roots, find_repo_root
+from eidos.core.workspace.project import (
+    STANDARD_EXCLUDED_DIRS,
+    discover_nested_subproject_roots,
+    expand_brace_globs,
+    is_excluded_by_config,
+    normalize_rel_path,
+)
+
+_T = TypeVar("_T")
 
 
 def _nested_subproject_hints(path: Path | None) -> list[str]:
@@ -29,6 +47,113 @@ def _nested_subproject_hints(path: Path | None) -> list[str]:
         return []
     nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd())]
     return format_rel_eidos_paths(nested) if nested else []
+
+
+def _print_nested_subproject_tip(
+    nested_hints: list[str],
+    *,
+    action_hint: str = "query them with '--path <subproject>/eidos'",
+    leading_newline: bool = False,
+) -> None:
+    """Print a dim Rich tip when nested monorepo sub-projects exist alongside the queried root."""
+    if not nested_hints:
+        return
+    prefix = "\n" if leading_newline else ""
+    console.print(
+        f"{prefix}[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — {action_hint}.[/dim]"
+    )
+
+
+def _run_with_semantic_progress(mode: str, *, json_output: bool, fn: Callable[[], _T]) -> _T:
+    """Execute ``fn`` inside ``_semantic_cli_progress`` when human Rich output is enabled."""
+    from eidos.core.index.semantic import _semantic_cli_progress
+
+    with _semantic_cli_progress(console=console, mode=mode, enabled=not json_output):
+        return fn()
+
+
+def _print_semantic_sync_summary(sem_res: dict[str, Any]) -> None:
+    """Render the shared Rich summary line for semantic embedding synchronization."""
+    console.print(
+        f"[bold green]✓ Synchronized semantic embeddings in {sem_res['duration_ms']:.2f}ms.[/bold green] "
+        f"[dim](Encoded {sem_res['encoded_entities']}, reused {sem_res['reused_entities']} cached, pruned {sem_res['pruned_orphans']})[/dim]"
+    )
+
+
+def _expand_affected_test_file_targets(
+    split_files: list[str],
+    repo_root: Path,
+    ws_exclude: tuple[str, ...],
+) -> list[str]:
+    """Normalize and expand ``affected-tests --file`` paths and ``{a,b}`` brace globs relative to ``repo_root``."""
+    norm_inputs = normalize_cli_repo_paths(split_files, repo_root, allow_cwd_glob_fallback=True)
+    changed: list[str] = []
+    resolved_root = repo_root.resolve()
+    for item in norm_inputs:
+        norm_f = normalize_rel_path(item)
+        if not norm_f or norm_f == ".":
+            continue
+        if not _has_cli_glob_magic(norm_f) or (resolved_root / norm_f).is_file():
+            if not (ws_exclude and is_excluded_by_config(norm_f, ws_exclude)) and norm_f not in changed:
+                changed.append(norm_f)
+            continue
+        variants = expand_brace_globs(norm_f)
+        matched_for_item: list[str] = []
+        excluded_existing = False
+        for variant in variants:
+            if not any(ch in variant for ch in ("*", "?")) and (resolved_root / variant).is_file():
+                nv = normalize_rel_path(variant)
+                if any(part in STANDARD_EXCLUDED_DIRS for part in nv.split("/")) or (
+                    ws_exclude and is_excluded_by_config(nv, ws_exclude)
+                ):
+                    excluded_existing = True
+                    continue
+                if nv and nv not in matched_for_item:
+                    matched_for_item.append(nv)
+                continue
+            try:
+                candidates = sorted(resolved_root.glob(variant))
+                if (
+                    not any(c.is_file() for c in candidates)
+                    and "[" in variant
+                    and any(ch in variant for ch in ("*", "?"))
+                ):
+                    escaped_variant = _escape_glob_brackets(variant)
+                    if escaped_variant != variant:
+                        candidates = sorted(resolved_root.glob(escaped_variant))
+            except (OSError, ValueError, NotImplementedError):
+                candidates = []
+            for cand in candidates:
+                if not cand.is_file():
+                    continue
+                try:
+                    rel_parts = cand.resolve().relative_to(resolved_root).parts
+                except ValueError:
+                    continue
+                if any(part in STANDARD_EXCLUDED_DIRS for part in rel_parts):
+                    excluded_existing = True
+                    continue
+                rel_posix = "/".join(rel_parts)
+                if ws_exclude and is_excluded_by_config(rel_posix, ws_exclude):
+                    excluded_existing = True
+                    continue
+                if rel_posix not in matched_for_item:
+                    matched_for_item.append(rel_posix)
+        if matched_for_item:
+            for rel_posix in sorted(matched_for_item):
+                if rel_posix not in changed:
+                    changed.append(rel_posix)
+        elif not excluded_existing:
+            for variant in variants:
+                nv = normalize_rel_path(variant)
+                if (
+                    nv
+                    and not any(part in STANDARD_EXCLUDED_DIRS for part in nv.split("/"))
+                    and not (ws_exclude and is_excluded_by_config(nv, ws_exclude))
+                    and nv not in changed
+                ):
+                    changed.append(nv)
+    return changed
 
 
 def _format_semantic_error_cell(eidos_dir: Path, last_err: object, log_path_raw: object) -> str:
@@ -245,9 +370,8 @@ def index_sync_cmd(
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
-    from eidos.core.index.semantic import _semantic_cli_progress
 
-    with _semantic_cli_progress(console=console, mode="sync", enabled=not json_output):
+    def _sync_action() -> None:
         stats = idx.sync(force=force)
 
         if not json_output:
@@ -277,10 +401,7 @@ def index_sync_cmd(
                     sem_res = idx.sync_semantic(force=False)
                     sem_payload = {"status": "synchronized", **sem_res}
                     if not json_output:
-                        console.print(
-                            f"[bold green]✓ Synchronized semantic embeddings in {sem_res['duration_ms']:.2f}ms.[/bold green] "
-                            f"[dim](Encoded {sem_res['encoded_entities']}, reused {sem_res['reused_entities']} cached, pruned {sem_res['pruned_orphans']})[/dim]"
-                        )
+                        _print_semantic_sync_summary(sem_res)
             except Exception as exc:
                 sem_payload = {"status": "error", "error": str(exc)}
                 if not json_output:
@@ -303,6 +424,8 @@ def index_sync_cmd(
                     "semantic": sem_payload,
                 }
             )
+
+    _run_with_semantic_progress("sync", json_output=json_output, fn=_sync_action)
 
 
 @index_app.command("search")
@@ -346,16 +469,12 @@ def index_search_cmd(
         payload: dict[str, object] = {"query": query, "count": len(results), "results": results}
         if nested_hints:
             payload["nested_subprojects"] = nested_hints
-        typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(payload)
         return
 
     if not results:
         console.print(f"[yellow]No architectural specifications matched query: '{query}'[/yellow]")
-        if nested_hints:
-            console.print(
-                f"[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — "
-                f"query them with '--path <subproject>/eidos'.[/dim]"
-            )
+        _print_nested_subproject_tip(nested_hints)
         return
 
     table = Table(title=f"Architectural Search Results for '{query}' ({len(results)} matches)", show_header=True)
@@ -409,11 +528,7 @@ def index_blast_radius_cmd(
     try:
         norm_confidence = normalize_confidence_level(min_confidence)
     except ValueError as exc:
-        if json_output:
-            echo_json({"error": str(exc)})
-        else:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+        fail_cli(str(exc), json_output=json_output)
 
     is_path_target = _looks_like_path_hint(symbol_or_path)
     path_hints = [symbol_or_path] if (is_path_target and not is_explicit_cli_path(path)) else None
@@ -422,10 +537,7 @@ def index_blast_radius_cmd(
     idx = get_architectural_index(eidos_dir=eidos_dir)
     effective_target = symbol_or_path
     if is_path_target:
-        resolved_eidos = eidos_dir.resolve()
-        repo_root = (
-            resolved_eidos.parent if resolved_eidos.name == "eidos" else find_repo_root(resolved_eidos)
-        ).resolve()
+        repo_root = resolve_cli_repo_root(eidos_dir).resolve()
         raw_p = Path(symbol_or_path)
         abs_p = raw_p.resolve() if raw_p.is_absolute() else (Path.cwd().resolve() / raw_p).resolve()
         if abs_p.is_relative_to(repo_root) and (abs_p.exists() or not (repo_root / raw_p).exists()):
@@ -521,11 +633,11 @@ def index_repo_map_cmd(
         echo_json(payload)
     else:
         console.print(repo_map)
-        if nested_hints:
-            console.print(
-                f"\n[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — "
-                f"run 'eidos index repo-map --path <subproject>/eidos' to inspect each.[/dim]"
-            )
+        _print_nested_subproject_tip(
+            nested_hints,
+            action_hint="run 'eidos index repo-map --path <subproject>/eidos' to inspect each",
+            leading_newline=True,
+        )
 
 
 @index_app.command("find-symbol")
@@ -568,11 +680,7 @@ def index_find_symbol_cmd(
 
     if not matches:
         console.print(f"[yellow]No symbols found matching '{query}'.[/yellow]")
-        if nested_hints:
-            console.print(
-                f"[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — "
-                f"query them with '--path <subproject>/eidos'.[/dim]"
-            )
+        _print_nested_subproject_tip(nested_hints)
         return
 
     table = Table(title=f"Code Symbols matching '{query}' ({len(matches)} matches)", show_header=True)
@@ -645,11 +753,7 @@ def index_find_references_cmd(
 
     if not refs:
         console.print(f"[yellow]No AST references found for '{escape(symbol)}'.[/yellow]")
-        if nested_hints:
-            console.print(
-                f"[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — "
-                f"query them with '--path <subproject>/eidos'.[/dim]"
-            )
+        _print_nested_subproject_tip(nested_hints)
         return
 
     table = Table(title=f"AST References to '{escape(symbol)}' ({len(refs)} sites)", show_header=True)
@@ -748,17 +852,14 @@ def index_semantic_cmd(
         return
 
     if act == "setup":
-        from eidos.core.index.semantic import _semantic_cli_progress
-
         try:
-            with _semantic_cli_progress(console=console, mode="setup", enabled=not json_output):
-                res = idx.setup_semantic(variant=eff_model, force=force)
+            res = _run_with_semantic_progress(
+                "setup",
+                json_output=json_output,
+                fn=lambda: idx.setup_semantic(variant=eff_model, force=force),
+            )
         except Exception as exc:
-            if json_output:
-                echo_json({"error": str(exc)})
-            else:
-                console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=1) from exc
+            fail_cli(str(exc), json_output=json_output)
         if json_output:
             echo_json(res)
         else:
@@ -769,32 +870,21 @@ def index_semantic_cmd(
         return
 
     if act == "sync":
-        from eidos.core.index.semantic import _semantic_cli_progress
-
         try:
-            with _semantic_cli_progress(console=console, mode="sync", enabled=not json_output):
-                res = idx.sync_semantic(force=force)
+            res = _run_with_semantic_progress(
+                "sync",
+                json_output=json_output,
+                fn=lambda: idx.sync_semantic(force=force),
+            )
         except Exception as exc:
-            if json_output:
-                echo_json({"error": str(exc)})
-            else:
-                console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=1) from exc
+            fail_cli(str(exc), json_output=json_output)
         if json_output:
             echo_json(res)
         else:
-            console.print(
-                f"[bold green]✓ Synchronized semantic embeddings in {res['duration_ms']:.2f}ms.[/bold green] "
-                f"[dim](Encoded {res['encoded_entities']}, reused {res['reused_entities']} cached, pruned {res['pruned_orphans']})[/dim]"
-            )
+            _print_semantic_sync_summary(res)
         return
 
-    msg = f"Unknown semantic action '{action}'. Expected one of: status, setup, sync."
-    if json_output:
-        echo_json({"error": msg})
-    else:
-        console.print(f"[bold red]Error:[/bold red] {msg}")
-    raise typer.Exit(code=1)
+    fail_cli(f"Unknown semantic action '{action}'. Expected one of: status, setup, sync.", json_output=json_output)
 
 
 @index_app.command("health")
@@ -812,15 +902,13 @@ def index_health_cmd(
     ),
 ):
     """Display an architecture governance health scorecard across source ownership, Public Surface, contracts, invariants, warnings, and ratchet debt."""
-    from eidos.cli._shared import load_cli_repo_config
-
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     health = idx.get_governance_health()
 
     if json_output:
-        typer.echo(orjson.dumps(health, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(health)
         return
 
     src = health["source_ownership"]
@@ -891,8 +979,6 @@ def index_health_cmd(
     console.print(table)
 
     if hotspots:
-        from rich.markup import escape as rich_escape
-
         hs_table = Table(
             title="Top Architectural Hotspots (Advisory)",
             show_header=True,
@@ -910,7 +996,7 @@ def index_health_cmd(
             color = "red" if lvl == "high" else ("yellow" if lvl == "medium" else "green")
             hs_table.add_row(
                 str(h.get("entity_id") or ""),
-                rich_escape(str(h.get("title") or "")),
+                escape(str(h.get("title") or "")),
                 f"[{color}]{float(h.get('risk_score') or 0.0):.1f} ({lvl})[/{color}]",
                 f"{int(h.get('commit_count') or 0)}",
                 f"{int(h.get('incoming_fan_in') or 0)} ({int(h.get('incoming_ref_count') or 0)} refs)",
@@ -998,12 +1084,10 @@ def index_eval_cmd(
     """Evaluate retrieval localization quality (Recall@K, MRR, Hit@Budget, blind spots) by replaying local Git commit history."""
     tier_norm = tier.strip().lower()
     if tier_norm not in ("anchor", "guardrails", "deep"):
-        msg = f"Invalid --tier '{tier}'. Expected one of: anchor, guardrails, deep."
-        if json_output:
-            echo_json({"error": msg})
-        else:
-            console.print(f"[bold red]Error:[/bold red] {msg}")
-        raise typer.Exit(code=1)
+        fail_cli(
+            f"Invalid --tier '{tier}'. Expected one of: anchor, guardrails, deep.",
+            json_output=json_output,
+        )
 
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
@@ -1019,7 +1103,7 @@ def index_eval_cmd(
     )
 
     if json_output:
-        typer.echo(orjson.dumps(result, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(result)
         return
 
     status = str(result.get("status") or "")
@@ -1140,92 +1224,43 @@ def index_affected_tests_cmd(
     ),
 ):
     """Select deterministic diff-scoped affected tests across invariant bindings, AST test imports, downstream dependents, and co-change siblings."""
-    from eidos.cli._shared import (
-        discover_workspace_eidos_dirs,
-        format_rel_eidos_paths,
-        has_eidos_markers,
-        resolve_git_diff_workspace_eidos_dirs,
-        resolve_hint_eidos_dirs,
-    )
     from eidos.core.index.affected_tests import SUPPORTED_AFFECTED_TEST_FORMATS, format_affected_tests
-    from eidos.core.workspace.project import is_excluded_by_config, normalize_rel_path
     from eidos.vcs.diff import GitResolutionError, get_git_diff_files
 
     if fmt is not None and fmt.strip().lower() not in SUPPORTED_AFFECTED_TEST_FORMATS:
         valid_str = ", ".join(sorted(SUPPORTED_AFFECTED_TEST_FORMATS))
-        msg = f"Invalid --format '{fmt}'. Expected one of: {valid_str}."
-        if json_output:
-            typer.echo(orjson.dumps({"error": msg}).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {escape(msg)}")
-        raise typer.Exit(code=1)
+        fail_cli(f"Invalid --format '{fmt}'. Expected one of: {valid_str}.", json_output=json_output)
 
     eff_fmt = "json" if json_output else (fmt.strip().lower() if fmt is not None else None)
     is_json_mode = eff_fmt == "json"
 
-    split_files: list[str] = []
-    for raw_f in files or ():
-        for part in str(raw_f).split(","):
-            cleaned = part.strip()
-            if cleaned:
-                split_files.append(cleaned)
+    split_files = [part for raw_f in (files or ()) for part in split_brace_aware_csv(str(raw_f)) if part]
 
     use_uncommitted = uncommitted or (not split_files and base is None)
     effective_path = path
 
     if split_files and not is_explicit_cli_path(path):
-        spanned = resolve_hint_eidos_dirs(split_files)
-        if len(spanned) > 1:
-            rel_spanned = format_rel_eidos_paths(spanned)
-            msg = (
-                f"Files span multiple sub-projects ({', '.join(rel_spanned)}). "
-                "Pass '--path <subproject>/eidos' to select one."
-            )
-            if is_json_mode:
-                typer.echo(orjson.dumps({"error": msg, "discovered_subprojects": rel_spanned}).decode("utf-8"))
-            else:
-                console.print(f"[bold red]Error:[/bold red] {escape(msg)}")
-            raise typer.Exit(code=1)
+        ensure_single_subproject_hints(split_files, json_output=is_json_mode, subject="files")
 
     if (use_uncommitted or base is not None) and not split_files and not is_explicit_cli_path(path):
-        workspace_projects = discover_workspace_eidos_dirs()
-        has_root_eidos = has_eidos_markers(Path("eidos"))
-        if len(workspace_projects) > 1 or (workspace_projects and not has_root_eidos):
-            try:
-                dirty_projects = resolve_git_diff_workspace_eidos_dirs(
-                    base_ref=base,
-                    head_ref=head,
-                    uncommitted=use_uncommitted,
-                    eidos_dirs=workspace_projects,
-                )
-            except GitResolutionError as exc:
-                if is_json_mode:
-                    typer.echo(orjson.dumps({"error": str(exc)}).decode("utf-8"))
-                else:
-                    console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
-                raise typer.Exit(code=1) from None
-            if len(dirty_projects) == 1:
-                effective_path = dirty_projects[0]
-            elif len(dirty_projects) > 1:
-                rel_dirty = format_rel_eidos_paths(dirty_projects)
-                msg = (
-                    f"Changes span multiple sub-projects ({', '.join(rel_dirty)}). "
-                    "Pass '--path <subproject>/eidos' to select one."
-                )
-                if is_json_mode:
-                    typer.echo(orjson.dumps({"error": msg, "discovered_subprojects": rel_dirty}).decode("utf-8"))
-                else:
-                    console.print(f"[bold red]Error:[/bold red] {escape(msg)}")
-                raise typer.Exit(code=1)
-            elif not has_root_eidos:
-                # No dirty files across any sub-project in a rootless monorepo -> clean empty result
-                if eff_fmt is not None:
-                    out_empty = format_affected_tests([], eff_fmt, changed_files=[], include_cochange=cochange)
-                    if out_empty:
-                        typer.echo(out_empty)
-                else:
-                    console.print("[dim]No changed files found; 0 affected tests.[/dim]")
-                return
+        routed_dir, ws_dirs = route_git_diff_subproject(
+            path,
+            base_ref=base,
+            head_ref=head,
+            uncommitted=use_uncommitted,
+            json_output=is_json_mode,
+        )
+        if routed_dir is not None:
+            effective_path = routed_dir
+        elif ws_dirs and not has_eidos_markers(Path("eidos")):
+            # No dirty files across any sub-project in a rootless monorepo -> clean empty result
+            if eff_fmt is not None:
+                out_empty = format_affected_tests([], eff_fmt, changed_files=[], include_cochange=cochange)
+                if out_empty:
+                    typer.echo(out_empty)
+            else:
+                console.print("[dim]No changed files found; 0 affected tests.[/dim]")
+            return
 
     hint_files = split_files if (split_files and not is_explicit_cli_path(effective_path)) else None
     eidos_dir = require_cli_eidos_dir(effective_path, hint_files=hint_files, json_output=is_json_mode)
@@ -1234,20 +1269,11 @@ def index_affected_tests_cmd(
     ws_exclude = tuple(repo_cfg.workspace.exclude)
 
     resolved_eidos = eidos_dir.resolve()
-    repo_root = (resolved_eidos.parent if resolved_eidos.name == "eidos" else find_repo_root(resolved_eidos)).resolve()
-    cwd_res = Path.cwd().resolve()
+    repo_root = resolve_cli_repo_root(resolved_eidos).resolve()
 
-    changed_files: list[str] = []
-    if split_files:
-        for raw_f in split_files:
-            p_f = Path(raw_f)
-            abs_cand = p_f.resolve() if p_f.is_absolute() else (cwd_res / p_f).resolve()
-            if abs_cand.is_relative_to(repo_root) and (abs_cand.exists() or not (repo_root / p_f).exists()):
-                norm_f = normalize_rel_path(abs_cand.relative_to(repo_root).as_posix())
-            else:
-                norm_f = normalize_rel_path(raw_f)
-            if norm_f and norm_f not in changed_files:
-                changed_files.append(norm_f)
+    changed_files: list[str] = (
+        _expand_affected_test_file_targets(split_files, repo_root, ws_exclude) if split_files else []
+    )
 
     if use_uncommitted or base is not None:
         try:
@@ -1260,11 +1286,7 @@ def index_affected_tests_cmd(
                 eidos_dir=resolved_eidos,
             )
         except GitResolutionError as exc:
-            if is_json_mode:
-                typer.echo(orjson.dumps({"error": str(exc)}).decode("utf-8"))
-            else:
-                console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
-            raise typer.Exit(code=1) from None
+            fail_cli(str(exc), json_output=is_json_mode)
         for df in diff_files:
             norm_df = normalize_rel_path(df)
             if (

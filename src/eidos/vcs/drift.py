@@ -18,18 +18,23 @@ from eidos.core.index.context_memories import (
     resolve_memory_freshness_batch,
 )
 from eidos.core.index.graph_index import get_architectural_index
-from eidos.core.index.storage import get_cached_spec_document
+from eidos.core.index.storage import get_cached_spec_document, iter_sqlite_chunks
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator, ValidationReport
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
-from eidos.core.workspace.project import expand_brace_globs, find_git_root, is_generated_or_vendored, match_path_pattern
+from eidos.core.workspace.project import (
+    discover_container_package_paths,
+    expand_brace_globs,
+    find_git_root,
+    is_generated_or_vendored,
+    match_path_pattern,
+)
 from eidos.vcs.consumers import find_untouched_consumers
 from eidos.vcs.diff import (
     POLYGLOT_TEST_PATTERNS,
     ChangedFilesClassification,
     GitResolutionError,
-    _discover_container_package_paths,
     _get_file_versions,
     _get_files_versions_batch,
     _resolve_base_and_merge_base,
@@ -213,9 +218,7 @@ def find_affected_memories(
             # Expand leaf touched CMP-* components to their owning parent CNT-* container IDs
             # and resolve modified spec file paths to their entity IDs.
             if touched_set:
-                touched_list = sorted(touched_set)
-                for start in range(0, len(touched_list), 400):
-                    batch = touched_list[start : start + 400]
+                for batch in iter_sqlite_chunks(sorted(touched_set)):
                     ph = ",".join("?" for _ in batch)
                     for row in conn.execute(
                         f"SELECT json_extract(data_json, '$.container') AS parent_cnt FROM entities WHERE UPPER(id) IN ({ph});",
@@ -226,8 +229,7 @@ def find_affected_memories(
                             touched_set.add(parent_cnt)
             spec_changed = [p for p in norm_changed if p.lower().endswith(".adoc")]
             if spec_changed:
-                for start in range(0, len(spec_changed), 400):
-                    batch = spec_changed[start : start + 400]
+                for batch in iter_sqlite_chunks(spec_changed):
                     ph = ",".join("?" for _ in batch)
                     for row in conn.execute(
                         f"SELECT id FROM entities WHERE replace(file_path, '\\', '/') IN ({ph}) AND type NOT IN ('agent/memory', 'delta/mutation', 'invariant');",
@@ -426,7 +428,7 @@ def detect_drift(
                 uncommitted=effective_uncommitted,
                 merge_base=resolved_mb,
             )
-        head_pkg_paths = _discover_container_package_paths(eval_eidos) if eval_eidos.exists() else None
+        head_pkg_paths = discover_container_package_paths(eval_eidos) if eval_eidos.exists() else None
         classification = classify_changed_files(
             changed_files,
             repo_root=eval_root,

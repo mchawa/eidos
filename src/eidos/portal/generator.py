@@ -7,6 +7,12 @@ from typing import Any
 
 import orjson
 
+from eidos.core.spec.models import ValidationReport
+from eidos.core.spec.parser import (
+    extract_asciidoc_section_summary,
+    scan_asciidoc_h2_sections,
+    strip_asciidoc_comments,
+)
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import load_project, resolve_spec_and_repo_roots
 from eidos.portal.mermaid import (
@@ -24,6 +30,86 @@ from eidos.portal.mermaid import (
 from eidos.portal.mermaid import (
     _sanitize_mermaid_block as _sanitize_mermaid_block,
 )
+
+_ADOC_DELIM_BLOCK_RE = re.compile(r"^(?:-{4,}|\.{4,}|\+{4,}|={4,}|\*{4,}|_{4,})$")
+_MD_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
+_ANY_ADOC_HEADING_RE = re.compile(r"^==+[ \t]+(.+?)[ \t]*$")
+_ADOC_ATTR_BLOCK_RE = re.compile(r"^\[[^\]]+\]$")
+
+_INVARIANT_DOC_DEFAULTS: dict[str, tuple[str, str, str]] = {
+    "product/policy": ("policy", "governance", "Policy invariant rule."),
+    "product/capability": ("capability", "capability", ""),
+    "design/ui-component": ("ui_component", "design", "UI component invariant."),
+    "tech/component": ("component", "architecture", "Component technical invariant."),
+}
+_DEFAULT_INVARIANT_META: tuple[str, str, str] = (
+    "container",
+    "architecture",
+    "Container operational invariant.",
+)
+
+
+def _add_unique(lst: list[str], item: str) -> None:
+    """Append ``item`` to ``lst`` when non-empty and not already present."""
+    if item and item not in lst:
+        lst.append(item)
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    """Remove delimited AsciiDoc code/literal/passthrough blocks and Markdown code fences."""
+    if not text:
+        return ""
+    raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    total = len(raw_lines)
+    out: list[str] = []
+    in_fence_char: str | None = None
+    in_fence_len = 0
+    in_adoc_delim: str | None = None
+    for idx, line in enumerate(raw_lines):
+        stripped = line.strip()
+        if in_fence_char is not None:
+            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
+                in_fence_char = None
+            continue
+        if in_adoc_delim is not None:
+            if stripped == in_adoc_delim:
+                in_adoc_delim = None
+            continue
+        m_fence = _MD_CODE_FENCE_RE.match(stripped)
+        if m_fence:
+            fence_marker = m_fence.group(1)
+            ch = fence_marker[0]
+            flen = len(fence_marker)
+            if not (ch == "`" and "`" in stripped[flen:]):
+                close_re = re.compile(rf"{re.escape(ch)}{{{flen},}}")
+                if any(close_re.fullmatch(raw_lines[scan].strip()) for scan in range(idx + 1, total)):
+                    in_fence_char = ch
+                    in_fence_len = flen
+                    continue
+        if _ADOC_DELIM_BLOCK_RE.match(stripped) and any(
+            raw_lines[scan].strip() == stripped for scan in range(idx + 1, total)
+        ):
+            in_adoc_delim = stripped
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def build_validation_summary(report: ValidationReport, repo_root_resolved: Path) -> dict[str, Any]:
+    """Serialize a ``ValidationReport`` into a repository-relative JSON validation summary."""
+    normalized_schema_errors: dict[str, list[str]] = {}
+    for raw_err_path, err_list in (report.schema_errors or {}).items():
+        norm_err_path = _to_repo_rel_posix(raw_err_path, repo_root_resolved)
+        normalized_schema_errors.setdefault(norm_err_path, []).extend(err_list)
+    return {
+        "is_clean": report.is_clean,
+        "total_docs": report.total_docs,
+        "valid_docs": report.valid_docs,
+        "schema_errors": normalized_schema_errors,
+        "broken_references": report.broken_references,
+        "warnings": list(report.warnings),
+        "warning_count": len(report.warnings),
+    }
 
 
 def _resolve_portal_roots(eidos_dir: Path) -> tuple[Path, Path]:
@@ -63,6 +149,127 @@ def _to_repo_rel_posix(raw_path: str | Path, repo_root_resolved: Path) -> str:
     return posix_str
 
 
+def _scan_any_heading_sections(prose_body: str) -> list[tuple[str, str]]:
+    """Split comment- and fence-stripped AsciiDoc prose at any H2+ (``^==+[ \\t]+``) heading."""
+    if not prose_body:
+        return []
+    sections: list[tuple[str, list[str]]] = []
+    for line in prose_body.splitlines():
+        m_head = _ANY_ADOC_HEADING_RE.match(line)
+        if m_head:
+            sections.append((m_head.group(1).strip(), []))
+            continue
+        if sections:
+            sections[-1][1].append(line)
+    return [(heading, "\n".join(buf).strip()) for heading, buf in sections]
+
+
+def _first_subsection_paragraph(section_text: str) -> str:
+    """Extract the first prose paragraph or bullet from a comment- and fence-stripped subsection."""
+    para: list[str] = []
+    in_table = False
+    for raw_line in section_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped == "|===":
+            if para:
+                break
+            in_table = not in_table
+            continue
+        if in_table:
+            continue
+        if not stripped:
+            if para:
+                break
+            continue
+        if _ADOC_ATTR_BLOCK_RE.match(stripped) or stripped.startswith("//"):
+            continue
+        if stripped.startswith("="):
+            if para:
+                break
+            continue
+        para.append(stripped)
+    if not para:
+        return ""
+    if len(para) == 1:
+        para[0] = re.sub(r"^\*+[ \t]+", "", para[0]).strip()
+    return " ".join(" ".join(para).split())
+
+
+def _extract_subsection_summary(prose_body: str, heading_pattern: str) -> str:
+    """Extract the first prose paragraph of the first H2+ subsection matching ``heading_pattern``."""
+    if not prose_body:
+        return ""
+    heading_re = re.compile(rf"(?:{heading_pattern})", re.IGNORECASE)
+    for heading, content in _scan_any_heading_sections(prose_body):
+        if heading and heading_re.search(heading) and content.strip():
+            summary = _first_subsection_paragraph(content)
+            if summary:
+                return summary
+    return ""
+
+
+def _extract_exploration_summary(
+    body: str,
+    primary_heading_pattern: str,
+    fallback_heading_pattern: str,
+    bullet_label: str,
+) -> str:
+    """Extract an Exploration summary from H2 sections/inline bullets with an H3+ subsection fallback."""
+    raw = extract_asciidoc_section_summary(
+        body,
+        primary_heading_pattern,
+        bullet_label_pattern=bullet_label,
+    ) or extract_asciidoc_section_summary(body, fallback_heading_pattern)
+    if not raw:
+        prose_body = _strip_fenced_blocks(strip_asciidoc_comments(body or ""))
+        raw = _extract_subsection_summary(prose_body, primary_heading_pattern) or _extract_subsection_summary(
+            prose_body, fallback_heading_pattern
+        )
+    return re.sub(
+        rf"^\*?[ \t]*\*{{1,2}}{re.escape(bullet_label)}:?\*{{1,2}}:?[ \t]*",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    ).strip()
+
+
+def _parse_exit_criteria_section(sec_body: str) -> list[str]:
+    """Parse bulleted or prose exit criteria items from a fence-stripped section body."""
+    if not sec_body or not sec_body.strip():
+        return []
+    criteria_items: list[str] = []
+    in_table = False
+    for line in sec_body.splitlines():
+        stripped = line.strip()
+        if stripped == "|===":
+            in_table = not in_table
+            continue
+        if in_table or not stripped or stripped.startswith(("//", "----", "[", "|", "=")):
+            continue
+        if re.match(r"^\*?[ \t]*\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE):
+            continue
+        m_bul = re.match(r"^(?:\*+|[-.]|\d+\.)[ \t]+(.+)$", stripped)
+        if m_bul:
+            val = re.sub(r"^\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*", "", m_bul.group(1), flags=re.IGNORECASE).strip()
+            if val and not re.match(r"^\*{1,2}Hypothesis:?\*{1,2}:?", val, re.IGNORECASE):
+                criteria_items.append(" ".join(val.split()))
+    if not criteria_items:
+        in_table = False
+        for line in sec_body.splitlines():
+            stripped = line.strip()
+            if stripped == "|===":
+                in_table = not in_table
+                continue
+            if (
+                not in_table
+                and stripped
+                and not stripped.startswith(("//", "----", "[", "|", "="))
+                and not re.match(r"^\*?[ \t]*\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE)
+            ):
+                criteria_items.append(" ".join(stripped.split()))
+    return criteria_items
+
+
 def _extract_exploration_fields(
     fm: dict[str, Any],
     body: str,
@@ -72,7 +279,16 @@ def _extract_exploration_fields(
     findings: str,
 ) -> tuple[dict[str, Any] | list[str], str, str]:
     """Extract structured exit_criteria, refined findings, and recommendation from an exploration spec."""
-    body_text = body or ""
+    clean_body = strip_asciidoc_comments(body or "")
+    prose_body = _strip_fenced_blocks(clean_body)
+    h2_sections, _ = scan_asciidoc_h2_sections(clean_body)
+    any_sections: list[tuple[str, str]] | None = None
+
+    def _get_any_sections() -> list[tuple[str, str]]:
+        nonlocal any_sections
+        if any_sections is None:
+            any_sections = _scan_any_heading_sections(prose_body)
+        return any_sections
 
     # 1. Exit criteria: frontmatter takes precedence when populated, else parse body sections/bullets
     exit_criteria: dict[str, Any] | list[str] = []
@@ -89,7 +305,7 @@ def _extract_exploration_fields(
         # Inline bullet form: `* *Exit Criteria*: ...` possibly followed by nested `** ...` bullets
         m_inline_ec = re.search(
             r"^[ \t]*\*?[ \t]*\*Exit Criteria:?\*:?[ \t]*(.*)((?:\n[ \t]*\*{2,}[ \t]+.+|\n[ \t]+[-*][ \t]+.+)*)",
-            body_text,
+            prose_body,
             re.MULTILINE | re.IGNORECASE,
         )
         if m_inline_ec:
@@ -105,68 +321,74 @@ def _extract_exploration_fields(
                 criteria_items.append(inline_head)
 
         if not criteria_items:
-            # Section form: `== ... Exit Criteria ...`
-            m_sec_ec = re.search(
-                r"^==+[ \t]+[^\n]*Exit Criteria[^\n]*\n+(.*?)(?=\n==+[ \t]+|\Z)",
-                body_text,
-                re.MULTILINE | re.DOTALL | re.IGNORECASE,
-            )
-            if m_sec_ec:
-                sec_body = m_sec_ec.group(1)
-                for line in sec_body.splitlines():
-                    stripped = line.strip()
-                    if not stripped or stripped.startswith(("//", "----", "[")):
-                        continue
-                    if re.match(r"^\*?[ \t]*\*Hypothesis:?\*:?", stripped, re.IGNORECASE):
-                        continue
-                    m_bul = re.match(r"^(?:\*+|[-.]|\d+\.)[ \t]+(.+)$", stripped)
-                    if m_bul:
-                        val = re.sub(r"^\*Exit Criteria:?\*:?[ \t]*", "", m_bul.group(1), flags=re.IGNORECASE).strip()
-                        if val and not re.match(r"^\*Hypothesis:?\*:?", val, re.IGNORECASE):
-                            criteria_items.append(" ".join(val.split()))
-                if not criteria_items:
-                    for line in sec_body.splitlines():
-                        stripped = line.strip()
-                        if (
-                            stripped
-                            and not stripped.startswith(("//", "----", "[", "|"))
-                            and not re.match(r"^\*?[ \t]*\*Hypothesis:?\*:?", stripped, re.IGNORECASE)
-                        ):
-                            criteria_items.append(" ".join(stripped.split()))
+            # Section form: H2 `== ... Exit Criteria ...` first, then fence/comment-safe H3+ `=== ...` fallback
+            for heading, content in h2_sections:
+                if heading and re.search(r"Exit Criteria", heading, re.IGNORECASE):
+                    criteria_items = _parse_exit_criteria_section(_strip_fenced_blocks(content))
+                    if criteria_items:
+                        break
+            if not criteria_items:
+                for heading, content in _get_any_sections():
+                    if heading and re.search(r"Exit Criteria", heading, re.IGNORECASE):
+                        criteria_items = _parse_exit_criteria_section(content)
+                        if criteria_items:
+                            break
         exit_criteria = criteria_items
 
     # 2. Outcome & Learnings section enrichment (populates findings and recommendation)
-    m_outcome_sec = re.search(
-        r"^==+[ \t]+[^\n]*(?:Outcome[ \t]*(?:&|and)[ \t]*Learnings|Outcome|Learnings|Recommendation)[^\n]*\n+(.*?)(?=\n==+[ \t]+|\Z)",
-        body_text,
-        re.MULTILINE | re.DOTALL | re.IGNORECASE,
+    outcome_heading_re = re.compile(
+        r"(?:Outcome[ \t]*(?:&|and)[ \t]*Learnings|Outcome|Learnings|Recommendation)",
+        re.IGNORECASE,
     )
+    outcome_sec_content = next(
+        (
+            _strip_fenced_blocks(content)
+            for heading, content in h2_sections
+            if heading and outcome_heading_re.search(heading) and _strip_fenced_blocks(content).strip()
+        ),
+        "",
+    )
+    if not outcome_sec_content:
+        outcome_sec_content = next(
+            (
+                content
+                for heading, content in _get_any_sections()
+                if heading and outcome_heading_re.search(heading) and content.strip()
+            ),
+            "",
+        )
     outcome_prose_lines: list[str] = []
     explicit_rec = str(decision_dict.get("recommendation") or fm.get("recommendation") or "").strip()
 
     if not explicit_rec:
         m_rec_inline = re.search(
-            r"^[ \t]*(?:\*+[ \t]+)?\*(?:Recommendation|Decision):?\*:?[ \t]*([^\n]+)",
-            body_text,
+            r"^[ \t]*(?:\*+[ \t]+)?\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*([^\n]+)",
+            prose_body,
             re.MULTILINE | re.IGNORECASE,
         )
         if m_rec_inline:
             explicit_rec = " ".join(m_rec_inline.group(1).split()).strip()
 
-    if m_outcome_sec:
-        for line in m_outcome_sec.group(1).splitlines():
+    if outcome_sec_content:
+        in_table = False
+        for line in outcome_sec_content.splitlines():
             stripped = line.strip()
-            if not stripped or stripped.startswith(("//", "----", "[", "|")):
+            if stripped == "|===":
+                in_table = not in_table
+                continue
+            if in_table or not stripped or stripped.startswith(("//", "----", "[", "|", "=")):
                 continue
             cleaned = re.sub(r"^(?:\*+|[-.]|\d+\.)[ \t]+", "", stripped).strip()
-            if re.match(r"^\*(?:Recommendation|Decision):?\*:?", cleaned, re.IGNORECASE):
+            if re.match(r"^\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?", cleaned, re.IGNORECASE):
                 rec_val = re.sub(
-                    r"^\*(?:Recommendation|Decision):?\*:?[ \t]*", "", cleaned, flags=re.IGNORECASE
+                    r"^\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*", "", cleaned, flags=re.IGNORECASE
                 ).strip()
                 if rec_val and not explicit_rec:
                     explicit_rec = " ".join(rec_val.split())
                 continue
-            cleaned = re.sub(r"^\*(?:Findings|Learnings|Outcome):?\*:?[ \t]*", "", cleaned, flags=re.IGNORECASE).strip()
+            cleaned = re.sub(
+                r"^\*{1,2}(?:Findings|Learnings|Outcome):?\*{1,2}:?[ \t]*", "", cleaned, flags=re.IGNORECASE
+            ).strip()
             if cleaned:
                 outcome_prose_lines.append(" ".join(cleaned.split()))
 
@@ -260,10 +482,6 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     conn = arch_idx._get_connection()
     _resolve_ref_id = build_spec_path_resolver(conn)
 
-    def _add_unique(lst: list[str], item: str) -> None:
-        if item and item not in lst:
-            lst.append(item)
-
     ast_consumes_by_comp: dict[str, list[str]] = {}
     ast_depends_by_cnt: dict[str, list[str]] = {}
     comp_to_cnt: dict[str, str] = {}
@@ -309,8 +527,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     for pc in raw_components:
         p_fm = pc.get("frontmatter", {})
         target_cnt = comp_to_cnt.get(pc["id"]) or _resolve_ref_id(p_fm.get("container", ""))
-        m_resp = re.search(r"== Responsibility\s*\n+([^\n=]+(?:\n[^\n=]+)*)", pc.get("body", ""))
-        comp_resp = " ".join(m_resp.group(1).split()) if m_resp else ""
+        comp_resp = extract_asciidoc_section_summary(pc.get("body", ""), r"^Responsibility$")
         comp_item_dict = {
             "id": pc["id"],
             "title": p_fm.get("title", pc["id"]),
@@ -336,8 +553,10 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         src_path_str = ", ".join(str(p) for p in raw_src) if isinstance(raw_src, list) else str(raw_src)
 
         # Extract container responsibility / summary from Architectural Boundary
-        m = re.search(r"== Architectural Boundary\s*\n+([^\n=]+(?:\n[^\n=]+)*)", c.get("body", ""))
-        resp = " ".join(m.group(1).split()) if m else f"Core architectural container for {c['id']}."
+        resp = (
+            extract_asciidoc_section_summary(c.get("body", ""), r"^Architectural Boundary$")
+            or f"Core architectural container for {c['id']}."
+        )
 
         # Internal components (standalone C4 Level 3 components mapped to container)
         doc_id = c["id"]
@@ -375,11 +594,10 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         d["title"] = d.get("title") or s.get("title") or d.get("id", "")
         d["body"] = s.get("body", "")
         d["path"] = s.get("path", "")
-        m = re.search(r"== Domain Vision\s*\n+([^=\n][^\n]+)", s.get("body", ""))
-        if m:
-            d["mission"] = m.group(1).strip()
-        else:
-            d["mission"] = f"Bounded strategic context {d.get('title', d.get('id', ''))}."
+        d["mission"] = (
+            extract_asciidoc_section_summary(s.get("body", ""), r"^Domain Vision$")
+            or f"Bounded strategic context {d.get('title', d.get('id', ''))}."
+        )
         d["capabilities"] = list(dom_to_caps.get(str(d.get("id") or ""), []))
         domains.append(d)
 
@@ -389,12 +607,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         c["body"] = s.get("body", "")
         c["path"] = s.get("path", "")
         c["title"] = c.get("title") or s.get("title") or c.get("id", "Capability")
-        m_jtbd = re.search(
-            r"^==\s+Job To Be Done[^\n]*\n+([^=\n][^\n]+)",
-            s.get("body", ""),
-            re.MULTILINE,
-        )
-        c["summary"] = m_jtbd.group(1).strip() if m_jtbd else ""
+        c["summary"] = extract_asciidoc_section_summary(s.get("body", ""), r"^Job To Be Done\b")
         raw_tech = c.get("technical")
         tech_dict = raw_tech if isinstance(raw_tech, dict) else {}
         raw_cap_invs = tech_dict.get("invariants")
@@ -449,67 +662,19 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         tb = inv_ent.get("test_binding") or "N/A"
         inv_title = _humanize_token(iid) or iid
         src_title = spec_title_by_id.get(src_id) or _humanize_token(src_id)
+        src_label, default_cat, default_rule = _INVARIANT_DOC_DEFAULTS.get(src_doc_type, _DEFAULT_INVARIANT_META)
+        inv_entry: dict[str, Any] = {
+            "id": iid,
+            "title": inv_title,
+            "rule": str(rule or default_rule),
+            "category": (inv_ent.get("category") or default_cat) if src_doc_type == "product/policy" else default_cat,
+            "source_type": f"{src_label} ({src_id})",
+            "source_title": src_title,
+            "test_binding": tb,
+        }
         if src_doc_type == "product/policy":
-            invariants.append(
-                {
-                    "id": iid,
-                    "title": inv_title,
-                    "rule": rule or "Policy invariant rule.",
-                    "category": inv_ent.get("category") or "governance",
-                    "severity": inv_ent.get("severity") or "blocking",
-                    "source_type": f"policy ({src_id})",
-                    "source_title": src_title,
-                    "test_binding": tb,
-                }
-            )
-        elif src_doc_type == "product/capability":
-            invariants.append(
-                {
-                    "id": iid,
-                    "title": inv_title,
-                    "rule": str(rule or ""),
-                    "category": "capability",
-                    "source_type": f"capability ({src_id})",
-                    "source_title": src_title,
-                    "test_binding": tb,
-                }
-            )
-        elif src_doc_type == "design/ui-component":
-            invariants.append(
-                {
-                    "id": iid,
-                    "title": inv_title,
-                    "rule": rule or "UI component invariant.",
-                    "category": "design",
-                    "source_type": f"ui_component ({src_id})",
-                    "source_title": src_title,
-                    "test_binding": tb,
-                }
-            )
-        elif src_doc_type == "tech/component":
-            invariants.append(
-                {
-                    "id": iid,
-                    "title": inv_title,
-                    "rule": rule or "Component technical invariant.",
-                    "category": "architecture",
-                    "source_type": f"component ({src_id})",
-                    "source_title": src_title,
-                    "test_binding": tb,
-                }
-            )
-        else:
-            invariants.append(
-                {
-                    "id": iid,
-                    "title": inv_title,
-                    "rule": rule or "Container operational invariant.",
-                    "category": "architecture",
-                    "source_type": f"container ({src_id})",
-                    "source_title": src_title,
-                    "test_binding": tb,
-                }
-            )
+            inv_entry["severity"] = inv_ent.get("severity") or "blocking"
+        invariants.append(inv_entry)
 
     # Embedded architectural decisions (DEC-*) across system, architecture, containers, domains, capabilities, and policies
     all_decisions: list[dict[str, Any]] = []
@@ -616,23 +781,19 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         raw_dec = fm.get("decision")
         decision_dict: dict[str, Any] = dict(raw_dec) if isinstance(raw_dec, dict) else {}
 
-        hypothesis = ""
-        m_hyp = re.search(
-            r"(?:\*Hypothesis:\*|^==+\s+[^\n]*Hypothesis[^\n]*)\s*\n+([^=\n][^\n]+)",
-            exp.get("body", ""),
-            re.MULTILINE,
+        exp_body = exp.get("body", "")
+        hypothesis = _extract_exploration_summary(
+            exp_body,
+            r"^(?:\d+\.\s*)?(?:Core\s+)?Hypothesis$",
+            r"\bHypothesis\b",
+            "Hypothesis",
         )
-        if m_hyp:
-            hypothesis = " ".join(m_hyp.group(1).split())
-
-        findings = ""
-        m_find = re.search(
-            r"(?:\*Findings:\*|^==+\s+[^\n]*Findings[^\n]*)\s*\n+\*?\s*([^\n]+)",
-            exp.get("body", ""),
-            re.MULTILINE,
+        findings = _extract_exploration_summary(
+            exp_body,
+            r"^(?:\d+\.\s*)?Findings(?:\s*(?:&|and)\s*Learnings)?$",
+            r"\bFindings\b",
+            "Findings",
         )
-        if m_find:
-            findings = " ".join(m_find.group(1).split())
 
         outcome = decision_dict.get("outcome") or (
             fm.get("status") if fm.get("status") in ("adopted", "discarded", "pivoted") else ""
@@ -822,20 +983,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "SELECT source_id, target_id, rel_type FROM edges WHERE provenance != 'git_cochange' ORDER BY source_id, target_id, rel_type;"
         ).fetchall()
     ]
-    normalized_schema_errors: dict[str, list[str]] = {}
-    for raw_err_path, err_list in (report.schema_errors or {}).items():
-        norm_err_path = _to_repo_rel_posix(raw_err_path, repo_root_resolved)
-        normalized_schema_errors.setdefault(norm_err_path, []).extend(err_list)
-
-    validation_summary = {
-        "is_clean": report.is_clean,
-        "total_docs": report.total_docs,
-        "valid_docs": report.valid_docs,
-        "schema_errors": normalized_schema_errors,
-        "broken_references": report.broken_references,
-        "warnings": list(report.warnings),
-        "warning_count": len(report.warnings),
-    }
+    validation_summary = build_validation_summary(report, repo_root_resolved)
 
     governance_health = compute_governance_health(
         final_conn,
@@ -919,10 +1067,6 @@ def _extract_design_systems(
             return str(resolve_ref(val))
         return str(val or "").strip()
 
-    def _add_uniq(lst: list[str], item: str) -> None:
-        if item and item not in lst:
-            lst.append(item)
-
     # Reverse-map capabilities and clients from persisted knowledge graph edges
     clt_to_caps: dict[str, list[str]] = {}
     scr_to_caps: dict[str, list[str]] = {}
@@ -937,15 +1081,15 @@ def _extract_design_systems(
             target = str(dst_id or "").strip()
             if rel_type == "delivered_by":
                 if target.startswith("CLT-"):
-                    _add_uniq(clt_to_caps.setdefault(target, []), src)
+                    _add_unique(clt_to_caps.setdefault(target, []), src)
                 elif target.startswith("SCR-"):
-                    _add_uniq(scr_to_caps.setdefault(target, []), src)
+                    _add_unique(scr_to_caps.setdefault(target, []), src)
                 elif target.startswith("FLOW-"):
-                    _add_uniq(flw_to_caps.setdefault(target, []), src)
+                    _add_unique(flw_to_caps.setdefault(target, []), src)
             elif rel_type == "has_screen" and src.startswith("CLT-"):
                 scr_to_client.setdefault(target, src)
             elif rel_type == "has_flow" and src.startswith("CLT-"):
-                _add_uniq(flw_to_clients.setdefault(target, []), src)
+                _add_unique(flw_to_clients.setdefault(target, []), src)
 
     systems: list[dict[str, Any]] = []
     design_specs = specs_by_type.get("design/system", [])

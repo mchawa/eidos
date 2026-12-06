@@ -16,6 +16,7 @@ import { safeDecodeURIComponent } from "@/lib/utils";
 import {
   EntityLabelProvider,
   buildEntityLabelIndex,
+  extractHeadingSearchText,
   formatContainerType,
   formatDisplayTitle,
   formatFlowType,
@@ -28,6 +29,7 @@ import {
   formatTabLabel,
   humanizeInvariantTitle,
   humanizeToken,
+  looksLikeRawEntityId,
   resolveEntityTitle,
 } from "@/lib/presentation";
 
@@ -159,6 +161,62 @@ export function parseRouteHash(hash: string): { tab: TabKey; entityId?: string }
   return { tab: first, entityId };
 }
 
+export function resolveTabForEntityId(rawId: string): TabKey {
+  const upper = String(rawId || "").trim().toUpperCase();
+  if (upper.startsWith("CNT-") || upper.startsWith("CMP-") || upper.startsWith("CTR-")) {
+    return "architecture";
+  }
+  if (upper.startsWith("DLT-")) {
+    return "deltas";
+  }
+  if (upper.startsWith("EXP-")) {
+    return "explorations";
+  }
+  if (upper.startsWith("MEM-")) {
+    return "memory";
+  }
+  if (
+    upper.startsWith("DOM-") ||
+    upper.startsWith("CAP-") ||
+    upper.startsWith("POL-") ||
+    upper.startsWith("PER-") ||
+    upper.startsWith("INV-")
+  ) {
+    return "business";
+  }
+  if (
+    upper.startsWith("DS-") ||
+    upper.startsWith("CLT-") ||
+    upper.startsWith("SCR-") ||
+    upper.startsWith("UIC-") ||
+    upper.startsWith("FLOW-")
+  ) {
+    return "design";
+  }
+  return "catalog";
+}
+
+const COMMAND_CATEGORY_TAB: Record<string, TabKey> = {
+  components: "architecture",
+  contracts: "architecture",
+  deltas: "deltas",
+  explorations: "explorations",
+  memories: "memory",
+  design: "design",
+  policies: "business",
+  domains: "business",
+  capabilities: "business",
+  personas: "business",
+  invariants: "business",
+  specs: "catalog",
+};
+
+export interface PortalSelectionState {
+  tab: TabKey;
+  id: string;
+  nonce: number;
+}
+
 export function App() {
   const isStaticBundle = Boolean(window.__EIDOS_DATA__);
   const [data, setData] = React.useState<PortalData | null>(() => {
@@ -168,8 +226,18 @@ export function App() {
   const [activeTab, setActiveTabState] = React.useState<TabKey>(() => {
     return parseRouteHash(window.location.hash)?.tab || "home";
   });
-  // In-portal xref navigation: the reader publishes raw targets, the shell resolves them to a catalog spec.
-  const [focusSpec, setFocusSpec] = React.useState<{ id: string; nonce: number } | null>(null);
+  const [selection, setSelection] = React.useState<PortalSelectionState | null>(null);
+  const selectionNonceRef = React.useRef<number>(0);
+  const unmountedRef = React.useRef<boolean>(false);
+  const dataRef = React.useRef<PortalData | null>(data);
+  dataRef.current = data;
+
+  React.useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
     return localStorage.getItem("eidos_sidebar_collapsed") === "true";
   });
@@ -178,94 +246,59 @@ export function App() {
     return saved ? saved === "dark" : true;
   });
   const [commandOpen, setCommandOpen] = React.useState<boolean>(false);
-  const [selectedDelta, setSelectedDelta] = React.useState<{ id: string; nonce: number } | null>(null);
-  const [selectedComponent, setSelectedComponent] = React.useState<{ id: string; nonce: number } | null>(null);
-  const [selectedExploration, setSelectedExploration] = React.useState<{ id: string; nonce: number } | null>(null);
-  const [selectedMemory, setSelectedMemory] = React.useState<{ id: string; nonce: number } | null>(null);
-  const [selectedBusiness, setSelectedBusiness] = React.useState<{ id: string; nonce: number } | null>(null);
-  const [selectedDesign, setSelectedDesign] = React.useState<{ id: string; nonce: number } | null>(null);
   const [liveSyncActive, setLiveSyncActive] = React.useState<boolean>(!isStaticBundle);
   const [driftStatus, setDriftStatus] = React.useState<SpecDriftStatus | null>(null);
 
-  const setActiveTab = React.useCallback((tab: TabKey, entityId?: string) => {
-    setActiveTabState(tab);
-    const nextHash = entityId ? `#/${tab}/${encodeURIComponent(entityId)}` : `#/${tab}`;
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, "", nextHash);
-    }
-  }, []);
+  const selectEntityOnTab = React.useCallback(
+    (tab: TabKey, entityId?: string | null, options?: { syncHash?: boolean }) => {
+      const trimmed = (entityId || "").trim();
+      setActiveTabState(tab);
+      setSelection((prev) => {
+        if (!trimmed) return null;
+        const nextNonce = prev
+          ? Math.max(Date.now(), prev.nonce + 1, selectionNonceRef.current + 1)
+          : Math.max(Date.now(), selectionNonceRef.current + 1);
+        selectionNonceRef.current = nextNonce;
+        return { tab, id: trimmed, nonce: nextNonce };
+      });
+      if (options?.syncHash !== false) {
+        const nextHash = trimmed ? `#/${tab}/${encodeURIComponent(trimmed)}` : `#/${tab}`;
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, "", nextHash);
+        }
+      }
+    },
+    []
+  );
 
-  const clearOtherSelections = React.useCallback(() => {
-    setFocusSpec(null);
-    setSelectedDelta(null);
-    setSelectedComponent(null);
-    setSelectedExploration(null);
-    setSelectedMemory(null);
-    setSelectedBusiness(null);
-    setSelectedDesign(null);
+  const clearSelectionForTab = React.useCallback((tab: TabKey) => {
+    setSelection((prev) => (prev?.tab === tab ? null : prev));
   }, []);
 
   const routeToEntity = React.useCallback(
     (rawId: string, preferredTab?: TabKey) => {
       const id = rawId.trim();
       if (!id) return;
-      const nonce = Date.now();
-      const upper = id.toUpperCase();
-      clearOtherSelections();
-
       if (preferredTab === "catalog") {
-        setFocusSpec({ id, nonce });
-        setActiveTab("catalog", id);
+        selectEntityOnTab("catalog", id);
         return;
       }
 
+      const upper = id.toUpperCase();
       if (upper.startsWith("DEC-")) {
         const matchedDec = (data?.decisions || []).find(
           (d) => d.id && d.id.toUpperCase() === upper
         );
         const ownerId = matchedDec?.source_id || matchedDec?.source_entity;
         if (ownerId && ownerId.toUpperCase() !== upper) {
-          routeToEntity(ownerId);
+          selectEntityOnTab(resolveTabForEntityId(ownerId), ownerId);
           return;
         }
       }
 
-      if (upper.startsWith("CNT-") || upper.startsWith("CMP-") || upper.startsWith("CTR-")) {
-        setSelectedComponent({ id, nonce });
-        setActiveTab("architecture", id);
-      } else if (upper.startsWith("DLT-")) {
-        setSelectedDelta({ id, nonce });
-        setActiveTab("deltas", id);
-      } else if (upper.startsWith("EXP-")) {
-        setSelectedExploration({ id, nonce });
-        setActiveTab("explorations", id);
-      } else if (upper.startsWith("MEM-")) {
-        setSelectedMemory({ id, nonce });
-        setActiveTab("memory", id);
-      } else if (
-        upper.startsWith("DOM-") ||
-        upper.startsWith("CAP-") ||
-        upper.startsWith("POL-") ||
-        upper.startsWith("PER-") ||
-        upper.startsWith("INV-")
-      ) {
-        setSelectedBusiness({ id, nonce });
-        setActiveTab("business", id);
-      } else if (
-        upper.startsWith("DS-") ||
-        upper.startsWith("CLT-") ||
-        upper.startsWith("SCR-") ||
-        upper.startsWith("UIC-") ||
-        upper.startsWith("FLOW-")
-      ) {
-        setSelectedDesign({ id, nonce });
-        setActiveTab("design", id);
-      } else {
-        setFocusSpec({ id, nonce });
-        setActiveTab("catalog", id);
-      }
+      selectEntityOnTab(preferredTab || resolveTabForEntityId(id), id);
     },
-    [clearOtherSelections, data?.decisions, setActiveTab]
+    [data?.decisions, selectEntityOnTab]
   );
 
   // Sync URL hash (#/<tab>/<entity-id>) on initial load and hashchange (DEC-PORTAL-HASH-ROUTING)
@@ -273,31 +306,12 @@ export function App() {
     const applyHash = () => {
       const parsed = parseRouteHash(window.location.hash);
       if (!parsed) return;
-      clearOtherSelections();
-      setActiveTabState(parsed.tab);
-      if (parsed.entityId) {
-        const nonce = Date.now();
-        if (parsed.tab === "architecture") {
-          setSelectedComponent({ id: parsed.entityId, nonce });
-        } else if (parsed.tab === "deltas") {
-          setSelectedDelta({ id: parsed.entityId, nonce });
-        } else if (parsed.tab === "explorations") {
-          setSelectedExploration({ id: parsed.entityId, nonce });
-        } else if (parsed.tab === "memory") {
-          setSelectedMemory({ id: parsed.entityId, nonce });
-        } else if (parsed.tab === "business") {
-          setSelectedBusiness({ id: parsed.entityId, nonce });
-        } else if (parsed.tab === "design") {
-          setSelectedDesign({ id: parsed.entityId, nonce });
-        } else if (parsed.tab === "catalog") {
-          setFocusSpec({ id: parsed.entityId, nonce });
-        }
-      }
+      selectEntityOnTab(parsed.tab, parsed.entityId, { syncHash: false });
     };
     applyHash();
     window.addEventListener("hashchange", applyHash);
     return () => window.removeEventListener("hashchange", applyHash);
-  }, [clearOtherSelections]);
+  }, [selectEntityOnTab]);
 
   // Sync theme to <html> element
   React.useEffect(() => {
@@ -325,18 +339,14 @@ export function App() {
   // Hydrate lazily fetched static ./specs/<id>.json chunks into PortalData state on deep-link / entity selection
   React.useEffect(() => {
     if (!isStaticBundle) return;
-    const activeEntityId =
-      focusSpec?.id ||
-      selectedDelta?.id ||
-      selectedComponent?.id ||
-      selectedExploration?.id ||
-      selectedMemory?.id ||
-      selectedBusiness?.id ||
-      selectedDesign?.id;
+    const activeEntityId = selection?.id;
     if (!activeEntityId) return;
-    let cancelled = false;
-    loadSpecChunk(activeEntityId).then((loaded) => {
-      if (cancelled || !loaded) return;
+    const resolvedTarget = dataRef.current
+      ? resolveSpecTarget(dataRef.current.specs, activeEntityId)
+      : null;
+    const chunkTargetId = resolvedTarget?.id || activeEntityId;
+    loadSpecChunk(chunkTargetId, resolvedTarget?.body_chunk).then((loaded) => {
+      if (unmountedRef.current || !loaded) return;
       setData((prev) => {
         if (!prev) return prev;
         const idx = prev.specs.findIndex((s) => s.id === loaded.id);
@@ -347,24 +357,14 @@ export function App() {
         nextSpecs[idx] = {
           ...nextSpecs[idx],
           body: loaded.body,
-          frontmatter: loaded.frontmatter || nextSpecs[idx].frontmatter,
+          frontmatter: loaded.frontmatter
+            ? { ...(nextSpecs[idx].frontmatter || {}), ...loaded.frontmatter }
+            : nextSpecs[idx].frontmatter,
         };
         return hydratePortalData({ ...prev, specs: nextSpecs });
       });
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    isStaticBundle,
-    focusSpec?.id,
-    selectedDelta?.id,
-    selectedComponent?.id,
-    selectedExploration?.id,
-    selectedMemory?.id,
-    selectedBusiness?.id,
-    selectedDesign?.id,
-  ]);
+  }, [isStaticBundle, selection?.id, selection?.nonce]);
 
   // Real-time SSE live drift & version sync (/api/events) with graceful fallback to /api/version + /api/drift polling
   React.useEffect(() => {
@@ -469,17 +469,9 @@ export function App() {
         routeToEntity(spec.id, preferredTab);
         return;
       }
-      // Also support direct entity IDs (INV-*, CMP-*, DEC-*, MEM-*) that may be embedded inside a parent spec
+      // Also support direct canonical entity IDs (POL-*, CAP-*, INV-*, CMP-*, DEC-*, MEM-*, DS-*, FLOW-*, etc.)
       const trimmed = (target || "").trim();
-      const upperTarget = trimmed.toUpperCase();
-      if (
-        upperTarget.startsWith("INV-") ||
-        upperTarget.startsWith("CMP-") ||
-        upperTarget.startsWith("CTR-") ||
-        upperTarget.startsWith("CNT-") ||
-        upperTarget.startsWith("DEC-") ||
-        upperTarget.startsWith("MEM-")
-      ) {
+      if (looksLikeRawEntityId(trimmed)) {
         routeToEntity(trimmed, preferredTab);
         return;
       }
@@ -507,11 +499,7 @@ export function App() {
     const labelIndex = buildEntityLabelIndex(data);
     const items: CommandItem[] = [];
     const seenIds = new Set<string>();
-    const extractHeadings = (body?: string) =>
-      (body || "")
-        .split("\n")
-        .filter((l) => l.startsWith("="))
-        .join(" ");
+    const extractHeadings = extractHeadingSearchText;
 
     // C4 Containers & Internal L3 Components
     data.components.forEach((c) => {
@@ -742,40 +730,12 @@ export function App() {
 
   const handleCommandSelect = (item: CommandItem) => {
     if (item.category === "decisions") {
-      const srcId = item.raw?.source_id || item.id;
-      routeToEntity(srcId);
+      routeToEntity(item.raw?.source_id || item.id);
       return;
     }
-    const nonce = Date.now();
-    clearOtherSelections();
-    if (item.category === "components" || item.category === "contracts") {
-      setSelectedComponent({ id: item.id, nonce });
-      setActiveTab("architecture", item.id);
-    } else if (item.category === "deltas") {
-      setSelectedDelta({ id: item.id, nonce });
-      setActiveTab("deltas", item.id);
-    } else if (item.category === "explorations") {
-      setSelectedExploration({ id: item.id, nonce });
-      setActiveTab("explorations", item.id);
-    } else if (item.category === "memories") {
-      setSelectedMemory({ id: item.id, nonce });
-      setActiveTab("memory", item.id);
-    } else if (item.category === "design") {
-      setSelectedDesign({ id: item.id, nonce });
-      setActiveTab("design", item.id);
-    } else if (
-      item.category === "policies" ||
-      item.category === "domains" ||
-      item.category === "capabilities" ||
-      item.category === "personas" ||
-      item.category === "invariants"
-    ) {
-      setSelectedBusiness({ id: item.id, nonce });
-      setActiveTab("business", item.id);
-    } else {
-      setFocusSpec({ id: item.id, nonce });
-      setActiveTab("catalog", item.id);
-    }
+    const targetTab =
+      COMMAND_CATEGORY_TAB[item.category || ""] || resolveTabForEntityId(item.id);
+    selectEntityOnTab(targetTab, item.id);
   };
 
   if (!data) {
@@ -795,10 +755,7 @@ export function App() {
       {/* Sidebar Rail (UIC-PORTAL-SIDEBAR) */}
       <NavigationRail
         activeTab={activeTab}
-        onTabChange={(t) => {
-          clearOtherSelections();
-          setActiveTab(t);
-        }}
+        onTabChange={(t) => selectEntityOnTab(t)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         darkMode={darkMode}
@@ -828,10 +785,7 @@ export function App() {
             {(data.validation?.warnings?.length || 0) > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  clearOtherSelections();
-                  setActiveTab("home");
-                }}
+                onClick={() => selectEntityOnTab("home")}
                 className="px-2 py-0.5 rounded-full border text-[10px] font-semibold bg-amber-500/10 text-amber-500 border-amber-500/25 hover:bg-amber-500/20 cursor-pointer"
                 title="View advisory validation warnings on the Home dashboard"
               >
@@ -879,90 +833,77 @@ export function App() {
                 data={data}
                 driftStatus={driftStatus}
                 isLiveMode={!isStaticBundle}
-                onNavigateTab={(t: TabKey) => {
-                  clearOtherSelections();
-                  setActiveTab(t);
-                }}
-                onInspectSpec={(spec: any) => {
-                  clearOtherSelections();
-                  if (spec?.id) {
-                    setFocusSpec({ id: spec.id, nonce: Date.now() });
-                    setActiveTab("catalog", spec.id);
-                  } else {
-                    setActiveTab("catalog");
-                  }
-                }}
+                onNavigateTab={(t: TabKey) => selectEntityOnTab(t)}
+                onInspectSpec={(spec: any) => selectEntityOnTab("catalog", spec?.id || null)}
               />
             )}
             {activeTab === "architecture" && (
               <ArchitectureView
                 data={data}
                 darkMode={darkMode}
-                initialComponentId={selectedComponent?.id}
-                initialComponentNonce={selectedComponent?.nonce}
-                onClearSelectedComponent={() => setSelectedComponent(null)}
+                initialComponentId={selection?.tab === "architecture" ? selection.id : undefined}
+                initialComponentNonce={
+                  selection?.tab === "architecture" ? selection.nonce : undefined
+                }
+                onClearSelectedComponent={() => clearSelectionForTab("architecture")}
               />
             )}
             {activeTab === "deltas" && (
               <DeltasView
                 data={data}
-                initialDeltaId={selectedDelta?.id}
-                initialDeltaNonce={selectedDelta?.nonce}
-                onClearSelectedDelta={() => setSelectedDelta(null)}
+                initialDeltaId={selection?.tab === "deltas" ? selection.id : undefined}
+                initialDeltaNonce={selection?.tab === "deltas" ? selection.nonce : undefined}
+                onClearSelectedDelta={() => clearSelectionForTab("deltas")}
               />
             )}
             {activeTab === "explorations" && (
               <ExplorationsView
                 data={data}
-                initialSelectedId={selectedExploration?.id}
-                initialSelectedNonce={selectedExploration?.nonce}
-                onClearSelected={() => setSelectedExploration(null)}
-                onNavigateDelta={(deltaId) => {
-                  clearOtherSelections();
-                  setSelectedDelta({ id: deltaId, nonce: Date.now() });
-                  setActiveTab("deltas", deltaId);
-                }}
+                initialSelectedId={selection?.tab === "explorations" ? selection.id : undefined}
+                initialSelectedNonce={
+                  selection?.tab === "explorations" ? selection.nonce : undefined
+                }
+                onClearSelected={() => clearSelectionForTab("explorations")}
+                onNavigateDelta={(deltaId) => selectEntityOnTab("deltas", deltaId)}
               />
             )}
             {activeTab === "memory" && (
               <MemoryView
                 data={data}
-                initialSelectedId={selectedMemory?.id}
-                initialSelectedNonce={selectedMemory?.nonce}
-                onSelectMemory={(id) => {
-                  clearOtherSelections();
-                  setSelectedMemory(id ? { id, nonce: Date.now() } : null);
-                  setActiveTab("memory", id || undefined);
-                }}
+                initialSelectedId={selection?.tab === "memory" ? selection.id : undefined}
+                initialSelectedNonce={selection?.tab === "memory" ? selection.nonce : undefined}
+                onSelectMemory={(id) => selectEntityOnTab("memory", id)}
                 onClearSelected={() => {
-                  setSelectedMemory(null);
-                  setActiveTab("memory");
+                  clearSelectionForTab("memory");
+                  if (window.location.hash.startsWith("#/memory/")) {
+                    window.history.replaceState(null, "", "#/memory");
+                  }
                 }}
               />
             )}
             {activeTab === "catalog" && (
               <CatalogView
                 data={data}
-                focusSpecId={focusSpec?.id}
-                focusNonce={focusSpec?.nonce}
-                onFocusHandled={() => setFocusSpec(null)}
+                focusSpecId={selection?.tab === "catalog" ? selection.id : undefined}
+                focusNonce={selection?.tab === "catalog" ? selection.nonce : undefined}
+                onFocusHandled={() => clearSelectionForTab("catalog")}
               />
             )}
             {activeTab === "business" && (
               <BusinessView
                 data={data}
-                initialSelectedId={selectedBusiness?.id}
-                initialSelectedNonce={selectedBusiness?.nonce}
-                onClearSelected={() => setSelectedBusiness(null)}
+                initialSelectedId={selection?.tab === "business" ? selection.id : undefined}
+                initialSelectedNonce={selection?.tab === "business" ? selection.nonce : undefined}
+                onClearSelected={() => clearSelectionForTab("business")}
               />
             )}
             {activeTab === "design" && (
               <DesignView
                 data={data}
                 darkMode={darkMode}
-                initialSelectedId={selectedDesign?.id}
-                initialSelectedNonce={selectedDesign?.nonce}
-                onClearSelected={() => setSelectedDesign(null)}
+                initialSelectedId={selection?.tab === "design" ? selection.id : undefined}
+                initialSelectedNonce={selection?.tab === "design" ? selection.nonce : undefined}
+                onClearSelected={() => clearSelectionForTab("design")}
               />
             )}
           </ViewErrorBoundary>

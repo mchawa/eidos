@@ -1,0 +1,166 @@
+---
+type: delta/mutation
+id: DLT-2026-203-CONSOLIDATE-KNOWLEDGE-9FA5
+title: "Consolidate Knowledge Graph Index, Polyglot Import Resolution, and VCS Drift Helpers"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate 5x copy-pasted polyglot reverse-import builders, 5x opportunistic SQLite cache load/save pairs, 12x manual 400-chunk SQLite loops, 4x SQL LIKE escapers, duplicated sync.py Composer/cascade-eviction blocks, duplicated AST comment/declarator scanners, and duplicated VCS test-file/ownership resolvers while fixing uncapped O(2^k) brace-glob expansion in context_globs.py, missing C#/Java/Kotlin/Go test import resolution in hotspots.py and context.py, missing backslash LIKE escaping in spec_edges.py, missing is_dotnet_bin_dir pruning in invariants.py, and CNT-* eclipsing child CMP-* in diff.py."
+mutations:
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: "Export SQLITE_IN_CHUNK, iter_sqlite_chunks, escape_sql_like, is_conn_read_only, parse_json_dict, json_dumps, is_active_entity_status, and resolve_repo_root_from_conn in storage.py, unify 5 opportunistic cache load/save pairs via _opportunistic_cache_read/_opportunistic_cache_write (fixing :memory: guard in save_mermaid_validation_cache), use parser.is_root_system_spec_file, share cross-platform OS lock primitives, and deduplicate graph_index.py row hydration."
+    expect:
+      body:
+        contains:
+          - "iter_sqlite_chunks"
+          - "escape_sql_like"
+          - "parse_json_dict"
+          - "is_conn_read_only"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Export PolyglotImportContext, build_polyglot_import_context, build_reverse_test_import_map, load_component_to_container_map, and resolve_unindexed_file_owners in code_graph.py; deduplicate _check_php_composer_dirty (4x), _evict_spec_entity_cascade (3x, including child invariant eviction on rename collision), and _delete_test_binding_artifacts (3x) in sync.py; adopt escape_sql_like and test_binding helpers in spec_edges.py; and delegate Git/subproject/chunk helpers in cochange.py."
+    expect:
+      body:
+        contains:
+          - "build_reverse_test_import_map"
+          - "load_component_to_container_map"
+          - "resolve_unindexed_file_owners"
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Export matches_bound_test_symbol, C#-verbatim-safe blank_comments_outside_strings, and collect_ast_non_comment_idents in ast_preprocess.py, delegate ast_http._blank_comments_outside_strings, and reuse _extract_c_declarator_name in ast_indexer.py."
+    expect:
+      body:
+        contains:
+          - "matches_bound_test_symbol"
+          - "blank_comments_outside_strings"
+          - "collect_ast_non_comment_idents"
+  - operation: modify
+    target: CMP-HTTP-TOPOLOGY-LINKER
+    details: "Strip AsciiDoc line/block comments via parser.strip_asciidoc_comments and deserialize YAML contracts via parser.safe_load_yaml in http_linker.py while reusing storage.parse_json_dict and resolve_repo_root_from_conn."
+    expect:
+      body:
+        contains:
+          - "strip_asciidoc_comments"
+          - "safe_load_yaml"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: "Adopt build_reverse_test_import_map (adding C#/Java/Kotlin namespace walking and Go *_test.go pairing to hotspots.py), pass package_paths=resolver.package_dirs() to is_polyglot_test_file in affected_tests.py, and reuse storage/code_graph/project helpers across affected_tests.py, hotspots.py, and traversal.py."
+    expect:
+      body:
+        contains:
+          - "build_reverse_test_import_map"
+          - "load_component_to_container_map"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Delegate context_globs.expand_brace_globs and _has_glob_magic to project.py (fixing uncapped recursive O(2^k) expansion and unclosed outer braces) and align _GLOB_EXCLUDED_DIRS with STANDARD_EXCLUDED_DIRS; delegate context_memories._resolve_git_head_sha and _scan_memory_h2_sections; and consume build_reverse_test_import_map and storage helpers in context.py."
+    expect:
+      body:
+        contains:
+          - "build_reverse_test_import_map"
+          - "STANDARD_EXCLUDED_DIRS"
+  - operation: modify
+    target: CMP-FTS-QUERY-ENGINE
+    details: "Delegate SQL LIKE wildcard and backslash escaping in fts_query.py to storage.escape_sql_like."
+    expect:
+      body:
+        contains:
+          - "escape_sql_like"
+  - operation: modify
+    target: CMP-SEMANTIC-EMBEDDING-ENGINE
+    details: "Reuse storage.is_conn_read_only and shared cross-platform OS file lock primitives in semantic.py."
+    expect:
+      body:
+        contains:
+          - "is_conn_read_only"
+  - operation: modify
+    target: CMP-RETRIEVAL-EVAL-HARNESS
+    details: "Pass repo_config when discovering nested subproject prefixes and reuse resolve_unindexed_file_owners and is_active_entity_status in eval_harness.py."
+    expect:
+      body:
+        contains:
+          - "resolve_unindexed_file_owners"
+  - operation: modify
+    target: CMP-GIT-DIFF-INSPECTOR
+    details: "Delegate _is_shallow_repository, collect_polyglot_test_files, _discover_container_package_paths, and _scope_git_paths_to_subproject in vcs/diff.py to project.py (removing dead _PACKAGE_PATH_LINE_RE) and resolve unindexed file owners via resolve_unindexed_file_owners so CNT-* globs never eclipse child CMP-* components."
+    expect:
+      body:
+        contains:
+          - "discover_polyglot_test_files"
+          - "resolve_unindexed_file_owners"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Adopt build_reverse_test_import_map, chunked iter_sqlite_chunks (>400 changed files without full-table fallback), and collect_ast_non_comment_idents in vcs/consumers.py and vcs/drift.py."
+    expect:
+      body:
+        contains:
+          - "build_reverse_test_import_map"
+          - "collect_ast_non_comment_idents"
+  - operation: modify
+    target: CMP-INVARIANT-TRACEABILITY-VERIFIER
+    details: "Delegate polyglot test-file discovery in vcs/invariants.py to project.discover_polyglot_test_files (preserving is_dotnet_bin_dir pruning) and reuse is_test_binding_path_allowed and matches_bound_test_symbol."
+    expect:
+      body:
+        contains:
+          - "discover_polyglot_test_files"
+          - "matches_bound_test_symbol"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH to 1.20.0 and bind INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE."
+    expect:
+      frontmatter:
+        version: "1.20.0"
+        technical.invariants.id:
+          - "INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE"
+      body:
+        contains:
+          - "INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE"
+  - operation: add
+    target: INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE
+    details: "Bind INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE to tests/test_dedup_wave2_index_vcs.py::test_inv_index_unified_polyglot_imports_and_storage."
+    expect:
+      frontmatter:
+        rule: "CNT-EIDOS-INDEX components must enforce capped iterative brace-glob expansion in context slicing, resolve reverse test imports uniformly across affected_tests, hotspots, context, and untouched_consumers (including C#/Java/Kotlin multi-segment namespace walking, Go same-package *_test.go pairing, and repo_config-aware PHP Composer lookup), escape backslashes in SQL LIKE prefixes, strip AsciiDoc comments before CTR-* HTTP route linking, handle C# verbatim @\"...\" strings during HTTP comment blanking, guard :memory: cache writes across all opportunistic SQLite caches, and evict child invariant rows on spec rename collisions without importing CNT-EIDOS-VCS."
+        test_binding: "tests/test_dedup_wave2_index_vcs.py::test_inv_index_unified_polyglot_imports_and_storage"
+  - operation: modify
+    target: CAP-DRIFT-DETECTION
+    details: "Bump CAP-DRIFT-DETECTION to 1.21.0 and bind INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP."
+    expect:
+      frontmatter:
+        version: "1.21.0"
+        technical.invariants.id:
+          - "INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP"
+      body:
+        contains:
+          - "INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP"
+  - operation: add
+    target: INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP
+    details: "Bind INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP to tests/test_dedup_wave2_index_vcs.py::test_inv_vcs_unified_test_discovery_and_ownership."
+    expect:
+      frontmatter:
+        rule: "CNT-EIDOS-VCS diff, invariant traceability, and drift engines must discover polyglot test files via ProjectResolver (pruning .NET bin/ outputs and normalizing POSIX paths across Git and non-Git trees), prioritize child CMP-* ownership ahead of parent CNT-* globs for unindexed files in map_code_to_components, pass container package_paths during affected-test classification, and batch >400 changed-file symbol lookups via iter_sqlite_chunks."
+        test_binding: "tests/test_dedup_wave2_index_vcs.py::test_inv_vcs_unified_test_discovery_and_ownership"
+vcs:
+  branch: main
+  base_commit: ecc58bd69ce5abe1aca53c4590a8bd0355a91869
+---
+= SpecDelta: Consolidate Knowledge Graph Index, Polyglot Import Resolution, and VCS Drift Helpers
+:toc: left
+
+== Problem Statement
+Across `src/eidos/core/index/*` (`CNT-EIDOS-INDEX`) and `src/eidos/vcs/*` (`CNT-EIDOS-VCS`), duplicated reverse-import builders, brace-glob expanders, SQLite cache/chunk/LIKE utilities, sync eviction blocks, AST comment scanners, and VCS test/owner resolvers have drifted—leaving `context_globs.py` vulnerable to uncapped `O(2^k)` brace-glob expansion, `hotspots.py` and `context.py` blind to C#/Java/Kotlin namespace and Go `*_test.go` test imports, `spec_edges.py` missing backslash `LIKE` escaping, `http_linker.py` indexing commented-out `CTR-*` routes, `ast_http.py` misparsing C# `@"path\"` verbatim strings, `invariants.py` descending into `.NET` `bin/` folders, and `diff.py:map_code_to_components` letting broad `CNT-*` globs eclipse child `CMP-*` components.
+
+== Proposed Specification Changes
+* Centralize SQLite chunking, `LIKE` escaping, JSON row parsing/serialization, read-only connection checks, `:memory:`-safe opportunistic cache contexts, and OS lock helpers in `CMP-GRAPH-STORAGE` (`storage.py`), polyglot import/test resolution and unindexed file-owner scoring in `CMP-INCREMENTAL-SYNC-ENGINE` (`code_graph.py`, `sync.py`), and C#-verbatim-safe comment blanking / non-comment identifier / bound-symbol helpers in `CMP-AST-SYMBOL-INDEXER` (`ast_preprocess.py`).
+* Migrate `CMP-HTTP-TOPOLOGY-LINKER`, `CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-TIERED-CONTEXT-COMPRESSOR`, `CMP-FTS-QUERY-ENGINE`, `CMP-SEMANTIC-EMBEDDING-ENGINE`, `CMP-RETRIEVAL-EVAL-HARNESS`, `CMP-GIT-DIFF-INSPECTOR`, `CMP-DRIFT-DETECTOR`, and `CMP-INVARIANT-TRACEABILITY-VERIFIER` onto these shared helpers while preserving strict C4 acyclicity and `CNT-EIDOS-INDEX` ↛ `CNT-EIDOS-VCS` isolation.
+* Bump `CAP-AST-CODE-GRAPH` to `1.20.0` (`INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE`) and `CAP-DRIFT-DETECTION` to `1.21.0` (`INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP`).
+
+== Implementation Plan
+1. **Graph Storage, Code Graph, Sync & AST Preprocess Canonical Helpers**:
+   * `src/eidos/core/index/storage.py`, `src/eidos/core/index/graph_index.py` (`CMP-GRAPH-STORAGE`), `src/eidos/core/index/code_graph.py`, `src/eidos/core/index/sync.py`, `src/eidos/core/index/spec_edges.py`, `src/eidos/core/index/cochange.py` (`CMP-INCREMENTAL-SYNC-ENGINE`), `src/eidos/core/index/ast_preprocess.py`, `src/eidos/core/index/ast_indexer.py`, `src/eidos/core/index/ast_http.py` (`CMP-AST-SYMBOL-INDEXER`), `src/eidos/core/index/http_linker.py` (`CMP-HTTP-TOPOLOGY-LINKER`) — Consolidate storage, sync, AST, and HTTP linking helpers (`CNT-EIDOS-INDEX` covered via child `CMP-*` mutations).
+2. **Traversal, Context, FTS, Semantic & Eval Consumers**:
+   * `src/eidos/core/index/affected_tests.py`, `src/eidos/core/index/hotspots.py`, `src/eidos/core/index/traversal.py` (`CMP-GRAPH-TRAVERSAL-ENGINE`), `src/eidos/core/index/context.py`, `src/eidos/core/index/context_globs.py`, `src/eidos/core/index/context_memories.py` (`CMP-TIERED-CONTEXT-COMPRESSOR`), `src/eidos/core/index/fts_query.py` (`CMP-FTS-QUERY-ENGINE`), `src/eidos/core/index/semantic.py` (`CMP-SEMANTIC-EMBEDDING-ENGINE`), `src/eidos/core/index/eval_harness.py` (`CMP-RETRIEVAL-EVAL-HARNESS`) — Replace duplicated reverse-import, glob, Git HEAD, SQLite chunk/LIKE, and lock helpers while preserving test-imported aliases.
+3. **VCS Diff, Drift & Invariant Traceability Consumers**:
+   * `src/eidos/vcs/diff.py` (`CMP-GIT-DIFF-INSPECTOR`), `src/eidos/vcs/consumers.py`, `src/eidos/vcs/drift.py`, `src/eidos/vcs/structural.py` (`CMP-DRIFT-DETECTOR`), `src/eidos/vcs/invariants.py` (`CMP-INVARIANT-TRACEABILITY-VERIFIER`) — Delegate test-file discovery, shallow-repo checks, subproject path scoping, unindexed file ownership, reverse-import lookup, chunked symbol queries, and AST identifier scanning (`CNT-EIDOS-VCS` covered via child `CMP-*` mutations).
+4. **Invariants & Regression Coverage**:
+   * Add `tests/test_dedup_wave2_index_vcs.py` verifying `INV-INDEX-UNIFIED-POLYGLOT-IMPORTS-AND-STORAGE` and `INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP` with `>90%` per-file coverage.

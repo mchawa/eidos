@@ -24,7 +24,7 @@ from eidos.core.lifecycle.catalog import (
     _render_spec,
     _set_frontmatter_scalar,
     _single_line,
-    find_references_to_spec,
+    unlink_spec_with_ref_check_and_prune_parent,
 )
 from eidos.core.lifecycle.delta_verifier import (
     SUPPORTED_MUTATION_OPERATIONS as SUPPORTED_MUTATION_OPERATIONS,
@@ -91,6 +91,7 @@ from eidos.core.lifecycle.delta_verifier import (
 from eidos.core.spec.parser import _parse_spec_content, extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
+from eidos.core.workspace.project import find_git_root, resolve_git_dirs
 
 ACTIVE_DELTA_STATUSES: tuple[str, ...] = (
     "proposed",
@@ -204,76 +205,46 @@ def _resolve_git_branch(eidos_dir: Path) -> str | None:
 
 def _collect_other_git_branch_delta_stems(eidos_dir: Path) -> list[str]:
     """Collect SpecDelta stems from non-HEAD local/remote Git branches without spawning Git on single-branch repos."""
-    resolved_eidos = eidos_dir.resolve()
-    repo_root: Path | None = None
-    git_dir: Path | None = None
-    for cand in (resolved_eidos, *resolved_eidos.parents):
-        dot_git = cand / ".git"
-        if dot_git.is_dir():
-            repo_root = cand
-            git_dir = dot_git
-            break
-        if dot_git.is_file():
-            with contextlib.suppress(OSError):
-                raw_ptr = dot_git.read_text(encoding="utf-8").strip()
-                if raw_ptr.startswith("gitdir:"):
-                    ptr_path = Path(raw_ptr.partition(":")[2].strip())
-                    resolved_git = (cand / ptr_path).resolve() if not ptr_path.is_absolute() else ptr_path.resolve()
-                    commondir_file = resolved_git / "commondir"
-                    if commondir_file.is_file():
-                        common_rel = commondir_file.read_text(encoding="utf-8").strip()
-                        common_dir = (
-                            (resolved_git / common_rel).resolve()
-                            if not Path(common_rel).is_absolute()
-                            else Path(common_rel).resolve()
-                        )
-                    else:
-                        common_dir = resolved_git
-                    repo_root = cand
-                    git_dir = common_dir
-                    break
-    if repo_root is None or git_dir is None:
+    repo_root = find_git_root(eidos_dir)
+    if repo_root is None:
         return []
+    dirs = resolve_git_dirs(repo_root)
+    if dirs is None:
+        return []
+    wt_git_dir, common_dir = dirs
 
     head_ref = ""
-    head_file = (repo_root / ".git" / "HEAD") if (repo_root / ".git").is_dir() else None
-    if head_file is None:
-        with contextlib.suppress(OSError):
-            ptr_txt = (repo_root / ".git").read_text(encoding="utf-8").strip()
-            if ptr_txt.startswith("gitdir:"):
-                p_dir = Path(ptr_txt.partition(":")[2].strip())
-                wt_git = (repo_root / p_dir).resolve() if not p_dir.is_absolute() else p_dir.resolve()
-                if (wt_git / "HEAD").is_file():
-                    head_file = wt_git / "HEAD"
-    if head_file is not None and head_file.is_file():
+    head_file = wt_git_dir / "HEAD"
+    if head_file.is_file():
         with contextlib.suppress(OSError):
             head_txt = head_file.read_text(encoding="utf-8").strip()
             if head_txt.startswith("ref:"):
                 head_ref = head_txt.partition(":")[2].strip()
 
     discovered_refs: set[str] = set()
-    for sub in ("refs/heads", "refs/remotes"):
-        ref_base = git_dir / sub
-        if ref_base.is_dir():
-            for rf in ref_base.rglob("*"):
-                if rf.is_file() and rf.name != "HEAD":
-                    with contextlib.suppress(ValueError):
-                        rel_ref = f"{sub}/{rf.relative_to(ref_base).as_posix()}"
-                        discovered_refs.add(rel_ref)
-    packed_refs = git_dir / "packed-refs"
-    if packed_refs.is_file():
-        with contextlib.suppress(OSError):
-            for ln in packed_refs.read_text(encoding="utf-8", errors="replace").splitlines():
-                stripped = ln.strip()
-                if not stripped or stripped.startswith(("#", "^")):
-                    continue
-                parts = stripped.split()
-                if (
-                    len(parts) >= 2
-                    and parts[1].startswith(("refs/heads/", "refs/remotes/"))
-                    and not parts[1].endswith("/HEAD")
-                ):
-                    discovered_refs.add(parts[1])
+    for base_git_dir in dict.fromkeys((common_dir, wt_git_dir)):
+        for sub in ("refs/heads", "refs/remotes"):
+            ref_base = base_git_dir / sub
+            if ref_base.is_dir():
+                for rf in ref_base.rglob("*"):
+                    if rf.is_file() and rf.name != "HEAD":
+                        with contextlib.suppress(ValueError):
+                            rel_ref = f"{sub}/{rf.relative_to(ref_base).as_posix()}"
+                            discovered_refs.add(rel_ref)
+        packed_refs = base_git_dir / "packed-refs"
+        if packed_refs.is_file():
+            with contextlib.suppress(OSError):
+                for ln in packed_refs.read_text(encoding="utf-8", errors="replace").splitlines():
+                    stripped = ln.strip()
+                    if not stripped or stripped.startswith(("#", "^")):
+                        continue
+                    parts = stripped.split()
+                    if (
+                        len(parts) >= 2
+                        and parts[1].startswith(("refs/heads/", "refs/remotes/"))
+                        and not parts[1].endswith("/HEAD")
+                    ):
+                        discovered_refs.add(parts[1])
 
     other_refs = sorted(r for r in discovered_refs if r != head_ref)
     if not other_refs:
@@ -452,29 +423,13 @@ def delete_delta(eidos_dir: Path, target: str, force: bool = False) -> tuple[boo
             [],
         )
 
-    references = find_references_to_spec(eidos_dir, doc_id, file_path)
-    if references and not force:
-        refs_str = ", ".join(p.name for p in references[:5])
-        return (
-            False,
-            f"Cannot delete '{doc_id}': referenced by {len(references)} specification(s) ({refs_str}). Use --force to delete anyway.",
-            references,
-        )
-
-    file_path.unlink()
-    parent = file_path.parent
-    eidos_resolved = eidos_dir.resolve()
-    parent_resolved = parent.resolve()
-    if (
-        parent_resolved != eidos_resolved
-        and parent_resolved.is_relative_to(eidos_resolved)
-        and parent.exists()
-        and not any(parent.iterdir())
-    ):
-        with contextlib.suppress(OSError):
-            parent.rmdir()
-
-    return True, f"Successfully deleted SpecDelta '{doc_id}' ({file_path.name}).", references
+    return unlink_spec_with_ref_check_and_prune_parent(
+        eidos_dir,
+        file_path,
+        doc_id,
+        entity_noun="SpecDelta",
+        force=force,
+    )
 
 
 VALID_DELTA_STATUSES: tuple[str, ...] = (
@@ -484,6 +439,38 @@ VALID_DELTA_STATUSES: tuple[str, ...] = (
     "applied",
     "rejected",
 )
+
+
+def _transition_delta_status(
+    file_path: Path,
+    new_status: str,
+    *,
+    validation_error_prefix: str,
+) -> tuple[bool, str | None]:
+    """Update ``status`` in ``file_path`` frontmatter, pre-validating against the schema before writing."""
+    content = file_path.read_text(encoding="utf-8")
+    fm, _body, err = extract_frontmatter(content)
+    if err or not fm:
+        return False, f"Failed to extract frontmatter: {err}"
+    new_content = _set_frontmatter_scalar(content, "status", new_status)
+    doc_updated = _parse_spec_content(file_path, new_content)
+    errors = SpecValidator().validate_document(doc_updated)
+    if errors:
+        return False, f"{validation_error_prefix}: {'; '.join(errors)}"
+    file_path.write_text(new_content, encoding="utf-8")
+    return True, None
+
+
+def _is_archived_delta_path(eidos_dir: Path, file_path: Path) -> bool:
+    """Return True when ``file_path`` resides inside an ``archive`` subdirectory relative to ``eidos_dir``."""
+    resolved_fp = file_path.resolve()
+    resolved_eidos = eidos_dir.resolve()
+    rel_parts = (
+        resolved_fp.relative_to(resolved_eidos).parts[:-1]
+        if resolved_fp.is_relative_to(resolved_eidos)
+        else resolved_fp.parts[:-1]
+    )
+    return any(part.lower() == "archive" for part in rel_parts)
 
 
 def set_delta_status(
@@ -509,6 +496,13 @@ def set_delta_status(
         return False, f"Document at '{file_path}' is not a SpecDelta (type: {doc.doc_type}).", None, None
 
     old_status = str(doc.frontmatter.get("status", "proposed")).strip().lower()
+    if _is_archived_delta_path(eidos_dir, file_path):
+        return (
+            False,
+            f"Cannot update status of archived SpecDelta '{doc.doc_id}' in '{file_path}'.",
+            file_path,
+            old_status,
+        )
     if norm_status == "applied" and old_status != "applied":
         ver_ok, ver_msg, report = verify_delta_mutations(eidos_dir, delta_id_or_path)
         if not ver_ok:
@@ -520,21 +514,14 @@ def set_delta_status(
                 old_status,
             )
 
-    content = file_path.read_text(encoding="utf-8")
-    new_content = _set_frontmatter_scalar(content, "status", norm_status)
+    ok, err_msg = _transition_delta_status(
+        file_path,
+        norm_status,
+        validation_error_prefix="Delta status update failed schema validation",
+    )
+    if not ok:
+        return False, err_msg or "Delta status update failed schema validation", file_path, old_status
 
-    doc_updated = _parse_spec_content(file_path, new_content)
-    validator = SpecValidator()
-    errors = validator.validate_document(doc_updated)
-    if errors:
-        return (
-            False,
-            f"Delta status update failed schema validation: {'; '.join(errors)}",
-            file_path,
-            old_status,
-        )
-
-    file_path.write_text(new_content, encoding="utf-8")
     return (
         True,
         f"Updated SpecDelta '{doc.doc_id}' status from '{old_status}' to '{norm_status}'.",
@@ -588,25 +575,14 @@ def apply_delta(
     if current_status == "applied":
         return True, f"SpecDelta '{doc.doc_id}' is already marked as applied.", file_path
 
-    content = file_path.read_text(encoding="utf-8")
-    fm, _body, err = extract_frontmatter(content)
-    if err or not fm:
-        return False, f"Failed to extract frontmatter: {err}", None
-
-    new_content = _set_frontmatter_scalar(content, "status", "applied")
-
-    # Pre-commit validation: validate the updated SpecDelta in memory BEFORE writing status: applied to disk
-    doc_applied = _parse_spec_content(file_path, new_content)
-    validator = SpecValidator()
-    errors = validator.validate_document(doc_applied)
-    if errors:
-        return (
-            False,
-            f"Delta updated to applied but failed validation: {'; '.join(errors)}",
-            file_path,
-        )
-
-    file_path.write_text(new_content, encoding="utf-8")
+    ok, err_msg = _transition_delta_status(
+        file_path,
+        "applied",
+        validation_error_prefix="Delta updated to applied but failed validation",
+    )
+    if not ok:
+        ret_path = None if (err_msg or "").startswith("Failed to extract frontmatter:") else file_path
+        return False, err_msg or "Delta updated to applied but failed validation", ret_path
 
     return (
         True,

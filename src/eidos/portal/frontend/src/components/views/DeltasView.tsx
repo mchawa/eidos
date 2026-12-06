@@ -7,7 +7,6 @@ import {
   XCircle,
   FileDiff,
   GitBranch,
-  BookOpen,
   Filter,
   HelpCircle,
   Crosshair,
@@ -15,14 +14,12 @@ import {
   ListOrdered,
   ChevronDown,
   ChevronRight,
-  ExternalLink,
   Archive,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
-import { hasSpecBodyOrChunk } from "@/lib/specChunks";
+import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDeltaKind,
@@ -31,6 +28,7 @@ import {
   formatMutationOperation,
   formatStatus,
   humanizeToken,
+  isArchivedSpecItem,
   resolveEntityTitle,
   useEntityLabels,
 } from "@/lib/presentation";
@@ -72,11 +70,7 @@ export function getMutationTarget(m?: SpecMutation | null): string {
 }
 
 export function isDeltaArchived(d: SpecDelta): boolean {
-  return Boolean(
-    d.is_archived ||
-      d.status === "archived" ||
-      (d.path && d.path.replace(/\\/g, "/").includes("deltas/archive/"))
-  );
+  return isArchivedSpecItem(d, "deltas/archive/");
 }
 
 interface ColumnConfig {
@@ -577,19 +571,13 @@ export function DeltasView({
                   {formatDeltaKind(selectedDelta.kind)}
                 </Badge>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const id = selectedDelta.id;
+              <OpenInReaderButton
+                specId={selectedDelta.id}
+                onBeforeNavigate={() => {
                   setSelectedDelta(null);
                   onClearSelectedDelta?.();
-                  requestSpecNavigation(id, { mode: "reader" });
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 cursor-pointer transition-colors"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Open in Full Reader</span>
-              </button>
+              />
             </div>
 
             {/* Summary & Purpose */}
@@ -738,20 +726,11 @@ export function DeltasView({
             </div>
 
             {/* Full Document */}
-            {hasSpecBodyOrChunk(selectedDelta.id, selectedDelta.body) && (
-              <div className="space-y-2 pt-1">
-                <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                  <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                  Full Proposal Document
-                </h4>
-                <AsciiDocRenderer
-                  specId={selectedDelta.id}
-                  content={selectedDelta.body || ""}
-                  measure="full"
-                  hideLeadingTitle={true}
-                />
-              </div>
-            )}
+            <DrawerSpecDocumentSection
+              specId={selectedDelta.id}
+              content={selectedDelta.body}
+              heading="Full Proposal Document"
+            />
           </div>
         )}
       </Sheet>

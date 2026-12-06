@@ -7,17 +7,23 @@ from typing import Any
 
 import orjson
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from eidos.cli._shared import console, resolve_cli_eidos_dir
+from eidos.cli._shared import (
+    console,
+    echo_json,
+    fail_cli,
+    load_cli_repo_config_with_sources,
+    resolve_cli_eidos_dir,
+    resolve_cli_repo_root,
+)
 from eidos.core.workspace.config import (
     ConfigValidationError,
     get_config_schema_info,
     init_config_file,
-    load_repo_config_with_sources,
 )
-from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
 
 config_app = typer.Typer(
     name="config",
@@ -48,13 +54,7 @@ def _format_config_value(value: Any) -> str:
 
 
 def _resolve_repo_root_for_eidos(eidos_dir: Path) -> Path:
-    resolved_eidos = eidos_dir.resolve()
-    if resolved_eidos.name == "eidos":
-        return resolved_eidos.parent
-    if resolved_eidos.exists():
-        _, repo_root = resolve_spec_and_repo_roots(resolved_eidos)
-        return repo_root
-    return find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
+    return resolve_cli_repo_root(eidos_dir)
 
 
 @config_app.command("init")
@@ -82,25 +82,17 @@ def config_init_cmd(
     try:
         cfg_path = init_config_file(eidos_dir, force=force)
     except (FileNotFoundError, FileExistsError, ConfigValidationError, OSError) as exc:
-        if json_output:
-            payload: dict[str, Any] = {"error": str(exc)}
-            if isinstance(exc, ConfigValidationError):
-                payload["errors"] = list(exc.errors)
-            typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
-        else:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+        extra = {"errors": list(exc.errors)} if isinstance(exc, ConfigValidationError) else None
+        fail_cli(str(exc), json_output=json_output, extra_json=extra)
 
     if json_output:
-        typer.echo(
-            orjson.dumps(
-                {"path": str(cfg_path), "created": True, "forced": force},
-                option=orjson.OPT_INDENT_2,
-            ).decode("utf-8")
-        )
+        echo_json({"path": str(cfg_path), "created": True, "forced": force})
         return
 
-    console.print(f"[bold green]✓ Created repository configuration:[/bold green] {cfg_path}")
+    console.print(
+        f"[bold green]✓ Created repository configuration:[/bold green] {escape(str(cfg_path))}",
+        soft_wrap=True,
+    )
     console.print(
         "[dim]Inspect effective values with [bold cyan]eidos config show[/bold cyan] or view all keys via "
         "[bold cyan]eidos config schema[/bold cyan].[/dim]"
@@ -124,36 +116,25 @@ def config_show_cmd(
     """Display the active config file, effective resolved settings, and per-key source attribution."""
     eidos_dir = resolve_cli_eidos_dir(path)
     repo_root = _resolve_repo_root_for_eidos(eidos_dir)
-    try:
-        cfg, cfg_path, sources = load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=repo_root)
-    except ConfigValidationError as exc:
-        if json_output:
-            typer.echo(
-                orjson.dumps(
-                    {"error": str(exc), "errors": list(exc.errors)},
-                    option=orjson.OPT_INDENT_2,
-                ).decode("utf-8")
-            )
-        else:
-            console.print(f"[bold red]Configuration Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+    cfg, cfg_path, sources = load_cli_repo_config_with_sources(
+        eidos_dir=eidos_dir,
+        repo_root=repo_root,
+        json_output=json_output,
+    )
 
     cfg_dict = cfg.to_dict()
     if json_output:
-        typer.echo(
-            orjson.dumps(
-                {
-                    "config_file": str(cfg_path) if cfg_path is not None else None,
-                    "status": "loaded" if cfg_path is not None else "absent",
-                    "config": cfg_dict,
-                    "sources": sources,
-                },
-                option=orjson.OPT_INDENT_2,
-            ).decode("utf-8")
+        echo_json(
+            {
+                "config_file": str(cfg_path) if cfg_path is not None else None,
+                "status": "loaded" if cfg_path is not None else "absent",
+                "config": cfg_dict,
+                "sources": sources,
+            }
         )
         return
 
-    file_label = str(cfg_path) if cfg_path is not None else "absent (using built-in defaults)"
+    file_label = escape(str(cfg_path)) if cfg_path is not None else "absent (using built-in defaults)"
     console.print(
         Panel(
             f"[bold cyan]Config File:[/bold cyan] {file_label}\n"
@@ -175,7 +156,7 @@ def config_show_cmd(
     }
     for key, val in _flatten_config_dict(cfg_dict):
         src = sources.get(key, "default")
-        table.add_row(key, _format_config_value(val), source_styles.get(src, src))
+        table.add_row(escape(key), escape(_format_config_value(val)), source_styles.get(src, escape(src)))
 
     console.print(table)
 
@@ -191,7 +172,7 @@ def config_schema_cmd(
     """Inspect the bundled eidos/eidos.yaml v1 schema, allowed keys, defaults, and EIDOS_* env vars offline."""
     info = get_config_schema_info()
     if json_output:
-        typer.echo(orjson.dumps(info, option=orjson.OPT_INDENT_2).decode("utf-8"))
+        echo_json(info)
         return
 
     precedence_raw = info.get("precedence")

@@ -9,9 +9,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from eidos.core.index.ast_indexer import AstGrepIndexer
+from eidos.core.index.code_graph import load_component_to_container_map
 from eidos.core.index.hotspots import (
     DEFAULT_HOTSPOTS_LIMIT,
     compute_architectural_hotspots,
@@ -21,6 +20,9 @@ from eidos.core.index.storage import (
     allowed_provenances_for_confidence,
     build_spec_path_resolver,
     get_cached_spec_document,
+    is_active_entity_status,
+    json_dumps,
+    parse_json_dict,
     provenance_to_confidence,
 )
 from eidos.core.spec.models import resolve_entity_prefix_meta
@@ -162,7 +164,7 @@ def execute_k_hop_traversal(
     if not seed_ids or not allowed_provs:
         return []
 
-    seed_json = orjson.dumps(list(seed_ids)).decode("utf-8")
+    seed_json = json_dumps(list(seed_ids))
     prov_ph = ",".join("?" for _ in allowed_provs)
 
     rank_case_e = (
@@ -242,8 +244,8 @@ def execute_k_hop_traversal(
                 continue
             if depth == existing["depth"] and rank <= _WALK_CERTAINTY_RANK.get(existing["provenance"], 0):
                 continue
-        data = orjson.loads(row["data_json"]) if row["data_json"] else {}
-        comp_domain = str(data.get("domain") or "").strip() if isinstance(data, dict) else ""
+        data = parse_json_dict(row["data_json"])
+        comp_domain = str(data.get("domain") or "").strip()
         best_by_node[nid] = {
             "id": nid,
             "depth": depth,
@@ -473,7 +475,7 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
         if item["entity_id"] not in seen_entities:
             seen_entities.add(item["entity_id"])
             raw_json = item.pop("_data_json", None)
-            item["data"] = orjson.loads(raw_json) if raw_json else {}
+            item["data"] = parse_json_dict(raw_json)
             results.append(item)
 
     return results
@@ -505,11 +507,22 @@ def query_spec_catalog_in_db(
         rel_fp = normalize_rel_path(str(row["file_path"] or ""))
         if not doc_id or not rel_fp:
             continue
-        try:
-            fm = orjson.loads(row["data_json"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(fm, dict):
+        raw_dj = row["data_json"]
+        fm = parse_json_dict(raw_dj)
+        if not fm and not (
+            isinstance(raw_dj, dict)
+            or (
+                isinstance(raw_dj, (str, bytes, bytearray))
+                and bool(
+                    re.fullmatch(
+                        r"\{\s*\}",
+                        raw_dj.decode("utf-8", errors="ignore").strip()
+                        if not isinstance(raw_dj, str)
+                        else raw_dj.strip(),
+                    )
+                )
+            )
+        ):
             continue
 
         if rel_fp.startswith("eidos/") and eidos_dir.name == "eidos":
@@ -541,7 +554,7 @@ def compute_delta_impact_in_db(
 
     _resolve_ref_id = build_spec_path_resolver(conn)
 
-    comp_to_container: dict[str, str] = {}
+    comp_to_container = load_component_to_container_map(conn)
     contract_to_container: dict[str, str] = {}
     cnt_dependents: dict[str, list[str]] = {}
     comp_dependents: dict[str, list[str]] = {}
@@ -866,12 +879,9 @@ def compute_governance_health(
 
     for r in ent_rows:
         etype = str(r["type"] or "")
-        status = str(r["status"] or "active").strip().lower()
-        if status in ("deprecated", "retired"):
+        if not is_active_entity_status(r["status"]):
             continue
-        data = orjson.loads(r["data_json"]) if r["data_json"] else {}
-        if not isinstance(data, dict):
-            data = {}
+        data = parse_json_dict(r["data_json"])
 
         if etype in ("tech/container", "tech/component"):
             owned_patterns.extend(extract_entity_paths(data))
@@ -984,15 +994,7 @@ def compute_governance_health(
         elif m_status == "archived" or is_arch:
             mem_archived += 1
         else:
-            m_data: dict[str, Any] = {}
-            if mr["data_json"]:
-                try:
-                    parsed_m = orjson.loads(mr["data_json"])
-                    if isinstance(parsed_m, dict):
-                        m_data = parsed_m
-                except (TypeError, ValueError):
-                    pass
-            mem_active_batch.append((str(mr["id"]), m_data))
+            mem_active_batch.append((str(mr["id"]), parse_json_dict(mr["data_json"])))
 
     mem_fresh = 0
     mem_stale = 0

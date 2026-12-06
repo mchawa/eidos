@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import jsonschema
 from jsonschema.protocols import Validator as JsonSchemaValidator
 
-from eidos.core.spec.parser import YamlError, safe_load_yaml
+from eidos.core.spec.parser import YamlError, resolve_local_schema_ref, safe_load_yaml
 from eidos.core.workspace.assets import get_config_schema_path
 
 CONFIG_FILENAME = "eidos.yaml"
@@ -589,43 +589,78 @@ def _normalize_portal_out_dir(raw_out_dir: str) -> str:
     return "/".join(parts)
 
 
+def parse_first_brace_group(pattern: str, start: int = 0) -> tuple[int, int, list[str]] | None:
+    """Find the first valid ``'{a,b}'`` brace group at or after ``start``; returns ``(open_idx, close_idx, options)``."""
+    n = len(pattern)
+    idx = start
+    while idx < n:
+        if pattern[idx] == "{":
+            depth = 1
+            j = idx + 1
+            parts: list[str] = []
+            seg_start = j
+            while j < n and depth > 0:
+                ch = pattern[j]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        parts.append(pattern[seg_start:j])
+                        break
+                elif ch == "," and depth == 1:
+                    parts.append(pattern[seg_start:j])
+                    seg_start = j + 1
+                j += 1
+            if depth == 0 and len(parts) >= 2:
+                return idx, j, parts
+        idx += 1
+    return None
+
+
+def has_brace_glob(pattern: str) -> bool:
+    """Return True if ``pattern`` contains at least one valid ``'{a,b}'`` brace expansion group."""
+    return parse_first_brace_group(pattern, 0) is not None
+
+
+def expand_brace_globs(pattern: str, max_expansions: int = 256) -> list[str]:
+    """Deterministically expand ``'{a,b}'`` brace groups (iterative, deduplicated, advancing past unclosed ``{``)."""
+    if parse_first_brace_group(pattern, 0) is None:
+        return [pattern]
+    cap = max(1, max_expansions)
+    expanded: list[str] = []
+    seen: set[str] = set()
+    visited_states: set[str] = {pattern}
+    stack: list[str] = [pattern]
+    while stack and len(expanded) < cap:
+        cur = stack.pop()
+        group = parse_first_brace_group(cur, 0)
+        if group is None:
+            if cur not in seen:
+                seen.add(cur)
+                expanded.append(cur)
+            continue
+        open_idx, close_idx, options = group
+        prefix = cur[:open_idx]
+        suffix = cur[close_idx + 1 :]
+        unique_options = list(dict.fromkeys(options))
+        for opt in reversed(unique_options):
+            nxt = f"{prefix}{opt}{suffix}"
+            if nxt not in visited_states:
+                visited_states.add(nxt)
+                stack.append(nxt)
+    return expanded
+
+
 def _brace_expansion_exceeds_limit(pattern: str, *, limit: int = 256) -> bool:
-    """Return True if expanding '{a,b}' brace groups in ``pattern`` would exceed ``limit`` patterns."""
-    if "{" not in pattern or "}" not in pattern:
+    """Return True if expanding ``'{a,b}'`` brace groups in ``pattern`` would exceed ``limit`` patterns."""
+    if parse_first_brace_group(pattern, 0) is None:
         return False
-
-    def _first_group(s: str) -> tuple[int, int, list[str]] | None:
-        n = len(s)
-        idx = 0
-        while idx < n:
-            if s[idx] == "{":
-                depth = 1
-                j = idx + 1
-                parts: list[str] = []
-                seg_start = j
-                while j < n and depth > 0:
-                    ch = s[j]
-                    if ch == "{":
-                        depth += 1
-                    elif ch == "}":
-                        depth -= 1
-                        if depth == 0:
-                            parts.append(s[seg_start:j])
-                            break
-                    elif ch == "," and depth == 1:
-                        parts.append(s[seg_start:j])
-                        seg_start = j + 1
-                    j += 1
-                if depth == 0 and len(parts) >= 2:
-                    return idx, j, parts
-            idx += 1
-        return None
-
     count = 0
     stack: list[str] = [pattern]
     while stack:
         cur = stack.pop()
-        group = _first_group(cur)
+        group = parse_first_brace_group(cur, 0)
         if group is None:
             count += 1
             if count > limit:
@@ -831,29 +866,41 @@ def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[st
     return errors
 
 
-def validate_config_file(config_path: Path, *, repo_root: Path | None = None) -> list[str]:
-    """Validate an eidos/eidos.yaml file on disk, failing closed on syntax, schema, URL, or containment violations."""
+def _read_and_validate_config_file(
+    config_path: Path,
+    *,
+    repo_root: Path | None = None,
+    non_regular_entry: bool = False,
+) -> tuple[Any, list[str]]:
+    """Read, YAML-parse, and schema-validate ``config_path`` on disk without raising."""
     p = Path(config_path)
     if p.is_symlink():
         if not p.exists():
-            return [f"Configuration file '{p}' is a broken symbolic link."]
-        return [
+            return None, [f"Configuration file '{p}' is a broken symbolic link."]
+        return None, [
             f"Configuration file '{p}' is a symbolic link; "
             "eidos/eidos.yaml must be a regular file inside the repository."
         ]
-    if not p.is_file():
-        return [f"Configuration file '{p}' does not exist or is not a regular file."]
+    if non_regular_entry or not p.is_file():
+        return None, [f"Configuration file '{p}' does not exist or is not a regular file."]
     try:
         raw_text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        return [f"Could not read configuration file '{p}': {exc}"]
+        return None, [f"Could not read configuration file '{p}': {exc}"]
     try:
         parsed = safe_load_yaml(raw_text)
     except YamlError as exc:
-        return [f"Invalid YAML syntax: {exc}"]
+        return None, [f"Invalid YAML syntax: {exc}"]
 
     effective_root = repo_root if repo_root is not None else p.parent.resolve().parent
-    return validate_config_data(parsed, repo_root=effective_root)
+    file_errs = validate_config_data(parsed, repo_root=effective_root)
+    return (None if file_errs else parsed), file_errs
+
+
+def validate_config_file(config_path: Path, *, repo_root: Path | None = None) -> list[str]:
+    """Validate an eidos/eidos.yaml file on disk, failing closed on syntax, schema, URL, or containment violations."""
+    _parsed, errs = _read_and_validate_config_file(config_path, repo_root=repo_root)
+    return errs
 
 
 def _parse_env_bool(env_var: str, raw: str) -> tuple[bool | None, str | None]:
@@ -1152,32 +1199,15 @@ def _resolve_repo_config_internal(
     errors: list[str] = []
 
     if config_path is not None:
-        if config_path.is_symlink():
-            if not config_path.exists():
-                errors.append(f"Configuration file '{config_path}' is a broken symbolic link.")
-            else:
-                errors.append(
-                    f"Configuration file '{config_path}' is a symbolic link; "
-                    "eidos/eidos.yaml must be a regular file inside the repository."
-                )
-        elif non_regular_entry or not config_path.is_file():
-            errors.append(f"Configuration file '{config_path}' does not exist or is not a regular file.")
-        else:
-            try:
-                raw_text = config_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                errors.append(f"Could not read configuration file '{config_path}': {exc}")
-            else:
-                try:
-                    parsed = safe_load_yaml(raw_text)
-                except YamlError as exc:
-                    errors.append(f"Invalid YAML syntax: {exc}")
-                else:
-                    file_errs = validate_config_data(parsed, repo_root=inferred_root)
-                    if file_errs:
-                        errors.extend(file_errs)
-                    elif isinstance(parsed, dict):
-                        _deep_merge_into(merged, parsed, sources)
+        parsed, file_errs = _read_and_validate_config_file(
+            config_path,
+            repo_root=inferred_root,
+            non_regular_entry=non_regular_entry,
+        )
+        if file_errs:
+            errors.extend(file_errs)
+        elif isinstance(parsed, dict):
+            _deep_merge_into(merged, parsed, sources)
 
     env_errs = _apply_env_overrides(merged, sources, eff_env)
     errors.extend(env_errs)
@@ -1235,9 +1265,33 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     """Scaffold a commented, schema-validated starter <eidos_dir>/eidos.yaml file."""
     import contextlib
     import errno
+    import secrets
     import tempfile
 
-    target_dir = Path(eidos_dir).resolve()
+    raw_dir = Path(eidos_dir)
+    if raw_dir.is_symlink():
+        raise FileExistsError(
+            f"Specifications directory '{raw_dir}' is a symbolic link; refusing to write configuration through symlink."
+        )
+    stop_ancestors = {
+        Path(tempfile.gettempdir()),
+        Path(tempfile.gettempdir()).resolve(),
+        Path.cwd(),
+        Path.cwd().resolve(),
+        Path.home(),
+    }
+    for anc in raw_dir.parents:
+        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+            break
+        if anc.is_symlink():
+            raise FileExistsError(
+                f"Parent directory '{anc}' of '{raw_dir}' is a symbolic link; "
+                "refusing to write configuration through symlink."
+            )
+        if anc in stop_ancestors or (anc / ".git").exists():
+            break
+
+    target_dir = raw_dir.resolve()
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Specifications directory '{target_dir}' does not exist. Run 'eidos init' first.")
     target_file = target_dir / CONFIG_FILENAME
@@ -1245,10 +1299,12 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
         raise IsADirectoryError(
             f"Configuration path '{target_file}' is a directory; remove it before running 'eidos config init'."
         )
+    if not force and target_file.is_symlink():
+        raise FileExistsError(f"Configuration file already exists at '{target_file}'. Pass --force to overwrite.")
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     if not force:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         try:
-            fd = os.open(str(target_file), flags, 0o644)
+            fd = os.open(str(target_file), open_flags, 0o666)
         except FileExistsError as exc:
             raise FileExistsError(
                 f"Configuration file already exists at '{target_file}'. Pass --force to overwrite."
@@ -1262,18 +1318,26 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(STARTER_CONFIG_YAML)
     else:
+        existing_mode = (
+            (target_file.stat().st_mode & 0o7777) if (not target_file.is_symlink() and target_file.is_file()) else None
+        )
+        create_mode = 0o600 if existing_mode is not None else 0o666
         tmp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=target_dir,
-                prefix=".eidos-config-",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_f:
-                tmp_path = Path(tmp_f.name)
+            for _ in range(32):
+                cand = target_dir / f".eidos-config-{secrets.token_hex(6)}.tmp"
+                try:
+                    fd = os.open(str(cand), open_flags, create_mode)
+                except FileExistsError:
+                    continue
+                tmp_path = cand
+                break
+            else:  # pragma: no cover
+                raise RuntimeError(f"Could not allocate temporary file in '{target_dir}'.")
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp_f:
                 tmp_f.write(STARTER_CONFIG_YAML)
+            if existing_mode is not None:
+                os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, target_file)
             tmp_path = None
         finally:
@@ -1286,15 +1350,7 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     return target_file
 
 
-def _resolve_schema_node(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
-    """Resolve a local '#/$defs/...' reference while keeping sibling metadata (default, description)."""
-    ref = node.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/$defs/"):
-        ref_name = ref.split("/")[-1]
-        base = defs.get(ref_name)
-        if isinstance(base, dict):
-            return {**base, **{k: v for k, v in node.items() if k != "$ref"}}
-    return node
+_resolve_schema_node = resolve_local_schema_ref
 
 
 def _summarize_schema_type(node: dict[str, Any], defs: dict[str, Any]) -> str:

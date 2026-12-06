@@ -7,18 +7,19 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from eidos.core.index.code_graph import (
     _CodeOwnershipResolver,
-    build_module_to_file_map,
-    build_php_composer_context_from_db,
-    discover_go_module_roots,
-    discover_rust_crate_map,
-    resolve_import_target_files,
+    build_reverse_test_import_map,
+    load_component_to_container_map,
 )
-from eidos.core.index.storage import build_spec_path_resolver
-from eidos.core.workspace.project import _POLYGLOT_TEST_CODE_EXTS
+from eidos.core.index.storage import (
+    build_spec_path_resolver,
+    is_active_entity_status,
+    iter_sqlite_chunks,
+    parse_json_dict,
+)
+from eidos.core.workspace.config import load_repo_config_with_errors
+from eidos.core.workspace.project import _POLYGLOT_TEST_CODE_EXTS, parse_test_binding
 
 _CODE_EXTS: frozenset[str] = frozenset(_POLYGLOT_TEST_CODE_EXTS)
 
@@ -26,21 +27,9 @@ DEFAULT_HOTSPOTS_LIMIT = 15
 SHADOW_MIN_SUPPORT = 3
 SHADOW_MIN_CONFIDENCE = 0.50
 SHADOW_MIN_LIFT = 1.5
-_SQLITE_IN_CHUNK = 400
 
-
-def _parse_json_dict(raw: Any) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        parsed = orjson.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except (TypeError, ValueError):
-        return {}
-
-
-def _is_active_status(status: Any) -> bool:
-    return str(status or "active").strip().lower() not in ("deprecated", "retired")
+_parse_json_dict = parse_json_dict
+_is_active_status = is_active_entity_status
 
 
 def _risk_level_for_score(score: float) -> str:
@@ -67,7 +56,6 @@ def _load_active_topology(
     containers: dict[str, dict[str, Any]] = {}
     arch_boundaries: list[tuple[str, dict[str, Any]]] = []
     active_capabilities: set[str] = set()
-    cmp_to_cnt: dict[str, str] = {}
 
     for row in conn.execute(
         "SELECT id, type, title, status, data_json FROM entities "
@@ -87,11 +75,6 @@ def _load_active_topology(
         title = str(row["title"] or data.get("title") or eid).strip()
         if etype == "tech/component":
             components[eid] = {"id": eid, "title": title, "data": data}
-            raw_cnt = data.get("container")
-            if raw_cnt:
-                resolved_cnt = str(resolve_ref(raw_cnt) or "").strip()
-                if resolved_cnt.startswith("CNT-"):
-                    cmp_to_cnt[eid] = resolved_cnt
         elif etype == "tech/container":
             containers[eid] = {
                 "id": eid,
@@ -104,18 +87,11 @@ def _load_active_topology(
             if isinstance(raw_ib, dict):
                 arch_boundaries.append((eid, raw_ib))
 
-    for row in conn.execute(
-        "SELECT source_id, target_id FROM edges "
-        "WHERE rel_type = 'part_of' AND source_id LIKE 'CMP-%' AND target_id LIKE 'CNT-%';"
-    ).fetchall():
-        src = str(row["source_id"] or "").strip()
-        dst = str(row["target_id"] or "").strip()
-        if src in components and dst in containers:
-            cmp_to_cnt[src] = dst
-
-    for cid in list(cmp_to_cnt):
-        if cmp_to_cnt[cid] not in containers:
-            cmp_to_cnt.pop(cid, None)
+    cmp_to_cnt = {
+        cid: cnt_id
+        for cid, cnt_id in load_component_to_container_map(conn, active_only=True).items()
+        if cid in components and cnt_id in containers
+    }
 
     return components, containers, cmp_to_cnt, arch_boundaries, active_capabilities, resolve_ref
 
@@ -147,13 +123,13 @@ def _extract_ratchet_entries(
 
 
 def _normalize_bound_test_file(raw_binding: Any) -> str:
-    txt = str(raw_binding or "").strip().replace("\\", "/")
-    if not txt or txt.upper() == "N/A":
+    if raw_binding is None:
         return ""
-    file_part = txt.split("::", 1)[0].strip()
-    while file_part.startswith("./"):
-        file_part = file_part[2:]
-    return file_part
+    raw_str = str(raw_binding).strip()
+    if raw_str.endswith("::"):
+        raw_str = raw_str[:-2].strip()
+    parsed = parse_test_binding(raw_str, allow_bare_file=True)
+    return parsed[0] if parsed is not None else ""
 
 
 def compute_architectural_hotspots(
@@ -173,12 +149,13 @@ def compute_architectural_hotspots(
        whose capability binds the component or whose ``test_binding`` file imports the component's files).
     4. Active ``ratchet_baseline`` import-boundary debt (strictly ``max_imports > 0``).
     """
-    _ = eidos_dir  # Accepted for parity with compute_governance_health
     components, containers, cmp_to_cnt, arch_boundaries, active_capabilities, resolve_ref = _load_active_topology(conn)
     if not components:
         return []
 
     root_res = repo_root.resolve()
+    eidos_res = (root_res / eidos_dir).resolve() if not eidos_dir.is_absolute() else eidos_dir.resolve()
+    repo_config, _ = load_repo_config_with_errors(eidos_dir=eidos_res, repo_root=root_res)
     resolver = _CodeOwnershipResolver(conn)
 
     # 1. Map live governed production code files to their primary active component
@@ -278,8 +255,7 @@ def compute_architectural_hotspots(
         if file_def_symbols:
             try:
                 imp_list = sorted(ast_import_edges_by_src)
-                for chunk_start in range(0, len(imp_list), _SQLITE_IN_CHUNK):
-                    chunk = imp_list[chunk_start : chunk_start + _SQLITE_IN_CHUNK]
+                for chunk in iter_sqlite_chunks(imp_list):
                     ph = ",".join("?" for _ in chunk)
                     for r in conn.execute(
                         f"SELECT id, source_file, referenced_symbol FROM symbol_references "
@@ -344,52 +320,19 @@ def compute_architectural_hotspots(
     test_file_to_comps: dict[str, set[str]] = {}
     all_target_files = sorted(file_to_comp)
     if all_target_files and all_bound_test_files:
-        test_import_rows: list[Any] = []
-        try:
-            btf_list = sorted(all_bound_test_files)
-            for chunk_start in range(0, len(btf_list), _SQLITE_IN_CHUNK):
-                chunk = btf_list[chunk_start : chunk_start + _SQLITE_IN_CHUNK]
-                ph = ",".join("?" for _ in chunk)
-                test_import_rows.extend(
-                    conn.execute(
-                        f"SELECT file_path, symbol FROM code_symbols "
-                        f"WHERE is_test = 1 AND kind = 'import' AND file_path IN ({ph});",
-                        chunk,
-                    ).fetchall()
-                )
-        except sqlite3.OperationalError:
-            test_import_rows = []
-        if test_import_rows:
-            known_files = set(all_target_files)
-            mod_map = build_module_to_file_map(known_files)
-            go_modules = discover_go_module_roots(root_res, known_files)
-            go_files_by_dir: dict[str, list[str]] = {}
-            for kf in all_target_files:
-                if kf.endswith(".go") and not kf.endswith("_test.go"):
-                    parent_dir = kf.rsplit("/", 1)[0] if "/" in kf else ""
-                    go_files_by_dir.setdefault(parent_dir, []).append(kf)
-            rust_crates = discover_rust_crate_map(root_res, known_files)
-            php_ctx = build_php_composer_context_from_db(conn, root_res, known_files)
-            for r in test_import_rows:
-                tf = str(r["file_path"] or "").strip().replace("\\", "/")
-                imp_sym = str(r["symbol"] or "").strip()
-                if not tf or not imp_sym:
-                    continue
-                targets = resolve_import_target_files(
-                    tf,
-                    imp_sym,
-                    known_files,
-                    mod_map,
-                    repo_root=root_res,
-                    go_modules=go_modules,
-                    go_files_by_dir=go_files_by_dir,
-                    rust_crates=rust_crates,
-                    php_context=php_ctx,
-                )
-                for tgt_f in targets:
-                    owner_cid = file_to_comp.get(tgt_f.replace("\\", "/"))
-                    if owner_cid:
-                        test_file_to_comps.setdefault(tf, set()).add(owner_cid)
+        rev_test_map = build_reverse_test_import_map(
+            conn,
+            repo_root=root_res,
+            repo_config=repo_config,
+            include_same_pkg_go_tests=True,
+            known_files=all_target_files,
+            test_files=all_bound_test_files,
+        )
+        for tgt_f, test_importers in rev_test_map.items():
+            owner_cid = file_to_comp.get(tgt_f.replace("\\", "/"))
+            if owner_cid:
+                for tf in test_importers:
+                    test_file_to_comps.setdefault(tf, set()).add(owner_cid)
 
     for inv_id, src_id, comp_id_field, cap_owner, bound_test_files in parsed_invariants:
         has_binding = bool(bound_test_files)

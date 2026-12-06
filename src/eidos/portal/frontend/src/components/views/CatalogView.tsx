@@ -27,10 +27,12 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { SpecReader } from "@/components/ui/SpecReader";
-import { requestSpecNavigation } from "@/lib/specNav";
+import { requestSpecNavigation, resolveSpecTarget } from "@/lib/specNav";
 import {
+  extractHeadingSearchText,
   formatDisplayTitle,
   formatSpecType,
+  isArchivedSpecItem,
   resolveEntityTitle,
   useEntityLabels,
 } from "@/lib/presentation";
@@ -159,6 +161,37 @@ interface OrderedSpecEntry {
   isParent: boolean;
 }
 
+function buildExpandedAllMap(branches: HierarchyBranch[]): Record<string, boolean> {
+  const next: Record<string, boolean> = {};
+  branches.forEach((b) => {
+    next[b.id] = true;
+    b.subgroups.forEach((sg) => {
+      next[sg.id] = true;
+    });
+  });
+  return next;
+}
+
+function SpecValidityLabel({
+  isValid,
+  iconSizeClassName = "h-3 w-3",
+}: {
+  isValid?: boolean;
+  iconSizeClassName?: string;
+}) {
+  return isValid ? (
+    <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold text-[11px]">
+      <CheckCircle2 className={iconSizeClassName} aria-hidden="true" />
+      Valid
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 text-red-500 font-semibold text-[11px]">
+      <AlertCircle className={iconSizeClassName} aria-hidden="true" />
+      Needs Attention
+    </span>
+  );
+}
+
 export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: CatalogViewProps) {
   const labelIndex = useEntityLabels();
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -203,10 +236,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
   const specSearchMap = React.useMemo(() => {
     const map = new Map<string, string>();
     data.specs.forEach((s) => {
-      const headings = (s.body || "")
-        .split("\n")
-        .filter((line) => line.startsWith("="))
-        .join(" ");
+      const headings = extractHeadingSearchText(s.body);
       const fmSummary = [
         s.frontmatter?.responsibility,
         s.frontmatter?.summary,
@@ -453,9 +483,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         }
       } else if (cat.id === "deltas") {
         const isArch = (s: SpecItem) =>
-          Boolean(
-            s.path && s.path.replace(/\\/g, "/").includes("deltas/archive/")
-          );
+          isArchivedSpecItem({ path: s.path, status: s.frontmatter?.status }, "deltas/archive/");
         const archived = catSpecs.filter((s) => isArch(s));
         const applied = catSpecs.filter(
           (s) => !isArch(s) && s.frontmatter?.status?.toLowerCase() === "applied"
@@ -495,10 +523,10 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         }
       } else if (cat.id === "memory") {
         const isArchMem = (s: SpecItem) =>
-          Boolean(
-            (s.path && s.path.replace(/\\/g, "/").includes("memory/archive/")) ||
-              s.frontmatter?.status?.toLowerCase() === "archived" ||
-              s.frontmatter?.status?.toLowerCase() === "promoted"
+          isArchivedSpecItem(
+            { path: s.path, status: s.frontmatter?.status },
+            "memory/archive/",
+            ["promoted"]
           );
         const archivedMems = catSpecs.filter((s) => isArchMem(s));
         const activeMems = catSpecs.filter((s) => !isArchMem(s));
@@ -582,11 +610,8 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
     return initial;
   });
 
-  // Open the spec targeted by an xref:/<<ID>>/link:*.adoc[] or mode='reader' click
-  React.useEffect(() => {
-    if (!focusSpecId) return;
-    const target = data.specs.find((s) => s.id === focusSpecId);
-    if (target) {
+  const activateSpecEntry = React.useCallback(
+    (target: SpecItem) => {
       setSelectedSpecId(target.id);
       setViewMode("reader");
       const entry = orderedSpecs.find((e) => e.spec.id === target.id);
@@ -602,6 +627,16 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
           setSelectedType("all");
         }
       }
+    },
+    [orderedSpecs, searchQuery, selectedType]
+  );
+
+  // Open the spec targeted by an xref:/<<ID>>/link:*.adoc[] or mode='reader' click
+  React.useEffect(() => {
+    if (!focusSpecId) return;
+    const target = resolveSpecTarget(data.specs, focusSpecId);
+    if (target) {
+      activateSpecEntry(target);
     }
     onFocusHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -609,14 +644,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
 
   React.useEffect(() => {
     if (searchQuery.trim()) {
-      const allOpen: Record<string, boolean> = {};
-      hierarchicalBranches.forEach((b) => {
-        allOpen[b.id] = true;
-        b.subgroups.forEach((sg) => {
-          allOpen[sg.id] = true;
-        });
-      });
-      setExpandedNodes(allOpen);
+      setExpandedNodes(buildExpandedAllMap(hierarchicalBranches));
     }
   }, [searchQuery, hierarchicalBranches]);
 
@@ -639,40 +667,19 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
     (specRef: string) => {
       const cleaned = specRef.trim();
       if (!cleaned) return;
-      const lower = cleaned.toLowerCase();
-      const normPath = cleaned.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
-      const matchedSpec =
-        data.specs.find((s) => s.id === cleaned || s.id.toLowerCase() === lower) ||
-        data.specs.find((s) => {
-          const p = (s.path || "").replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
-          return p === normPath || p.endsWith(`/${normPath}`) || normPath.endsWith(`/${p}`);
-        });
+      const matchedSpec = resolveSpecTarget(data.specs, cleaned);
 
       if (!matchedSpec) {
         requestSpecNavigation(cleaned, { mode: "reader" });
         return;
       }
 
-      setSelectedSpecId(matchedSpec.id);
-      setViewMode("reader");
-      const entry = orderedSpecs.find((e) => e.spec.id === matchedSpec.id);
-      if (entry) {
-        setExpandedNodes((prev) => ({
-          ...prev,
-          [entry.branchId]: true,
-          [entry.subgroupId]: true,
-        }));
-      } else {
-        if (searchQuery) setSearchQuery("");
-        if (selectedType !== "all" && matchedSpec.type !== selectedType) {
-          setSelectedType("all");
-        }
-      }
+      activateSpecEntry(matchedSpec);
       if (readerPaneRef.current) {
         readerPaneRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     },
-    [data.specs, orderedSpecs, searchQuery, selectedType]
+    [data.specs, activateSpecEntry]
   );
 
   const toggleTreeGridRow = (nodeKey: string) => {
@@ -683,14 +690,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
   };
 
   const expandAllTreeGrid = () => {
-    const next: Record<string, boolean> = {};
-    hierarchicalBranches.forEach((b) => {
-      next[b.id] = true;
-      b.subgroups.forEach((sg) => {
-        next[sg.id] = true;
-      });
-    });
-    setExpandedNodes(next);
+    setExpandedNodes(buildExpandedAllMap(hierarchicalBranches));
   };
 
   const collapseAllTreeGrid = () => {
@@ -1183,17 +1183,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                                 </td>
                                 <td className="py-2 px-4">
                                   {subgroup.parentSpec ? (
-                                    subgroup.parentSpec.is_valid ? (
-                                      <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold text-[11px]">
-                                        <CheckCircle2 className="h-3 w-3" />
-                                        Valid
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 text-red-500 font-semibold text-[11px]">
-                                        <AlertCircle className="h-3 w-3" />
-                                        Needs Attention
-                                      </span>
-                                    )
+                                    <SpecValidityLabel isValid={subgroup.parentSpec.is_valid} />
                                   ) : (
                                     <span className="text-muted-foreground text-[11px]">
                                       {subgroup.specs.filter((s) => s.is_valid).length}/{subgroup.specs.length} Valid
@@ -1235,17 +1225,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                                       {subgroup.name}
                                     </td>
                                     <td className="py-2 px-4">
-                                      {spec.is_valid ? (
-                                        <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold text-[11px]">
-                                          <CheckCircle2 className="h-3 w-3" />
-                                          Valid
-                                        </span>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1 text-red-500 font-semibold text-[11px]">
-                                          <AlertCircle className="h-3 w-3" />
-                                          Needs Attention
-                                        </span>
-                                      )}
+                                      <SpecValidityLabel isValid={spec.is_valid} />
                                     </td>
                                   </tr>
                                 ))}
@@ -1287,17 +1267,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                       {resolveSpecSection(spec)}
                     </td>
                     <td className="py-2.5 px-4">
-                      {spec.is_valid ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold text-[11px]">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Valid
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-red-500 font-semibold text-[11px]">
-                          <AlertCircle className="h-3.5 w-3.5" />
-                          Needs Attention
-                        </span>
-                      )}
+                      <SpecValidityLabel isValid={spec.is_valid} iconSizeClassName="h-3.5 w-3.5" />
                     </td>
                   </tr>
                 ))

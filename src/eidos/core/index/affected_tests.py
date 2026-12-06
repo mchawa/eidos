@@ -19,16 +19,18 @@ import orjson
 from eidos.core.index.cochange import query_cochanged_files
 from eidos.core.index.code_graph import (
     _CodeOwnershipResolver,
-    build_module_to_file_map,
-    build_php_composer_context_from_db,
-    discover_go_module_roots,
-    discover_rust_crate_map,
-    resolve_import_target_files,
+    build_reverse_test_import_map,
+    load_component_to_container_map,
 )
-from eidos.core.index.storage import allowed_provenances_for_confidence, build_spec_path_resolver
+from eidos.core.index.storage import (
+    allowed_provenances_for_confidence,
+    is_active_entity_status,
+    iter_sqlite_chunks,
+    parse_json_dict,
+)
 from eidos.core.index.traversal import execute_k_hop_traversal
 from eidos.core.workspace.config import DEFAULT_CONFIG, load_repo_config_with_errors
-from eidos.core.workspace.project import is_polyglot_test_file, normalize_rel_path
+from eidos.core.workspace.project import is_polyglot_test_file, normalize_rel_path, parse_test_binding
 
 TIER_DIRECT_INVARIANT = "direct_invariant"
 TIER_AST_TEST_CONSUMER = "ast_test_consumer"
@@ -44,44 +46,26 @@ AFFECTED_TEST_TIER_ORDER: dict[str, int] = {
 
 SUPPORTED_AFFECTED_TEST_FORMATS: frozenset[str] = frozenset({"json", "paths", "pytest", "vitest", "go"})
 
-_SQLITE_IN_CHUNK = 400
 _PYTHON_EXTS = frozenset({".py"})
 _JS_TS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
-_NAMESPACE_EXTS = (".cs", ".java", ".kt", ".kts")
 
-
-def _parse_json_dict(raw: Any) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        parsed = orjson.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except (TypeError, ValueError):
-        return {}
-
-
-def _is_active_status(status: Any) -> bool:
-    return str(status or "active").strip().lower() not in ("deprecated", "retired")
+_parse_json_dict = parse_json_dict
+_is_active_status = is_active_entity_status
 
 
 def _normalize_test_binding(raw_binding: Any) -> tuple[str, str, str | None] | None:
     """Return ``(canonical_target, file_path, test_name_or_none)`` for a non-empty test binding."""
-    txt = str(raw_binding or "").strip().replace("\\", "/")
-    if not txt or txt.upper() == "N/A":
+    if raw_binding is None:
         return None
-    while txt.startswith("./"):
-        txt = txt[2:]
-    if "::" in txt:
-        file_part, func_part = txt.split("::", 1)
-        file_norm = normalize_rel_path(file_part)
-        func_clean = func_part.strip()
-        if not file_norm:
-            return None
-        target = f"{file_norm}::{func_clean}" if func_clean else file_norm
-        return target, file_norm, (func_clean or None)
-    file_norm = normalize_rel_path(txt)
-    if not file_norm:
+    raw_str = str(raw_binding).strip()
+    if raw_str.endswith("::"):
+        raw_str = raw_str[:-2].strip()
+    parsed = parse_test_binding(raw_str, allow_bare_file=True)
+    if parsed is None:
         return None
+    file_norm, func_clean = parsed
+    if func_clean:
+        return f"{file_norm}::{func_clean}", file_norm, func_clean
     return file_norm, file_norm, None
 
 
@@ -99,81 +83,6 @@ def _is_vitest_runnable_file(file_path: str) -> bool:
         return False
     low = p.name.lower()
     return ".test." in low or ".spec." in low
-
-
-def _build_reverse_test_import_map(
-    conn: sqlite3.Connection,
-    repo_root: Path,
-    known_source_files: set[str],
-) -> dict[str, set[str]]:
-    """Map each production source file to test files statically importing it (``code_symbols`` ``is_test = 1``)."""
-    importers_by_target: dict[str, set[str]] = {}
-    if not known_source_files:
-        return importers_by_target
-
-    try:
-        test_import_rows = conn.execute(
-            "SELECT file_path, symbol FROM code_symbols WHERE is_test = 1 AND kind = 'import';"
-        ).fetchall()
-    except sqlite3.OperationalError:
-        return importers_by_target
-    if not test_import_rows:
-        return importers_by_target
-
-    sorted_known = sorted(known_source_files)
-    mod_map = build_module_to_file_map(known_source_files)
-    go_modules = discover_go_module_roots(repo_root, known_source_files)
-    go_files_by_dir: dict[str, list[str]] = {}
-    for kf in sorted_known:
-        if kf.endswith(".go") and not kf.endswith("_test.go"):
-            go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
-    rust_crates = discover_rust_crate_map(repo_root, known_source_files)
-    php_ctx = build_php_composer_context_from_db(conn, repo_root, known_source_files)
-
-    # Namespace index for C#/Java/Kotlin test imports
-    ns_to_files: dict[str, set[str]] = {}
-    try:
-        for row in conn.execute(
-            "SELECT symbol, file_path FROM code_symbols WHERE kind = 'namespace' AND is_primary = 1 AND is_test = 0;"
-        ).fetchall():
-            ns_name = str(row["symbol"] or "").strip()
-            ns_file = normalize_rel_path(str(row["file_path"] or ""))
-            if ns_name and ns_file and ns_file in known_source_files:
-                ns_to_files.setdefault(ns_name, set()).add(ns_file)
-    except sqlite3.OperationalError:
-        pass
-
-    for r in test_import_rows:
-        tf = normalize_rel_path(str(r["file_path"] or ""))
-        imp_sym = str(r["symbol"] or "").strip()
-        if not tf or not imp_sym:
-            continue
-        targets = resolve_import_target_files(
-            tf,
-            imp_sym,
-            known_source_files,
-            mod_map,
-            repo_root=repo_root,
-            go_modules=go_modules,
-            go_files_by_dir=go_files_by_dir,
-            rust_crates=rust_crates,
-            php_context=php_ctx,
-        )
-        if not targets and tf.endswith(_NAMESPACE_EXTS) and ns_to_files:
-            probe = imp_sym[:-2] if imp_sym.endswith(".*") else imp_sym
-            while probe:
-                if probe in ns_to_files:
-                    targets = sorted(ns_to_files[probe])
-                    break
-                if "." not in probe:
-                    break
-                probe = probe.rsplit(".", 1)[0]
-        for tgt in targets:
-            ntgt = normalize_rel_path(str(tgt))
-            if ntgt and ntgt != tf:
-                importers_by_target.setdefault(ntgt, set()).add(tf)
-
-    return importers_by_target
 
 
 def compute_affected_tests(
@@ -246,26 +155,17 @@ def compute_affected_tests(
 
     # Load active entities and parent/governance edges
     active_entities: dict[str, str] = {}
-    cmp_to_cnt: dict[str, str] = {}
     try:
-        resolve_ref = build_spec_path_resolver(conn)
-        for row in conn.execute("SELECT id, type, status, data_json FROM entities;").fetchall():
+        for row in conn.execute("SELECT id, type, status FROM entities;").fetchall():
             if not _is_active_status(row["status"]):
                 continue
             eid = str(row["id"] or "").strip()
             etype = str(row["type"] or "").strip()
-            if not eid:
-                continue
-            active_entities[eid] = etype
-            if etype == "tech/component":
-                data = _parse_json_dict(row["data_json"])
-                raw_cnt = data.get("container")
-                if raw_cnt:
-                    rcnt = str(resolve_ref(raw_cnt) or "").strip()
-                    if rcnt.startswith("CNT-"):
-                        cmp_to_cnt[eid] = rcnt
+            if eid:
+                active_entities[eid] = etype
     except sqlite3.OperationalError:
         return []
+    cmp_to_cnt = load_component_to_container_map(conn, active_only=True)
 
     entity_to_caps: dict[str, set[str]] = {}
     entity_to_pols: dict[str, set[str]] = {}
@@ -280,9 +180,7 @@ def compute_affected_tests(
             prov = str(row["provenance"] or "declared_spec").strip()
             if not src or not dst:
                 continue
-            if rel == "part_of" and src.startswith("CMP-") and dst.startswith("CNT-") and dst in active_entities:
-                cmp_to_cnt[src] = dst
-            elif rel == "implements" and src.startswith("CAP-") and src in active_entities:
+            if rel == "implements" and src.startswith("CAP-") and src in active_entities:
                 entity_to_caps.setdefault(dst, set()).add(src)
             elif rel == "governed_by" and dst.startswith("POL-") and dst in active_entities:
                 entity_to_pols.setdefault(src, set()).add(dst)
@@ -403,6 +301,7 @@ def compute_affected_tests(
 
     # Partition changed files into test files, spec files, and production source files
     resolver = _CodeOwnershipResolver(conn)
+    pkg_dirs = resolver.package_dirs()
     changed_test_files: list[str] = []
     changed_source_files: list[str] = []
     direct_seed_entities: dict[str, set[str]] = {}  # entity_id -> set of triggering changed files
@@ -419,6 +318,7 @@ def compute_affected_tests(
         is_test = cf in indexed_test_files or is_polyglot_test_file(
             cf,
             repo_root=root_res,
+            package_paths=pkg_dirs,
             eidos_dir=eidos_res,
             repo_config=eff_cfg,
         )
@@ -465,40 +365,31 @@ def compute_affected_tests(
         )
 
     known_source_files = indexed_source_files | set(changed_source_files)
-    reverse_test_imports = _build_reverse_test_import_map(conn, root_res, known_source_files)
-
-    # Same-package Go whitebox tests (*_test.go in the same directory do not import their own package)
-    go_tests_by_dir: dict[str, set[str]] = {}
-    for tf in indexed_test_files:
-        if tf.endswith("_test.go"):
-            go_tests_by_dir.setdefault(posixpath.dirname(tf), set()).add(tf)
+    reverse_test_imports = build_reverse_test_import_map(
+        conn,
+        repo_root=root_res,
+        repo_config=eff_cfg,
+        include_same_pkg_go_tests=True,
+        known_files=known_source_files,
+    )
 
     importing_tests_for_changed: dict[str, set[str]] = {}  # test_file -> set of changed_source_files it imports
     for cf in changed_source_files:
         cf_owner = resolver.resolve(cf) or None
+        is_go_src = cf.endswith(".go") and not cf.endswith("_test.go")
+        cf_dir = posixpath.dirname(cf) if is_go_src else ""
         for tf in sorted(reverse_test_imports.get(cf, ())):
             importing_tests_for_changed.setdefault(tf, set()).add(cf)
+            same_pkg_go = is_go_src and tf.endswith("_test.go") and posixpath.dirname(tf) == cf_dir
             _add_record(
                 target=tf,
                 file_path=tf,
                 test_name=None,
                 tier=TIER_AST_TEST_CONSUMER,
-                reason=f"Imports {cf}",
+                reason=f"Same-package Go test for {cf}" if same_pkg_go else f"Imports {cf}",
                 entity_id=cf_owner,
                 triggered_by=cf,
             )
-        if cf.endswith(".go") and not cf.endswith("_test.go"):
-            for go_tf in sorted(go_tests_by_dir.get(posixpath.dirname(cf), ())):
-                importing_tests_for_changed.setdefault(go_tf, set()).add(cf)
-                _add_record(
-                    target=go_tf,
-                    file_path=go_tf,
-                    test_name=None,
-                    tier=TIER_AST_TEST_CONSUMER,
-                    reason=f"Same-package Go test for {cf}",
-                    entity_id=cf_owner,
-                    triggered_by=cf,
-                )
 
     # Enrich / extend Tier 2 via indexed symbol_references WHERE is_test = 1 (using idx_symrefs_symbol_test)
     if changed_source_files:
@@ -531,8 +422,7 @@ def compute_affected_tests(
         if sym_to_changed_files:
             sym_list = sorted(sym_to_changed_files)
             try:
-                for chunk_start in range(0, len(sym_list), _SQLITE_IN_CHUNK):
-                    chunk = sym_list[chunk_start : chunk_start + _SQLITE_IN_CHUNK]
+                for chunk in iter_sqlite_chunks(sym_list):
                     ph = ",".join("?" for _ in chunk)
                     for r in conn.execute(
                         f"SELECT DISTINCT source_file, referenced_symbol FROM symbol_references "
@@ -634,28 +524,24 @@ def compute_affected_tests(
                                 entity_id=gov_eid,
                                 triggered_by=sib_file,
                             )
-            # Step 2b: reverse-importing is_test=1 test files for sibling
+            # Step 2b: reverse-importing is_test=1 test files (plus same-package Go *_test.go) for sibling
+            is_go_sib = sib_file.endswith(".go") and not sib_file.endswith("_test.go")
+            sib_dir = posixpath.dirname(sib_file) if is_go_sib else ""
             for tf in sorted(reverse_test_imports.get(sib_file, ())):
+                same_pkg_go = is_go_sib and tf.endswith("_test.go") and posixpath.dirname(tf) == sib_dir
                 _add_record(
                     target=tf,
                     file_path=tf,
                     test_name=None,
                     tier=TIER_GIT_COCHANGE_SIBLING_TESTS,
-                    reason=f"Tests co-changed production sibling {sib_file}",
+                    reason=(
+                        f"Same-package Go test for co-changed production sibling {sib_file}"
+                        if same_pkg_go
+                        else f"Tests co-changed production sibling {sib_file}"
+                    ),
                     entity_id=sib_owner or None,
                     triggered_by=sib_file,
                 )
-            if sib_file.endswith(".go") and not sib_file.endswith("_test.go"):
-                for go_tf in sorted(go_tests_by_dir.get(posixpath.dirname(sib_file), ())):
-                    _add_record(
-                        target=go_tf,
-                        file_path=go_tf,
-                        test_name=None,
-                        tier=TIER_GIT_COCHANGE_SIBLING_TESTS,
-                        reason=f"Same-package Go test for co-changed production sibling {sib_file}",
-                        entity_id=sib_owner or None,
-                        triggered_by=sib_file,
-                    )
 
     ordered = sorted(
         records.values(),

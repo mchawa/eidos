@@ -18,9 +18,7 @@ import {
   Shrink,
   Move,
   Sparkles,
-  BookOpen,
   Crosshair,
-  ExternalLink,
   ChevronDown,
   GitFork,
   X,
@@ -31,6 +29,8 @@ import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
 import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
 import { EntityMemoriesStrip } from "@/components/ui/EntityMemoriesStrip";
+import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
+import { getSvgNaturalDimensions, useDiagramPanZoom } from "@/lib/mermaidStage";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   applyC4BlastRadiusEdges,
@@ -51,6 +51,7 @@ import {
   humanizeInvariantTitle,
   humanizeToken,
   resolveEntityTitle,
+  resolvePrecomputedTitle,
   useEntityLabels,
 } from "@/lib/presentation";
 import { cn } from "@/lib/utils";
@@ -85,6 +86,262 @@ function sanitizeNodeSlug(id: string): string {
   return id.replace(/[^a-zA-Z0-9_]/g, "_");
 }
 
+export function extractContainerDepIds(
+  list?: Array<string | { container?: string; id?: string; relationship?: string }>
+): string[] {
+  return (list || [])
+    .map((item) => (typeof item === "string" ? item : item?.container || item?.id || ""))
+    .filter(Boolean);
+}
+
+export type C4ResolvedNodeMatch =
+  | { kind: "system"; entityId: string; label: string }
+  | { kind: "container"; entityId: string; label: string; component: SpecComponent; isPeer?: boolean }
+  | { kind: "contract"; entityId: string; label: string; contract: SpecContract }
+  | {
+      kind: "subcomponent";
+      entityId: string;
+      label: string;
+      parentContainer: SpecComponent;
+      subcomponent: NonNullable<SpecComponent["internal_components"]>[number];
+    }
+  | { kind: "persona"; entityId: string; label: string };
+
+/**
+ * Resolve a Mermaid node ID or rendered C4 SVG `<g class="node">` element to its governing
+ * Eidos entity across C4 Levels 1, 2, and 3 (or exact parsed Mermaid node tokens).
+ */
+export function resolveC4DiagramNode(
+  input: { nodeId?: string; text?: string; entityAttr?: string },
+  data: Pick<PortalData, "overview" | "components" | "contracts" | "personas">,
+  options?: { level?: 1 | 2 | 3; selectedContainerId?: string }
+): C4ResolvedNodeMatch | null {
+  const nid = input.nodeId || "";
+  const text = input.text || "";
+  const entityAttr = input.entityAttr || "";
+  const sysId = data.overview?.system_id || "SYS";
+  const sysTitle = data.overview?.system_title || "";
+  const sysSlug = sanitizeNodeSlug(sysId);
+  const level = options?.level;
+  const selectedContainerId = options?.selectedContainerId || "";
+
+  if (level === 1) {
+    if (
+      entityAttr === sysId ||
+      (sysTitle && text.includes(sysTitle)) ||
+      (sysId && text.includes(sysId)) ||
+      nid.includes("SYS")
+    ) {
+      return { kind: "system", entityId: sysId, label: sysTitle || "System" };
+    }
+    return null;
+  }
+
+  if (level === 2) {
+    const matched = (data.components || []).find(
+      (c) =>
+        entityAttr === c.id ||
+        nid.includes(sanitizeNodeSlug(c.id)) ||
+        nid.includes(c.id) ||
+        (c.title && text.includes(c.title)) ||
+        text.includes(c.id)
+    );
+    if (matched) {
+      return {
+        kind: "container",
+        entityId: matched.id,
+        label: formatDisplayTitle(matched.title, matched.id),
+        component: matched,
+      };
+    }
+    return null;
+  }
+
+  if (level === 3) {
+    const peerMatch = (data.components || []).find(
+      (c) =>
+        (entityAttr === c.id && c.id !== selectedContainerId) ||
+        nid.includes(`peer_${sanitizeNodeSlug(c.id)}`) ||
+        (text.includes(c.id) && (text.includes("Related Container") || nid.includes("peer_")))
+    );
+    if (peerMatch) {
+      return {
+        kind: "container",
+        entityId: peerMatch.id,
+        label: formatDisplayTitle(peerMatch.title, peerMatch.id),
+        component: peerMatch,
+        isPeer: true,
+      };
+    }
+
+    const ctrMatch = (data.contracts || []).find(
+      (ct) =>
+        entityAttr === ct.id ||
+        nid.includes(`ctr_${sanitizeNodeSlug(ct.id)}`) ||
+        nid.includes(sanitizeNodeSlug(ct.id)) ||
+        text.includes(ct.id)
+    );
+    if (ctrMatch) {
+      return {
+        kind: "contract",
+        entityId: ctrMatch.id,
+        label: formatDisplayTitle(ctrMatch.title, ctrMatch.id),
+        contract: ctrMatch,
+      };
+    }
+
+    const currentComp = (data.components || []).find((c) => c.id === selectedContainerId);
+    if (currentComp) {
+      const matchedSub = (currentComp.internal_components || []).find(
+        (sub, idx) =>
+          (sub.id &&
+            (entityAttr === sub.id ||
+              nid.includes(`mod_${sanitizeNodeSlug(sub.id)}`) ||
+              nid.includes(sanitizeNodeSlug(sub.id)))) ||
+          (selectedContainerId &&
+            nid.includes(`mod_${sanitizeNodeSlug(selectedContainerId)}_${idx}`)) ||
+          (sub.title && text.includes(formatDisplayTitle(sub.title, sub.id))) ||
+          (sub.title && text.includes(sub.title))
+      );
+      if (matchedSub) {
+        return {
+          kind: "subcomponent",
+          entityId: matchedSub.id || "",
+          label: formatDisplayTitle(matchedSub.title, matchedSub.id),
+          parentContainer: currentComp,
+          subcomponent: matchedSub,
+        };
+      }
+    }
+    return null;
+  }
+
+  // Exact Mermaid node-token mode (used by highlight dropdown options across any active C4 diagram)
+  if (nid === "SYS" || nid === sysSlug || nid === sysId) {
+    return { kind: "system", entityId: sysId, label: sysTitle || "System" };
+  }
+
+  const cntMatch = (data.components || []).find(
+    (c) =>
+      nid === sanitizeNodeSlug(c.id) ||
+      nid === c.id ||
+      nid === `peer_${sanitizeNodeSlug(c.id)}`
+  );
+  if (cntMatch) {
+    return {
+      kind: "container",
+      entityId: cntMatch.id,
+      label: formatDisplayTitle(cntMatch.title, cntMatch.id),
+      component: cntMatch,
+      isPeer: nid.startsWith("peer_"),
+    };
+  }
+
+  const ctrMatch = (data.contracts || []).find(
+    (ct) =>
+      nid === `ctr_${sanitizeNodeSlug(ct.id)}` ||
+      nid === sanitizeNodeSlug(ct.id) ||
+      nid === ct.id
+  );
+  if (ctrMatch) {
+    return {
+      kind: "contract",
+      entityId: ctrMatch.id,
+      label: formatDisplayTitle(ctrMatch.title, ctrMatch.id),
+      contract: ctrMatch,
+    };
+  }
+
+  for (const comp of data.components || []) {
+    const subMatch = (comp.internal_components || []).find(
+      (sub) =>
+        sub.id &&
+        (nid === `mod_${sanitizeNodeSlug(sub.id)}` ||
+          nid === sanitizeNodeSlug(sub.id) ||
+          nid === sub.id)
+    );
+    if (subMatch) {
+      return {
+        kind: "subcomponent",
+        entityId: subMatch.id!,
+        label: formatDisplayTitle(subMatch.title, subMatch.id),
+        parentContainer: comp,
+        subcomponent: subMatch,
+      };
+    }
+  }
+
+  const perMatch = (data.personas || []).find(
+    (p) => nid === sanitizeNodeSlug(p.id) || nid === p.id
+  );
+  if (perMatch) {
+    return {
+      kind: "persona",
+      entityId: perMatch.id,
+      label: formatDisplayTitle(perMatch.title, perMatch.id),
+    };
+  }
+
+  return null;
+}
+
+function ContractPillList({
+  heading,
+  contractRefs,
+  contracts,
+  labelIndex,
+  tone,
+  onInspectContract,
+}: {
+  heading: string;
+  contractRefs?: string[];
+  contracts?: SpecContract[];
+  labelIndex: Map<string, string>;
+  tone: "emerald" | "blue";
+  onInspectContract: (ctr: SpecContract) => void;
+}) {
+  const list = contractRefs || [];
+  return (
+    <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1">
+      <p className="font-semibold text-foreground">{heading}</p>
+      <div className="flex flex-wrap gap-1">
+        {list.length > 0 ? (
+          list.map((cid, idx) => {
+            const ctrId = String(cid).split("(")[0].trim();
+            const ctrObj = (contracts || []).find((ct) => ct.id === ctrId);
+            const ctrTitle = ctrObj
+              ? formatDisplayTitle(ctrObj.title, ctrObj.id)
+              : resolveEntityTitle(ctrId, labelIndex);
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  if (ctrObj) {
+                    onInspectContract(ctrObj);
+                  } else {
+                    requestSpecNavigation(ctrId);
+                  }
+                }}
+                className={cn(
+                  "text-[11px] font-medium px-2 py-0.5 rounded border cursor-pointer",
+                  tone === "emerald"
+                    ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20"
+                    : "bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border-blue-500/20"
+                )}
+              >
+                {ctrTitle}
+              </button>
+            );
+          })
+        ) : (
+          <span className="text-muted-foreground text-[11px]">None</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ArchitectureView({
   data,
   darkMode = true,
@@ -97,10 +354,31 @@ export function ArchitectureView({
   const [selectedContainerId, setSelectedContainerId] = React.useState<string>(
     data.components[0]?.id || ""
   );
-  const [zoom, setZoom] = React.useState<number>(1);
-  const [pan, setPan] = React.useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isExpanded, setIsExpanded] = React.useState<boolean>(false);
   const [isFullPage, setIsFullPage] = React.useState<boolean>(false);
+  const minZoomBound = isFullPage ? 0.25 : 0.35;
+  const maxZoomBound = isFullPage ? 4.0 : 3.0;
+  const {
+    containerRef,
+    diagramRef,
+    zoom,
+    setZoom,
+    pan,
+    setPan,
+    hasMovedRef,
+    autoFit: autoFitDiagram,
+    stageHandlers,
+  } = useDiagramPanZoom({
+    padding: 80,
+    minZoom: minZoomBound,
+    maxZoom: maxZoomBound,
+    autoFitMinZoom: 0.25,
+    autoFitMaxZoom: 1.0,
+    emptySvgZoom: 1.1,
+    wheelStep: 0.1,
+    wheelZoom: "always",
+    moveThresholdPx: 4,
+  });
   const [highlightedNodeId, setHighlightedNodeId] = React.useState<string>("");
   const [highlightDirection, setHighlightDirection] = React.useState<HighlightDirection>("all");
   const [focusClickMode, setFocusClickMode] = React.useState<boolean>(false);
@@ -145,32 +423,50 @@ export function ArchitectureView({
       : resolveEntityTitle(selectedContainerId, labelIndex, "Container");
   }, [data.components, selectedContainerId, labelIndex]);
 
-  React.useEffect(() => {
-    if (!initialComponentId) return;
-    const ctrMatch = (data.contracts || []).find((ct) => ct.id === initialComponentId);
-    if (ctrMatch) {
-      setInspectedContract(ctrMatch);
-      return;
-    }
-    const cntMatch = (data.components || []).find((c) => c.id === initialComponentId);
-    if (cntMatch) {
-      setFocusedSubComponentId(null);
-      setInspectedComponent(cntMatch);
-      setInspectorOpen(true);
-      return;
-    }
-    for (const c of data.components || []) {
-      const sub = (c.internal_components || []).find((ic) => ic.id === initialComponentId);
-      if (sub) {
-        setSelectedContainerId(c.id);
-        setLevelState(3);
-        setFocusedSubComponentId(sub.id);
-        setInspectedComponent(c);
-        setInspectorOpen(true);
+  const openC4Inspector = React.useCallback((comp: SpecComponent, subCompId?: string | null) => {
+    setFocusedSubComponentId(subCompId || null);
+    setExpandedSubSpecIds({});
+    setInspectedComponent(comp);
+    setInspectorOpen(true);
+  }, []);
+
+  const closeC4Inspector = React.useCallback(() => {
+    setInspectorOpen(false);
+    setExpandedSubSpecIds({});
+    onClearSelectedComponent?.();
+  }, [onClearSelectedComponent]);
+
+  const inspectArchitectureEntityById = React.useCallback(
+    (entityId: string, options?: { drillLevel3?: boolean }) => {
+      const ctrMatch = (data.contracts || []).find((ct) => ct.id === entityId);
+      if (ctrMatch) {
+        setInspectedContract(ctrMatch);
         return;
       }
-    }
-  }, [initialComponentId, initialComponentNonce, data.components, data.contracts]);
+      const cntMatch = (data.components || []).find((c) => c.id === entityId);
+      if (cntMatch) {
+        openC4Inspector(cntMatch, null);
+        return;
+      }
+      for (const c of data.components || []) {
+        const sub = (c.internal_components || []).find((ic) => ic.id === entityId);
+        if (sub) {
+          if (options?.drillLevel3) {
+            setSelectedContainerId(c.id);
+            setLevelState(3);
+          }
+          openC4Inspector(c, sub.id);
+          return;
+        }
+      }
+    },
+    [data.components, data.contracts, openC4Inspector]
+  );
+
+  React.useEffect(() => {
+    if (!initialComponentId) return;
+    inspectArchitectureEntityById(initialComponentId, { drillLevel3: true });
+  }, [initialComponentId, initialComponentNonce, inspectArchitectureEntityById]);
 
   // Client-side k-hop Blast Radius Simulator over data.edges
   const blastRadiusReport = React.useMemo(() => {
@@ -236,9 +532,6 @@ export function ArchitectureView({
 
   // Build humanized dropdown options for every node rendered in the active C4 diagram
   const highlightOptions = React.useMemo(() => {
-    const sysId = data.overview?.system_id || "SYS";
-    const sysSlug = sanitizeNodeSlug(sysId);
-    const sysTitle = data.overview?.system_title || "System";
     const options: Array<{ nodeId: string; label: string; entityId?: string }> = [];
     const seen = new Set<string>();
 
@@ -257,66 +550,10 @@ export function ArchitectureView({
     };
 
     const resolveOption = (nid: string): { nodeId: string; label: string; entityId?: string } => {
-      if (nid === "SYS" || nid === sysSlug || nid === sysId) {
-        return { nodeId: nid, label: sysTitle, entityId: sysId };
+      const matched = resolveC4DiagramNode({ nodeId: nid }, data);
+      if (matched) {
+        return { nodeId: nid, label: matched.label, entityId: matched.entityId };
       }
-
-      const cntMatch = data.components.find(
-        (c) =>
-          nid === sanitizeNodeSlug(c.id) ||
-          nid === c.id ||
-          nid === `peer_${sanitizeNodeSlug(c.id)}`
-      );
-      if (cntMatch) {
-        return {
-          nodeId: nid,
-          label: formatDisplayTitle(cntMatch.title, cntMatch.id),
-          entityId: cntMatch.id,
-        };
-      }
-
-      const ctrMatch = (data.contracts || []).find(
-        (ct) =>
-          nid === `ctr_${sanitizeNodeSlug(ct.id)}` ||
-          nid === sanitizeNodeSlug(ct.id) ||
-          nid === ct.id
-      );
-      if (ctrMatch) {
-        return {
-          nodeId: nid,
-          label: formatDisplayTitle(ctrMatch.title, ctrMatch.id),
-          entityId: ctrMatch.id,
-        };
-      }
-
-      for (const comp of data.components) {
-        const subMatch = (comp.internal_components || []).find(
-          (sub) =>
-            sub.id &&
-            (nid === `mod_${sanitizeNodeSlug(sub.id)}` ||
-              nid === sanitizeNodeSlug(sub.id) ||
-              nid === sub.id)
-        );
-        if (subMatch) {
-          return {
-            nodeId: nid,
-            label: formatDisplayTitle(subMatch.title, subMatch.id),
-            entityId: subMatch.id,
-          };
-        }
-      }
-
-      const perMatch = (data.personas || []).find(
-        (p) => nid === sanitizeNodeSlug(p.id) || nid === p.id
-      );
-      if (perMatch) {
-        return {
-          nodeId: nid,
-          label: formatDisplayTitle(perMatch.title, perMatch.id),
-          entityId: perMatch.id,
-        };
-      }
-
       const inlineLabel = extractInlineLabel(nid);
       if (inlineLabel) {
         return { nodeId: nid, label: inlineLabel };
@@ -334,7 +571,7 @@ export function ArchitectureView({
     });
 
     return options.sort((a, b) => a.label.localeCompare(b.label));
-  }, [parsedDiagram, currentDiagramSource, data.overview, data.components, data.contracts, data.personas]);
+  }, [parsedDiagram, currentDiagramSource, data]);
 
   const selectedHighlightOption = React.useMemo(
     () => highlightOptions.find((opt) => opt.nodeId === highlightedNodeId) || null,
@@ -485,73 +722,13 @@ export function ArchitectureView({
     return Array.from(tierMap.values());
   }, [data.components]);
 
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const diagramRef = React.useRef<HTMLDivElement>(null);
-  const isDraggingRef = React.useRef(false);
-  const dragStartRef = React.useRef({ x: 0, y: 0, panX: 0, panY: 0 });
-  const hasMovedRef = React.useRef(false);
-
-  const autoFitDiagram = React.useCallback(() => {
-    if (!diagramRef.current || !containerRef.current) return;
-    const svgEl = diagramRef.current.querySelector("svg");
-    if (!svgEl) return;
-
-    let svgWidth = 0;
-    let svgHeight = 0;
-
-    if (svgEl.viewBox && svgEl.viewBox.baseVal && svgEl.viewBox.baseVal.width > 0) {
-      svgWidth = svgEl.viewBox.baseVal.width;
-      svgHeight = svgEl.viewBox.baseVal.height;
-    } else {
-      const bbox = svgEl.getBBox();
-      svgWidth = bbox.width;
-      svgHeight = bbox.height;
-    }
-
-    if (svgWidth === 0 || svgHeight === 0) {
-      setZoom(1.1);
-      setPan({ x: 0, y: 0 });
-      return;
-    }
-
-    svgEl.removeAttribute("width");
-    svgEl.removeAttribute("height");
-    svgEl.style.width = `${svgWidth}px`;
-    svgEl.style.height = `${svgHeight}px`;
-    svgEl.style.maxWidth = "none";
-    svgEl.style.maxHeight = "none";
-
-    diagramRef.current.style.width = `${svgWidth}px`;
-    diagramRef.current.style.height = `${svgHeight}px`;
-
-    const containerWidth = containerRef.current.clientWidth - 80;
-    const containerHeight = containerRef.current.clientHeight - 80;
-
-    const scaleX = containerWidth / svgWidth;
-    const scaleY = containerHeight / svgHeight;
-    const optimalScale = Math.min(scaleX, scaleY);
-
-    const clampedZoom = Number(Math.min(1.0, optimalScale).toFixed(2));
-    setZoom(clampedZoom);
-    setPan({ x: 0, y: 0 });
-  }, []);
-
   const applyFullPageZoom = React.useCallback(
     (targetNodeId?: string) => {
       if (!diagramRef.current || !containerRef.current) return;
       const svgEl = diagramRef.current.querySelector("svg");
       if (!svgEl) return;
 
-      let svgWidth = 0;
-      let svgHeight = 0;
-      if (svgEl.viewBox && svgEl.viewBox.baseVal && svgEl.viewBox.baseVal.width > 0) {
-        svgWidth = svgEl.viewBox.baseVal.width;
-        svgHeight = svgEl.viewBox.baseVal.height;
-      } else if (typeof svgEl.getBBox === "function") {
-        const bbox = svgEl.getBBox();
-        svgWidth = bbox.width;
-        svgHeight = bbox.height;
-      }
+      const { width: svgWidth, height: svgHeight } = getSvgNaturalDimensions(svgEl);
 
       const nextZoom = computeFullPageZoom(
         { width: svgWidth, height: svgHeight },
@@ -585,7 +762,7 @@ export function ArchitectureView({
       setZoom(nextZoom);
       setPan(nextPan);
     },
-    [highlightedNodeId, parsedDiagram.nodeIds]
+    [containerRef, diagramRef, highlightedNodeId, parsedDiagram.nodeIds, setPan, setZoom]
   );
 
   const enterFullPage = React.useCallback(() => {
@@ -622,55 +799,6 @@ export function ArchitectureView({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [isFullPage, inspectorOpen, inspectedContract, exitFullPage]);
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    isDraggingRef.current = true;
-    hasMovedRef.current = false;
-    dragStartRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      panX: pan.x,
-      panY: pan.y,
-    };
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDraggingRef.current) return;
-    const dx = e.clientX - dragStartRef.current.x;
-    const dy = e.clientY - dragStartRef.current.y;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-      hasMovedRef.current = true;
-    }
-    setPan({
-      x: dragStartRef.current.panX + dx,
-      y: dragStartRef.current.panY + dy,
-    });
-  };
-
-  const handleMouseUp = () => {
-    isDraggingRef.current = false;
-    if (hasMovedRef.current) {
-      window.setTimeout(() => {
-        hasMovedRef.current = false;
-      }, 0);
-    }
-  };
-
-  React.useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const minZoom = isFullPage ? 0.25 : 0.35;
-    const maxZoom = isFullPage ? 4.0 : 3.0;
-    const onNativeWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const delta = e.deltaY < 0 ? 0.1 : -0.1;
-      setZoom((prev) => Math.min(maxZoom, Math.max(minZoom, Number((prev + delta).toFixed(2)))));
-    };
-    el.addEventListener("wheel", onNativeWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onNativeWheel);
-  }, [isFullPage]);
 
   const setC4Level = (lvl: 1 | 2 | 3, preservePendingHighlight = false) => {
     if (!preservePendingHighlight) {
@@ -717,97 +845,48 @@ export function ArchitectureView({
     }
   };
 
-  const openC4Inspector = (comp: SpecComponent, subCompId?: string | null) => {
-    setFocusedSubComponentId(subCompId || null);
-    setExpandedSubSpecIds({});
-    setInspectedComponent(comp);
-    setInspectorOpen(true);
-  };
-
-  const closeC4Inspector = () => {
-    setInspectorOpen(false);
-    setExpandedSubSpecIds({});
-    onClearSelectedComponent?.();
-  };
-
   const decorateC4Nodes = React.useCallback(() => {
     if (!diagramRef.current) return;
     const nodes = diagramRef.current.querySelectorAll(
       '[id*="CNT-"], [id*="CNT_"], [id*="CMP-"], [id*="CMP_"], [id*="SYS-"], [id*="SYS"], [id*="mod_"], [id*="peer_"], [id*="ctr_"], .node'
     );
-    const sysTitle = data.overview?.system_title || "";
-    const sysId = data.overview?.system_id || "SYS";
 
     nodes.forEach((node) => {
       node.classList.add("cursor-pointer");
-      const text = node.textContent || "";
-      const nodeId = node.id || "";
+      const matched = resolveC4DiagramNode(
+        { nodeId: node.id || "", text: node.textContent || "" },
+        data,
+        { level, selectedContainerId }
+      );
 
       if (level === 1) {
-        if (
-          (sysTitle && text.includes(sysTitle)) ||
-          (sysId && text.includes(sysId)) ||
-          nodeId.includes("SYS")
-        ) {
-          node.setAttribute("data-c4-entity", sysId);
+        if (matched?.kind === "system") {
+          node.setAttribute("data-c4-entity", matched.entityId);
           node.setAttribute("title", "Click to explore System Containers");
         }
       } else if (level === 2) {
-        const matched = data.components.find(
-          (c) =>
-            nodeId.includes(sanitizeNodeSlug(c.id)) ||
-            nodeId.includes(c.id) ||
-            text.includes(c.title) ||
-            text.includes(c.id)
-        );
-        if (matched) {
-          const matchedTitle = formatDisplayTitle(matched.title, matched.id);
-          node.setAttribute("data-c4-entity", matched.id);
-          node.setAttribute("title", `Click to explore ${matchedTitle} components`);
+        if (matched?.kind === "container") {
+          node.setAttribute("data-c4-entity", matched.entityId);
+          node.setAttribute("title", `Click to explore ${matched.label} components`);
         } else {
           node.setAttribute("title", "Click a container to explore its components");
         }
       } else if (level === 3) {
-        const peerMatch = data.components.find(
-          (c) =>
-            nodeId.includes(`peer_${sanitizeNodeSlug(c.id)}`) ||
-            (text.includes(c.id) && (text.includes("Related Container") || nodeId.includes("peer_")))
-        );
-        const ctrMatch = (data.contracts || []).find(
-          (ct) =>
-            nodeId.includes(`ctr_${sanitizeNodeSlug(ct.id)}`) ||
-            nodeId.includes(sanitizeNodeSlug(ct.id)) ||
-            text.includes(ct.id)
-        );
-        const currentComp = data.components.find((c) => c.id === selectedContainerId);
-        const matchedSub = currentComp
-          ? (currentComp.internal_components || []).find(
-              (sub, idx) =>
-                (sub.id && nodeId.includes(`mod_${sanitizeNodeSlug(sub.id)}`)) ||
-                (sub.id && nodeId.includes(sanitizeNodeSlug(sub.id))) ||
-                nodeId.includes(`mod_${sanitizeNodeSlug(selectedContainerId)}_${idx}`) ||
-                (sub.title && text.includes(formatDisplayTitle(sub.title, sub.id))) ||
-                (sub.title && text.includes(sub.title))
-            )
-          : undefined;
-
-        if (peerMatch) {
-          const peerTitle = formatDisplayTitle(peerMatch.title, peerMatch.id);
-          node.setAttribute("data-c4-entity", peerMatch.id);
-          node.setAttribute("title", `Click to open ${peerTitle}`);
-        } else if (ctrMatch) {
-          const ctrTitle = formatDisplayTitle(ctrMatch.title, ctrMatch.id);
-          node.setAttribute("data-c4-entity", ctrMatch.id);
-          node.setAttribute("title", `Click to view ${ctrTitle}`);
+        if (matched?.kind === "container") {
+          node.setAttribute("data-c4-entity", matched.entityId);
+          node.setAttribute("title", `Click to open ${matched.label}`);
+        } else if (matched?.kind === "contract") {
+          node.setAttribute("data-c4-entity", matched.entityId);
+          node.setAttribute("title", `Click to view ${matched.label}`);
         } else {
-          if (matchedSub?.id) {
-            node.setAttribute("data-c4-entity", matchedSub.id);
+          if (matched?.kind === "subcomponent" && matched.entityId) {
+            node.setAttribute("data-c4-entity", matched.entityId);
           }
           node.setAttribute("title", "Click to view component details");
         }
       }
     });
-  }, [level, data.overview, data.components, data.contracts, selectedContainerId]);
+  }, [diagramRef, level, data, selectedContainerId]);
 
   // Post-render DOM event delegation for diagram node drill-down under Mermaid securityLevel: "strict"
   const handleDiagramClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -830,74 +909,45 @@ export function ArchitectureView({
       return;
     }
 
-    const text = node.textContent || "";
-    const nodeId = node.id || "";
-    const entityAttr = node.getAttribute("data-c4-entity") || "";
-    const sysTitle = data.overview?.system_title || "";
-    const sysId = data.overview?.system_id || "SYS";
+    const matched = resolveC4DiagramNode(
+      {
+        nodeId: node.id || "",
+        text: node.textContent || "",
+        entityAttr: node.getAttribute("data-c4-entity") || "",
+      },
+      data,
+      { level, selectedContainerId }
+    );
 
     if (level === 1) {
-      if (
-        entityAttr === sysId ||
-        (sysTitle && text.includes(sysTitle)) ||
-        (sysId && text.includes(sysId)) ||
-        nodeId.includes("SYS")
-      ) {
+      if (matched?.kind === "system") {
         setC4Level(2);
       }
       return;
     }
 
     if (level === 2) {
-      const matched = data.components.find(
-        (c) =>
-          entityAttr === c.id ||
-          nodeId.includes(sanitizeNodeSlug(c.id)) ||
-          nodeId.includes(c.id) ||
-          text.includes(c.title) ||
-          text.includes(c.id)
-      );
-      if (matched) {
-        drillDownToContainer(matched.id);
+      if (matched?.kind === "container") {
+        drillDownToContainer(matched.entityId);
       }
       return;
     }
 
     if (level === 3) {
-      const peerMatch = data.components.find(
-        (c) =>
-          entityAttr === c.id ||
-          nodeId.includes(`peer_${sanitizeNodeSlug(c.id)}`) ||
-          (text.includes(c.id) && (text.includes("Related Container") || nodeId.includes("peer_")))
-      );
-      if (peerMatch) {
-        drillDownToContainer(peerMatch.id);
+      if (matched?.kind === "container") {
+        drillDownToContainer(matched.entityId);
         return;
       }
-
-      const ctrClicked = (data.contracts || []).find(
-        (ct) =>
-          entityAttr === ct.id ||
-          nodeId.includes(`ctr_${sanitizeNodeSlug(ct.id)}`) ||
-          nodeId.includes(sanitizeNodeSlug(ct.id)) ||
-          text.includes(ct.id)
-      );
-      if (ctrClicked) {
-        setInspectedContract(ctrClicked);
+      if (matched?.kind === "contract") {
+        setInspectedContract(matched.contract);
         return;
       }
-
       const currentComp = data.components.find((c) => c.id === selectedContainerId);
       if (currentComp) {
-        const matchedSub = (currentComp.internal_components || []).find(
-          (sub, idx) =>
-            (sub.id && (entityAttr === sub.id || nodeId.includes(`mod_${sanitizeNodeSlug(sub.id)}`))) ||
-            (sub.id && nodeId.includes(sanitizeNodeSlug(sub.id))) ||
-            nodeId.includes(`mod_${sanitizeNodeSlug(selectedContainerId)}_${idx}`) ||
-            (sub.title && text.includes(formatDisplayTitle(sub.title, sub.id))) ||
-            (sub.title && text.includes(sub.title))
+        openC4Inspector(
+          currentComp,
+          matched?.kind === "subcomponent" ? matched.entityId || null : null
         );
-        openC4Inspector(currentComp, matchedSub?.id || null);
       }
     }
   };
@@ -971,29 +1021,10 @@ export function ArchitectureView({
     selectHighlightNode,
   ]);
 
-  const minZoomBound = isFullPage ? 0.25 : 0.35;
-  const maxZoomBound = isFullPage ? 4.0 : 3.0;
-
   const inspectHighlightedEntity = () => {
     const eid = selectedHighlightOption?.entityId;
     if (!eid) return;
-    const ctr = (data.contracts || []).find((ct) => ct.id === eid);
-    if (ctr) {
-      setInspectedContract(ctr);
-      return;
-    }
-    const cnt = data.components.find((c) => c.id === eid);
-    if (cnt) {
-      openC4Inspector(cnt);
-      return;
-    }
-    for (const c of data.components) {
-      const sub = (c.internal_components || []).find((ic) => ic.id === eid);
-      if (sub) {
-        openC4Inspector(c, sub.id);
-        return;
-      }
-    }
+    inspectArchitectureEntityById(eid);
   };
 
   return (
@@ -1367,14 +1398,18 @@ export function ArchitectureView({
             </div>
             <div className="flex flex-wrap gap-2">
               {shadowBoundaryViolations.slice(0, 4).map((sv, idx) => {
-                const titleA =
-                  sv.container_a_title && sv.container_a_title !== sv.container_a
-                    ? sv.container_a_title
-                    : resolveEntityTitle(sv.container_a, labelIndex, "Area");
-                const titleB =
-                  sv.container_b_title && sv.container_b_title !== sv.container_b
-                    ? sv.container_b_title
-                    : resolveEntityTitle(sv.container_b, labelIndex, "Area");
+                const titleA = resolvePrecomputedTitle(
+                  sv.container_a_title,
+                  sv.container_a,
+                  labelIndex,
+                  "Area"
+                );
+                const titleB = resolvePrecomputedTitle(
+                  sv.container_b_title,
+                  sv.container_b,
+                  labelIndex,
+                  "Area"
+                );
                 return (
                   <span
                     key={`${sv.container_a}-${sv.container_b}-${idx}`}
@@ -1397,10 +1432,7 @@ export function ArchitectureView({
         <Card
           id="c4DiagramContainer"
           ref={containerRef}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
+          {...stageHandlers}
           className={cn(
             "p-4 sm:p-6 flex items-center justify-center overflow-hidden overscroll-contain bg-card/60 relative select-none transition-all duration-200",
             isFullPage ? "flex-1 min-h-0" : isExpanded ? "h-[800px]" : "h-[580px]"
@@ -1654,15 +1686,11 @@ export function ArchitectureView({
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {data.components.map((comp) => {
-            const getDepIds = (list?: Array<string | { container?: string; id?: string }>) =>
-              (list || [])
-                .map((item) => (typeof item === "string" ? item : item?.container || item?.id || ""))
-                .filter(Boolean);
             const inboundDeps = data.components.filter((c) =>
-              getDepIds(c.dependencies?.internal_containers as Array<string | { container?: string; id?: string }>).includes(comp.id)
+              extractContainerDepIds(c.dependencies?.internal_containers as any).includes(comp.id)
             );
-            const outboundDeps = getDepIds(
-              comp.dependencies?.internal_containers as Array<string | { container?: string; id?: string }>
+            const outboundDeps = extractContainerDepIds(
+              comp.dependencies?.internal_containers as any
             );
             const compTitle = formatDisplayTitle(comp.title, comp.id);
             const domainTitle =
@@ -1891,7 +1919,6 @@ export function ArchitectureView({
                 );
                 if (!focusedSub) return null;
                 const focusedTitle = formatDisplayTitle(focusedSub.title, focusedSub.id);
-                const hasFocusedBody = hasSpecBodyOrChunk(focusedSub.id, focusedSub.description);
                 return (
                   <div
                     data-focused-component-section="true"
@@ -1922,19 +1949,10 @@ export function ArchitectureView({
                             <GitFork className="h-3 w-3 text-primary" />
                             <span>Highlight on Diagram</span>
                           </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              closeC4Inspector();
-                              requestSpecNavigation(focusedSub.id!, { mode: "reader" });
-                            }}
-                            className="h-7 text-[11px] gap-1.5"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                            <span>Open in Full Reader</span>
-                          </Button>
+                          <OpenInReaderButton
+                            specId={focusedSub.id}
+                            onBeforeNavigate={closeC4Inspector}
+                          />
                         </div>
                       )}
                     </div>
@@ -1948,19 +1966,13 @@ export function ArchitectureView({
                       memories={data.memories}
                       onBeforeNavigate={closeC4Inspector}
                     />
-                    {hasFocusedBody && (
-                      <div className="space-y-2">
-                        <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
-                          <BookOpen className="h-3.5 w-3.5 text-purple-400" />
-                          <span>Full Specification</span>
-                        </h4>
-                        <AsciiDocRenderer
-                          measure="full"
-                          specId={focusedSub.id}
-                          content={focusedSub.description || ""}
-                        />
-                      </div>
-                    )}
+                    <DrawerSpecDocumentSection
+                      specId={focusedSub.id}
+                      content={focusedSub.description}
+                      title={focusedTitle}
+                      heading="Full Specification"
+                      iconClassName="text-purple-400"
+                    />
                   </div>
                 );
               })()}
@@ -2027,17 +2039,11 @@ export function ArchitectureView({
                                 <GitFork className="h-3 w-3 text-primary" />
                                 <span>Highlight on Diagram</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  closeC4Inspector();
-                                  requestSpecNavigation(sub.id!, { mode: "reader" });
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20 cursor-pointer transition-colors"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                <span>Open in Full Reader</span>
-                              </button>
+                              <OpenInReaderButton
+                                specId={sub.id}
+                                onBeforeNavigate={closeC4Inspector}
+                                compact
+                              />
                             </>
                           )}
                         </div>
@@ -2047,6 +2053,7 @@ export function ArchitectureView({
                         <div className="pt-2">
                           <AsciiDocRenderer
                             measure="full"
+                            hideLeadingTitle={true}
                             specId={sub.id}
                             content={sub.description || ""}
                           />
@@ -2154,60 +2161,56 @@ export function ArchitectureView({
                   Dependencies &amp; Interfaces
                 </h4>
                 <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <p className="font-semibold text-foreground">Depends On</p>
-                    <span className="text-[10px] text-muted-foreground">
-                      {inspectedComponent.dependencies?.internal_containers?.length || 0} containers
-                    </span>
-                  </div>
-                  {inspectedComponent.dependencies?.internal_containers &&
-                  inspectedComponent.dependencies.internal_containers.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {(inspectedComponent.dependencies.internal_containers as Array<
-                        string | { container?: string; id?: string; relationship?: string }
-                      >).map((rawDep, idx) => {
-                        const depId =
-                          typeof rawDep === "string"
-                            ? rawDep
-                            : rawDep?.container || rawDep?.id || "";
-                        const targetComp = data.components.find((c) => c.id === depId);
-                        const depTitle = targetComp
-                          ? formatDisplayTitle(targetComp.title, targetComp.id)
-                          : resolveEntityTitle(depId, labelIndex);
-                        return (
-                          <button
-                            key={`${depId}-${idx}`}
-                            onClick={() => {
-                              if (targetComp) openC4Inspector(targetComp);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
-                            title={depTitle}
-                          >
-                            <span>{depTitle}</span>
-                            <ChevronRight className="h-3 w-3" />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground text-[11px] italic">
-                      None (foundational container)
-                    </p>
-                  )}
+                  {(() => {
+                    const outboundDepIds = extractContainerDepIds(
+                      inspectedComponent.dependencies?.internal_containers as any
+                    );
+                    return (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <p className="font-semibold text-foreground">Depends On</p>
+                          <span className="text-[10px] text-muted-foreground">
+                            {outboundDepIds.length} containers
+                          </span>
+                        </div>
+                        {outboundDepIds.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {outboundDepIds.map((depId, idx) => {
+                              const targetComp = data.components.find((c) => c.id === depId);
+                              const depTitle = targetComp
+                                ? formatDisplayTitle(targetComp.title, targetComp.id)
+                                : resolveEntityTitle(depId, labelIndex);
+                              return (
+                                <button
+                                  key={`${depId}-${idx}`}
+                                  onClick={() => {
+                                    if (targetComp) openC4Inspector(targetComp);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
+                                  title={depTitle}
+                                >
+                                  <span>{depTitle}</span>
+                                  <ChevronRight className="h-3 w-3" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-muted-foreground text-[11px] italic">
+                            None (foundational container)
+                          </p>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Used By */}
                 <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1.5 text-xs">
                   {(() => {
                     const dependents = data.components.filter((c) =>
-                      (
-                        (c.dependencies?.internal_containers || []) as Array<
-                          string | { container?: string; id?: string }
-                        >
-                      ).some(
-                        (item) =>
-                          (typeof item === "string" ? item : item?.container || item?.id || "") ===
-                          inspectedComponent.id
+                      extractContainerDepIds(c.dependencies?.internal_containers as any).includes(
+                        inspectedComponent.id
                       )
                     );
                     return (
@@ -2275,72 +2278,28 @@ export function ArchitectureView({
 
                 {/* Interface Contracts */}
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1">
-                    <p className="font-semibold text-foreground">Provides Interfaces</p>
-                    <div className="flex flex-wrap gap-1">
-                      {(inspectedComponent.contracts?.provides || []).length > 0 ? (
-                        (inspectedComponent.contracts?.provides || []).map((cid, idx) => {
-                          const ctrId = String(cid).split("(")[0].trim();
-                          const ctrObj = (data.contracts || []).find((ct) => ct.id === ctrId);
-                          const ctrTitle = ctrObj
-                            ? formatDisplayTitle(ctrObj.title, ctrObj.id)
-                            : resolveEntityTitle(ctrId, labelIndex);
-                          return (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => {
-                                if (ctrObj) {
-                                  closeC4Inspector();
-                                  setInspectedContract(ctrObj);
-                                } else {
-                                  requestSpecNavigation(ctrId);
-                                }
-                              }}
-                              className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 cursor-pointer"
-                            >
-                              {ctrTitle}
-                            </button>
-                          );
-                        })
-                      ) : (
-                        <span className="text-muted-foreground text-[11px]">None</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1">
-                    <p className="font-semibold text-foreground">Uses Interfaces</p>
-                    <div className="flex flex-wrap gap-1">
-                      {(inspectedComponent.contracts?.consumes || []).length > 0 ? (
-                        (inspectedComponent.contracts?.consumes || []).map((cid, idx) => {
-                          const ctrId = String(cid).split("(")[0].trim();
-                          const ctrObj = (data.contracts || []).find((ct) => ct.id === ctrId);
-                          const ctrTitle = ctrObj
-                            ? formatDisplayTitle(ctrObj.title, ctrObj.id)
-                            : resolveEntityTitle(ctrId, labelIndex);
-                          return (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => {
-                                if (ctrObj) {
-                                  closeC4Inspector();
-                                  setInspectedContract(ctrObj);
-                                } else {
-                                  requestSpecNavigation(ctrId);
-                                }
-                              }}
-                              className="text-[11px] font-medium px-2 py-0.5 rounded bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border border-blue-500/20 cursor-pointer"
-                            >
-                              {ctrTitle}
-                            </button>
-                          );
-                        })
-                      ) : (
-                        <span className="text-muted-foreground text-[11px]">None</span>
-                      )}
-                    </div>
-                  </div>
+                  <ContractPillList
+                    heading="Provides Interfaces"
+                    contractRefs={inspectedComponent.contracts?.provides}
+                    contracts={data.contracts}
+                    labelIndex={labelIndex}
+                    tone="emerald"
+                    onInspectContract={(ctrObj) => {
+                      closeC4Inspector();
+                      setInspectedContract(ctrObj);
+                    }}
+                  />
+                  <ContractPillList
+                    heading="Uses Interfaces"
+                    contractRefs={inspectedComponent.contracts?.consumes}
+                    contracts={data.contracts}
+                    labelIndex={labelIndex}
+                    tone="blue"
+                    onInspectContract={(ctrObj) => {
+                      closeC4Inspector();
+                      setInspectedContract(ctrObj);
+                    }}
+                  />
                 </div>
               </div>
 
@@ -2375,35 +2334,22 @@ export function ArchitectureView({
                 </div>
               )}
 
-              {/* Full Documentation */}
-              {hasSpecBodyOrChunk(inspectedComponent.id, inspectedComponent.description) && (
-                <div className="space-y-2.5 pt-3 border-t border-border/60">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5 text-purple-400" />
-                      <span>Full Specification</span>
-                    </h4>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        closeC4Inspector();
-                        requestSpecNavigation(inspectedComponent.id, { mode: "reader" });
-                      }}
-                      className="h-7 text-[11px] gap-1.5"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      <span>Open in Full Reader</span>
-                    </Button>
-                  </div>
-                  <AsciiDocRenderer
-                    measure="full"
+              {/* Full Documentation (escalates via OpenInReaderButton with { mode: "reader" }) */}
+              <DrawerSpecDocumentSection
+                specId={inspectedComponent.id}
+                content={inspectedComponent.description}
+                title={formatDisplayTitle(inspectedComponent.title, inspectedComponent.id)}
+                heading="Full Specification"
+                iconClassName="text-purple-400"
+                className="pt-3 border-t border-border/60"
+                headerAction={
+                  <OpenInReaderButton
                     specId={inspectedComponent.id}
-                    content={inspectedComponent.description || ""}
+                    label="Open in Full Reader"
+                    onBeforeNavigate={closeC4Inspector}
                   />
-                </div>
-              )}
+                }
+              />
 
               <div className="pt-2">
                 <Button
@@ -2464,14 +2410,21 @@ export function ArchitectureView({
                 </button>
               )}
             </div>
-            {hasSpecBodyOrChunk(inspectedContract.id, inspectedContract.description) && (
-              <AsciiDocRenderer
-                measure="full"
-                specId={inspectedContract.id}
-                content={inspectedContract.description || ""}
-                title={formatDisplayTitle(inspectedContract.title, inspectedContract.id)}
-              />
-            )}
+            <DrawerSpecDocumentSection
+              specId={inspectedContract.id}
+              content={inspectedContract.description}
+              title={formatDisplayTitle(inspectedContract.title, inspectedContract.id)}
+              heading="Contract Specification"
+              headerAction={
+                <OpenInReaderButton
+                  specId={inspectedContract.id}
+                  onBeforeNavigate={() => {
+                    setInspectedContract(null);
+                    onClearSelectedComponent?.();
+                  }}
+                />
+              }
+            />
           </div>
         )}
       </Sheet>

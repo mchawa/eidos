@@ -532,6 +532,55 @@ export function resolveEntityTitle(
   return formatDisplayTitle(stripped, stripped) || fallback || "";
 }
 
+export interface ArchivableItemLike {
+  is_archived?: boolean;
+  status?: string | null;
+  path?: string | null;
+  relative_path?: string | null;
+}
+
+/** Check whether a spec, delta, exploration, or memory item resides in an archive directory or carries an archived status. */
+export function isArchivedSpecItem(
+  item?: ArchivableItemLike | null,
+  archiveDirSegment = "/archive/",
+  extraArchivedStatuses: string[] = []
+): boolean {
+  if (!item) return false;
+  if (item.is_archived) return true;
+  const status = String(item.status || "").trim().toLowerCase();
+  if (status === "archived" || extraArchivedStatuses.some((s) => s.toLowerCase() === status)) {
+    return true;
+  }
+  const needle = archiveDirSegment.replace(/\\/g, "/");
+  const matchesArchiveDir = (p?: string | null) =>
+    Boolean(p && p.replace(/\\/g, "/").includes(needle));
+  return matchesArchiveDir(item.relative_path) || matchesArchiveDir(item.path);
+}
+
+/** Extract AsciiDoc heading lines (`=...`) from a specification body for full-text search indexing. */
+export function extractHeadingSearchText(body?: string | null): string {
+  return String(body || "")
+    .split("\n")
+    .filter((line) => line.startsWith("="))
+    .join(" ");
+}
+
+/** Prefer a pre-resolved human title when distinct from its raw entity ID, otherwise resolve via `index`. */
+export function resolvePrecomputedTitle(
+  precomputedTitle?: string | null,
+  entityId?: string | null,
+  index?: Map<string, string>,
+  fallback = ""
+): string {
+  const id = String(entityId || "").trim();
+  const title = String(precomputedTitle || "").trim();
+  if (title && title !== id && !looksLikeRawEntityId(title)) {
+    return title;
+  }
+  if (!id) return fallback;
+  return resolveEntityTitle(id, index, fallback);
+}
+
 const EntityLabelContext = React.createContext<Map<string, string>>(new Map());
 
 export function EntityLabelProvider({

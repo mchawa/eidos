@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import posixpath
 import re
 import sqlite3
 import time
@@ -16,11 +15,7 @@ from eidos.core.index.cochange import query_cochanged_files
 from eidos.core.index.code_graph import (
     _CODE_EXTS,
     _normalize_rel_path,
-    build_module_to_file_map,
-    build_php_composer_context_from_db,
-    discover_go_module_roots,
-    discover_rust_crate_map,
-    resolve_import_target_files,
+    build_reverse_test_import_map,
 )
 from eidos.core.index.context_globs import (
     _expand_context_file_pattern,
@@ -80,7 +75,13 @@ from eidos.core.index.fts_query import (
     TASK_SLICE_ENTITY_TYPES,
     execute_fts_query,
 )
-from eidos.core.index.storage import CONFIDENCE_RANK, EDGE_PROVENANCE_PRECEDENCE, provenance_to_confidence
+from eidos.core.index.storage import (
+    CONFIDENCE_RANK,
+    EDGE_PROVENANCE_PRECEDENCE,
+    escape_sql_like,
+    is_conn_read_only,
+    provenance_to_confidence,
+)
 from eidos.core.index.traversal import resolve_symbol_or_path_in_db
 from eidos.core.workspace.config import load_repo_config_with_errors
 
@@ -103,8 +104,7 @@ _TASK_PATH_TOKEN_RE = re.compile(
 )
 
 
-def _escape_sql_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+_escape_sql_like = escape_sql_like
 
 
 def _matches_path_segment_boundary(fp_low: str, pt_low: str) -> bool:
@@ -246,13 +246,7 @@ def get_context_slice(
     )
 
 
-def _is_conn_read_only(conn: sqlite3.Connection) -> bool:
-    """Return True when the SQLite connection has ``PRAGMA query_only = ON``."""
-    try:
-        row = conn.execute("PRAGMA query_only;").fetchone()
-        return bool(row and int(row[0]) == 1)
-    except sqlite3.Error:
-        return False
+_is_conn_read_only = is_conn_read_only
 
 
 def build_tiered_context_slice(
@@ -1429,53 +1423,31 @@ def build_tiered_context_slice(
 
             target_source_files = edited_file_set | primary_comp_file_set
             if candidate_tb_files and target_source_files:
-                sorted_tb_files = sorted(candidate_tb_files)
-                test_imp_rows: list[Any] = []
-                for batch_start in range(0, len(sorted_tb_files), 400):
-                    batch = sorted_tb_files[batch_start : batch_start + 400]
-                    ph_tb = ",".join("?" for _ in batch)
-                    test_imp_rows.extend(
-                        cursor.execute(
-                            f"SELECT file_path, symbol FROM code_symbols WHERE kind = 'import' AND is_test = 1 AND file_path IN ({ph_tb});",
-                            tuple(batch),
-                        ).fetchall()
+                all_known_files: set[str] = set(target_source_files)
+                for (kf_row,) in cursor.execute(
+                    "SELECT DISTINCT file_path FROM code_symbols WHERE is_test = 0 "
+                    "UNION SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';"
+                ).fetchall():
+                    if kf_row:
+                        all_known_files.add(_normalize_rel_path(str(kf_row)))
+                rev_test_map = build_reverse_test_import_map(
+                    conn,
+                    repo_root=getattr(index, "root", None),
+                    repo_config=repo_cfg,
+                    fallback_parent=True,
+                    include_same_pkg_go_tests=True,
+                    known_files=all_known_files,
+                    test_files=candidate_tb_files,
+                )
+                for resolved_src, importers in rev_test_map.items():
+                    tier_val = (
+                        2 if resolved_src in edited_file_set else (1 if resolved_src in primary_comp_file_set else 0)
                     )
-                if test_imp_rows:
-                    all_known_files: set[str] = set(target_source_files)
-                    for (kf_row,) in cursor.execute(
-                        "SELECT DISTINCT file_path FROM code_symbols WHERE is_test = 0 UNION SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';"
-                    ).fetchall():
-                        if kf_row:
-                            all_known_files.add(_normalize_rel_path(str(kf_row)))
-                    target_mod_map = build_module_to_file_map(all_known_files)
-                    idx_root = getattr(index, "root", None)
-                    go_mods = discover_go_module_roots(idx_root, all_known_files)
-                    go_files_by_dir: dict[str, list[str]] = {}
-                    for kf in sorted(all_known_files):
-                        if kf.endswith(".go") and not kf.endswith("_test.go"):
-                            go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
-                    rs_crates = discover_rust_crate_map(idx_root, all_known_files)
-                    php_ctx = build_php_composer_context_from_db(conn, idx_root, all_known_files)
-                    for tb_fp, imp_sym in test_imp_rows:
-                        norm_tb = _normalize_rel_path(str(tb_fp or ""))
-                        resolved_list = resolve_import_target_files(
-                            norm_tb,
-                            str(imp_sym or "").strip(),
-                            all_known_files,
-                            target_mod_map,
-                            fallback_parent=True,
-                            repo_root=idx_root,
-                            go_modules=go_mods,
-                            go_files_by_dir=go_files_by_dir,
-                            rust_crates=rs_crates,
-                            php_context=php_ctx,
-                        )
-                        for resolved in resolved_list:
-                            if resolved in edited_file_set:
-                                tb_coupling_tier[norm_tb] = 2
-                                break
-                            if resolved in primary_comp_file_set and tb_coupling_tier.get(norm_tb, 0) < 1:
-                                tb_coupling_tier[norm_tb] = 1
+                    if tier_val <= 0:
+                        continue
+                    for norm_tb in importers:
+                        if tier_val > tb_coupling_tier.get(norm_tb, 0):
+                            tb_coupling_tier[norm_tb] = tier_val
 
         def _cap_inv_rank_key(
             item: tuple[int, dict[str, Any]],

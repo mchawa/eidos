@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import os
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -23,23 +22,20 @@ from eidos.core.index.ast_indexer import (
     _strip_commented_out_code_blocks,
     extract_test_file_cache_payload,
 )
+from eidos.core.index.ast_preprocess import matches_bound_test_symbol
 from eidos.core.index.storage import (
     get_cached_spec_document,
     load_spec_validation_cache,
     load_test_binding_cache,
+    parse_json_dict,
     save_test_binding_cache,
 )
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
-    STANDARD_EXCLUDED_DIRS,
-    _is_dir_excluded_by_patterns,
-    discover_nested_subproject_roots,
-    find_git_root,
-    get_tracked_files,
-    is_excluded_by_config,
-    is_polyglot_test_file,
+    discover_container_package_paths,
+    discover_polyglot_test_files,
+    is_test_binding_path_allowed,
 )
-from eidos.vcs.diff import _discover_container_package_paths
 
 
 @dataclass
@@ -373,73 +369,24 @@ def _load_or_update_test_binding_cache(
         if repo_config is not None
         else load_repo_config_with_errors(eidos_dir=effective_eidos, repo_root=root)[0]
     )
-    ws_exclude = cfg.workspace.exclude
-    pkg_paths = _discover_container_package_paths(effective_eidos) if effective_eidos.is_dir() else None
+    pkg_paths = discover_container_package_paths(effective_eidos) if effective_eidos.is_dir() else None
 
     cached_rows: dict[str, sqlite3.Row] = {}
     if effective_eidos.exists():
         cached_rows = load_test_binding_cache(db_path)
 
     discovered: list[tuple[str, Path, int]] = []
-    used_git_tracked = False
-    if find_git_root(root) is not None:
-        tracked_rels = get_tracked_files(root, eidos_dir=effective_eidos, repo_config=cfg)
-        if tracked_rels:
-            used_git_tracked = True
-            for rel in tracked_rels:
-                rel_norm = rel.replace("\\", "/")
-                rel_parts = Path(rel_norm).parts
-                if any(d in STANDARD_EXCLUDED_DIRS or d.startswith(".") for d in rel_parts[:-1]):
-                    continue
-                file_path = root / rel_norm
-                if is_polyglot_test_file(
-                    Path(rel_norm),
-                    repo_root=root,
-                    package_paths=pkg_paths,
-                    eidos_dir=effective_eidos,
-                    repo_config=cfg,
-                ):
-                    try:
-                        mtime_ns = file_path.stat().st_mtime_ns
-                    except OSError:
-                        continue
-                    discovered.append((rel_norm, file_path, mtime_ns))
-
-    if not used_git_tracked:
-        nested_roots = set(discover_nested_subproject_roots(root, repo_config=cfg))
-        for dirpath, dirnames, filenames in os.walk(root):
-            cur = Path(dirpath)
-            next_dirs: list[str] = []
-            for d in dirnames:
-                child = cur / d
-                if d in STANDARD_EXCLUDED_DIRS or d.startswith(".") or child.resolve() in nested_roots:
-                    continue
-                if ws_exclude:
-                    try:
-                        rel_child = child.relative_to(root).as_posix()
-                    except ValueError:
-                        rel_child = d
-                    if _is_dir_excluded_by_patterns(rel_child, ws_exclude):
-                        continue
-                next_dirs.append(d)
-            dirnames[:] = next_dirs
-            for fn in filenames:
-                file_path = cur / fn
-                rel = str(file_path.relative_to(root)).replace("\\", "/")
-                if ws_exclude and is_excluded_by_config(rel, ws_exclude):
-                    continue
-                if is_polyglot_test_file(
-                    Path(rel),
-                    repo_root=root,
-                    package_paths=pkg_paths,
-                    eidos_dir=effective_eidos,
-                    repo_config=cfg,
-                ):
-                    try:
-                        mtime_ns = file_path.stat().st_mtime_ns
-                    except OSError:
-                        continue
-                    discovered.append((rel, file_path, mtime_ns))
+    for rel_norm, file_path in discover_polyglot_test_files(
+        root,
+        eidos_dir=effective_eidos,
+        package_paths=pkg_paths,
+        repo_config=cfg,
+    ).items():
+        try:
+            mtime_ns = file_path.stat().st_mtime_ns
+        except OSError:
+            continue
+        discovered.append((rel_norm, file_path, mtime_ns))
 
     result: dict[str, _CachedTestFile] = {}
     seen_rels: set[str] = set()
@@ -539,20 +486,8 @@ def _verify_single_invariant(
             return []
         tb_file = parts[0].replace("\\", "/")
         tb_func = "::".join(parts[1:]) if len(parts) > 1 else None
-        root_res = repo_root.resolve()
-        try:
-            tb_path = (repo_root / tb_file).resolve()
-            norm_tb = tb_path.relative_to(root_res).as_posix()
-        except (OSError, ValueError):
-            return []
-        if repo_config is not None:
-            if repo_config.workspace.exclude and is_excluded_by_config(norm_tb, repo_config.workspace.exclude):
-                return []
-            if repo_config.workspace.tests.exclude and is_excluded_by_config(
-                norm_tb, repo_config.workspace.tests.exclude
-            ):
-                return []
-        if not tb_path.exists():
+        allowed, tb_path = is_test_binding_path_allowed(tb_file, repo_root, repo_config=repo_config)
+        if not allowed or tb_path is None or not tb_path.exists():
             return []
 
         entry = all_tests_content.get(tb_file)
@@ -577,14 +512,11 @@ def _verify_single_invariant(
 
         if isinstance(entry, _CachedTestFile):
             if tb_func:
-                candidate_token_lists: list[list[str]] = []
-                if tb_func in entry.functions:
-                    candidate_token_lists.append(entry.functions[tb_func])
-                elif "::" not in tb_func and Path(tb_file).suffix.lower() != ".php":
-                    suffix = f"::{parts[-1]}"
-                    candidate_token_lists.extend(
-                        toks for k, toks in entry.functions.items() if k == parts[-1] or k.endswith(suffix)
-                    )
+                candidate_token_lists = (
+                    [entry.functions[tb_func]]
+                    if tb_func in entry.functions
+                    else [toks for k, toks in entry.functions.items() if matches_bound_test_symbol(k, tb_func, tb_file)]
+                )
                 if not candidate_token_lists:
                     return []
                 if not any(iid in toks for toks in candidate_token_lists):
@@ -604,12 +536,11 @@ def _verify_single_invariant(
             funcs = _filter_valid_test_functions(
                 tb_file, file_content, ast_idx.list_test_functions(tb_file, file_content)
             )
-            candidate_bodies: list[str] = []
-            if tb_func in funcs:
-                candidate_bodies.append(funcs[tb_func])
-            elif "::" not in tb_func and Path(tb_file).suffix.lower() != ".php":
-                suffix = f"::{parts[-1]}"
-                candidate_bodies.extend(body for k, body in funcs.items() if k == parts[-1] or k.endswith(suffix))
+            candidate_bodies = (
+                [funcs[tb_func]]
+                if tb_func in funcs
+                else [body for k, body in funcs.items() if matches_bound_test_symbol(k, tb_func, tb_file)]
+            )
             if not candidate_bodies:
                 return []
             if not any(pattern.search(body) for body in candidate_bodies):
@@ -999,10 +930,7 @@ def recommend_invariants_for_unbound_tests(
                 tpath = str(r[0] or "")
                 if not tpath:
                     continue
-                try:
-                    funcs_map = orjson.loads(r[1] or "{}")
-                except (TypeError, ValueError):
-                    funcs_map = {}
+                funcs_map = parse_json_dict(r[1] or "{}")
                 abs_test = repo_root / tpath
                 raw_funcs: dict[str, str] = {}
                 if abs_test.is_file():

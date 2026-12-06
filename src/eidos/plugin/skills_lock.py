@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from typing import Any
 import orjson
 
 from eidos.core.spec.parser import extract_frontmatter
+from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 
 SKILLS_LOCK_FILENAME = "skills-lock.json"
 SKILLS_LOCK_VERSION = 1
@@ -78,22 +78,7 @@ NATIVE_CUSTOM_SKILLS_DIRS: dict[str, str] = {
 
 def _check_not_symlink(path: Path, root: Path | None = None) -> None:
     """Refuse to write through symlinked files or symlinked parent directories."""
-    if path.is_symlink():
-        raise FileExistsError(f"Destination path '{path}' is a symlink; refusing to write through symlink.")
-    stop_roots: set[Path] = set()
-    if root is not None:
-        if root.is_symlink():
-            raise FileExistsError(f"Destination root '{root}' is a symlink; refusing to write through symlink.")
-        stop_roots.add(root)
-        with contextlib.suppress(OSError):
-            stop_roots.add(root.resolve())
-    for parent in path.parents:
-        if parent in stop_roots:
-            break
-        if parent.is_symlink():
-            raise FileExistsError(
-                f"Parent directory '{parent}' of '{path}' is a symlink; refusing to write through symlink."
-            )
+    check_not_symlink(path, root=root, error_cls=FileExistsError)
 
 
 def normalize_plugin_target(raw_target: str) -> str:
@@ -153,26 +138,10 @@ def has_eidos_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAM
     return isinstance(skills, dict) and skill_name in skills
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    """Atomically write a JSON object with 2-space indent and POSIX trailing newline."""
+def _atomic_write_json(path: Path, payload: dict[str, Any], *, root: Path | None = None) -> None:
+    """Atomically write a JSON object with 2-space indent, POSIX trailing newline, and preserved permissions."""
     raw = orjson.dumps(payload, option=orjson.OPT_INDENT_2) + b"\n"
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp_f:
-            tmp_path = Path(tmp_f.name)
-            tmp_f.write(raw)
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
+    atomic_write_bytes(path, raw, root=root, error_cls=FileExistsError)
 
 
 def upsert_skills_lock_entry(
@@ -204,14 +173,15 @@ def upsert_skills_lock_entry(
         "skills": dict(sorted(skills.items())),
     }
     root.mkdir(parents=True, exist_ok=True)
-    _atomic_write_json(lock_path, payload)
+    _atomic_write_json(lock_path, payload, root=root)
     return lock_path
 
 
 def remove_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAME) -> bool:
     """Remove `skill_name` from root `skills-lock.json`, unlinking the file only when zero skills remain."""
+    _check_not_symlink(root, root=root)
     lock_path = root / SKILLS_LOCK_FILENAME
-    if not lock_path.is_file() or lock_path.is_symlink():
+    if lock_path.is_symlink() or not lock_path.is_file():
         return False
     existing = read_skills_lock(root)
     raw_skills = existing.get("skills")
@@ -231,7 +201,7 @@ def remove_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAME) 
         "version": version,
         "skills": dict(sorted(skills.items())),
     }
-    _atomic_write_json(lock_path, payload)
+    _atomic_write_json(lock_path, payload, root=root)
     return True
 
 

@@ -30,6 +30,12 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.storage import (
+    _acquire_os_file_lock,
+    _release_os_file_lock,
+    is_conn_read_only,
+)
+
 _logger = logging.getLogger(__name__)
 _STDLIB_URLOPEN = urllib.request.urlopen
 
@@ -740,22 +746,19 @@ def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
                 return None
         return None
 
-    import fcntl
-
     try:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
     except OSError:
         return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # Keep POSIX lockfile empty until the child worker writes its own PID; kernel flock already
-        # enforces mutual exclusion across parent->child handoff without risking stale parent-PID poisoning.
-        os.ftruncate(fd, 0)
-        return fd
-    except (BlockingIOError, OSError):
+    if not _acquire_os_file_lock(fd, blocking=False):
         with contextlib.suppress(OSError):
             os.close(fd)
         return None
+    with contextlib.suppress(OSError):
+        # Keep POSIX lockfile empty until the child worker writes its own PID; kernel flock already
+        # enforces mutual exclusion across parent->child handoff without risking stale parent-PID poisoning.
+        os.ftruncate(fd, 0)
+    return fd
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -801,12 +804,7 @@ def _is_lockfile_pid_alive(lock_path: Path) -> bool:
 def _release_semantic_worker_lock(fd: int, lock_path: Path) -> None:
     """Release ``semantic_sync.lock`` cleanly on failed worker startup (truncating without unlinking on POSIX)."""
     if os.name != "nt":
-        import fcntl
-
-        with contextlib.suppress(OSError):
-            os.ftruncate(fd, 0)
-        with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        _release_os_file_lock(fd, clear_payload=True)
         with contextlib.suppress(OSError):
             os.close(fd)
         return
@@ -859,39 +857,17 @@ def _semantic_sync_lock(eidos_dir: Path) -> Generator[None, None, None]:
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
     locked = False
     try:
-        if os.name == "nt":  # pragma: no cover
-            import msvcrt
-
-            # Lock a sentinel byte at offset 4096 so bytes 0..4095 remain readable without WinError 33.
-            os.lseek(fd, _WIN_SEMANTIC_LOCK_OFFSET, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-            locked = True
+        _acquire_os_file_lock(fd, blocking=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
+        locked = True
+        with contextlib.suppress(OSError):
+            if os.name != "nt":
+                os.ftruncate(fd, 0)
             os.lseek(fd, 0, os.SEEK_SET)
             os.write(fd, f"{os.getpid()}\n".encode())
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            os.ftruncate(fd, 0)
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, f"{os.getpid()}\n".encode())
-            locked = True
         yield
     finally:
         if locked:
-            with contextlib.suppress(OSError):
-                if os.name == "nt":  # pragma: no cover
-                    import msvcrt
-
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    os.write(fd, b"\n")
-                    os.lseek(fd, _WIN_SEMANTIC_LOCK_OFFSET, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    os.ftruncate(fd, 0)
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+            _release_os_file_lock(fd, clear_payload=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
         with contextlib.suppress(OSError):
             os.close(fd)
         if os.name == "nt":  # pragma: no cover
@@ -1440,13 +1416,7 @@ def sync_spec_embeddings(
     }
 
 
-def _is_conn_read_only(conn: sqlite3.Connection) -> bool:
-    """Return True if ``conn`` has ``PRAGMA query_only = ON``."""
-    try:
-        row = conn.execute("PRAGMA query_only;").fetchone()
-        return bool(row and int(row[0]) != 0)
-    except sqlite3.Error:
-        return False
+_is_conn_read_only = is_conn_read_only
 
 
 def _passes_detached_worker_preflight(conn: sqlite3.Connection, resolved_eidos: Path) -> bool:
@@ -1596,12 +1566,7 @@ def _run_detached_semantic_worker(
             with contextlib.suppress(sqlite3.Error):
                 conn.close()
         if lock_fd is not None and os.name != "nt":
-            import fcntl
-
-            with contextlib.suppress(OSError):
-                os.ftruncate(lock_fd, 0)
-            with contextlib.suppress(OSError):
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            _release_os_file_lock(lock_fd, clear_payload=True)
             with contextlib.suppress(OSError):
                 os.close(lock_fd)
         else:

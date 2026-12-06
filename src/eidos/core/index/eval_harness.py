@@ -18,20 +18,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import orjson
-
-from eidos.core.index.cochange import read_git_head_sha
+from eidos.core.index.code_graph import resolve_unindexed_file_owners
 from eidos.core.index.context import build_tiered_context_slice
 from eidos.core.index.fts_query import execute_fts_query
+from eidos.core.index.storage import is_active_entity_status, parse_json_dict
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import (
-    discover_nested_subproject_roots,
+    discover_nested_subproject_prefixes,
     extract_entity_paths,
     find_git_root,
     is_excluded_by_config,
     is_polyglot_test_file,
-    matches_owned_paths,
     normalize_rel_path,
+    read_git_head_sha,
 )
 
 DEFAULT_EVAL_WINDOW_COMMITS = 100
@@ -188,6 +187,7 @@ def _mine_git_eval_commits(
             commits.append((cur_sha, cur_subject, list(cur_files)))
 
     prefix_slash = f"{subproject_prefix}/" if subproject_prefix else ""
+    eff_nested = tuple(f"{np_.strip('/')}/" for np_ in nested_prefixes if np_.strip("/"))
 
     for raw_line in res.stdout.split("\n"):
         line = raw_line.rstrip("\r")
@@ -210,7 +210,7 @@ def _mine_git_eval_commits(
         rel = normalize_rel_path(rel)
         if not rel or rel in seen_files:
             continue
-        if nested_prefixes and any(rel == np_ or rel.startswith(f"{np_}/") for np_ in nested_prefixes):
+        if eff_nested and (rel.startswith(eff_nested) or f"{rel}/" in eff_nested):
             continue
         seen_files.add(rel)
         cur_files.append(rel)
@@ -221,56 +221,40 @@ def _mine_git_eval_commits(
 
 def _build_file_ownership_lookup(
     conn: sqlite3.Connection,
-) -> tuple[list[tuple[str, str, list[str]]], dict[str, str]]:
-    """Return ordered ``[(entity_id, entity_type, source_paths)]`` (CMP-* ahead of CNT-*) and entity titles."""
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Return active component/container ownership descriptors (``CMP-*`` ahead of ``CNT-*``) and entity titles."""
     rows = conn.execute(
         """
-        SELECT id, type, title, data_json
+        SELECT id, type, title, status, data_json
         FROM entities
         WHERE type IN ('tech/component', 'tech/container')
         ORDER BY CASE WHEN type = 'tech/component' THEN 0 ELSE 1 END, id;
         """
     ).fetchall()
-    owners: list[tuple[str, str, list[str]]] = []
+    owners: list[dict[str, Any]] = []
     titles: dict[str, str] = {}
     for row in rows:
         eid = str(row["id"])
         etype = str(row["type"])
         titles[eid] = str(row["title"] or eid)
-        data = orjson.loads(row["data_json"])
-        if str(data.get("status", "active")).lower() in ("deprecated", "retired", "archived"):
+        data = parse_json_dict(row["data_json"])
+        if not is_active_entity_status(row["status"]) or not is_active_entity_status(data.get("status", "active")):
             continue
         paths = extract_entity_paths(data)
         if paths:
-            owners.append((eid, etype, paths))
+            owners.append({"id": eid, "type": etype, "status": "active", "_owned_paths": paths})
     return owners, titles
 
 
 def _resolve_file_owners(
     rel_path: str,
-    owners: list[tuple[str, str, list[str]]],
+    owners: list[dict[str, Any]],
     cache: dict[str, list[str]],
 ) -> list[str]:
     """Resolve a governed source file to its owning CMP-* IDs (falling back to CNT-* if no CMP-* claims it)."""
     if rel_path in cache:
         return cache[rel_path]
-    cmp_hits: list[tuple[int, str]] = []
-    cnt_hits: list[tuple[int, str]] = []
-    for eid, etype, patterns in owners:
-        matched, specificity = matches_owned_paths(rel_path, patterns)
-        if matched:
-            if etype == "tech/component":
-                cmp_hits.append((specificity, eid))
-            else:
-                cnt_hits.append((specificity, eid))
-    if cmp_hits:
-        best_spec = max(s for s, _ in cmp_hits)
-        resolved = [eid for s, eid in cmp_hits if s == best_spec]
-    elif cnt_hits:
-        best_spec = max(s for s, _ in cnt_hits)
-        resolved = [eid for s, eid in cnt_hits if s == best_spec]
-    else:
-        resolved = []
+    resolved = resolve_unindexed_file_owners(rel_path, owners)
     cache[rel_path] = resolved
     return resolved
 
@@ -493,14 +477,7 @@ def evaluate_retrieval_from_git_history(
             duration_ms=(time.perf_counter() - t0) * 1000,
         )
 
-    nested_roots = discover_nested_subproject_roots(repo_root, repo_config=repo_cfg)
-    nested_prefixes = tuple(
-        sorted(
-            normalize_rel_path(nr.relative_to(repo_root).as_posix())
-            for nr in nested_roots
-            if nr.is_relative_to(repo_root)
-        )
-    )
+    nested_prefixes = discover_nested_subproject_prefixes(repo_root, repo_config=repo_cfg)
     mine_status, raw_commits = _mine_git_eval_commits(
         repo_root,
         git_root,

@@ -13,8 +13,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.cochange import is_cochange_dirty, sync_git_cochange
 from eidos.core.index.code_graph import (
@@ -64,7 +62,10 @@ from eidos.core.index.storage import (
     _advisory_db_lock,
     _immediate_write_transaction,
     _resolve_conn_db_path,
+    escape_sql_like,
     get_cached_spec_document,
+    json_dumps,
+    parse_json_dict,
     upsert_edge,
 )
 from eidos.core.index.storage import (
@@ -75,6 +76,7 @@ from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _is_dir_excluded_by_patterns,
     _is_test_dir_segment,
+    discover_nested_subproject_prefixes,
     discover_nested_subproject_roots,
     expand_brace_globs,
     extract_entity_paths,
@@ -120,9 +122,7 @@ _EXCLUDED_FILENAMES = frozenset(
 
 _ASCIIDOC_ATTR_LINE_RE = re.compile(r"^:[A-Za-z0-9_-]+:.*$", re.MULTILINE)
 
-
-def _json_dumps(obj: Any) -> str:
-    return orjson.dumps(obj, default=str, option=orjson.OPT_NON_STR_KEYS).decode("utf-8")
+_json_dumps = json_dumps
 
 
 def _compute_repo_config_sha256(eidos_dir: Path, repo_root: Path) -> str:
@@ -143,6 +143,9 @@ def _compute_php_composer_manifests_sha256(
     ws_exclude: tuple[str, ...],
 ) -> str:
     """Return deterministic SHA-256 digest of all repository-contained composer.json manifests covering PHP files."""
+    php_paths = [p for p in php_rel_paths if p and p.lower().endswith(".php")]
+    if not php_paths:
+        return ""
     root_res = repo_root.resolve()
     nested_prefixes = tuple(
         os.path.relpath(nd, str(root_res)).replace("\\", "/").rstrip("/") + "/"
@@ -152,9 +155,7 @@ def _compute_php_composer_manifests_sha256(
     candidate_dirs: set[Path] = set()
     if (root_res / "composer.json").is_file():
         candidate_dirs.add(root_res)
-    for rel_php in php_rel_paths:
-        if not rel_php.lower().endswith(".php"):
-            continue
+    for rel_php in php_paths:
         cur = (root_res / rel_php).parent
         while cur != root_res and cur.is_relative_to(root_res):
             if os.path.normpath(str(cur)) in nested_dir_strs:
@@ -190,6 +191,114 @@ def _compute_php_composer_manifests_sha256(
     for rel_comp, file_digest in sorted(entries):
         hasher.update(f"{rel_comp}:{file_digest}\n".encode())
     return hasher.hexdigest()
+
+
+def _check_php_composer_dirty(
+    conn: sqlite3.Connection,
+    repo_root: Path,
+    ws_exclude: tuple[str, ...],
+    *,
+    repo_config: EidosConfig | None = None,
+    php_rel_paths: Iterable[str] | None = None,
+    nested_dir_strs: set[str] | None = None,
+) -> tuple[bool, str]:
+    """Return ``(is_dirty, current_composer_sha)`` for PHP Composer manifests (short-circuiting when zero ``.php`` files exist)."""
+    php_paths = (
+        [p for p in php_rel_paths if p and p.lower().endswith(".php")]
+        if php_rel_paths is not None
+        else [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
+            ).fetchall()
+            if r[0]
+        ]
+    )
+    if not php_paths:
+        current_sha = ""
+    else:
+        eff_nested = (
+            nested_dir_strs
+            if nested_dir_strs is not None
+            else {
+                os.path.normpath(str(p)) for p in discover_nested_subproject_roots(repo_root, repo_config=repo_config)
+            }
+        )
+        current_sha = _compute_php_composer_manifests_sha256(repo_root, php_paths, eff_nested, ws_exclude)
+    meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
+    stored_sha = str(meta_row[0]) if meta_row is not None else None
+    is_dirty = (stored_sha is None and current_sha != "") or (stored_sha is not None and stored_sha != current_sha)
+    return is_dirty, current_sha
+
+
+def _delete_test_binding_artifacts(conn: sqlite3.Connection, rel_path: str) -> None:
+    """Remove cached test-binding rows, ``test_binding`` mappings, and ``asserts`` edges for ``rel_path``."""
+    conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (rel_path,))
+    conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (rel_path,))
+    prefix_like = f"{escape_sql_like(rel_path)}::%"
+    conn.execute(
+        "DELETE FROM edges WHERE rel_type = 'asserts' AND (source_id = ? OR source_id LIKE ? ESCAPE '\\');",
+        (rel_path, prefix_like),
+    )
+
+
+def _evict_spec_entity_cascade(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    rel_path: str,
+    *,
+    evict_code_and_edges: bool = False,
+) -> bool:
+    """Evict a spec entity and its file-scoped child invariants (returning True when ``rel_path`` was sole owner)."""
+    other_owner = (
+        conn.execute(
+            "SELECT 1 FROM entities WHERE id = ? AND file_path != ?;",
+            (doc_id, rel_path),
+        ).fetchone()
+        if doc_id
+        else True
+    )
+    if other_owner is None:
+        delete_spec_fts_rows(conn, doc_id, rel_path)
+        if evict_code_and_edges:
+            conn.execute(
+                "DELETE FROM edges WHERE source_id = ? OR target_id = ? "
+                "OR source_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant') "
+                "OR (target_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant') "
+                "    AND source_id IN (SELECT id FROM entities));",
+                (doc_id, doc_id, rel_path, rel_path),
+            )
+            conn.execute("DELETE FROM code_symbols WHERE entity_id = ?;", (doc_id,))
+            conn.execute("DELETE FROM symbol_references WHERE entity_id = ?;", (doc_id,))
+        conn.execute(
+            "DELETE FROM symbol_mappings WHERE entity_id = ? OR entity_id IN "
+            "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant');",
+            (doc_id, rel_path),
+        )
+        conn.execute(
+            "DELETE FROM entities WHERE id = ? OR (file_path = ? AND type = 'invariant');",
+            (doc_id, rel_path),
+        )
+        conn.execute("DELETE FROM memory_freshness_cache WHERE memory_id = ?;", (doc_id,))
+        return True
+
+    conn.execute(
+        "DELETE FROM specs_fts WHERE entity_id IN (SELECT id FROM entities WHERE file_path = ?);",
+        (rel_path,),
+    )
+    conn.execute(
+        "DELETE FROM edges WHERE source_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant') "
+        "OR (target_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant') "
+        "    AND source_id IN (SELECT id FROM entities));",
+        (rel_path, rel_path),
+    )
+    conn.execute(
+        "DELETE FROM symbol_mappings WHERE entity_id IN "
+        "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant');",
+        (rel_path,),
+    )
+    conn.execute("DELETE FROM entities WHERE file_path = ?;", (rel_path,))
+    return False
 
 
 def _extract_test_include_targets(
@@ -344,9 +453,7 @@ def reconcile_code_ownership(
     )
     ws_exclude = cfg.workspace.exclude
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
-    nested_prefixes: tuple[str, ...] = tuple(
-        f"{nr.relative_to(index.root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(index.root)
-    )
+    nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
     candidates: dict[str, Path] = {}
     pkg_dirs = resolver.package_dirs()
     for pkg in sorted(pkg_dirs):
@@ -435,12 +542,7 @@ def reconcile_code_ownership(
             repo_config=cfg,
         ):
             store_code_symbols(conn, rel_test, [], [])
-            conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (rel_test,))
-            conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (rel_test,))
-            conn.execute(
-                "DELETE FROM edges WHERE rel_type = 'asserts' AND (source_id = ? OR substr(source_id, 1, ?) = ?);",
-                (rel_test, len(rel_test) + 2, f"{rel_test}::"),
-            )
+            _delete_test_binding_artifacts(conn, rel_test)
             abs_test = (index.root / rel_test).resolve()
             if (
                 abs_test.is_file()
@@ -586,9 +688,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     root_len = len(root_prefix)
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
     nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
-    nested_prefixes: tuple[str, ...] = tuple(
-        f"{nr.relative_to(index.root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(index.root)
-    )
+    nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
 
     def _rel_path(full_str: str) -> str:
         if full_str.startswith(root_prefix):
@@ -842,16 +942,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     config_changed = (stored_cfg_sha is None and current_cfg_sha != "") or (
         stored_cfg_sha is not None and stored_cfg_sha != current_cfg_sha
     )
-    current_composer_sha = _compute_php_composer_manifests_sha256(
+    composer_changed, _ = _check_php_composer_dirty(
+        conn,
         index.root,
-        [p for p in disk_files if p.lower().endswith(".php")],
-        nested_dir_strs,
         ws_exclude,
-    )
-    comp_meta_row = cursor.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
-    stored_comp_sha = str(comp_meta_row[0]) if comp_meta_row is not None else None
-    composer_changed = (stored_comp_sha is None and current_composer_sha != "") or (
-        stored_comp_sha is not None and stored_comp_sha != current_composer_sha
+        php_rel_paths=(p for p in disk_files if p.lower().endswith(".php")),
+        nested_dir_strs=nested_dir_strs,
     )
     cc_cfg = cfg.context.cochange
     cochange_dirty = is_cochange_dirty(
@@ -982,29 +1078,7 @@ def _sync_index_locked(
         needs_fts_fast = (fts_fast_row is None or fts_fast_row[0] != "1") and conn.execute(
             "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
         ).fetchone() is not None
-        tracked_php_fast = [
-            str(r[0])
-            for r in conn.execute(
-                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
-            ).fetchall()
-            if r[0]
-        ]
-        php_nested_fast = {
-            os.path.normpath(str(p)) for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
-        }
-        cur_comp_fast = _compute_php_composer_manifests_sha256(
-            index.root,
-            tracked_php_fast,
-            php_nested_fast,
-            ws_exclude,
-        )
-        comp_row_fast = conn.execute(
-            "SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';"
-        ).fetchone()
-        stored_comp_fast = str(comp_row_fast[0]) if comp_row_fast is not None else None
-        composer_dirty = (stored_comp_fast is None and cur_comp_fast != "") or (
-            stored_comp_fast is not None and stored_comp_fast != cur_comp_fast
-        )
+        composer_dirty, _ = _check_php_composer_dirty(conn, index.root, ws_exclude, repo_config=cfg)
         cc_cfg = cfg.context.cochange
         if (
             not needs_ti
@@ -1044,43 +1118,15 @@ def _sync_index_locked(
                 code_deleted = True
                 store_code_symbols(conn, d_rel, [], [])
                 conn.execute(
-                    "DELETE FROM symbol_mappings WHERE symbol = ? AND kind IN ('source_path', 'inferred_path', 'test_binding');",
+                    "DELETE FROM symbol_mappings WHERE symbol = ? AND kind IN ('source_path', 'inferred_path');",
                     (d_rel,),
                 )
-                conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (d_rel,))
-                del_prefix = d_rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "::%"
-                conn.execute(
-                    "DELETE FROM edges WHERE rel_type = 'asserts' AND source_id LIKE ? ESCAPE '\\';",
-                    (del_prefix,),
-                )
+                _delete_test_binding_artifacts(conn, d_rel)
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
             elif row and row["doc_id"]:
                 doc_id = row["doc_id"]
                 specs_deleted = True
-                other_owner = conn.execute(
-                    "SELECT 1 FROM entities WHERE id = ? AND file_path != ?;",
-                    (doc_id, d_rel),
-                ).fetchone()
-                if other_owner is None:
-                    delete_spec_fts_rows(conn, doc_id, d_rel)
-                    conn.execute(
-                        "DELETE FROM edges WHERE source_id = ? OR target_id = ? "
-                        "OR source_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant') "
-                        "OR target_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant')",
-                        (doc_id, doc_id, d_rel, d_rel),
-                    )
-                    conn.execute(
-                        "DELETE FROM symbol_mappings WHERE entity_id = ? OR entity_id IN "
-                        "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant')",
-                        (doc_id, d_rel),
-                    )
-                    conn.execute(
-                        "DELETE FROM entities WHERE id = ? OR (file_path = ? AND type = 'invariant')",
-                        (doc_id, d_rel),
-                    )
-                    conn.execute("DELETE FROM code_symbols WHERE entity_id = ?", (doc_id,))
-                    conn.execute("DELETE FROM symbol_references WHERE entity_id = ?;", (doc_id,))
-                    conn.execute("DELETE FROM memory_freshness_cache WHERE memory_id = ?;", (doc_id,))
+                if _evict_spec_entity_cascade(conn, doc_id, d_rel, evict_code_and_edges=True):
                     surviving_rows = conn.execute(
                         "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
                         (doc_id, d_rel),
@@ -1089,20 +1135,6 @@ def _sync_index_locked(
                         surv_path = index.root / surv_rel
                         if surv_path.is_file() and surv_path not in to_update:
                             to_update.append(surv_path)
-                else:
-                    conn.execute(
-                        "DELETE FROM specs_fts WHERE entity_id IN (SELECT id FROM entities WHERE file_path = ?);",
-                        (d_rel,),
-                    )
-                    conn.execute(
-                        "DELETE FROM symbol_mappings WHERE entity_id IN "
-                        "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant');",
-                        (d_rel,),
-                    )
-                    conn.execute(
-                        "DELETE FROM entities WHERE file_path = ?;",
-                        (d_rel,),
-                    )
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
             else:
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
@@ -1159,85 +1191,44 @@ def _sync_index_locked(
                 old_doc_id = existing_row["doc_id"]
                 if old_doc_id:
                     updated_spec_doc_ids.add(old_doc_id)
-                    other_old_owner = conn.execute(
-                        "SELECT 1 FROM entities WHERE id = ? AND file_path != ?;",
-                        (old_doc_id, rel_p),
-                    ).fetchone()
-                    if other_old_owner is None:
-                        delete_spec_fts_rows(conn, old_doc_id, rel_p)
-                        conn.execute(
-                            "DELETE FROM symbol_mappings WHERE entity_id = ? OR entity_id IN "
-                            "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant');",
+                    renamed_from_old = old_doc_id != new_doc_id
+                    if renamed_from_old:
+                        any_doc_id_renamed = True
+                    was_sole_old = _evict_spec_entity_cascade(
+                        conn,
+                        old_doc_id,
+                        rel_p,
+                        evict_code_and_edges=renamed_from_old,
+                    )
+                    if was_sole_old and renamed_from_old:
+                        surviving_dup_rows = conn.execute(
+                            "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
                             (old_doc_id, rel_p),
-                        )
-                        conn.execute(
-                            "DELETE FROM entities WHERE (id = ? AND file_path = ?) OR (file_path = ? AND type = 'invariant');",
-                            (old_doc_id, rel_p, rel_p),
-                        )
-                        conn.execute("DELETE FROM memory_freshness_cache WHERE memory_id = ?;", (old_doc_id,))
-                        if old_doc_id != new_doc_id:
-                            any_doc_id_renamed = True
-                            conn.execute("DELETE FROM code_symbols WHERE entity_id = ?;", (old_doc_id,))
-                            conn.execute("DELETE FROM symbol_references WHERE entity_id = ?;", (old_doc_id,))
-                            conn.execute(
-                                "DELETE FROM edges WHERE source_id = ? OR target_id = ?;",
-                                (old_doc_id, old_doc_id),
+                        ).fetchall()
+                        for (surv_rel,) in surviving_dup_rows:
+                            if surv_rel in queued_spec_rel_paths or surv_rel in deleted_rel_paths:
+                                continue
+                            surv_p = index.root / surv_rel
+                            if not surv_p.is_file() or surv_p.suffix != ".adoc":
+                                continue
+                            try:
+                                surv_st = surv_p.stat()
+                            except OSError:
+                                continue
+                            surv_doc, surv_sha, _ = get_cached_spec_document(
+                                surv_p,
+                                mtime_ns=surv_st.st_mtime_ns,
+                                st_size=surv_st.st_size,
+                                cached_row=cached_rows.get(surv_rel),
                             )
-                            surviving_dup_rows = conn.execute(
-                                "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
-                                (old_doc_id, rel_p),
-                            ).fetchall()
-                            for (surv_rel,) in surviving_dup_rows:
-                                if surv_rel in queued_spec_rel_paths or surv_rel in deleted_rel_paths:
-                                    continue
-                                surv_p = index.root / surv_rel
-                                if not surv_p.is_file() or surv_p.suffix != ".adoc":
-                                    continue
-                                try:
-                                    surv_st = surv_p.stat()
-                                except OSError:
-                                    continue
-                                surv_doc, surv_sha, _ = get_cached_spec_document(
-                                    surv_p,
-                                    mtime_ns=surv_st.st_mtime_ns,
-                                    st_size=surv_st.st_size,
-                                    cached_row=cached_rows.get(surv_rel),
-                                )
-                                if surv_doc is not None and surv_sha:
-                                    queued_spec_rel_paths.add(surv_rel)
-                                    requeued_specs.append((surv_p, surv_rel, surv_st.st_mtime, surv_sha, surv_doc))
-                    else:
-                        conn.execute(
-                            "DELETE FROM specs_fts WHERE entity_id IN (SELECT id FROM entities WHERE file_path = ?);",
-                            (rel_p,),
-                        )
-                        conn.execute(
-                            "DELETE FROM symbol_mappings WHERE entity_id IN "
-                            "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant');",
-                            (rel_p,),
-                        )
-                        conn.execute(
-                            "DELETE FROM entities WHERE file_path = ?;",
-                            (rel_p,),
-                        )
+                            if surv_doc is not None and surv_sha:
+                                queued_spec_rel_paths.add(surv_rel)
+                                requeued_specs.append((surv_p, surv_rel, surv_st.st_mtime, surv_sha, surv_doc))
+                else:
+                    _evict_spec_entity_cascade(conn, "", rel_p, evict_code_and_edges=True)
                 if new_doc_id != old_doc_id:
                     any_doc_id_renamed = True
-                    other_new_owner = conn.execute(
-                        "SELECT 1 FROM entities WHERE id = ? AND file_path != ?;",
-                        (new_doc_id, rel_p),
-                    ).fetchone()
-                    if other_new_owner is None:
-                        delete_spec_fts_rows(conn, new_doc_id, rel_p)
-                        conn.execute(
-                            "DELETE FROM symbol_mappings WHERE entity_id = ? OR entity_id IN "
-                            "(SELECT id FROM entities WHERE file_path = ? AND type = 'invariant');",
-                            (new_doc_id, rel_p),
-                        )
-                        conn.execute(
-                            "DELETE FROM entities WHERE (id = ? AND file_path = ?) OR (file_path = ? AND type = 'invariant');",
-                            (new_doc_id, rel_p, rel_p),
-                        )
-                        conn.execute("DELETE FROM memory_freshness_cache WHERE memory_id = ?;", (new_doc_id,))
+                    _evict_spec_entity_cascade(conn, new_doc_id, rel_p, evict_code_and_edges=True)
 
         for surv_p, surv_rel, surv_mtime, surv_sha, surv_doc in requeued_specs:
             surv_doc_id = surv_doc.doc_id or surv_p.stem
@@ -1556,43 +1547,17 @@ def _sync_index_locked(
                     (rel_p, mtime, sha),
                 )
             else:
-                conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (rel_p,))
-                conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (rel_p,))
-                conn.execute(
-                    "DELETE FROM edges WHERE rel_type = 'asserts' AND (source_id = ? OR substr(source_id, 1, ?) = ?);",
-                    (rel_p, len(rel_p) + 2, f"{rel_p}::"),
-                )
+                _delete_test_binding_artifacts(conn, rel_p)
                 index_source_file(conn, ast_idx, p, rel_p, mtime, sha, resolver, raw_bytes=raw_bytes)
                 processed_code.add(rel_p)
 
         if force or spec_updates or specs_deleted or config_changed:
             reconcile_code_ownership(index, conn, ast_idx, resolver, processed_code, repo_config=cfg)
 
-        php_nested_dirs = {
-            os.path.normpath(str(p)) for p in discover_nested_subproject_roots(index.root, repo_config=cfg)
-        }
-        tracked_php_files = [
-            str(r[0])
-            for r in conn.execute(
-                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
-            ).fetchall()
-            if r[0]
-        ]
-        current_composer_sha = _compute_php_composer_manifests_sha256(
-            index.root,
-            tracked_php_files,
-            php_nested_dirs,
-            ws_exclude,
+        composer_changed_db, current_composer_sha = _check_php_composer_dirty(
+            conn, index.root, ws_exclude, repo_config=cfg
         )
-        comp_meta_row = conn.execute(
-            "SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';"
-        ).fetchone()
-        stored_comp_sha = str(comp_meta_row[0]) if comp_meta_row is not None else None
-        composer_changed = (
-            force
-            or (stored_comp_sha is None and current_composer_sha != "")
-            or (stored_comp_sha is not None and stored_comp_sha != current_composer_sha)
-        )
+        composer_changed = force or composer_changed_db
 
         if (
             force
@@ -1727,11 +1692,8 @@ def _sync_index_locked(
             for inv_json, inv_id in conn.execute(
                 "SELECT data_json, id FROM entities WHERE type = 'invariant';"
             ).fetchall():
-                try:
-                    idata = orjson.loads(inv_json or "{}")
-                except (TypeError, ValueError):
-                    idata = {}
-                tb_str = str(idata.get("test_binding") or "").strip() if isinstance(idata, dict) else ""
+                idata = parse_json_dict(inv_json)
+                tb_str = str(idata.get("test_binding") or "").strip()
                 if not tb_str:
                     has_edge = conn.execute(
                         "SELECT 1 FROM edges WHERE rel_type = 'asserts' AND target_id = ? AND instr(source_id, '::') > 0 LIMIT 1;",
@@ -1743,11 +1705,7 @@ def _sync_index_locked(
 
         nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
         nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
-        nested_prefixes: tuple[str, ...] = tuple(
-            f"{nr.relative_to(index.root).as_posix().strip('/')}/"
-            for nr in nested_roots
-            if nr.is_relative_to(index.root)
-        )
+        nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
         candidate_test_files: dict[str, Path] = {}
         pkg_abs_dirs = [(index.root / pd).resolve() for pd in sorted(pkg_dirs)]
         sibling_test_dirs = _discover_sibling_test_dirs(
@@ -1894,31 +1852,25 @@ def _sync_index_locked(
                     conn, ast_idx, tp, rel_t, sha=t_sha, raw_bytes=t_raw_bytes, mtime_ns=stat.st_mtime_ns
                 )
 
-        refreshed_php_files = [
-            str(r[0])
-            for r in conn.execute(
-                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
-            ).fetchall()
-            if r[0]
-        ]
-        refreshed_composer_sha = _compute_php_composer_manifests_sha256(
-            index.root,
-            refreshed_php_files,
-            php_nested_dirs,
-            ws_exclude,
-        )
-        if refreshed_composer_sha != current_composer_sha:
-            current_composer_sha = refreshed_composer_sha
-            if not (
-                force
-                or spec_updates
-                or specs_deleted
-                or processed_code
-                or code_deleted
-                or config_changed
-                or composer_changed
-            ):
-                _derive_ast_import_edges(conn, resolver, repo_root=index.root, repo_config=cfg)
+        if any(rel_t.lower().endswith(".php") for rel_t in candidate_test_files):
+            _, refreshed_composer_sha = _check_php_composer_dirty(
+                conn,
+                index.root,
+                ws_exclude,
+                nested_dir_strs=nested_dir_strs,
+            )
+            if refreshed_composer_sha != current_composer_sha:
+                current_composer_sha = refreshed_composer_sha
+                if not (
+                    force
+                    or spec_updates
+                    or specs_deleted
+                    or processed_code
+                    or code_deleted
+                    or config_changed
+                    or composer_changed
+                ):
+                    _derive_ast_import_edges(conn, resolver, repo_root=index.root, repo_config=cfg)
 
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('test_imports_indexed', '1');")
         conn.execute(

@@ -17,11 +17,19 @@ from eidos.core.index.context_globs import _GLOB_EXCLUDED_DIRS, _has_glob_magic,
 from eidos.core.index.fts_query import execute_fts_query
 from eidos.core.index.storage import (
     _resolve_conn_db_path,
+    iter_sqlite_chunks,
     load_memory_freshness_cache,
+    parse_json_dict,
     save_memory_freshness_cache,
 )
+from eidos.core.spec.parser import scan_asciidoc_h2_sections
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
-from eidos.core.workspace.project import match_path_pattern
+from eidos.core.workspace.project import (
+    is_safe_git_ref,
+    match_path_pattern,
+    normalize_rel_path,
+    read_git_head_sha,
+)
 
 DEFAULT_MEMORY_COMMIT_DRIFT_THRESHOLD = 20
 
@@ -41,77 +49,8 @@ _FRESHNESS_ORDER: dict[str, int] = {
 
 _HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
-_H2_HEADING_RE = re.compile(r"^==[ \t]+(.+?)[ \t]*$")
-_MD_FENCE_LINE_RE = re.compile(r"^(`{3,}|~{3,})")
-_ADOC_BLOCK_DELIM_RE = re.compile(r"^(?:-{4,}|={4,}|\.{4,}|\+{4,}|/{4,}|\*{4,}|_{4,})$")
-_ADOC_ATTR_LINE_RE = re.compile(r"^:[A-Za-z0-9_.-]+:.*$")
 
-
-def _scan_memory_h2_sections(raw_body: str) -> tuple[str, list[tuple[str, str]]]:
-    """Scan top-level AsciiDoc ``== Heading`` sections while ignoring headings inside fenced or delimited blocks.
-
-    Returns ``(preamble, sections)`` where ``preamble`` preserves any prose before the first H2
-    (excluding the leading ``= Title`` and ``:attr:`` document header lines) and ``sections`` is an
-    ordered list of ``(heading, raw_content)`` pairs.
-    """
-    lines = (raw_body or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    total = len(lines)
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
-
-    preamble_lines: list[str] = []
-    sections: list[tuple[str, list[str]]] = []
-    in_doc_header = True
-
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-
-        if in_fence_char is not None:
-            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
-                in_fence_char = None
-            (sections[-1][1] if sections else preamble_lines).append(line)
-            continue
-
-        if in_adoc_delim is not None:
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
-            (sections[-1][1] if sections else preamble_lines).append(line)
-            continue
-
-        if not sections and in_doc_header:
-            if not stripped:
-                continue
-            if stripped.startswith("= ") and not stripped.startswith("== "):
-                continue
-            if _ADOC_ATTR_LINE_RE.match(stripped):
-                continue
-            in_doc_header = False
-
-        m_fence = _MD_FENCE_LINE_RE.match(stripped)
-        if m_fence:
-            in_fence_char = m_fence.group(1)[0]
-            in_fence_len = len(m_fence.group(1))
-            (sections[-1][1] if sections else preamble_lines).append(line)
-            continue
-
-        if _ADOC_BLOCK_DELIM_RE.match(stripped):
-            has_close = any(lines[scan].strip() == stripped for scan in range(idx + 1, total))
-            if has_close:
-                in_adoc_delim = stripped
-            (sections[-1][1] if sections else preamble_lines).append(line)
-            continue
-
-        m_h2 = _H2_HEADING_RE.match(line)
-        if m_h2:
-            sections.append((m_h2.group(1).strip(), []))
-            continue
-
-        (sections[-1][1] if sections else preamble_lines).append(line)
-
-    preamble = "\n".join(preamble_lines).strip()
-    rendered_sections = [(heading, "\n".join(buf).strip()) for heading, buf in sections]
-    return preamble, rendered_sections
+_scan_memory_h2_sections = scan_asciidoc_h2_sections
 
 
 def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -128,15 +67,8 @@ def _run_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _resolve_git_head_sha(repo_root: Path, *, head_ref: str = "HEAD") -> str:
-    """Resolve repository Git commit SHA (default ``HEAD`` reusing worktree/monorepo-safe ``read_git_head_sha``)."""
-    if head_ref == "HEAD":
-        from eidos.core.index.cochange import read_git_head_sha
-
-        sha = read_git_head_sha(repo_root)
-        if sha:
-            return sha
-    res = _run_git(repo_root, "rev-parse", "--verify", head_ref)
-    return res.stdout.strip().lower() if res.returncode == 0 else ""
+    """Resolve repository Git commit SHA delegating to ``project.read_git_head_sha``."""
+    return read_git_head_sha(repo_root, ref=head_ref) or ""
 
 
 def _compute_memory_digest(
@@ -163,8 +95,8 @@ def extract_memory_sections(raw_text: str) -> dict[str, str]:
     if not raw_text:
         return {}
     body = _FRONTMATTER_RE.sub("", raw_text, count=1)
-    _preamble, scanned = _scan_memory_h2_sections(body)
-    if not scanned:
+    scanned, has_h2 = _scan_memory_h2_sections(body)
+    if not has_h2 or not scanned:
         return {}
     sections: dict[str, str] = {}
     for heading_orig, raw_content in scanned:
@@ -180,10 +112,7 @@ def extract_memory_sections(raw_text: str) -> dict[str, str]:
 
 
 def _normalize_target_path(raw: str) -> str:
-    norm = raw.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm.rstrip("/")
+    return normalize_rel_path(raw, strip_leading_slash=False, strip_trailing_slash=True)
 
 
 def _is_unsafe_rel_path(norm: str) -> bool:
@@ -345,10 +274,10 @@ def evaluate_memory_freshness(
     if not effective_head:
         return "unverifiable", f"no Git HEAD commit available (last verified {v_at})"
 
-    if not v_commit:
+    if not v_commit or not is_safe_git_ref(v_commit) or not is_safe_git_ref(head_ref):
         return "unverifiable", f"verified_commit not recorded (last verified {v_at})"
 
-    anc_res = _run_git(git_cwd, "merge-base", "--is-ancestor", v_commit, head_ref)
+    anc_res = _run_git(git_cwd, "merge-base", "--is-ancestor", "--end-of-options", v_commit, head_ref)
     if anc_res.returncode != 0:
         return (
             "unverifiable",
@@ -411,8 +340,7 @@ def resolve_memory_freshness_batch(
     if conn is not None:
         mem_ids = [mid for mid, _ in need_git_check]
         with contextlib.suppress(sqlite3.Error):
-            for start in range(0, len(mem_ids), 400):
-                batch = mem_ids[start : start + 400]
+            for batch in iter_sqlite_chunks(mem_ids):
                 ph = ",".join("?" for _ in batch)
                 for row in conn.execute(
                     f"SELECT memory_id, head_sha, mem_sha256, freshness, reason, checked_at "
@@ -511,11 +439,8 @@ def attach_context_memories(
         rel_fp = str(row["file_path"] or "").replace("\\", "/")
         if "/memory/archive/" in f"/{rel_fp.lstrip('/')}":
             continue
-        try:
-            fm = orjson.loads(row["data_json"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(fm, dict):
+        fm = parse_json_dict(row["data_json"])
+        if not fm:
             continue
         mem_id = str(row["id"])
         title = str(row["title"] or mem_id)

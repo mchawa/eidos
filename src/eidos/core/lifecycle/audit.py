@@ -20,10 +20,10 @@ import orjson
 
 from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.index.sync import _FILE_TOKEN_RE
-from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
+from eidos.core.lifecycle.delta_verifier import _resolve_delta_lookup
 from eidos.core.spec.models import infer_entity_type_from_path
 from eidos.core.spec.parser import parse_spec_file
-from eidos.core.workspace.project import is_polyglot_test_file
+from eidos.core.workspace.project import is_polyglot_test_file, normalize_rel_path
 
 _logger = logging.getLogger(__name__)
 
@@ -128,9 +128,14 @@ class AuditEngine:
 
     def audit_delta(self, delta_id_or_path: str) -> DeltaAuditResult:
         """Run complete deletion audit on a SpecDelta."""
-        delta_file = find_spec_by_id_or_path(self.eidos_dir / "deltas", delta_id_or_path)
-        if not delta_file:
-            delta_file = find_spec_by_id_or_path(self.eidos_dir, delta_id_or_path)
+        delta_file, amb_err = _resolve_delta_lookup(self.eidos_dir, delta_id_or_path)
+        if amb_err:
+            return DeltaAuditResult(
+                delta_id=delta_id_or_path,
+                status="ERROR",
+                is_clean=False,
+                error_message=amb_err,
+            )
 
         if not delta_file or not delta_file.exists():
             return DeltaAuditResult(
@@ -587,16 +592,12 @@ class AuditEngine:
             )
 
         # 3. Explicit Tombstone declarations in SpecDelta
-        norm_rel = rel_str
-        while norm_rel.startswith("./"):
-            norm_rel = norm_rel[2:]
-        norm_rel = norm_rel.rstrip("/")
+        norm_rel = normalize_rel_path(rel_str, strip_leading_slash=False, strip_trailing_slash=True)
         for entry in allowed_reasons:
             if isinstance(entry, dict):
-                allowed_p = str(entry.get("path") or "").strip().replace("\\", "/")
-                while allowed_p.startswith("./"):
-                    allowed_p = allowed_p[2:]
-                allowed_p = allowed_p.rstrip("/")
+                allowed_p = normalize_rel_path(
+                    str(entry.get("path") or ""), strip_leading_slash=False, strip_trailing_slash=True
+                )
                 pat = entry.get("pattern")
                 if allowed_p and (norm_rel == allowed_p or norm_rel.startswith(f"{allowed_p}/")):
                     pat_str = str(pat) if pat else ""

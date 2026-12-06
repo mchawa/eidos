@@ -80,6 +80,48 @@ _TOP_SPEC_SECTION_DIRS: frozenset[str] = frozenset(
 )
 
 
+_DIRECT_TOP_SECTION_PREFIXES: dict[str, str] = {
+    "memory": "MEM-",
+    "policies": "POL-",
+    "personas": "PER-",
+    "explorations": "EXP-",
+    "deltas": "DLT-",
+}
+
+
+def _prefixed_entity_tuple(pfx: str, token: str) -> tuple[str, str, str]:
+    return pfx, ENTITY_PREFIX_REGISTRY[pfx][1], token if token.startswith(pfx) else f"{pfx}{token}"
+
+
+def _infer_from_subdir_segments(
+    segments: list[str],
+    stem_upper: str,
+    parent_upper: str,
+) -> tuple[str, str, str] | None:
+    """Infer ``(prefix, doc_type, inferred_entity_id)`` from normalized spec subdirectory segments."""
+    if "systems" in segments and "components" in segments:
+        return _prefixed_entity_tuple("UIC-", stem_upper)
+    if "systems" in segments:
+        ds_tok = parent_upper if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS" else stem_upper
+        return _prefixed_entity_tuple("DS-", ds_tok)
+    if "screens" in segments:
+        return _prefixed_entity_tuple("SCR-", stem_upper)
+    if "flows" in segments:
+        return _prefixed_entity_tuple("FLOW-", stem_upper)
+    if "clients" in segments:
+        clt_tok = parent_upper if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS" else stem_upper
+        return _prefixed_entity_tuple("CLT-", clt_tok)
+    if "components" in segments:
+        return _prefixed_entity_tuple("CMP-", stem_upper)
+    if "containers" in segments:
+        return _prefixed_entity_tuple("CNT-", stem_upper)
+    if "contracts" in segments:
+        return _prefixed_entity_tuple("CTR-", stem_upper)
+    if "capabilities" in segments:
+        return _prefixed_entity_tuple("CAP-", stem_upper)
+    return None
+
+
 def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | None:
     """Infer (prefix, doc_type, inferred_entity_id) from a specification file path."""
     clean_p = str(rel_path or "").strip().replace("\\", "/")
@@ -123,83 +165,30 @@ def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | 
     parent_upper = spec_parts[-2].upper() if len(spec_parts) >= 2 else ""
     dir_parts = [p.lower() for p in spec_parts[:-1]]
 
-    def _prefixed(pfx: str, token: str) -> tuple[str, str, str]:
-        return pfx, ENTITY_PREFIX_REGISTRY[pfx][1], token if token.startswith(pfx) else f"{pfx}{token}"
-
     if dir_parts:
         top = dir_parts[0]
         sub = dir_parts[1:]
-        if top == "memory":
-            return _prefixed("MEM-", stem_upper)
+        direct_pfx = _DIRECT_TOP_SECTION_PREFIXES.get(top)
+        if direct_pfx is not None:
+            return _prefixed_entity_tuple(direct_pfx, stem_upper)
         if top == "domains":
             if "capabilities" in sub:
-                return _prefixed("CAP-", stem_upper)
+                return _prefixed_entity_tuple("CAP-", stem_upper)
             dom_tok = (
                 parent_upper if stem_upper == "DOMAIN" and parent_upper and parent_upper != "DOMAINS" else stem_upper
             )
-            return _prefixed("DOM-", dom_tok)
-        if top == "design":
-            if "systems" in sub and "components" in sub:
-                return _prefixed("UIC-", stem_upper)
-            if "systems" in sub:
-                ds_tok = (
-                    parent_upper
-                    if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS"
-                    else stem_upper
-                )
-                return _prefixed("DS-", ds_tok)
-            if "screens" in sub:
-                return _prefixed("SCR-", stem_upper)
-            if "flows" in sub:
-                return _prefixed("FLOW-", stem_upper)
-            if "clients" in sub:
-                clt_tok = (
-                    parent_upper
-                    if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS"
-                    else stem_upper
-                )
-                return _prefixed("CLT-", clt_tok)
+            return _prefixed_entity_tuple("DOM-", dom_tok)
         if top == "architecture":
-            if "components" in sub:
-                return _prefixed("CMP-", stem_upper)
-            if "containers" in sub:
-                return _prefixed("CNT-", stem_upper)
-            if "contracts" in sub:
-                return _prefixed("CTR-", stem_upper)
-            return _prefixed("ARCH-", stem_upper)
-        if top == "policies":
-            return _prefixed("POL-", stem_upper)
-        if top == "personas":
-            return _prefixed("PER-", stem_upper)
-        if top == "explorations":
-            return _prefixed("EXP-", stem_upper)
-        if top == "deltas":
-            return _prefixed("DLT-", stem_upper)
-
-        if "systems" in dir_parts and "components" in dir_parts:
-            return _prefixed("UIC-", stem_upper)
-        if "systems" in dir_parts:
-            ds_tok = (
-                parent_upper if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS" else stem_upper
+            return _infer_from_subdir_segments(sub, stem_upper, parent_upper) or _prefixed_entity_tuple(
+                "ARCH-", stem_upper
             )
-            return _prefixed("DS-", ds_tok)
-        if "screens" in dir_parts:
-            return _prefixed("SCR-", stem_upper)
-        if "flows" in dir_parts:
-            return _prefixed("FLOW-", stem_upper)
-        if "clients" in dir_parts:
-            clt_tok = (
-                parent_upper if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS" else stem_upper
-            )
-            return _prefixed("CLT-", clt_tok)
-        if "components" in dir_parts:
-            return _prefixed("CMP-", stem_upper)
-        if "containers" in dir_parts:
-            return _prefixed("CNT-", stem_upper)
-        if "contracts" in dir_parts:
-            return _prefixed("CTR-", stem_upper)
-        if "capabilities" in dir_parts:
-            return _prefixed("CAP-", stem_upper)
+        sub_hit = _infer_from_subdir_segments(sub if top == "design" else dir_parts, stem_upper, parent_upper)
+        if sub_hit is not None:
+            return sub_hit
+        if top == "design":
+            fallback_hit = _infer_from_subdir_segments(dir_parts, stem_upper, parent_upper)
+            if fallback_hit is not None:
+                return fallback_hit
 
     if stem_upper == "SYSTEM":
         return ("SYS-", "product/system", "SYS-SYSTEM")
@@ -223,6 +212,18 @@ def _coerce_req_str(val: Any) -> str:
     if isinstance(val, (str, int, float)) and not isinstance(val, bool):
         return str(val).strip()
     return ""
+
+
+def _coerce_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [s for item in val if (s := _coerce_opt_str(item)) is not None]
+
+
+def _filter_typed_list(val: Any, allowed_types: type | tuple[type, ...]) -> list[Any]:
+    if not isinstance(val, list):
+        return []
+    return [item for item in val if isinstance(item, allowed_types)]
 
 
 class _SpecBaseModel(BaseModel):
@@ -270,9 +271,8 @@ class DecisionModel(_SpecBaseModel):
             raw[req_k] = _coerce_req_str(raw.get(req_k))
         if "graduated_from" in raw:
             raw["graduated_from"] = _coerce_opt_str(raw.get("graduated_from"))
-        alts = raw.get("rejected_alternatives")
-        raw["rejected_alternatives"] = (
-            [a for a in alts if isinstance(a, (dict, str, RejectedAlternativeModel))] if isinstance(alts, list) else []
+        raw["rejected_alternatives"] = _filter_typed_list(
+            raw.get("rejected_alternatives"), (dict, str, RejectedAlternativeModel)
         )
         return raw
 
@@ -317,16 +317,9 @@ class CapabilityTechnicalModel(_SpecBaseModel):
         if not isinstance(data, dict):
             return {}
         raw = dict(data)
-        cnts = raw.get("containers")
-        raw["containers"] = [str(c).strip() for c in cnts if _coerce_opt_str(c)] if isinstance(cnts, list) else []
-        cmps = raw.get("components")
-        raw["components"] = [str(c).strip() for c in cmps if _coerce_opt_str(c)] if isinstance(cmps, list) else []
-        ctrs = raw.get("contracts")
-        raw["contracts"] = [str(c).strip() for c in ctrs if _coerce_opt_str(c)] if isinstance(ctrs, list) else []
-        invs = raw.get("invariants")
-        raw["invariants"] = (
-            [i for i in invs if isinstance(i, (dict, str, InvariantModel))] if isinstance(invs, list) else []
-        )
+        for k in ("containers", "components", "contracts"):
+            raw[k] = _coerce_str_list(raw.get(k))
+        raw["invariants"] = _filter_typed_list(raw.get("invariants"), (dict, str, InvariantModel))
         return raw
 
 
@@ -388,8 +381,7 @@ class ImportBoundaryRuleModel(_SpecBaseModel):
             return {}
         raw = dict(data)
         for k in ("allow", "deny"):
-            vals = raw.get(k)
-            raw[k] = [str(v).strip() for v in vals if _coerce_opt_str(v)] if isinstance(vals, list) else []
+            raw[k] = _coerce_str_list(raw.get(k))
         return raw
 
 
@@ -439,10 +431,7 @@ class ArchitectureImportBoundariesModel(_SpecBaseModel):
         else:
             raw["tier_rules"] = {}
         raw["enforce_declared_containers"] = bool(raw.get("enforce_declared_containers", False))
-        rb = raw.get("ratchet_baseline")
-        raw["ratchet_baseline"] = (
-            [r for r in rb if isinstance(r, (dict, RatchetBaselineEntryModel))] if isinstance(rb, list) else []
-        )
+        raw["ratchet_baseline"] = _filter_typed_list(raw.get("ratchet_baseline"), (dict, RatchetBaselineEntryModel))
         return raw
 
 
@@ -504,7 +493,7 @@ class FrontmatterModel(_SpecBaseModel):
         if "source_path" in raw:
             pval = raw.get("source_path")
             if isinstance(pval, list):
-                raw["source_path"] = [str(p).strip() for p in pval if _coerce_opt_str(p)]
+                raw["source_path"] = _coerce_str_list(pval)
             elif _coerce_opt_str(pval) is not None:
                 raw["source_path"] = _coerce_opt_str(pval)
             else:
@@ -524,22 +513,11 @@ class FrontmatterModel(_SpecBaseModel):
             intent_raw = raw.get("intent")
             raw["intent"] = intent_raw if isinstance(intent_raw, (dict, DeltaIntentModel)) else None
         if "mutations" in raw:
-            muts_raw = raw.get("mutations")
-            raw["mutations"] = (
-                [m for m in muts_raw if isinstance(m, (dict, DeltaMutationModel))] if isinstance(muts_raw, list) else []
-            )
+            raw["mutations"] = _filter_typed_list(raw.get("mutations"), (dict, DeltaMutationModel))
         if "decisions" in raw:
-            decs_raw = raw.get("decisions")
-            raw["decisions"] = (
-                [d for d in decs_raw if isinstance(d, (dict, DecisionModel))] if isinstance(decs_raw, list) else []
-            )
+            raw["decisions"] = _filter_typed_list(raw.get("decisions"), (dict, DecisionModel))
         if "invariants" in raw:
-            invs_raw = raw.get("invariants")
-            raw["invariants"] = (
-                [i for i in invs_raw if isinstance(i, (dict, str, InvariantModel))]
-                if isinstance(invs_raw, list)
-                else []
-            )
+            raw["invariants"] = _filter_typed_list(raw.get("invariants"), (dict, str, InvariantModel))
         return raw
 
     def source_paths(self) -> list[str]:

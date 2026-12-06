@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
-import orjson
 import typer
 from rich.markup import escape as rich_escape
 from rich.panel import Panel
@@ -13,13 +14,19 @@ from rich.table import Table
 from eidos.cli._shared import (
     _looks_like_path_hint,
     console,
-    discover_workspace_eidos_dirs,
-    format_rel_eidos_paths,
+    echo_json,
+    ensure_single_subproject_hints,
+    fail_cli,
     is_explicit_cli_path,
+    load_cli_repo_config,
+    normalize_cli_repo_paths,
     normalize_cli_spec_target,
     require_cli_eidos_dir,
-    resolve_hint_eidos_dirs,
-    resolve_uncommitted_workspace_eidos_dirs,
+    resolve_cli_repo_root,
+    resolve_cli_spec_target_and_dir,
+    resolve_eidos_rel_prefix,
+    resolve_param_from_config,
+    route_git_diff_subproject,
 )
 from eidos.core.lifecycle.memory_engine import (
     add_memory,
@@ -32,7 +39,7 @@ from eidos.core.lifecycle.memory_engine import (
     update_memory,
     verify_memory,
 )
-from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import find_git_root
 
 memory_app = typer.Typer(
     name="memory",
@@ -41,60 +48,33 @@ memory_app = typer.Typer(
 )
 
 
-def _echo_json(payload: dict | list) -> None:
-    typer.echo(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode("utf-8"))
-
-
-def _normalize_memory_file_paths(raw_files: list[str], eidos_dir: Path) -> list[str]:
-    """Normalize memory --file paths/globs relative to the resolved sub-project repo_root."""
-    if not raw_files:
-        return []
-    resolved_eidos = eidos_dir.resolve()
-    repo_root = (
-        resolved_eidos.parent
-        if resolved_eidos.name == "eidos"
-        else (resolve_spec_and_repo_roots(resolved_eidos)[1] if resolved_eidos.exists() else find_repo_root())
-    ).resolve()
-    cwd_res = Path.cwd().resolve()
-    root_prefix = f"{repo_root.as_posix().rstrip('/')}/"
-    out: list[str] = []
-    for raw_f in raw_files:
-        norm = raw_f.strip().replace("\\", "/")
-        if not norm:
-            continue
-        if any(ch in norm for ch in "*?[{"):
-            if norm.startswith(root_prefix):
-                norm = norm[len(root_prefix) :]
-            while norm.startswith("./"):
-                norm = norm[2:]
-            if not norm.startswith("/"):
-                segs = [s for s in norm.split("/") if s]
-                first_glob = next((i for i, s in enumerate(segs) if any(ch in s for ch in "*?[{")), len(segs))
-                static_head = "/".join(segs[:first_glob])
-                glob_tail = "/".join(segs[first_glob:])
-                if norm.startswith("../") or (cwd_res != repo_root and repo_root.is_relative_to(cwd_res)):
-                    resolved_head = (cwd_res / static_head).resolve() if static_head else cwd_res
-                    if resolved_head == repo_root:
-                        norm = glob_tail
-                    elif resolved_head.is_relative_to(repo_root):
-                        norm = f"{resolved_head.relative_to(repo_root).as_posix()}/{glob_tail}"
-            out.append(norm)
-            continue
-        p_f = Path(norm)
-        abs_cand = p_f.resolve() if p_f.is_absolute() else (cwd_res / p_f).resolve()
-        if abs_cand.is_relative_to(repo_root) and (abs_cand.exists() or not (repo_root / p_f).exists()):
-            out.append(abs_cand.relative_to(repo_root).as_posix())
-        else:
-            out.append(norm)
-    return out
-
-
-def _fail(message: str, *, json_output: bool) -> None:
-    if json_output:
-        _echo_json({"error": message})
-    else:
-        console.print(f"[bold red]Error:[/bold red] {rich_escape(message)}")
-    raise typer.Exit(code=1)
+def _print_memory_write_summary(
+    res: dict[str, Any],
+    *,
+    action_label: str,
+    include_freshness: bool = False,
+) -> None:
+    """Render shared Rich confirmation and overlap warnings for ``memory add`` and ``memory update``."""
+    console.print(f"[bold green]✓ {action_label}:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan]")
+    console.print(f"  File: [dim]{rich_escape(str(res['relative_path']))}[/dim]")
+    freshness_part = f"Freshness: [yellow]{rich_escape(str(res['freshness']))}[/yellow] | " if include_freshness else ""
+    console.print(
+        f"  Category: {rich_escape(str(res['category']))} | Status: {rich_escape(str(res['status']))} | "
+        f"{freshness_part}Verified: {rich_escape(str(res['verified_at']))}"
+    )
+    if res.get("inferred_entities"):
+        console.print(f"  Auto-anchored entities: [cyan]{', '.join(res['inferred_entities'])}[/cyan]")
+    warnings = res.get("warnings") or {}
+    for dup in warnings.get("duplicate_memories") or []:
+        console.print(
+            f"  [yellow]⚠ Potential duplicate memory:[/yellow] {rich_escape(str(dup['id']))} "
+            f"({rich_escape(str(dup['title']))}, {dup['method']}={dup['score']})"
+        )
+    for ov in warnings.get("spec_overlaps") or []:
+        console.print(
+            f"  [yellow]⚠ Potential formal spec overlap:[/yellow] {rich_escape(str(ov['id']))} "
+            f"({rich_escape(str(ov['title']))}, {ov['method']}={ov['score']})"
+        )
 
 
 @memory_app.command("add")
@@ -151,48 +131,20 @@ def memory_add_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output created memory metadata as JSON."),
 ) -> None:
     """Create a schema-validated team operational memory under eidos/memory/."""
-    from datetime import date, timedelta
-
-    from eidos.cli._shared import load_cli_repo_config, resolve_param_from_config
-
     explicit_path = is_explicit_cli_path(path)
     effective_path: Path | None = path
     hint_files: list[str] | None = None
     if not explicit_path and file:
-        spanned = resolve_hint_eidos_dirs(list(file))
-        if len(spanned) > 1:
-            rel_spanned = format_rel_eidos_paths(spanned)
-            msg = (
-                f"Target --file paths span multiple independent Eidos sub-projects: {', '.join(rel_spanned)}. "
-                f"Run 'eidos memory add' separately per sub-project with '--path <subproject>/eidos'."
-            )
-            if json_output:
-                _echo_json({"error": msg, "discovered_subprojects": rel_spanned})
-            else:
-                console.print(f"[bold red]Error:[/bold red] {rich_escape(msg)}")
-            raise typer.Exit(code=1)
+        ensure_single_subproject_hints(list(file), json_output=json_output, subject="--file paths")
         hint_files = list(file)
     elif not explicit_path and from_diff:
-        all_projects = discover_workspace_eidos_dirs()
-        root_eidos = (Path.cwd().resolve() / "eidos").resolve()
-        if any(p != root_eidos for p in all_projects):
-            dirty = resolve_uncommitted_workspace_eidos_dirs(eidos_dirs=all_projects)
-            if len(dirty) == 1:
-                effective_path = dirty[0]
-            elif len(dirty) > 1:
-                rel_dirty = format_rel_eidos_paths(dirty)
-                msg = (
-                    f"Uncommitted files span multiple independent Eidos sub-projects: {', '.join(rel_dirty)}. "
-                    f"Re-run with '--path <subproject>/eidos'."
-                )
-                if json_output:
-                    _echo_json({"error": msg, "discovered_subprojects": rel_dirty})
-                else:
-                    console.print(f"[bold red]Error:[/bold red] {rich_escape(msg)}")
-                raise typer.Exit(code=1)
+        routed_dir, _ws_dirs = route_git_diff_subproject(path, uncommitted=True, json_output=json_output)
+        if routed_dir is not None:
+            effective_path = routed_dir
 
     eidos_dir = require_cli_eidos_dir(effective_path, hint_files=hint_files, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    repo_root = resolve_cli_repo_root(eidos_dir)
+    repo_cfg = load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     if expires is not None:
         eff_expires: str | None = None if expires.strip().lower() == "none" else expires
@@ -201,21 +153,13 @@ def memory_add_cmd(
     else:
         eff_expires = None
 
-    eff_paths = _normalize_memory_file_paths(list(file), eidos_dir)
+    eff_paths = normalize_cli_repo_paths(list(file), repo_root)
     if from_diff:
-        from eidos.core.workspace.project import find_git_root, find_repo_root, resolve_spec_and_repo_roots
         from eidos.vcs.diff import GitResolutionError, classify_changed_files, get_git_diff_files
 
         resolved_eidos = eidos_dir.resolve()
-        if resolved_eidos.name == "eidos":
-            repo_root = resolved_eidos.parent
-        elif resolved_eidos.exists():
-            _, repo_root = resolve_spec_and_repo_roots(resolved_eidos)
-        else:
-            repo_root = find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
-
         if find_git_root(repo_root) is None:
-            _fail("Cannot use --from-diff outside a Git repository.", json_output=json_output)
+            fail_cli("Cannot use --from-diff outside a Git repository.", json_output=json_output)
 
         try:
             changed = get_git_diff_files(
@@ -225,7 +169,7 @@ def memory_add_cmd(
                 eidos_dir=resolved_eidos,
             )
         except GitResolutionError as exc:
-            _fail(str(exc), json_output=json_output)
+            fail_cli(str(exc), json_output=json_output)
 
         cls = classify_changed_files(
             changed,
@@ -233,13 +177,8 @@ def memory_add_cmd(
             eidos_dir=resolved_eidos,
             repo_config=repo_cfg,
         )
-        try:
-            eidos_rel_prefix = (
-                str(resolved_eidos.relative_to(repo_root.resolve())).replace("\\", "/").strip("/") or "eidos"
-            )
-        except ValueError:
-            eidos_rel_prefix = resolved_eidos.name or "eidos"
-        mem_dir_prefix = f"{eidos_rel_prefix.lower()}/memory/"
+        eidos_rel_prefix = resolve_eidos_rel_prefix(resolved_eidos, repo_root)
+        mem_dir_prefix = f"{eidos_rel_prefix.lower()}/memory/" if eidos_rel_prefix else "memory/"
 
         diff_candidates = [
             *cls.code_files,
@@ -271,28 +210,13 @@ def memory_add_cmd(
             use_semantic=eff_semantic,
         )
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json(res)
+        echo_json(res)
         return
 
-    console.print(f"[bold green]✓ Saved team memory:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan]")
-    console.print(f"  File: [dim]{rich_escape(str(res['relative_path']))}[/dim]")
-    console.print(
-        f"  Category: {rich_escape(str(res['category']))} | Status: {rich_escape(str(res['status']))} | Verified: {rich_escape(str(res['verified_at']))}"
-    )
-    if res.get("inferred_entities"):
-        console.print(f"  Auto-anchored entities: [cyan]{', '.join(res['inferred_entities'])}[/cyan]")
-    warnings = res.get("warnings") or {}
-    for dup in warnings.get("duplicate_memories") or []:
-        console.print(
-            f"  [yellow]⚠ Potential duplicate memory:[/yellow] {rich_escape(str(dup['id']))} ({rich_escape(str(dup['title']))}, {dup['method']}={dup['score']})"
-        )
-    for ov in warnings.get("spec_overlaps") or []:
-        console.print(
-            f"  [yellow]⚠ Potential formal spec overlap:[/yellow] {rich_escape(str(ov['id']))} ({rich_escape(str(ov['title']))}, {ov['method']}={ov['score']})"
-        )
+    _print_memory_write_summary(res, action_label="Saved team memory")
 
 
 @memory_app.command("update")
@@ -344,8 +268,6 @@ def memory_update_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output updated memory metadata as JSON."),
 ) -> None:
     """Update an active or draft team operational memory in place and re-stamp verification."""
-    from eidos.cli._shared import load_cli_repo_config, resolve_param_from_config
-
     explicit_path = is_explicit_cli_path(path)
     path_hints: list[str] = []
     if not explicit_path:
@@ -354,24 +276,14 @@ def memory_update_cmd(
         if file:
             path_hints.extend(list(file))
         if path_hints:
-            spanned = resolve_hint_eidos_dirs(path_hints)
-            if len(spanned) > 1:
-                rel_spanned = format_rel_eidos_paths(spanned)
-                msg = (
-                    f"Target memory and --file paths span multiple independent Eidos sub-projects: {', '.join(rel_spanned)}. "
-                    f"Keep memory targets within a single sub-project (or pass '--path <subproject>/eidos')."
-                )
-                if json_output:
-                    _echo_json({"error": msg, "discovered_subprojects": rel_spanned})
-                else:
-                    console.print(f"[bold red]Error:[/bold red] {rich_escape(msg)}")
-                raise typer.Exit(code=1)
+            ensure_single_subproject_hints(path_hints, json_output=json_output, subject="memory and --file paths")
     eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints or None, json_output=json_output)
     id_or_path = normalize_cli_spec_target(id_or_path, eidos_dir)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    repo_root = resolve_cli_repo_root(eidos_dir)
+    repo_cfg = load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
 
-    eff_update_paths = _normalize_memory_file_paths(list(file), eidos_dir) if file is not None else None
+    eff_update_paths = normalize_cli_repo_paths(list(file), repo_root) if file is not None else None
     try:
         res = update_memory(
             eidos_dir,
@@ -391,29 +303,13 @@ def memory_update_cmd(
             use_semantic=eff_semantic,
         )
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json(res)
+        echo_json(res)
         return
 
-    console.print(f"[bold green]✓ Updated team memory:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan]")
-    console.print(f"  File: [dim]{rich_escape(str(res['relative_path']))}[/dim]")
-    console.print(
-        f"  Category: {rich_escape(str(res['category']))} | Status: {rich_escape(str(res['status']))} | "
-        f"Freshness: [yellow]{rich_escape(str(res['freshness']))}[/yellow] | Verified: {rich_escape(str(res['verified_at']))}"
-    )
-    if res.get("inferred_entities"):
-        console.print(f"  Auto-anchored entities: [cyan]{', '.join(res['inferred_entities'])}[/cyan]")
-    warnings = res.get("warnings") or {}
-    for dup in warnings.get("duplicate_memories") or []:
-        console.print(
-            f"  [yellow]⚠ Potential duplicate memory:[/yellow] {rich_escape(str(dup['id']))} ({rich_escape(str(dup['title']))}, {dup['method']}={dup['score']})"
-        )
-    for ov in warnings.get("spec_overlaps") or []:
-        console.print(
-            f"  [yellow]⚠ Potential formal spec overlap:[/yellow] {rich_escape(str(ov['id']))} ({rich_escape(str(ov['title']))}, {ov['method']}={ov['score']})"
-        )
+    _print_memory_write_summary(res, action_label="Updated team memory", include_freshness=True)
 
 
 @memory_app.command("list")
@@ -434,8 +330,6 @@ def memory_list_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output memories as JSON."),
 ) -> None:
     """List team operational memories with computed freshness status."""
-    from eidos.cli._shared import load_cli_repo_config
-
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
@@ -447,10 +341,10 @@ def memory_list_cmd(
             include_archived=include_archived,
         )
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json({"count": len(items), "memories": items})
+        echo_json({"count": len(items), "memories": items})
         return
 
     if not items:
@@ -489,14 +383,12 @@ def memory_search_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output search results as JSON."),
 ) -> None:
     """Search active team memories via BM25 and optional Harrier Hybrid RRF."""
-    from eidos.cli._shared import load_cli_repo_config, resolve_param_from_config
-
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     results = search_memories(eidos_dir, query, limit=limit, use_semantic=eff_semantic)
     if json_output:
-        _echo_json({"query": query, "count": len(results), "results": results})
+        echo_json({"query": query, "count": len(results), "results": results})
         return
 
     if not results:
@@ -527,19 +419,15 @@ def memory_show_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output full memory details as JSON."),
 ) -> None:
     """Display frontmatter metadata, freshness diagnostics, and body of a team memory."""
-    from eidos.cli._shared import load_cli_repo_config
-
-    path_hints = [id_or_path] if (_looks_like_path_hint(id_or_path) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    id_or_path = normalize_cli_spec_target(id_or_path, eidos_dir)
+    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         detail = show_memory(eidos_dir, id_or_path)
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json(detail)
+        echo_json(detail)
         return
 
     lines = [
@@ -569,19 +457,15 @@ def memory_verify_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output updated verification result as JSON."),
 ) -> None:
     """Re-stamp verified_at and verified_commit on a memory after checking live code."""
-    from eidos.cli._shared import load_cli_repo_config
-
-    path_hints = [id_or_path] if (_looks_like_path_hint(id_or_path) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    id_or_path = normalize_cli_spec_target(id_or_path, eidos_dir)
+    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         res = verify_memory(eidos_dir, id_or_path, expires_at=expires, clear_expires=clear_expires)
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json(res)
+        echo_json(res)
         return
 
     console.print(
@@ -598,19 +482,15 @@ def memory_archive_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output archive result as JSON."),
 ) -> None:
     """Retire a team memory (status: archived) and move it under eidos/memory/archive/."""
-    from eidos.cli._shared import load_cli_repo_config
-
-    path_hints = [id_or_path] if (_looks_like_path_hint(id_or_path) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    id_or_path = normalize_cli_spec_target(id_or_path, eidos_dir)
+    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         res = archive_memory(eidos_dir, id_or_path, reason=reason)
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json(res)
+        echo_json(res)
         return
 
     console.print(
@@ -634,15 +514,13 @@ def memory_audit_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output non-blocking memory audit report as JSON."),
 ) -> None:
     """Audit team memories for staleness, expiry, duplicates, and spec overlap (strictly non-blocking, exit 0)."""
-    from eidos.cli._shared import load_cli_repo_config, resolve_param_from_config
-
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, semantic and repo_cfg.context.semantic.enabled))
     report = audit_memories(eidos_dir, check_overlaps=check_overlaps, use_semantic=eff_semantic)
 
     if json_output:
-        _echo_json(report)
+        echo_json(report)
         return
 
     table = Table(title="Eidos Team Memory Audit (Non-Blocking)", show_header=True)
@@ -701,19 +579,15 @@ def memory_promote_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output promotion result as JSON."),
 ) -> None:
     """Graduate a team memory into a verified formal DEC-*, INV-*, or POL-* specification."""
-    from eidos.cli._shared import load_cli_repo_config
-
-    path_hints = [id_or_path] if (_looks_like_path_hint(id_or_path) and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    id_or_path = normalize_cli_spec_target(id_or_path, eidos_dir)
+    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         res = promote_memory(eidos_dir, id_or_path, to_kind=to, spec_id=spec_id, archive=archive)
     except ValueError as exc:
-        _fail(str(exc), json_output=json_output)
+        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
-        _echo_json(res)
+        echo_json(res)
         return
 
     console.print(

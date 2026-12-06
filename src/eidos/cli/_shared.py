@@ -1,13 +1,15 @@
 """Shared CLI primitives: the Rich console, help-panel names, path resolution, and repo config helpers (CMP-CLI-APP)."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import orjson
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from eidos.core.workspace.config import (
     ConfigValidationError,
@@ -18,8 +20,10 @@ from eidos.core.workspace.config import (
 from eidos.core.workspace.project import (
     _has_eidos_markers,
     discover_nested_subproject_roots,
+    expand_brace_globs,
     find_git_root,
     find_repo_root,
+    has_brace_glob,
     is_excluded_by_config,
     resolve_spec_and_repo_roots,
 )
@@ -43,6 +47,25 @@ def echo_json(payload: Any) -> None:
             default=str,
         ).decode("utf-8")
     )
+
+
+def fail_cli(
+    message: str,
+    *,
+    json_output: bool = False,
+    label: str = "Error",
+    exit_code: int = 1,
+    extra_json: dict[str, Any] | None = None,
+) -> NoReturn:
+    """Emit a structured JSON error or Rich markup-escaped terminal error and abort with ``typer.Exit``."""
+    if json_output:
+        payload: dict[str, Any] = {"error": message}
+        if extra_json:
+            payload.update(extra_json)
+        echo_json(payload)
+    else:
+        console.print(f"[bold red]{escape(label)}:[/bold red] {escape(message)}", soft_wrap=True)
+    raise typer.Exit(code=exit_code)
 
 
 def has_eidos_markers(cand: Path) -> bool:
@@ -72,6 +95,45 @@ def resolve_param_from_config(param_name: str, cli_value: Any, config_value: Any
     return config_value
 
 
+def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -> Path:
+    """Resolve the governing project/sub-project repository root for a standard or custom spec directory."""
+    resolved_eidos = eidos_dir.resolve()
+    if resolved_eidos.name == "eidos":
+        return resolved_eidos.parent
+    if resolved_eidos.exists():
+        _, repo_root = resolve_spec_and_repo_roots(resolved_eidos)
+        return repo_root
+    if fallback_start is not None:
+        return find_repo_root(fallback_start.resolve())
+    return find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
+
+
+def resolve_eidos_rel_prefix(eidos_dir: Path, repo_root: Path) -> str:
+    """Return the normalized repo-relative POSIX directory prefix for ``eidos_dir`` (or ``''`` when equal to ``repo_root``)."""
+    resolved_ed = eidos_dir.resolve()
+    resolved_root = repo_root.resolve()
+    if resolved_ed == resolved_root:
+        return ""
+    try:
+        return resolved_ed.relative_to(resolved_root).as_posix().strip("/") or "eidos"
+    except ValueError:
+        return resolved_ed.name or "eidos"
+
+
+def prefix_project_item(rel_prefix: str, item: Any) -> Any:
+    """Prefix a diagnostic item with ``[rel_prefix]`` when ``rel_prefix`` names a nested monorepo sub-project."""
+    if rel_prefix in ("", "."):
+        return item
+    return f"[{rel_prefix}] {item}"
+
+
+def prefix_project_path(rel_prefix: str, path_val: str) -> str:
+    """Prefix a repo-relative file path with ``rel_prefix/`` when ``rel_prefix`` names a nested monorepo sub-project."""
+    if rel_prefix in ("", "."):
+        return path_val
+    return f"{rel_prefix}/{path_val}"
+
+
 def load_cli_repo_config_with_sources(
     eidos_dir: Path,
     *,
@@ -79,23 +141,16 @@ def load_cli_repo_config_with_sources(
     json_output: bool = False,
 ) -> tuple[EidosConfig, Path | None, dict[str, str]]:
     """Load optional ``<eidos_dir>/eidos.yaml`` with per-key provenance for CLI commands, failing closed on errors."""
-    effective_root = repo_root
-    if effective_root is None:
-        resolved_eidos = eidos_dir.resolve()
-        if resolved_eidos.name == "eidos":
-            effective_root = resolved_eidos.parent
-        elif resolved_eidos.exists():
-            _, effective_root = resolve_spec_and_repo_roots(resolved_eidos)
-        else:
-            effective_root = find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
+    effective_root = repo_root if repo_root is not None else resolve_cli_repo_root(eidos_dir)
     try:
         return load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=effective_root)
     except ConfigValidationError as exc:
-        if json_output:
-            echo_json({"error": str(exc), "errors": list(exc.errors)})
-        else:
-            console.print(f"[bold red]Configuration Error:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+        fail_cli(
+            str(exc),
+            json_output=json_output,
+            label="Configuration Error",
+            extra_json={"errors": list(exc.errors)},
+        )
 
 
 def load_cli_repo_config(
@@ -193,6 +248,24 @@ def resolve_hint_eidos_dirs(hint_files: list[str] | None) -> list[Path]:
             seen.add(resolved)
             found.append(resolved)
     return found
+
+
+def ensure_single_subproject_hints(
+    hint_candidates: list[str],
+    *,
+    json_output: bool = False,
+    subject: str = "--file targets",
+) -> list[Path]:
+    """Resolve owning ``eidos/`` directories for ``hint_candidates`` and fail closed when spanning >1 sub-project."""
+    spanned = resolve_hint_eidos_dirs(hint_candidates)
+    if len(spanned) > 1:
+        rel_spanned = format_rel_eidos_paths(spanned)
+        msg = (
+            f"Target {subject} span multiple independent Eidos sub-projects: {', '.join(rel_spanned)}. "
+            "Re-run per sub-project with '--path <subproject>/eidos'."
+        )
+        fail_cli(msg, json_output=json_output, extra_json={"discovered_subprojects": rel_spanned})
+    return spanned
 
 
 def get_global_cli_path() -> Path | None:
@@ -356,15 +429,10 @@ def resolve_git_diff_workspace_eidos_dirs(
     succeeded_any = False
     for ed in projects:
         resolved_ed = ed.resolve()
-        proj_root = resolved_ed.parent if resolved_ed.name == "eidos" else find_repo_root(resolved_ed)
+        proj_root = resolve_cli_repo_root(resolved_ed)
         git_root = find_git_root(proj_root)
         if git_root is not None:
-            try:
-                eidos_rel_prefix = (
-                    str(resolved_ed.relative_to(proj_root.resolve())).replace("\\", "/").strip("/") or "eidos"
-                )
-            except ValueError:
-                eidos_rel_prefix = resolved_ed.name or "eidos"
+            eidos_rel_prefix = resolve_eidos_rel_prefix(resolved_ed, proj_root) or "eidos"
             head_cfg = _load_head_commit_config(git_root, proj_root.resolve(), eidos_rel_prefix, head_ref)
         else:
             head_cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_ed, repo_root=proj_root)
@@ -389,6 +457,161 @@ def resolve_git_diff_workspace_eidos_dirs(
     if not succeeded_any and first_err is not None:
         raise first_err
     return dirty
+
+
+def route_git_diff_subproject(
+    path: Path | None,
+    *,
+    base_ref: str | None = None,
+    head_ref: str = "HEAD",
+    uncommitted: bool = False,
+    json_output: bool = False,
+) -> tuple[Path | None, list[Path]]:
+    """Auto-route ``--uncommitted`` / ``--base`` diffs to a single dirty monorepo sub-project or fail on multi-span."""
+    if is_explicit_cli_path(path):
+        return path, []
+    workspace_projects = discover_workspace_eidos_dirs()
+    has_root_eidos = has_eidos_markers(Path("eidos"))
+    if not (len(workspace_projects) > 1 or (workspace_projects and not has_root_eidos)):
+        return None, workspace_projects
+
+    from eidos.vcs.diff import GitResolutionError
+
+    diff_label = "--uncommitted" if uncommitted else f"{base_ref}...{head_ref}"
+    try:
+        dirty_projects = resolve_git_diff_workspace_eidos_dirs(
+            base_ref=base_ref,
+            head_ref=head_ref,
+            uncommitted=uncommitted,
+            eidos_dirs=workspace_projects,
+        )
+    except GitResolutionError as exc:
+        fail_cli(str(exc), json_output=json_output)
+
+    if len(dirty_projects) == 1:
+        return dirty_projects[0], workspace_projects
+    if len(dirty_projects) > 1:
+        rel_dirty = format_rel_eidos_paths(dirty_projects)
+        msg = (
+            f"Modified files span multiple independent Eidos sub-projects ({diff_label}): "
+            f"{', '.join(rel_dirty)}. Re-run with '--path <subproject>/eidos' for each target sub-project."
+        )
+        fail_cli(msg, json_output=json_output, extra_json={"discovered_subprojects": rel_dirty})
+    return None, workspace_projects
+
+
+def _has_cli_glob_magic(path_str: str) -> bool:
+    """Return True when ``path_str`` contains glob wildcards or a multi-option ``{a,b}`` brace group."""
+    return any(ch in path_str for ch in "*?[") or has_brace_glob(path_str)
+
+
+def _escape_glob_brackets(pattern: str) -> str:
+    """Escape paired ``[...]`` segments as ``[[]...]`` so ``Path.glob`` matches literal ``[id]`` route folders."""
+    return re.sub(r"\[(?=[^\]]*\])", "[[]", pattern)
+
+
+def _dir_matches_glob_variants(base_dir: Path, variants: list[str], *, want_files: bool) -> bool:
+    """Return True if any brace-expanded ``variant`` matches an existing file or directory under ``base_dir``."""
+    pred = Path.is_file if want_files else Path.is_dir
+    for variant in variants:
+        if not any(ch in variant for ch in ("*", "?")) and pred(base_dir / variant):
+            return True
+        try:
+            matches = [p for p in base_dir.glob(variant) if pred(p)]
+            if not matches and "[" in variant and any(ch in variant for ch in ("*", "?")):
+                escaped = _escape_glob_brackets(variant)
+                if escaped != variant:
+                    matches = [p for p in base_dir.glob(escaped) if pred(p)]
+            if matches:
+                return True
+        except (OSError, ValueError, NotImplementedError):
+            continue
+    return False
+
+
+def normalize_cli_repo_paths(
+    raw_paths: list[str],
+    repo_root: Path,
+    *,
+    allow_cwd_glob_fallback: bool = False,
+) -> list[str]:
+    """Normalize CLI file paths and glob patterns relative to ``repo_root`` (POSIX style)."""
+    if not raw_paths:
+        return []
+    resolved_root = repo_root.resolve()
+    cwd_resolved = Path.cwd().resolve()
+    root_prefix = f"{resolved_root.as_posix().rstrip('/')}/"
+    normalized: list[str] = []
+    for raw_f in raw_paths:
+        clean_raw = raw_f.strip()
+        if not clean_raw:
+            continue
+        clean_posix = clean_raw.replace("\\", "/")
+        p_f = Path(clean_posix)
+        if not p_f.is_absolute() and not (resolved_root / clean_posix).exists() and (cwd_resolved / p_f).exists():
+            abs_cwd_cand = (cwd_resolved / p_f).resolve()
+            if abs_cwd_cand.is_relative_to(resolved_root):
+                normalized.append(abs_cwd_cand.relative_to(resolved_root).as_posix())
+                continue
+        if _has_cli_glob_magic(clean_raw):
+            clean_pat = clean_posix
+            if clean_pat.startswith(root_prefix):
+                clean_pat = clean_pat[len(root_prefix) :]
+            while clean_pat.startswith("./"):
+                clean_pat = clean_pat[2:]
+            if not clean_pat.startswith("/"):
+                segs = [s for s in clean_pat.split("/") if s]
+                first_glob = next((i for i, s in enumerate(segs) if _has_cli_glob_magic(s)), len(segs))
+                static_head = "/".join(segs[:first_glob])
+                glob_tail = "/".join(segs[first_glob:])
+                if clean_pat.startswith("../") or (
+                    cwd_resolved != resolved_root and resolved_root.is_relative_to(cwd_resolved)
+                ):
+                    resolved_head = (cwd_resolved / static_head).resolve() if static_head else cwd_resolved
+                    if resolved_head == resolved_root:
+                        clean_pat = glob_tail
+                    elif resolved_head.is_relative_to(resolved_root):
+                        clean_pat = f"{resolved_head.relative_to(resolved_root).as_posix()}/{glob_tail}"
+                    elif clean_pat.startswith("../") and allow_cwd_glob_fallback:
+                        clean_pat = f"{resolved_head.as_posix()}/{glob_tail}"
+                elif (
+                    allow_cwd_glob_fallback
+                    and cwd_resolved != resolved_root
+                    and cwd_resolved.is_relative_to(resolved_root)
+                ):
+                    raw_parent = clean_pat.rsplit("/", 1)[0] if "/" in clean_pat else ""
+                    parent_pat = (
+                        raw_parent if any(not _has_cli_glob_magic(seg) for seg in raw_parent.split("/") if seg) else ""
+                    )
+                    pat_variants = expand_brace_globs(clean_pat)
+                    parent_variants = expand_brace_globs(parent_pat) if parent_pat else []
+                    root_has_match = _dir_matches_glob_variants(
+                        resolved_root, pat_variants, want_files=True
+                    ) or _dir_matches_glob_variants(resolved_root, parent_variants, want_files=False)
+                    if not root_has_match:
+                        cwd_has_match = (
+                            _dir_matches_glob_variants(cwd_resolved, pat_variants, want_files=True)
+                            or _dir_matches_glob_variants(cwd_resolved, parent_variants, want_files=False)
+                            or ((cwd_resolved / clean_pat).exists() and not (resolved_root / clean_pat).exists())
+                            or (
+                                bool(raw_parent)
+                                and not any(ch in raw_parent for ch in ("*", "?"))
+                                and (cwd_resolved / raw_parent).is_dir()
+                                and not (resolved_root / raw_parent).is_dir()
+                            )
+                        )
+                        if cwd_has_match:
+                            rel_cwd = cwd_resolved.relative_to(resolved_root).as_posix()
+                            clean_pat = f"{rel_cwd}/{clean_pat}"
+            normalized.append(clean_pat)
+            continue
+
+        abs_cand = p_f.resolve() if p_f.is_absolute() else (cwd_resolved / p_f).resolve()
+        if abs_cand.is_relative_to(resolved_root) and (abs_cand.exists() or not (resolved_root / p_f).exists()):
+            normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+        else:
+            normalized.append(clean_posix if not allow_cwd_glob_fallback else raw_f)
+    return normalized
 
 
 def _looks_like_path_hint(raw: str | None) -> bool:
@@ -420,6 +643,21 @@ def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
     return target
 
 
+def resolve_cli_spec_target_and_dir(
+    target: str,
+    path: Path | None,
+    *,
+    json_output: bool = False,
+    param_name: str = "path",
+) -> tuple[Path, str]:
+    """Resolve ``(eidos_dir, normalized_target)`` for a CLI spec/delta/memory target ID or filesystem path."""
+    path_hints = (
+        [target] if (_looks_like_path_hint(target) and not is_explicit_cli_path(path, param_name=param_name)) else None
+    )
+    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output, param_name=param_name)
+    return eidos_dir, normalize_cli_spec_target(target, eidos_dir)
+
+
 def require_cli_eidos_dir(
     target_path: Path | None = None,
     *,
@@ -438,11 +676,7 @@ def require_cli_eidos_dir(
                 f"Discovered monorepo sub-projects: {', '.join(rel_list)}. "
                 f"Re-run with '--path <subproject>/eidos' (or run from the target sub-project directory)."
             )
-            if json_output:
-                echo_json({"error": msg, "discovered_subprojects": rel_list})
-            else:
-                console.print(f"[bold red]Error:[/bold red] {msg}", soft_wrap=True)
-            raise typer.Exit(code=1)
+            fail_cli(msg, json_output=json_output, extra_json={"discovered_subprojects": rel_list})
     return eidos_dir
 
 

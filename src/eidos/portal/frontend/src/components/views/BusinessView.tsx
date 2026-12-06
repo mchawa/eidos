@@ -12,14 +12,11 @@ import {
   Layers,
   AlertTriangle,
   ChevronRight,
-  BookOpen,
-  ExternalLink,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
 import { EntityMemoriesStrip } from "@/components/ui/EntityMemoriesStrip";
-import { hasSpecBodyOrChunk } from "@/lib/specChunks";
+import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDisplayTitle,
@@ -54,6 +51,19 @@ type SelectedBusinessEntity =
   | { type: "policy"; item: SpecPolicy }
   | { type: "persona"; item: SpecPersona }
   | { type: "invariant"; item: SpecInvariant };
+
+function resolveEntityByRef<T extends { path?: string }>(
+  byId: Map<string, T>,
+  ref: string
+): T | undefined {
+  if (byId.has(ref)) return byId.get(ref);
+  for (const [id, item] of byId.entries()) {
+    if (ref.includes(id) || (item.path && ref.includes(item.path))) {
+      return item;
+    }
+  }
+  return undefined;
+}
 
 export function BusinessView({
   data,
@@ -180,31 +190,10 @@ export function BusinessView({
     );
   }, [invariants, query]);
 
-  const resolvePolicy = (ref: string): SpecPolicy | undefined => {
-    if (policiesById.has(ref)) return policiesById.get(ref);
-    for (const [id, pol] of policiesById.entries()) {
-      if (ref.includes(id) || (pol.path && ref.includes(pol.path))) {
-        return pol;
-      }
-    }
-    return undefined;
-  };
-
-  const resolvePersona = (ref: string): SpecPersona | undefined => {
-    if (personasById.has(ref)) return personasById.get(ref);
-    for (const [id, per] of personasById.entries()) {
-      if (ref.includes(id) || (per.path && ref.includes(per.path))) {
-        return per;
-      }
-    }
-    return undefined;
-  };
-
-  const openInFullReader = (entityId: string) => {
+  const closeBusinessDrawer = React.useCallback(() => {
     setSelectedEntity(null);
     onClearSelected?.();
-    requestSpecNavigation(entityId, { mode: "reader" });
-  };
+  }, [onClearSelected]);
 
   const drawerSubtitle = React.useMemo(() => {
     if (!selectedEntity) return undefined;
@@ -661,14 +650,10 @@ export function BusinessView({
                       </Badge>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openInFullReader(selectedEntity.item.id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 cursor-pointer transition-colors"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Open in Full Reader</span>
-                  </button>
+                  <OpenInReaderButton
+                    specId={selectedEntity.item.id}
+                    onBeforeNavigate={closeBusinessDrawer}
+                  />
                 </div>
 
                 {selectedEntity.item.invariants && selectedEntity.item.invariants.length > 0 && (
@@ -731,20 +716,11 @@ export function BusinessView({
                   );
                 })()}
 
-                {hasSpecBodyOrChunk(selectedEntity.item.id, selectedEntity.item.body) && (
-                  <div className="space-y-2 pt-1">
-                    <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                      Policy Specification
-                    </h4>
-                    <AsciiDocRenderer
-                      specId={selectedEntity.item.id}
-                      content={selectedEntity.item.body || ""}
-                      measure="full"
-                      hideLeadingTitle={true}
-                    />
-                  </div>
-                )}
+                <DrawerSpecDocumentSection
+                  specId={selectedEntity.item.id}
+                  content={selectedEntity.item.body}
+                  heading="Policy Specification"
+                />
               </div>
             )}
 
@@ -758,14 +734,10 @@ export function BusinessView({
                       {humanizeToken(selectedEntity.item.classification || "Core")}
                     </Badge>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openInFullReader(selectedEntity.item.id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 cursor-pointer transition-colors"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Open in Full Reader</span>
-                  </button>
+                  <OpenInReaderButton
+                    specId={selectedEntity.item.id}
+                    onBeforeNavigate={closeBusinessDrawer}
+                  />
                 </div>
 
                 {selectedEntity.item.mission && (
@@ -843,26 +815,15 @@ export function BusinessView({
                 <EntityMemoriesStrip
                   entityId={selectedEntity.item.id}
                   memories={data.memories}
-                  onBeforeNavigate={() => {
-                    setSelectedEntity(null);
-                    onClearSelected?.();
-                  }}
+                  onBeforeNavigate={closeBusinessDrawer}
                 />
 
-                {hasSpecBodyOrChunk(selectedEntity.item.id, selectedEntity.item.body) && (
-                  <div className="space-y-2 pt-2 border-t border-border/60">
-                    <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                      Domain Specification
-                    </h4>
-                    <AsciiDocRenderer
-                      specId={selectedEntity.item.id}
-                      content={selectedEntity.item.body || ""}
-                      measure="full"
-                      hideLeadingTitle={true}
-                    />
-                  </div>
-                )}
+                <DrawerSpecDocumentSection
+                  specId={selectedEntity.item.id}
+                  content={selectedEntity.item.body}
+                  heading="Domain Specification"
+                  className="pt-2 border-t border-border/60"
+                />
               </div>
             )}
 
@@ -891,14 +852,10 @@ export function BusinessView({
                       <Badge variant="outline">v{selectedEntity.item.version}</Badge>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openInFullReader(selectedEntity.item.id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 cursor-pointer transition-colors"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Open in Full Reader</span>
-                  </button>
+                  <OpenInReaderButton
+                    specId={selectedEntity.item.id}
+                    onBeforeNavigate={closeBusinessDrawer}
+                  />
                 </div>
 
                 {(selectedEntity.item.business?.jtbd || selectedEntity.item.summary) && (
@@ -1018,7 +975,7 @@ export function BusinessView({
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Personas:</span>
                                 {selectedEntity.item.business.personas.map((pRef, i) => {
-                                  const persona = resolvePersona(pRef);
+                                  const persona = resolveEntityByRef(personasById, pRef);
                                   return (
                                     <button
                                       key={i}
@@ -1038,7 +995,7 @@ export function BusinessView({
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] text-muted-foreground mr-1">Policies:</span>
                                 {selectedEntity.item.business.policies.map((pRef, i) => {
-                                  const policy = resolvePolicy(pRef);
+                                  const policy = resolveEntityByRef(policiesById, pRef);
                                   return (
                                     <button
                                       key={i}
@@ -1064,26 +1021,14 @@ export function BusinessView({
                 <EntityMemoriesStrip
                   entityId={selectedEntity.item.id}
                   memories={data.memories}
-                  onBeforeNavigate={() => {
-                    setSelectedEntity(null);
-                    onClearSelected?.();
-                  }}
+                  onBeforeNavigate={closeBusinessDrawer}
                 />
 
-                {hasSpecBodyOrChunk(selectedEntity.item.id, selectedEntity.item.body) && (
-                  <div className="space-y-2 pt-1">
-                    <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                      Capability Specification
-                    </h4>
-                    <AsciiDocRenderer
-                      specId={selectedEntity.item.id}
-                      content={selectedEntity.item.body || ""}
-                      measure="full"
-                      hideLeadingTitle={true}
-                    />
-                  </div>
-                )}
+                <DrawerSpecDocumentSection
+                  specId={selectedEntity.item.id}
+                  content={selectedEntity.item.body}
+                  heading="Capability Specification"
+                />
               </div>
             )}
 
@@ -1098,14 +1043,10 @@ export function BusinessView({
                       <span className="text-xs text-muted-foreground">{selectedEntity.item.role}</span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openInFullReader(selectedEntity.item.id)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 cursor-pointer transition-colors"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Open in Full Reader</span>
-                  </button>
+                  <OpenInReaderButton
+                    specId={selectedEntity.item.id}
+                    onBeforeNavigate={closeBusinessDrawer}
+                  />
                 </div>
 
                 {(selectedEntity.item.goals?.length ||
@@ -1140,20 +1081,11 @@ export function BusinessView({
                   </div>
                 )}
 
-                {hasSpecBodyOrChunk(selectedEntity.item.id, selectedEntity.item.body) && (
-                  <div className="space-y-2">
-                    <h4 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
-                      <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                      Persona Profile
-                    </h4>
-                    <AsciiDocRenderer
-                      specId={selectedEntity.item.id}
-                      content={selectedEntity.item.body || ""}
-                      measure="full"
-                      hideLeadingTitle={true}
-                    />
-                  </div>
-                )}
+                <DrawerSpecDocumentSection
+                  specId={selectedEntity.item.id}
+                  content={selectedEntity.item.body}
+                  heading="Persona Profile"
+                />
               </div>
             )}
 

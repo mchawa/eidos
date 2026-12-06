@@ -16,6 +16,7 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.storage import json_dumps
 from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
 from eidos.core.workspace.project import has_brace_glob, match_path_pattern
 from eidos.vcs.diff import _get_file_versions
@@ -320,7 +321,7 @@ def _spec_frontmatter(content: str | None) -> dict[str, Any]:
 
 
 def _canonical(value: Any) -> str:
-    return orjson.dumps(value, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS, default=str).decode("utf-8")
+    return json_dumps(value, sort_keys=True)
 
 
 def _declared_source_patterns(frontmatter: dict[str, Any]) -> list[str]:

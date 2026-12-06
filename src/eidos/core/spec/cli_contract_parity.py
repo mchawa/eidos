@@ -7,18 +7,8 @@ from pathlib import Path
 
 from eidos.core.index.ast_preprocess import _parse_python_ast as _parse_python_ast
 from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.parser import strip_asciidoc_comments as strip_asciidoc_comments
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
-
-
-def strip_asciidoc_comments(body: str) -> str:
-    """Strip AsciiDoc block comments (//// ... ////) and single-line comments (// ...) from contract body."""
-    cleaned = re.sub(
-        r"^[ \t]*/{4,}[ \t]*\r?\n(?:.*?\r?\n)?[ \t]*/{4,}[ \t]*$",
-        "",
-        body,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    return re.sub(r"^[ \t]*//[^\r\n]*$", "", cleaned, flags=re.MULTILINE)
 
 
 def _extract_python_cli_model(

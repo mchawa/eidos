@@ -4,7 +4,7 @@ id: CAP-AGENT-ADAPTER
 title: "Universal Agent Adapter & Context Slicing Engine"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "2.0.1"
+version: "2.1.0"
 
 business:
   personas:
@@ -96,6 +96,9 @@ technical:
     - id: INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING
       rule: "CMP-PLUGIN-INSTALLER and version helpers must preserve 0-indented YAML list items and missing trailing newlines when updating .aider.conf.yml, handle malformed CLAUDE.md managed blocks without unhandled ValueError while ignoring fenced @AGENTS.md examples, enforce custom-target symlink/local-edit guards before external skills installation with --copy custom-target reconciliation, and order PEP 440 dev/alpha/beta/rc and compound pre-release versions accurately in _to_comparable_semver."
       test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_plugin_installer_and_semver_hardening"
+    - id: INV-CLI-UNIFIED-ERROR-AND-WORKSPACE-ROUTING
+      rule: "CNT-EIDOS-CLI commands must emit structured JSON responses and --json errors exclusively via echo_json/fail_cli, escape Rich markup brackets (such as [id] route segments and character-class globs) in human-readable CLI error output, parse affected-tests --file arguments with split_brace_aware_csv so {a,b} globs never fracture, resolve archived SpecDeltas in 'eidos delta status' consistently with 'eidos delta show', and resolve custom spec-directory repo roots uniformly via resolve_cli_repo_root."
+      test_binding: "tests/test_dedup_wave3_cli.py::test_inv_cli_unified_error_and_workspace_routing"
 ---
 = Capability: Universal Agent Adapter & Context Slicing Layer
 :toc: left
@@ -109,7 +112,7 @@ Avoids vendor lock-in and eliminates context window bloat. External AI coding as
 In strict adherence to *POL-ZERO-AI-CALL-DEPENDENCY*, Eidos never initiates AI/LLM calls itself. Instead, it provides the authoritative, noise-free substrate (C4 topology, interface contracts, governing policies, and test-bound invariants) that grounds external agents and prevents architectural drift.
 
 == Key Responsibilities
-* **Deterministic Substrate & Monorepo Root Auto-Routing (`INV-MONOREPO-ROOT-CLI-AND-HOOK-ROUTING`)**: Exposing machine-readable JSON envelopes across CLI inspection commands (`eidos context`, `eidos index`, `eidos drift`) with monorepo root auto-routing, fail-closed `discovered_subprojects` / `nested_subprojects` hints, multi-subproject `drift`/`validate` evaluation across both sub-project-only and hybrid root+sub-project layouts, and `-p <subproject>/eidos` scoping guidance in root `AGENTS.md` and bundled skills.
+* **Deterministic Substrate & Monorepo Root Auto-Routing (`INV-MONOREPO-ROOT-CLI-AND-HOOK-ROUTING`, `INV-CLI-UNIFIED-ERROR-AND-WORKSPACE-ROUTING`)**: Exposing machine-readable JSON envelopes and Rich markup-escaped human errors uniformly across CLI commands (`echo_json`, `fail_cli` preserving literal `[id]` route segments and character-class globs), brace-aware `--file` CSV parsing across `eidos context` and `eidos index affected-tests` (`split_brace_aware_csv`), archived SpecDelta status/show parity, custom spec-directory repo-root resolution (`resolve_cli_repo_root`), monorepo root auto-routing, fail-closed `discovered_subprojects` / `nested_subprojects` hints, multi-subproject `drift`/`validate` evaluation across both sub-project-only and hybrid root+sub-project layouts, and `-p <subproject>/eidos` scoping guidance in root `AGENTS.md` and bundled skills.
 * **Tiered Context Slicing & Repository Config Overrides (`CMP-TIERED-CONTEXT-COMPRESSOR`, `CMP-CLI-CONTEXT-COMMAND`, `INV-AGENT-CONTEXT-SLICING`, `INV-CONTEXT-GIT-DIFF-SLICING`, `INV-CONTEXT-TEAM-MEMORY-ATTACHMENT`, `INV-CONTEXT-AND-HOOK-CONFIG-OVERRIDES`)**: Extracting token-efficient architectural subgraphs across exact file paths, comma-separated file lists, quoted `--file` glob patterns (including `{a,b}` brace globs and planned non-existent files under existing or indexed parent directories), working-tree or branch changes (`--uncommitted`, `--base`, `--head`), entity IDs, and task prompts, attaching optional secondary budgeted team operational memories (`MEM-*`) with computed freshness and Stage 0 memory-first pruning, and honoring optional `eidos/eidos.yaml` overrides for context budgets/tiers/semantic mirror, memory drift thresholds/caps/default expiry, archive retention, plugin targets/update checks, and portal defaults with explicit CLI flag override precedence.
 * **Hybrid Lexical-Relational Retrieval**: Combining FTS5 BM25 search with graph-neighborhood traversals to resolve engineering prompts to architectural entities.
 * **Architectural Blast-Radius Analysis**: Confidence-filtered recursive CTE impact mapping (`eidos index blast-radius --min-confidence <inferred|derived|observed>`) allowing agents to distinguish directly observed spec facts and derived AST/HTTP couplings from inferred hits before proposing code changes.

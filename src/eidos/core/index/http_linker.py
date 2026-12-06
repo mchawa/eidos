@@ -10,13 +10,19 @@ from pathlib import Path
 from typing import Any
 
 import orjson
-import yaml
 
 from eidos.core.index.ast_http import normalize_http_route_path
 from eidos.core.index.storage import (
-    _resolve_conn_db_path,
     build_spec_path_resolver,
+    parse_json_dict,
+    resolve_repo_root_from_conn,
     upsert_edge,
+)
+from eidos.core.spec.parser import (
+    YamlError,
+    safe_load_yaml,
+    split_frontmatter_and_body,
+    strip_asciidoc_comments,
 )
 
 
@@ -28,6 +34,9 @@ def _normalize_rel_path(raw: str) -> str:
 
 _HTTP_DOC_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _HTTP_JSON_TABLE_ROW_RE = re.compile(r"^\|\s*([^|]+)\|\s*`?(/[^|\s`]*)`?\s*\|", re.MULTILINE)
+_HTTP_BACKTICK_ROUTE_RE = re.compile(
+    r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:-]*)(?:\s[^`\r\n]*)?`"
+)
 
 
 def _extract_contract_http_routes(
@@ -45,11 +54,8 @@ def _extract_contract_http_routes(
     ).fetchall():
         ctr_id = str(row["id"] or "")
         ctr_fp = _normalize_rel_path(str(row["file_path"] or ""))
-        try:
-            fm = orjson.loads(row["data_json"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(fm, dict) or not ctr_id:
+        fm = parse_json_dict(row["data_json"])
+        if not fm or not ctr_id:
             continue
         protocol = str(fm.get("protocol") or "").strip().lower()
         owning_cnt = resolve_ref(fm.get("container") or "")
@@ -59,12 +65,12 @@ def _extract_contract_http_routes(
             spec_abs = (eff_root / spec_rel).resolve()
             if spec_abs.is_file() and spec_abs.is_relative_to(eff_root):
                 parsed_spec: Any = None
-                with contextlib.suppress(OSError, ValueError, TypeError, yaml.YAMLError):
+                with contextlib.suppress(OSError, ValueError, TypeError, YamlError):
                     raw_txt = spec_abs.read_text(encoding="utf-8", errors="replace")
                     if spec_rel.lower().endswith(".json"):
                         parsed_spec = orjson.loads(raw_txt)
                     else:
-                        parsed_spec = yaml.safe_load(raw_txt)
+                        parsed_spec = safe_load_yaml(raw_txt)
                 if isinstance(parsed_spec, dict) and isinstance(parsed_spec.get("paths"), dict):
                     srv_prefixes = [""]
                     servers = parsed_spec.get("servers")
@@ -99,7 +105,9 @@ def _extract_contract_http_routes(
             if adoc_abs.is_file() and adoc_abs.is_relative_to(eff_root):
                 with contextlib.suppress(OSError):
                     adoc_txt = adoc_abs.read_text(encoding="utf-8", errors="replace")
-                    for m_row in _HTTP_JSON_TABLE_ROW_RE.finditer(adoc_txt):
+                    _fm_raw, adoc_body = split_frontmatter_and_body(adoc_txt)
+                    cleaned_adoc = strip_asciidoc_comments(adoc_body)
+                    for m_row in _HTTP_JSON_TABLE_ROW_RE.finditer(cleaned_adoc):
                         methods_col, path_col = m_row.group(1), m_row.group(2)
                         norm_p = normalize_http_route_path(path_col)
                         if not norm_p:
@@ -110,6 +118,16 @@ def _extract_contract_http_routes(
                                 bucket = routes.setdefault((tok, norm_p), [])
                                 if entry not in bucket:
                                     bucket.append(entry)
+                    for m_bt in _HTTP_BACKTICK_ROUTE_RE.finditer(cleaned_adoc):
+                        verb_bt, path_bt = m_bt.group(1), m_bt.group(2)
+                        if "..." in path_bt or "*" in path_bt:
+                            continue
+                        norm_p = normalize_http_route_path(path_bt)
+                        if norm_p:
+                            entry = (ctr_id, ctr_fp, owning_cnt)
+                            bucket = routes.setdefault((verb_bt, norm_p), [])
+                            if entry not in bucket:
+                                bucket.append(entry)
     return routes
 
 
@@ -140,11 +158,7 @@ def _derive_http_request_edges(
     if resolver is None:
         resolver = importlib.import_module("eidos.core.index.code_graph")._CodeOwnershipResolver(conn)
 
-    eff_root = Path(repo_root).resolve() if repo_root is not None else None
-    if eff_root is None:
-        db_file = _resolve_conn_db_path(conn)
-        if db_file is not None and db_file.parent.name == ".cache" and db_file.parent.parent.name == "eidos":
-            eff_root = db_file.parents[2]
+    eff_root = resolve_repo_root_from_conn(conn, fallback=repo_root)
 
     comp_to_cnt: dict[str, str] = {}
     for src_id, dst_id in conn.execute("SELECT source_id, target_id FROM edges WHERE rel_type = 'part_of';"):

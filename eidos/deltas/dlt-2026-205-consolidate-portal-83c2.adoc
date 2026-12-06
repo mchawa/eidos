@@ -1,0 +1,81 @@
+---
+type: delta/mutation
+id: DLT-2026-205-CONSOLIDATE-PORTAL-83C2
+title: "Consolidate Portal Backend Extraction and React SPA Selection, Stage, Dialog, and Drawer Primitives"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate duplicated validation summary builders, naive [mermaid] regexes, fence-blind AsciiDoc H2 regexes, and 5-way invariant dict builders in src/eidos/portal/*.py, and consolidate 7-way selection state + 3x entity routers in App.tsx, duplicated SVG sizing/pan/zoom stage logic (with unguarded getBBox() in ArchitectureView.tsx), duplicated native <dialog> fullscreen polyfills, duplicated DesignView flow cards, 3x C4 node matchers, 10x 'Open in Full Reader' + 9x drawer spec sections (with missing hideLeadingTitle in ArchitectureView.tsx), and hand-rolled CatalogView target lookups across the React SPA."
+mutations:
+  - operation: modify
+    target: CMP-PORTAL-GENERATOR
+    details: "Export build_validation_summary in generator.py, consume fence-aware SpecParser AsciiDoc section extractors, replace the 5-way invariant dict branch with a lookup table and single _add_unique helper, and delegate FLOW-* [mermaid] extraction in portal/mermaid.py to extract_mermaid_blocks while collapsing duplicate contract/actor edge formatters and adding ARCH|MEM to _ENTITY_PREFIX_RE."
+    expect:
+      body:
+        contains:
+          - "build_validation_summary"
+          - "extract_mermaid_blocks"
+  - operation: modify
+    target: CMP-PORTAL-SERVER
+    details: "Reuse build_validation_summary from generator.py in EidosPortalHandler._get_cached_validation and remove the duplicate _cache_key == snap condition."
+    expect:
+      body:
+        contains:
+          - "build_validation_summary"
+  - operation: modify
+    target: CMP-PORTAL-ASSETS
+    details: "Consolidate App.tsx 7-way selection state into a single { tab, id, nonce } selection state, extract shared SVG sizing and pan/zoom helpers (lib/mermaidStage.ts with try/catch getBBox), FullscreenDialog.tsx, SpecDrawerParts.tsx (OpenInReaderButton and DrawerSpecDocumentSection enforcing hideLeadingTitle), DesignView FlowCard/FlowStepsList, ArchitectureView resolveC4DiagramNode, CatalogView resolveSpecTarget delegation, and presentation.ts archive/heading/title helpers, and recompile assets/portal/bundle.html.gz."
+    expect:
+      body:
+        contains:
+          - "mermaidStage.ts"
+          - "FullscreenDialog.tsx"
+          - "SpecDrawerParts.tsx"
+  - operation: modify
+    target: CLT-WEB-PORTAL
+    details: "Document unified single-selection tab/entity routing, shared diagram pan/zoom stage, top-layer FullscreenDialog, and deduplicated drawer specification sections in CLT-WEB-PORTAL."
+    expect:
+      body:
+        contains:
+          - "FullscreenDialog"
+          - "SpecDrawerParts"
+  - operation: modify
+    target: CAP-LIVING-WEB-PORTAL
+    details: "Bump CAP-LIVING-WEB-PORTAL to 1.9.0 and bind INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION."
+    expect:
+      frontmatter:
+        version: "1.9.0"
+        technical.invariants.id:
+          - "INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION"
+      body:
+        contains:
+          - "INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION"
+  - operation: add
+    target: INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION
+    details: "Bind INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION to tests/test_dedup_wave4_portal.py::test_inv_portal_unified_stage_drawer_and_selection."
+    expect:
+      frontmatter:
+        rule: "PortalGenerator, PortalServer, and the compiled Portal SPA bundle (bundle.html.gz) must share build_validation_summary across static and live server endpoints, extract FLOW-* [mermaid]/[source,mermaid] blocks via extract_mermaid_blocks (ignoring //// block comments and honoring .Title/.... fences) and AsciiDoc H2 summaries outside fenced blocks, recognize ARCH-* and MEM-* prefixes in Mermaid humanization, guard SVG getBBox() calls against exceptions across both MermaidDiagram and ArchitectureView, suppress duplicate leading H1 titles inside all entity drawers (including ArchitectureView), and resolve relative ../ and .html cross-references uniformly in CatalogView via resolveSpecTarget."
+        test_binding: "tests/test_dedup_wave4_portal.py::test_inv_portal_unified_stage_drawer_and_selection"
+vcs:
+  branch: main
+  base_commit: ecc58bd69ce5abe1aca53c4590a8bd0355a91869
+---
+= SpecDelta: Consolidate Portal Backend Extraction and React SPA Selection, Stage, Dialog, and Drawer Primitives
+:toc: left
+
+== Problem Statement
+Across `src/eidos/portal/*.py` and `src/eidos/portal/frontend/src/**/*.{ts,tsx}` (`CNT-EIDOS-PORTAL`), `generator.py` and `server.py` duplicate validation summary construction, `portal/mermaid.py` uses a naive `[mermaid]\n----` regex instead of `extract_mermaid_blocks`, `generator.py` scans AsciiDoc headings with fence-blind regexes, `App.tsx` maintains 7 separate entity selection states across 3 parallel 7-branch dispatchers, `ArchitectureView.tsx` duplicates `MermaidDiagram.tsx` pan/zoom/sizing without `try/catch` around `getBBox()` and omits `hideLeadingTitle={true}` in 3 drawer `<AsciiDocRenderer>` blocks, `DesignView.tsx` duplicates `MermaidDiagram.tsx` `<dialog>` polyfills and repeats 90-line flow card templates, and `CatalogView.tsx` hand-rolls spec lookup instead of calling `specNav.resolveSpecTarget`.
+
+== Proposed Specification Changes
+* Share `build_validation_summary` across `CMP-PORTAL-GENERATOR` and `CMP-PORTAL-SERVER`, delegate `[mermaid]` block extraction to `extract_mermaid_blocks` and H2 summary scanning to `CMP-SPEC-PARSER`, and recognize `ARCH|MEM` prefixes in `portal/mermaid.py`.
+* Refactor `CMP-PORTAL-ASSETS` (`frontend/src/*`) and `CLT-WEB-PORTAL` to share unified selection routing in `App.tsx`, `lib/mermaidStage.ts`, `components/ui/FullscreenDialog.tsx`, `components/ui/SpecDrawerParts.tsx`, `DesignView.tsx` `<FlowCard>` / `<FlowStepsList>`, `ArchitectureView.tsx` `resolveC4DiagramNode`, `CatalogView.tsx` `resolveSpecTarget`, and `lib/presentation.ts` helpers, then recompile `assets/portal/bundle.html.gz`.
+* Bump `CAP-LIVING-WEB-PORTAL` to `1.9.0` (`INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION`).
+
+== Implementation Plan
+1. **Portal Python Backend (`CMP-PORTAL-GENERATOR`, `CMP-PORTAL-SERVER`)**:
+   * `src/eidos/portal/generator.py`, `src/eidos/portal/mermaid.py`, `src/eidos/portal/server.py` — Extract `build_validation_summary`, adopt `extract_mermaid_blocks` and `SpecParser` H2 section helpers, collapse the 5-way invariant dict builder and duplicate edge builders, and add `ARCH|MEM` to `_ENTITY_PREFIX_RE` (`CNT-EIDOS-PORTAL` covered via child `CMP-*` mutations).
+2. **Portal React/TypeScript SPA & Bundle (`CMP-PORTAL-ASSETS`, `CLT-WEB-PORTAL`)**:
+   * `src/eidos/portal/frontend/src/App.tsx`, `src/eidos/portal/frontend/src/lib/mermaidStage.ts`, `src/eidos/portal/frontend/src/lib/presentation.ts`, `src/eidos/portal/frontend/src/components/ui/FullscreenDialog.tsx`, `src/eidos/portal/frontend/src/components/ui/SpecDrawerParts.tsx`, `src/eidos/portal/frontend/src/components/ui/MermaidDiagram.tsx`, `src/eidos/portal/frontend/src/components/ui/EntityMemoriesStrip.tsx`, `src/eidos/portal/frontend/src/components/views/{ArchitectureView,BusinessView,CatalogView,DeltasView,DesignView,ExplorationsView,HomeView,MemoryView}.tsx`, `assets/portal/bundle.html.gz` — Consolidate selection state, SVG pan/zoom stage, `<FullscreenDialog>`, `<OpenInReaderButton>` / `<DrawerSpecDocumentSection>`, `<FlowCard>`, `resolveC4DiagramNode`, `resolveSpecTarget`, and `presentation.ts` helpers, and rebuild `assets/portal/bundle.html.gz`.
+3. **Invariants & Regression Coverage**:
+   * Add Vitest tests in `src/eidos/portal/frontend/tests/dedup-wave4-portal.test.ts` and pytest suite `tests/test_dedup_wave4_portal.py` bound to `INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION`.

@@ -12,15 +12,20 @@ from eidos.cli._shared import (
     console,
     discover_workspace_eidos_dirs,
     echo_json,
+    fail_cli,
     format_rel_eidos_paths,
     has_eidos_markers,
     is_explicit_cli_path,
+    prefix_project_item,
+    prefix_project_path,
     resolve_cli_eidos_dir,
+    resolve_cli_repo_root,
+    resolve_eidos_rel_prefix,
     resolve_git_diff_workspace_eidos_dirs,
     resolve_param_from_config,
 )
 from eidos.core.workspace.config import load_repo_config_with_errors
-from eidos.core.workspace.project import find_git_root, find_repo_root, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import find_git_root
 from eidos.vcs import GitResolutionError, detect_drift
 from eidos.vcs.snapshot import _load_head_commit_config
 
@@ -68,24 +73,14 @@ def _evaluate_project_drift(
 ) -> tuple[Any, bool, bool, Path, Path]:
     """Evaluate drift for one eidos_dir and return (result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos)."""
     resolved_eidos = eidos_dir.resolve()
-    if resolved_eidos.name == "eidos":
-        repo_root = resolved_eidos.parent
-    elif resolved_eidos.exists():
-        _, repo_root = resolve_spec_and_repo_roots(resolved_eidos)
-    else:
-        repo_root = find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
+    repo_root = resolve_cli_repo_root(resolved_eidos)
 
     git_root = find_git_root(repo_root)
     eval_cfg_errors: list[str] = []
     if uncommitted or git_root is None:
         eval_cfg, eval_cfg_errors = load_repo_config_with_errors(eidos_dir=resolved_eidos, repo_root=repo_root)
     else:
-        try:
-            eidos_rel_prefix = (
-                str(resolved_eidos.relative_to(repo_root.resolve())).replace("\\", "/").strip("/") or "eidos"
-            )
-        except ValueError:
-            eidos_rel_prefix = resolved_eidos.name or "eidos"
+        eidos_rel_prefix = resolve_eidos_rel_prefix(resolved_eidos, repo_root) or "eidos"
         eval_cfg = _load_head_commit_config(git_root, repo_root.resolve(), eidos_rel_prefix, head)
 
     cli_strict = resolve_param_from_config("strict", strict, None)
@@ -296,18 +291,6 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
         )
 
 
-def _prefix_project_item(proj_rel: str, item: str) -> str:
-    if proj_rel in ("", "."):
-        return item
-    return f"[{proj_rel}] {item}"
-
-
-def _prefix_project_path(proj_rel: str, rel_path: str) -> str:
-    if proj_rel in ("", "."):
-        return rel_path
-    return f"{proj_rel}/{rel_path}"
-
-
 def drift_cmd(
     base: str | None = typer.Option(
         None,
@@ -372,12 +355,17 @@ def drift_cmd(
                 )
             except GitResolutionError as err:
                 eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
+                if not eff_warn_only:
+                    fail_cli(
+                        str(err),
+                        json_output=json_output,
+                        label="Git Resolution Error",
+                        extra_json={"is_clean": False},
+                    )
                 if json_output:
                     echo_json({"error": str(err), "is_clean": False})
                 else:
-                    console.print(f"[bold red]Git Resolution Error:[/bold red] {err}")
-                if not eff_warn_only:
-                    raise typer.Exit(code=1) from err
+                    console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
                 return
             if dirty_projects:
                 target_eidos_dirs = dirty_projects
@@ -419,7 +407,7 @@ def drift_cmd(
                     console.print(
                         f"\n[bold magenta]=== Project: {escape(proj_rel)} ({escape(rel_ed)}) ===[/bold magenta]"
                     )
-                    console.print(f"[bold red]Git Resolution Error:[/bold red] {err}")
+                    console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
                 continue
 
             try:
@@ -447,39 +435,37 @@ def drift_cmd(
                 "drift_detected": any(bool(p.get("drift_detected")) for p in project_entries),
                 "monorepo_projects": project_entries,
                 "code_files": [
-                    _prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("code_files", [])
+                    prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("code_files", [])
                 ],
                 "structural_code_files": [
-                    _prefix_project_path(p["project_root"], f)
+                    prefix_project_path(p["project_root"], f)
                     for p in project_entries
                     for f in p.get("structural_code_files", [])
                 ],
                 "body_only_code_files": [
-                    _prefix_project_path(p["project_root"], f)
+                    prefix_project_path(p["project_root"], f)
                     for p in project_entries
                     for f in p.get("body_only_code_files", [])
                 ],
                 "spec_files": [
-                    _prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("spec_files", [])
+                    prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("spec_files", [])
                 ],
                 "delta_files": [
-                    _prefix_project_path(p["project_root"], f)
-                    for p in project_entries
-                    for f in p.get("delta_files", [])
+                    prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("delta_files", [])
                 ],
                 "test_files": [
-                    _prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("test_files", [])
+                    prefix_project_path(p["project_root"], f) for p in project_entries for f in p.get("test_files", [])
                 ],
                 "touched_components": list(
                     dict.fromkeys(c for p in project_entries for c in p.get("touched_components", []))
                 ),
                 "validation_errors": [
-                    _prefix_project_item(p["project_root"], e)
+                    prefix_project_item(p["project_root"], e)
                     for p in project_entries
                     for e in p.get("validation_errors", [])
                 ],
                 "validation_warnings": [
-                    _prefix_project_item(p["project_root"], w)
+                    prefix_project_item(p["project_root"], w)
                     for p in project_entries
                     for w in p.get("validation_warnings", [])
                 ],
@@ -495,7 +481,7 @@ def drift_cmd(
                     for bv in p.get("boundary_violations", [])
                 ],
                 "remediation_suggestions": [
-                    _prefix_project_item(p["project_root"], r)
+                    prefix_project_item(p["project_root"], r)
                     for p in project_entries
                     for r in p.get("remediation_suggestions", [])
                 ],
@@ -504,17 +490,16 @@ def drift_cmd(
                         {
                             **at,
                             "project_root": p["project_root"],
-                            "file": _prefix_project_path(p["project_root"], str(at.get("file") or "")),
+                            "file": prefix_project_path(p["project_root"], str(at.get("file") or "")),
                             "target": (
-                                f"{_prefix_project_path(p['project_root'], str(at.get('file') or ''))}::{at['test_name']}"
+                                f"{prefix_project_path(p['project_root'], str(at.get('file') or ''))}::{at['test_name']}"
                                 if at.get("test_name")
-                                else _prefix_project_path(
+                                else prefix_project_path(
                                     p["project_root"], str(at.get("target") or at.get("file") or "")
                                 )
                             ),
                             "triggered_by": [
-                                _prefix_project_path(p["project_root"], str(tb))
-                                for tb in (at.get("triggered_by") or [])
+                                prefix_project_path(p["project_root"], str(tb)) for tb in (at.get("triggered_by") or [])
                             ],
                         }
                         for p in project_entries
@@ -547,12 +532,17 @@ def drift_cmd(
         )
     except GitResolutionError as err:
         eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
+        if not eff_warn_only:
+            fail_cli(
+                str(err),
+                json_output=json_output,
+                label="Git Resolution Error",
+                extra_json={"is_clean": False},
+            )
         if json_output:
             echo_json({"error": str(err), "is_clean": False})
         else:
-            console.print(f"[bold red]Git Resolution Error:[/bold red] {err}")
-        if not eff_warn_only:
-            raise typer.Exit(code=1) from err
+            console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
         return
 
     if json_output:

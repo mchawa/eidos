@@ -19,12 +19,12 @@ from __future__ import annotations
 import contextlib
 import enum
 import hashlib
-import os
 import re
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -216,31 +216,19 @@ def render_managed_block(
 
 
 def _refuse_symlink(path: Path, root: Path | None) -> None:
-    if path.is_symlink():
-        raise FileExistsError(f"Destination path '{path}' is a symlink; refusing to write through symlink.")
-    if root is None:
-        return
-    stop = {root, root.resolve()}
-    for parent in path.parents:
-        if parent in stop:
-            break
-        if parent.is_symlink():
-            raise FileExistsError(f"Parent directory '{parent}' of '{path}' is a symlink; refusing to write.")
+    if root is not None:
+        check_not_symlink(path, root=root, error_cls=FileExistsError)
+    else:
+        check_not_symlink(path, stop_at=path.parent, error_cls=FileExistsError)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        if path.exists():
-            os.chmod(tmp, path.stat().st_mode & 0o7777)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+def _atomic_write(path: Path, data: bytes, *, root: Path | None = None) -> None:
+    atomic_write_bytes(
+        path,
+        data,
+        root=root if root is not None else path.parent,
+        error_cls=FileExistsError,
+    )
 
 
 def upsert_managed_block(
@@ -317,7 +305,7 @@ def upsert_managed_block(
         new_text = text[: block.start] + rendered + text[block.end :]
         status = BlockStatus.UPDATED
 
-    _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"))
+    _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
     return BlockResult(status, path, targets=targets)
 
 
@@ -378,7 +366,7 @@ def remove_managed_block(
             if text[block.start : block.end] == rendered:
                 return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
             new_text = text[: block.start] + rendered + text[block.end :]
-            _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"))
+            _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
             return BlockResult(BlockStatus.UPDATED, path, targets=targets)
 
     before = text[: block.start]
@@ -407,5 +395,5 @@ def remove_managed_block(
             after = after[len(newline) :]
         new_text = before + after
 
-    _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"))
+    _atomic_write(path, (_UTF8_BOM if has_bom else b"") + new_text.encode("utf-8"), root=root)
     return BlockResult(BlockStatus.REMOVED, path, targets={})

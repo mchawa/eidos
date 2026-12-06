@@ -6,14 +6,29 @@ import json
 import os
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS
+from eidos.core.spec.parser import (
+    YamlError,
+    safe_load_yaml,
+    scan_asciidoc_h2_sections,
+)
+from eidos.core.spec.parser import (
+    strip_asciidoc_comments as strip_asciidoc_comments,
+)
+from eidos.core.workspace.project import (
+    STANDARD_EXCLUDED_DIRS,
+    _is_test_dir_segment,
+    is_dotnet_bin_dir,
+    is_polyglot_test_file,
+    resolve_spec_and_repo_roots,
+)
 
 PROTOCOL_SKIP_DIRS: frozenset[str] = frozenset(STANDARD_EXCLUDED_DIRS | {"bin", "obj"})
-_TEST_DIR_NAMES: frozenset[str] = frozenset({"tests", "test", "__tests__", "spec", "specs"})
-_TEST_FILE_RE = re.compile(r"(?:^test_.*|_test\.[^.]+|\.(?:test|spec)\.[^.]+|Tests\.cs)$", re.IGNORECASE)
+AUTH_HEADER_RE = re.compile(r"\b(?:auth|authorization|security|access)\b", re.IGNORECASE)
 
 NON_IFACE_HEADING_RE = re.compile(
     r"\b(?:architectural\s+boundary|boundary|context|background|non[- ]goals?|out[- ]of[- ]scope|exclusions?|excluded|notes?|operational\s+notes|design\s+constraints|quality\s+attributes|migration|deprecated|history|rationale|alternatives?)\b",
@@ -215,34 +230,87 @@ def strip_c_comments(text: str, *, is_rust: bool = False) -> str:
     return "".join(out)
 
 
-def strip_asciidoc_comments(body: str) -> str:
-    """Strip AsciiDoc block comments (//// ... ////) and single-line comments (// ...) from contract body."""
-    cleaned = re.sub(
-        r"^[ \t]*/{4,}[ \t]*\r?\n(?:.*?\r?\n)?[ \t]*/{4,}[ \t]*$",
-        "",
-        body,
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    return re.sub(r"^[ \t]*//[^\r\n]*$", "", cleaned, flags=re.MULTILINE)
+def load_contract_mapping_file(
+    doc: SpecDocument,
+    spec_file: Path,
+    protocol_label: str,
+    report: ValidationReport,
+) -> dict[str, Any] | None:
+    """Load a YAML/JSON contract ``specification_file`` and verify that its root value is a mapping."""
+    try:
+        data = safe_load_yaml(spec_file.read_text(encoding="utf-8"))
+    except (OSError, YamlError) as exc:
+        report.broken_references.append(
+            f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
+        )
+        return None
+    if not isinstance(data, dict):
+        report.broken_references.append(
+            f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' root must be a mapping"
+        )
+        return None
+    return data
+
+
+def _is_auth_header_cell(cell: str) -> bool:
+    """Return True when ``cell`` is a table header label for an authorization column (never a route path or call)."""
+    if not cell or cell.startswith(("/", "[", "@")):
+        return False
+    if re.match(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/", cell):
+        return False
+    if re.search(r"\b(?:security|depends|authorize|requireauthorization)\s*\(", cell, re.IGNORECASE):
+        return False
+    return bool(AUTH_HEADER_RE.search(cell))
+
+
+def iter_section_lines_with_auth_column(
+    sec_chunk: str,
+    is_first_row_data_fn: Callable[[list[str], str], bool],
+) -> Iterator[tuple[str, list[str] | None, str]]:
+    """Yield ``(raw_line, clean_table_cells_or_None, auth_cell)`` while preserving headerless ``|===`` row 1."""
+    in_table = False
+    auth_col_idx: int | None = None
+    header_seen = False
+    for raw_line in sec_chunk.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("|==="):
+            in_table = not in_table
+            auth_col_idx = None
+            header_seen = False
+            continue
+        if stripped.startswith("|"):
+            clean_cells = [c.strip().strip("`*") for c in stripped.split("|")[1:]]
+            if in_table and not header_seen:
+                header_seen = True
+                for idx, c in enumerate(clean_cells):
+                    if _is_auth_header_cell(c):
+                        auth_col_idx = idx
+                        break
+                if auth_col_idx is not None or not is_first_row_data_fn(clean_cells, stripped):
+                    continue
+            auth_cell = (
+                clean_cells[auth_col_idx] if auth_col_idx is not None and auth_col_idx < len(clean_cells) else ""
+            )
+            yield raw_line, clean_cells, auth_cell
+        else:
+            yield raw_line, None, ""
 
 
 def iter_contract_interface_sections(body: str) -> list[str]:
-    """Return body sections eligible for reverse phantom-entry checks (excluding boundary/non-goal/out-of-scope H2 sections)."""
+    """Return body sections eligible for reverse phantom-entry checks (preserving single-H2 contracts)."""
     stripped = strip_fenced_code_blocks(body)
-    h2_matches = list(re.finditer(r"(?m)^==\s+([^\r\n]+)$", stripped))
-    if not h2_matches:
+    scanned, has_h2 = scan_asciidoc_h2_sections(stripped)
+    if not has_h2:
         return [stripped]
-    sections: list[str] = []
-    if h2_matches[0].start() > 0:
-        preamble = stripped[: h2_matches[0].start()]
-        if preamble.strip():
-            sections.append(preamble)
-    for idx, hm in enumerate(h2_matches):
-        if NON_IFACE_HEADING_RE.search(hm.group(1).strip()):
+    preamble_chunks = [content for heading, content in scanned if not heading and content]
+    h2_items = [(heading, content) for heading, content in scanned if heading]
+    sections: list[str] = list(preamble_chunks)
+    for heading, content in h2_items:
+        if (len(h2_items) > 1 or sections) and NON_IFACE_HEADING_RE.search(heading):
             continue
-        start = hm.end()
-        end = h2_matches[idx + 1].start() if idx + 1 < len(h2_matches) else len(stripped)
-        sections.append(stripped[start:end])
+        sections.append(content)
     return sections
 
 
@@ -267,18 +335,26 @@ def collect_protocol_source_files(
                 seen.add(target)
                 files.append(target)
         elif target.is_dir():
+            _, target_repo_root = resolve_spec_and_repo_roots(None, target)
+            resolved_repo = target_repo_root.resolve() if target_repo_root.exists() else None
             for root_s, dirnames, filenames in os.walk(target):
+                cur_dir = Path(root_s)
+                is_repo_top = resolved_repo is not None and cur_dir.resolve() == resolved_repo
                 dirnames[:] = sorted(
                     d
                     for d in dirnames
                     if d not in PROTOCOL_SKIP_DIRS
                     and not d.startswith(".")
-                    and (not skip_tests or d.lower() not in _TEST_DIR_NAMES)
+                    and not is_dotnet_bin_dir(cur_dir / d)
+                    and (not skip_tests or not _is_test_dir_segment(d, allow_root_names=is_repo_top))
                 )
                 for fn in sorted(filenames):
-                    if skip_tests and _TEST_FILE_RE.search(fn):
+                    cand = cur_dir / fn
+                    if skip_tests and (
+                        is_polyglot_test_file(cand, repo_root=resolved_repo)
+                        or is_polyglot_test_file(cand.relative_to(target))
+                    ):
                         continue
-                    cand = Path(root_s) / fn
                     if _matches_ext(cand) and cand not in seen:
                         seen.add(cand)
                         files.append(cand)

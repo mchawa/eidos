@@ -20,19 +20,17 @@ from typing import Any
 
 from eidos.core.index.ast_diff import AST_DIFF_EXTS
 from eidos.core.index.ast_indexer import AstGrepIndexer, get_ast_indexer
-from eidos.core.index.ast_preprocess import _parse_python_ast
+from eidos.core.index.ast_preprocess import _collect_ast_non_comment_idents_optional, _parse_python_ast
 from eidos.core.index.code_graph import (
-    build_module_to_file_map,
-    build_php_composer_context_from_db,
-    discover_go_module_roots,
-    discover_rust_crate_map,
+    build_polyglot_import_context,
     resolve_import_target_files,
 )
+from eidos.core.index.storage import iter_sqlite_chunks
+from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import normalize_rel_path
 from eidos.vcs.structural import _clean_symbol_name
 
 _MIN_SYMBOL_TOKEN_LEN = 3
-_SQLITE_IN_CHUNK = 400
 _NAMESPACE_EXTS = (".cs", ".java", ".kt", ".kts")
 _BARREL_FILENAMES = frozenset(
     {
@@ -312,22 +310,19 @@ def _load_file_tokens(conn: Any, file_paths: Iterable[str]) -> dict[str, set[str
     if not target_set:
         return {}
     tokens_by_file: dict[str, set[str]] = {}
-    if len(target_set) <= _SQLITE_IN_CHUNK:
-        chunk = sorted(target_set)
+    for chunk in iter_sqlite_chunks(sorted(target_set)):
         placeholders = ",".join("?" for _ in chunk)
         rows = conn.execute(
             f"SELECT rel_path, tokens FROM file_tokens_fts WHERE rel_path IN ({placeholders});",
-            chunk,
+            tuple(chunk),
         ).fetchall()
-    else:
-        rows = conn.execute("SELECT rel_path, tokens FROM file_tokens_fts WHERE doc_type = 'code/source';").fetchall()
-    for row in rows:
-        rel = _norm_path(str(row["rel_path"] or ""))
-        if rel not in target_set:
-            continue
-        raw_tokens = str(row["tokens"] or "")
-        if raw_tokens:
-            tokens_by_file[rel] = set(raw_tokens.split())
+        for row in rows:
+            rel = _norm_path(str(row["rel_path"] or ""))
+            if rel not in target_set:
+                continue
+            raw_tokens = str(row["tokens"] or "")
+            if raw_tokens:
+                tokens_by_file[rel] = set(raw_tokens.split())
     return tokens_by_file
 
 
@@ -363,6 +358,7 @@ def find_untouched_consumers(
     smap: Any,
     symbol_diffs: dict[str, Any],
     all_changed_files: Iterable[str] = (),
+    repo_config: Any = None,
 ) -> list[dict[str, Any]]:
     """Find untouched governed source files outside the diff importing and referencing modified symbols.
 
@@ -417,27 +413,24 @@ def find_untouched_consumers(
             if doc_id and doc_id != "source" and norm_fp not in file_owner:
                 file_owner[norm_fp] = doc_id
 
-    module_to_file = build_module_to_file_map(known_files)
     idx_root = Path(idx.root) if getattr(idx, "root", None) is not None else None
-    go_modules = discover_go_module_roots(idx_root, known_files)
-    go_files_by_dir: dict[str, list[str]] = {}
-    for kf in sorted(known_files):
-        if kf.endswith(".go") and not kf.endswith("_test.go"):
-            go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
-    rust_crates = discover_rust_crate_map(idx_root, known_files)
-    php_ctx = build_php_composer_context_from_db(conn, idx_root, known_files)
+    idx_eidos_raw = getattr(idx, "eidos_dir", None)
+    idx_eidos = (
+        Path(idx_eidos_raw) if idx_eidos_raw is not None else (idx_root / "eidos" if idx_root is not None else None)
+    )
+    eff_cfg = (
+        repo_config
+        if repo_config is not None
+        else (
+            load_repo_config_with_errors(eidos_dir=idx_eidos, repo_root=idx_root)[0] if idx_root is not None else None
+        )
+    )
+    poly_ctx = build_polyglot_import_context(conn, repo_root=idx_root, repo_config=eff_cfg, known_files=known_files)
+    go_files_by_dir = poly_ctx.go_files_by_dir
 
     # Namespace index for C#, Java, and Kotlin files (including namespaces extracted from deleted files).
-    ns_to_files: dict[str, set[str]] = {}
-    file_declared_ns: dict[str, set[str]] = {}
-    for row in conn.execute(
-        "SELECT symbol, file_path FROM code_symbols WHERE kind = 'namespace' AND is_primary = 1 AND is_test = 0;"
-    ).fetchall():
-        ns_name = str(row["symbol"] or "").strip()
-        ns_file = _norm_path(str(row["file_path"] or ""))
-        if ns_name and ns_file:
-            ns_to_files.setdefault(ns_name, set()).add(ns_file)
-            file_declared_ns.setdefault(ns_file, set()).add(ns_name)
+    ns_to_files: dict[str, set[str]] = {k: set(v) for k, v in poly_ctx.ns_to_files.items()}
+    file_declared_ns: dict[str, set[str]] = {k: set(v) for k, v in poly_ctx.file_declared_ns.items()}
     for norm_cf, summary in summaries.items():
         for ns_name in summary.deleted_namespaces:
             ns_to_files.setdefault(ns_name, set()).add(norm_cf)
@@ -464,13 +457,13 @@ def find_untouched_consumers(
         dst_files = resolve_import_target_files(
             src_file,
             imp,
-            known_files,
-            module_to_file,
-            repo_root=idx_root,
-            go_modules=go_modules,
+            poly_ctx.known_files,
+            poly_ctx.module_to_file,
+            repo_root=poly_ctx.repo_root,
+            go_modules=poly_ctx.go_modules,
             go_files_by_dir=go_files_by_dir,
-            rust_crates=rust_crates,
-            php_context=php_ctx,
+            rust_crates=poly_ctx.rust_crates,
+            php_context=poly_ctx.php_context,
         )
         if dst_files:
             is_pkg_import = src_file.endswith(".go")
@@ -520,9 +513,7 @@ def find_untouched_consumers(
     tokens_by_file = _load_file_tokens(conn, candidate_token_files)
     refs_by_file: dict[str, dict[str, list[int]]] = {}
     try:
-        cand_list = sorted(candidate_token_files)
-        for batch_i in range(0, len(cand_list), 400):
-            batch = cand_list[batch_i : batch_i + 400]
+        for batch in iter_sqlite_chunks(sorted(candidate_token_files)):
             ph = ",".join("?" for _ in batch)
             for row in conn.execute(
                 f"""
@@ -541,32 +532,6 @@ def find_untouched_consumers(
         refs_by_file = {}
 
     _ast_ident_cache: dict[str, tuple[set[str], set[str]] | None] = {}
-    _IDENT_NODE_KINDS = (
-        "identifier",
-        "simple_identifier",
-        "property_identifier",
-        "field_identifier",
-        "type_identifier",
-        "shorthand_property_identifier",
-        "constant",
-        "name",
-    )
-    _SKIP_SUBTREE_KINDS = frozenset(
-        {
-            "comment",
-            "line_comment",
-            "block_comment",
-            "string",
-            "string_literal",
-            "line_string_literal",
-            "multi_line_string_literal",
-            "template_string",
-            "interpreted_string_literal",
-            "raw_string_literal",
-            "verbatim_string_literal",
-            "concatenated_string",
-        }
-    )
 
     def _collect_ast_non_comment_idents(src_file: str) -> tuple[set[str], set[str]] | None:
         """Return ``(idents, idents_lower)`` outside comments/strings using Tree-sitter (None if unreadable/unsupported)."""
@@ -576,8 +541,7 @@ def find_untouched_consumers(
             _ast_ident_cache[src_file] = None
             return None
         full_path = idx_root / src_file
-        lang = AstGrepIndexer.LANGUAGE_MAP.get(full_path.suffix.lower())
-        if not lang:
+        if full_path.suffix.lower() not in AstGrepIndexer.LANGUAGE_MAP:
             _ast_ident_cache[src_file] = None
             return None
         try:
@@ -585,41 +549,10 @@ def find_untouched_consumers(
         except OSError:
             _ast_ident_cache[src_file] = None
             return None
-        from ast_grep_py import SgRoot
-
-        from eidos.core.index.ast_preprocess import _extract_sfc_script_blocks
-
-        sg_lang = "tsx" if lang in ("vue", "svelte") else lang
-        blocks = [b for b, _ in _extract_sfc_script_blocks(raw_text)] if lang in ("vue", "svelte") else [raw_text]
-        idents: set[str] = set()
-        for blk in blocks:
-            try:
-                root_node = SgRoot(blk, sg_lang).root()
-            except (RuntimeError, ValueError):
-                _ast_ident_cache[src_file] = None
-                return None
-            for ik in _IDENT_NODE_KINDS:
-                try:
-                    found = root_node.find_all(kind=ik)
-                except RuntimeError:
-                    continue
-                for nd in found:
-                    # Skip identifiers nested inside comments/strings or module-only import paths (`import pkg.mod`)
-                    in_skipped = False
-                    anc = nd.parent()
-                    while anc is not None:
-                        ak = anc.kind()
-                        if ak in _SKIP_SUBTREE_KINDS:
-                            in_skipped = True
-                            break
-                        if ak == "import_statement" and sg_lang == "python":
-                            in_skipped = True
-                            break
-                        anc = anc.parent()
-                    if not in_skipped:
-                        txt = nd.text().strip()
-                        if txt:
-                            idents.add(txt)
+        idents = _collect_ast_non_comment_idents_optional(raw_text, full_path.suffix)
+        if idents is None:
+            _ast_ident_cache[src_file] = None
+            return None
         pair = (idents, {ident.lower() for ident in idents})
         _ast_ident_cache[src_file] = pair
         return pair

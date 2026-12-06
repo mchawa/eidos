@@ -18,7 +18,8 @@ from eidos.core.index.ast_diff import (
 )
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.ast_preprocess import _parse_python_ast
-from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
+from eidos.core.spec.parser import strip_asciidoc_comments
 from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
 from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS, expand_brace_globs, is_dotnet_bin_dir
 
@@ -63,36 +64,52 @@ def _iter_module_scope_stmts(stmts: list[ast.stmt]):
             yield stmt
 
 
+def resolve_all_source_paths(repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]:
+    """Resolve a non-``.adoc`` source path or glob pattern (including ``{a,b}`` brace globs) to all matching paths."""
+    p = raw_path.strip()
+    if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc"):
+        return []
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for expanded in expand_brace_globs(p):
+        if not any(ch in expanded for ch in ("*", "?")):
+            matched_literal = False
+            for base in (repo_root, root_dir):
+                cand = base / expanded
+                if cand.exists():
+                    if cand not in seen:
+                        seen.add(cand)
+                        resolved.append(cand)
+                    matched_literal = True
+                    break
+            if matched_literal:
+                continue
+        if any(ch in expanded for ch in ("*", "?", "[")):
+            matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
+            for m in matches:
+                if m not in seen:
+                    seen.add(m)
+                    resolved.append(m)
+    return resolved
+
+
+def resolve_source_path(repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:
+    """Resolve a non-``.adoc`` source path or glob pattern against ``repo_root`` or ``root_dir``."""
+    matches = resolve_all_source_paths(repo_root, root_dir, raw_path)
+    return matches[0] if matches else None
+
+
 class PublicSurfaceValidator:
     """Verifies backticked == Public Surface symbols in active CNT-* and CMP-* specs against disk ASTs."""
 
     @staticmethod
     def _resolve_source_path(repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:
         """Resolve a non-.adoc source path or glob pattern (including {a,b} brace globs) against repo_root or root_dir."""
-        p = raw_path.strip()
-        if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc"):
-            return None
-        for expanded in expand_brace_globs(p):
-            if not any(ch in expanded for ch in ("*", "?")):
-                for base in (repo_root, root_dir):
-                    cand = base / expanded
-                    if cand.exists():
-                        return cand
-            if any(ch in expanded for ch in ("*", "?", "[")):
-                matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
-                if matches:
-                    return matches[0]
-        return None
+        return resolve_source_path(repo_root, root_dir, raw_path)
 
     @staticmethod
     def _strip_asciidoc_comments(body: str) -> str:
-        cleaned = re.sub(
-            r"^[ \t]*/{4,}[ \t]*\r?\n(?:.*?\r?\n)?[ \t]*/{4,}[ \t]*$",
-            "",
-            body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        return re.sub(r"^[ \t]*//[^\r\n]*$", "", cleaned, flags=re.MULTILINE)
+        return strip_asciidoc_comments(body)
 
     _PUBLIC_SURFACE_CACHE_MAX_ENTRIES: ClassVar[int] = 8192
     _PUBLIC_SURFACE_EXTRACTOR_VERSION: ClassVar[str] = PUBLIC_SURFACE_EXTRACTOR_VERSION
@@ -865,28 +882,7 @@ class PublicSurfaceValidator:
         r"\b(?:replaces?|replaced|removed|renamed|instead\s+of|rather\s+than|unlike|deprecated|legacy|rejected|formerly|e\.g\.|for\s+example|such\s+as|never|does\s+not|not\s+exist)\b",
         re.IGNORECASE,
     )
-    _PROSE_ENTITY_PREFIXES: ClassVar[frozenset[str]] = frozenset(
-        {
-            "SYS",
-            "ARCH",
-            "DOM",
-            "CAP",
-            "POL",
-            "PER",
-            "EXP",
-            "CNT",
-            "CMP",
-            "CTR",
-            "DS",
-            "UIC",
-            "SCR",
-            "CLT",
-            "FLOW",
-            "DLT",
-            "INV",
-            "DEC",
-        }
-    )
+    _PROSE_ENTITY_PREFIXES: ClassVar[frozenset[str]] = frozenset(p.rstrip("-") for p in ENTITY_ID_PREFIXES)
     _PROSE_EXTERNAL_TYPES: ClassVar[frozenset[str]] = frozenset(
         {
             "Path",
@@ -1011,29 +1007,14 @@ class PublicSurfaceValidator:
     def _resolve_entry_code_files(self, raw_sp: str, repo_root: Path, root_dir: Path) -> list[Path]:
         """Resolve a single source_path entry (file, directory, or glob/brace-glob) to deduplicated AST code files."""
         p = raw_sp.strip()
-        if (
-            not p
-            or p.upper() in ("N/A", "TBD", "NONE")
-            or p.endswith((".adoc", ".md", ".toml", ".yaml", ".yml", ".json"))
-        ):
+        if p.endswith((".md", ".toml", ".yaml", ".yml", ".json")):
             return []
         found: list[Path] = []
-        for expanded in expand_brace_globs(p):
-            if not any(ch in expanded for ch in ("*", "?")):
-                resolved = self._resolve_source_path(repo_root, root_dir, expanded)
-                if resolved is not None:
-                    if resolved.is_file() and resolved.suffix.lower() in AST_DIFF_EXTS:
-                        found.append(resolved)
-                    elif resolved.is_dir():
-                        found.extend(self._iter_public_surface_code_files(resolved))
-                    continue
-            if any(ch in expanded for ch in ("*", "?", "[")):
-                matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
-                for m_path in matches:
-                    if m_path.is_file() and m_path.suffix.lower() in AST_DIFF_EXTS:
-                        found.append(m_path)
-                    elif m_path.is_dir():
-                        found.extend(self._iter_public_surface_code_files(m_path))
+        for m_path in resolve_all_source_paths(repo_root, root_dir, p):
+            if m_path.is_file() and m_path.suffix.lower() in AST_DIFF_EXTS:
+                found.append(m_path)
+            elif m_path.is_dir():
+                found.extend(self._iter_public_surface_code_files(m_path))
         return list(dict.fromkeys(found))
 
     @staticmethod

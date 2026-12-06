@@ -8,6 +8,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { requestSpecNavigation } from "@/lib/specNav";
+import { cn } from "@/lib/utils";
 import {
   formatDisplayTitle,
   formatHumanProse,
@@ -40,16 +41,41 @@ export function getAnchoredActiveMemories(
   });
 }
 
-function FreshnessIcon({ freshness }: { freshness?: string }) {
+export function MemoryFreshnessIcon({
+  freshness,
+  className = "h-3 w-3 shrink-0",
+  inheritColor = false,
+}: {
+  freshness?: string;
+  className?: string;
+  inheritColor?: boolean;
+}) {
   switch ((freshness || "fresh").toLowerCase()) {
     case "stale":
-      return <AlertTriangle aria-hidden="true" className="h-3 w-3 text-amber-500 shrink-0" />;
+      return (
+        <AlertTriangle
+          aria-hidden="true"
+          className={cn(!inheritColor && "text-amber-500", className)}
+        />
+      );
     case "expired":
-      return <Clock aria-hidden="true" className="h-3 w-3 text-rose-500 shrink-0" />;
+      return (
+        <Clock aria-hidden="true" className={cn(!inheritColor && "text-rose-500", className)} />
+      );
     case "unverifiable":
-      return <HelpCircle aria-hidden="true" className="h-3 w-3 text-slate-400 shrink-0" />;
+      return (
+        <HelpCircle
+          aria-hidden="true"
+          className={cn(!inheritColor && "text-slate-400", className)}
+        />
+      );
     default:
-      return <CheckCircle2 aria-hidden="true" className="h-3 w-3 text-emerald-500 shrink-0" />;
+      return (
+        <CheckCircle2
+          aria-hidden="true"
+          className={cn(!inheritColor && "text-emerald-500", className)}
+        />
+      );
   }
 }
 
@@ -102,7 +128,7 @@ export function EntityMemoriesStrip({
               title={tooltip}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-500/10 hover:bg-teal-500/20 text-foreground border border-teal-500/25 text-[11px] font-medium transition-colors cursor-pointer max-w-full"
             >
-              <FreshnessIcon freshness={mem.freshness} />
+              <MemoryFreshnessIcon freshness={mem.freshness} />
               <span className="truncate max-w-[260px]">{title}</span>
               <span className="text-[10px] text-muted-foreground shrink-0">
                 {freshnessLabel}

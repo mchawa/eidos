@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.ast_preprocess import (
-    _RUST_LIFETIME_AT_START_RE,
     CodeSymbol,
     _extract_sfc_script_blocks,
+    _skip_cs_special_string,
+    blank_comments_outside_strings,
 )
 
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
@@ -40,78 +41,17 @@ class HttpEndpointMeta:
 def _blank_comments_outside_strings(
     content: str,
     *,
-    hash_comments: bool,
+    hash_comments: bool = False,
     rust_lifetimes: bool | None = None,
+    ext: str = "",
 ) -> str:
-    """Blank line/block comments outside quoted strings while preserving exact 1-based line offsets."""
-    out: list[str] = []
-    n = len(content)
-    i = 0
-    in_q: str | None = None
-    triple_q: str | None = None
-    check_rust_lt = (not hash_comments) if rust_lifetimes is None else rust_lifetimes
-    while i < n:
-        ch = content[i]
-        if triple_q is not None:
-            if content.startswith(triple_q, i):
-                out.append(triple_q)
-                i += 3
-                triple_q = None
-            else:
-                out.append(ch)
-                i += 1
-            continue
-        if in_q is not None:
-            if ch == "\\" and i + 1 < n:
-                out.append(content[i : i + 2])
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-            out.append(ch)
-            i += 1
-            continue
-        if hash_comments and (content.startswith('"""', i) or content.startswith("'''", i)):
-            triple_q = content[i : i + 3]
-            out.append(triple_q)
-            i += 3
-            continue
-        if ch in ("'", '"', "`"):
-            if check_rust_lt and ch == "'":
-                m_lt = _RUST_LIFETIME_AT_START_RE.match(content[i : i + 64])
-                if m_lt is not None and not content.startswith("://", i + m_lt.end()):
-                    out.append(ch)
-                    i += 1
-                    continue
-            in_q = ch
-            out.append(ch)
-            i += 1
-            continue
-        if hash_comments and ch == "#":
-            while i < n and content[i] not in ("\n", "\r"):
-                out.append(" ")
-                i += 1
-            continue
-        if not hash_comments and ch == "/" and i + 1 < n:
-            nxt = content[i + 1]
-            if nxt == "/":
-                while i < n and content[i] not in ("\n", "\r"):
-                    out.append(" ")
-                    i += 1
-                continue
-            if nxt == "*":
-                out.append("  ")
-                i += 2
-                while i < n and not content.startswith("*/", i):
-                    out.append(content[i] if content[i] in ("\n", "\r") else " ")
-                    i += 1
-                if i < n:
-                    out.append("  ")
-                    i += 2
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    """Blank line/block comments outside quoted/verbatim strings while preserving exact 1-based line offsets."""
+    return blank_comments_outside_strings(
+        content,
+        ext=ext,
+        hash_comments=hash_comments,
+        rust_lifetimes=rust_lifetimes,
+    )
 
 
 def normalize_http_route_path(raw_path: str) -> str:
@@ -127,7 +67,7 @@ def normalize_http_route_path(raw_path: str) -> str:
     s = re.sub(r"\$\{[^}]+\}", "{*}", s)
     s = re.sub(r"<[^>/]+>", "{*}", s)
     s = re.sub(r"\[\[\.\.\.[^\]]+\]\]|\[\.\.\.[^\]]+\]|\[[^\]]+\]", "{*}", s)
-    s = re.sub(r"\{[^}/]+\}", "{*}", s)
+    s = re.sub(r"\{+[^}/]+\}+", "{*}", s)
     if not s.startswith("/"):
         return ""
     segs: list[str] = []
@@ -160,11 +100,79 @@ def _join_http_paths(prefix: str, subpath: str) -> str:
     return normalize_http_route_path(f"{p_clean}{s_clean}")
 
 
+def _skip_cs_verbatim_string(text: str, pos: int) -> int:
+    """If ``text[pos:]`` starts a C# verbatim or raw string literal, return index past closing delimiter, else ``-1``."""
+    return _skip_cs_special_string(text, pos)
+
+
+def _scan_triple_quoted_end(text: str, pos: int, quote3: str) -> int:
+    """Return index past closing ``quote3`` starting at ``pos`` honoring ``\\`` escapes, or ``-1``."""
+    i = pos + 3
+    n = len(text)
+    while i < n:
+        if text[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text.startswith(quote3, i):
+            return i + 3
+        i += 1
+    return -1
+
+
 def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
     """Return (inner_text, is_template_or_fstring) if tok is a string literal, else (None, False)."""
     t = tok.strip()
+    if not t:
+        return None, False
+    if t.startswith(('$@"', '@$"', '@"')) and t.endswith('"') and _skip_cs_verbatim_string(t, 0) == len(t):
+        pref_len = 3 if t[0] != "@" else 2
+        if len(t) >= pref_len + 1:
+            return t[pref_len:-1].replace('""', '"'), (pref_len == 3)
+    nt = len(t)
+    if t[:4] in ('f"""', 'F"""', "f'''", "F'''"):
+        q3 = t[1:4]
+        if _scan_triple_quoted_end(t, 1, q3) == nt:
+            inner = t[4:-3]
+            if "\n" in inner or "\r" in inner:
+                inner = inner.strip("\r\n").strip()
+            return inner, True
+        return None, False
+    if t.startswith("'''"):
+        if _scan_triple_quoted_end(t, 0, "'''") == nt:
+            inner = t[3:-3]
+            if "\n" in inner or "\r" in inner:
+                inner = inner.strip("\r\n").strip()
+            return inner, False
+        return None, False
+    j = 0
+    while j < nt and t[j] == "$":
+        j += 1
+    q_start = j
+    while j < nt and t[j] == '"':
+        j += 1
+    q_len = j - q_start
+    if q_len >= 3:
+        if q_start == 0 and q_len == 6 and nt == 6:
+            return "", False
+        if q_start == 0 and q_len == 3:
+            if (
+                nt >= 6
+                and t.endswith('"""')
+                and (_scan_triple_quoted_end(t, 0, '"""') == nt or _skip_cs_verbatim_string(t, 0) == nt)
+            ):
+                inner = t[3:-3]
+                if "\n" in inner or "\r" in inner:
+                    inner = inner.strip("\r\n").strip()
+                return inner, False
+            return None, False
+        if nt >= j + q_len and t.endswith('"' * q_len) and _skip_cs_verbatim_string(t, 0) == nt:
+            inner = t[j : nt - q_len]
+            if "\n" in inner or "\r" in inner:
+                inner = inner.strip("\r\n").strip()
+            return inner, (q_start > 0)
+        return None, False
     is_tmpl = False
-    if t.startswith(("f'", 'f"', "F'", 'F"')):
+    if t.startswith(("f'", 'f"', "F'", 'F"', "$'", '$"')):
         is_tmpl = True
         t = t[1:]
     elif t.startswith("`") and t.endswith("`") and len(t) >= 2:
@@ -188,7 +196,7 @@ def _expand_template_text(text: str, consts: dict[str, str]) -> str:
         return consts.get(inner, "{*}")
 
     res = re.sub(r"\$\{([^}]+)\}", _sub_js, text)
-    return re.sub(r"\{([^}/]+)\}", _sub_py, res)
+    return re.sub(r"\{+([^{}/]+)\}+", _sub_py, res)
 
 
 def _eval_url_expr(
@@ -211,7 +219,7 @@ def _eval_url_expr(
         resolved = _expand_template_text(tmpl, local_consts)
         return _join_http_paths(base_prefix, resolved) if base_prefix else normalize_http_route_path(resolved)
 
-    if "+" in raw and not (raw.startswith(("`", "f'", 'f"')) and raw.endswith(("`", "'", '"'))):
+    if "+" in raw and not (raw.startswith(("`", "f'", 'f"', "F'", 'F"', '$"', "$'")) and raw.endswith(("`", "'", '"'))):
         parts = [p.strip() for p in re.split(r"\+", raw) if p.strip()]
         if len(parts) >= 2:
             acc: list[str] = []
@@ -332,29 +340,61 @@ def _enclosing_parent_at_line(symbols: list[CodeSymbol], line_no: int) -> str | 
     return best.name if best is not None else None
 
 
-def _split_top_level_args(arg_str: str) -> list[str]:
+def _split_top_level_args(arg_str: str, *, is_csharp: bool = False) -> list[str]:
     parts: list[str] = []
     cur: list[str] = []
     depth = 0
     in_q: str | None = None
+    triple_q: str | None = None
     esc = False
-    for ch in arg_str:
+    i = 0
+    n = len(arg_str)
+    while i < n:
+        ch = arg_str[i]
         if esc:
             cur.append(ch)
             esc = False
+            i += 1
             continue
-        if ch == "\\":
+        if triple_q is not None:
+            if ch == "\\" and i + 1 < n:
+                cur.append(arg_str[i : i + 2])
+                i += 2
+                continue
+            if arg_str.startswith(triple_q, i):
+                cur.append(triple_q)
+                triple_q = None
+                i += 3
+                continue
             cur.append(ch)
-            esc = True
+            i += 1
             continue
         if in_q is not None:
+            if ch == "\\":
+                cur.append(ch)
+                esc = True
+                i += 1
+                continue
             cur.append(ch)
             if ch == in_q:
                 in_q = None
+            i += 1
+            continue
+        if is_csharp:
+            v_end = _skip_cs_verbatim_string(arg_str, i)
+            if v_end != -1:
+                cur.append(arg_str[i:v_end])
+                i = v_end
+                continue
+        elif arg_str.startswith(('"""', "'''"), i):
+            triple_q = arg_str[i : i + 3]
+            cur.append(triple_q)
+            i += 3
             continue
         if ch in ("'", '"', "`"):
             in_q = ch
             cur.append(ch)
+            i += 1
             continue
         if ch in "([{":
             depth += 1
@@ -363,35 +403,63 @@ def _split_top_level_args(arg_str: str) -> list[str]:
         elif ch == "," and depth == 0:
             parts.append("".join(cur).strip())
             cur = []
+            i += 1
             continue
         cur.append(ch)
+        i += 1
     tail = "".join(cur).strip()
     if tail:
         parts.append(tail)
     return parts
 
 
-def _extract_balanced_call_args(text: str, open_paren_idx: int) -> tuple[str, int]:
+def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bool = False) -> tuple[str, int]:
     """Return (inside_parens_text, close_paren_idx) starting at '(' index, or ('', -1)."""
     if open_paren_idx < 0 or open_paren_idx >= len(text) or text[open_paren_idx] != "(":
         return "", -1
     depth = 0
     in_q: str | None = None
+    triple_q: str | None = None
     esc = False
-    for idx in range(open_paren_idx, len(text)):
+    idx = open_paren_idx
+    n = len(text)
+    while idx < n:
         ch = text[idx]
         if esc:
             esc = False
+            idx += 1
             continue
-        if ch == "\\":
-            esc = True
+        if triple_q is not None:
+            if ch == "\\" and idx + 1 < n:
+                idx += 2
+                continue
+            if text.startswith(triple_q, idx):
+                triple_q = None
+                idx += 3
+                continue
+            idx += 1
             continue
         if in_q is not None:
+            if ch == "\\":
+                esc = True
+                idx += 1
+                continue
             if ch == in_q:
                 in_q = None
+            idx += 1
+            continue
+        if is_csharp:
+            v_end = _skip_cs_verbatim_string(text, idx)
+            if v_end != -1:
+                idx = v_end
+                continue
+        elif text.startswith(('"""', "'''"), idx):
+            triple_q = text[idx : idx + 3]
+            idx += 3
             continue
         if ch in ("'", '"', "`"):
             in_q = ch
+            idx += 1
             continue
         if ch == "(":
             depth += 1
@@ -399,6 +467,7 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int) -> tuple[str, in
             depth -= 1
             if depth == 0:
                 return text[open_paren_idx + 1 : idx], idx
+        idx += 1
     return "", -1
 
 
@@ -433,6 +502,7 @@ def _extract_polyglot_http_endpoints(
         ".kt",
         ".kts",
         ".cs",
+        ".csx",
     }
     if suffix not in supported or not content:
         return []
@@ -471,14 +541,10 @@ def _extract_polyglot_http_endpoints(
             return []
         if suffix in (".java", ".kt", ".kts") and "Mapping" not in content:
             return []
-        if suffix == ".cs" and "Http" not in content and ".Map" not in content:
+        if suffix in (".cs", ".csx") and "Http" not in content and ".Map" not in content:
             return []
 
-    cleaned = _blank_comments_outside_strings(
-        content,
-        hash_comments=(suffix == ".py"),
-        rust_lifetimes=(suffix == ".rs"),
-    )
+    cleaned = blank_comments_outside_strings(content, suffix)
     consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
     struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
     results: list[CodeSymbol] = []
@@ -726,35 +792,60 @@ def _extract_polyglot_http_endpoints(
 
     # 6. Java / Kotlin: Spring @RequestMapping + @GetMapping/@PostMapping/...
     if suffix in (".java", ".kt", ".kts"):
+
+        def _extract_spring_mapping_path(args_s: str) -> str:
+            for arg in _split_top_level_args(args_s):
+                item = arg.strip()
+                if not item:
+                    continue
+                if "=" in item:
+                    k, v = item.split("=", 1)
+                    if k.strip() not in ("value", "path"):
+                        continue
+                    item = v.strip()
+                if len(item) >= 2 and ((item[0] == "{" and item[-1] == "}") or (item[0] == "[" and item[-1] == "]")):
+                    inner_items = _split_top_level_args(item[1:-1])
+                    item = inner_items[0].strip() if inner_items else ""
+                lit, is_t = _unquote_str_token(item)
+                if lit is not None:
+                    return _expand_template_text(lit, consts) if is_t else lit
+            return ""
+
         cls_prefixes: dict[str, str] = {}
         for cls_sym in [s for s in struct_syms if s.kind == "class"]:
             cls_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
             win = cleaned[max(0, cls_idx - 260) : cls_idx + 200]
-            m_rm = re.search(r"@RequestMapping\s*\(([^)]*)\)", win)
+            m_rm = re.search(r"@RequestMapping\s*\(", win)
             if m_rm:
-                m_val = re.search(r"(?:(?:value|path)\s*=\s*)?\"([^\"]+)\"", m_rm.group(1))
-                cls_prefixes[cls_sym.name] = m_val.group(1) if m_val else ""
+                rm_args, _ = _extract_balanced_call_args(win, m_rm.end() - 1)
+                cls_prefixes[cls_sym.name] = _extract_spring_mapping_path(rm_args)
 
-        for m_sp in re.finditer(r"@(Get|Post|Put|Patch|Delete)Mapping(?:\s*\(([^)]*)\))?", cleaned):
+        for m_sp in re.finditer(r"@(Get|Post|Put|Patch|Delete)Mapping\b", cleaned):
             line_no = cleaned.count("\n", 0, m_sp.start()) + 1
             parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
-            args_s = m_sp.group(2) or ""
-            m_val = re.search(r"(?:(?:value|path)\s*=\s*)?\"([^\"]*)\"", args_s)
-            sub_p = m_val.group(1) if m_val else ""
+            m_open = re.match(r"\s*\(", cleaned[m_sp.end() :])
+            if m_open:
+                args_s, end_idx = _extract_balanced_call_args(cleaned, m_sp.end() + m_open.end() - 1)
+                if end_idx == -1:
+                    end_idx = m_sp.end()
+            else:
+                args_s, end_idx = "", m_sp.end()
+            sub_p = _extract_spring_mapping_path(args_s)
             full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-            _emit(m_sp.group(1), full_p, sub_p or "/", m_sp.start(), m_sp.end())
+            _emit(m_sp.group(1), full_p, sub_p or "/", m_sp.start(), end_idx)
 
-        for m_rm in re.finditer(r"@RequestMapping\s*\(([^)]*)\)", cleaned):
-            args_s = m_rm.group(1)
+        for m_rm in re.finditer(r"@RequestMapping\s*\(", cleaned):
+            args_s, end_idx = _extract_balanced_call_args(cleaned, m_rm.end() - 1)
+            if end_idx == -1:
+                continue
             m_meth = re.search(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)", args_s)
             if not m_meth:
                 continue
             line_no = cleaned.count("\n", 0, m_rm.start()) + 1
             parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
-            m_val = re.search(r"(?:(?:value|path)\s*=\s*)?\"([^\"]*)\"", args_s)
-            sub_p = m_val.group(1) if m_val else ""
+            sub_p = _extract_spring_mapping_path(args_s)
             full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-            _emit(m_meth.group(1), full_p, sub_p or "/", m_rm.start(), m_rm.end())
+            _emit(m_meth.group(1), full_p, sub_p or "/", m_rm.start(), end_idx)
         return results
 
     # 7. C# ASP.NET Core: [Route] + [HttpGet]/[HttpPost] + Minimal APIs MapGet/MapPost
@@ -781,20 +872,30 @@ def _scan_cs_attr_bracket(text: str, open_idx: int) -> int:
     depth = 0
     in_q: str | None = None
     esc = False
-    for idx in range(open_idx, len(text)):
+    idx = open_idx
+    n = len(text)
+    while idx < n:
         ch = text[idx]
         if esc:
             esc = False
-            continue
-        if ch == "\\":
-            esc = True
+            idx += 1
             continue
         if in_q is not None:
+            if ch == "\\":
+                esc = True
+                idx += 1
+                continue
             if ch == in_q:
                 in_q = None
+            idx += 1
+            continue
+        v_end = _skip_cs_verbatim_string(text, idx)
+        if v_end != -1:
+            idx = v_end
             continue
         if ch in ('"', "'"):
             in_q = ch
+            idx += 1
             continue
         if ch == "[":
             depth += 1
@@ -802,6 +903,7 @@ def _scan_cs_attr_bracket(text: str, open_idx: int) -> int:
             depth -= 1
             if depth == 0:
                 return idx
+        idx += 1
     return -1
 
 
@@ -809,7 +911,7 @@ def _parse_cs_authorize_args(args_str: str) -> tuple[list[str], list[str]]:
     """Extract (policies, roles) from a C# [Authorize(...)] argument list."""
     policies: list[str] = []
     roles: list[str] = []
-    for arg in _split_top_level_args(args_str):
+    for arg in _split_top_level_args(args_str, is_csharp=True):
         if "=" in arg:
             key, val = arg.split("=", 1)
             k = key.strip()
@@ -829,7 +931,7 @@ def _parse_cs_authorize_args(args_str: str) -> tuple[list[str], list[str]]:
 
 def _parse_cs_template_arg(args_str: str) -> str:
     """Extract the route template string literal from [Route(...)] or [HttpGet(...)]."""
-    for arg in _split_top_level_args(args_str):
+    for arg in _split_top_level_args(args_str, is_csharp=True):
         if "=" in arg:
             key, val = arg.split("=", 1)
             if key.strip() == "Template":
@@ -855,7 +957,7 @@ def _parse_cs_attr_block(
     roles: list[str] = []
     for b_start, b_end in brackets:
         inner = cleaned[b_start + 1 : b_end]
-        for raw_attr in _split_top_level_args(inner):
+        for raw_attr in _split_top_level_args(inner, is_csharp=True):
             item = raw_attr.strip()
             if not item:
                 continue
@@ -864,7 +966,7 @@ def _parse_cs_attr_block(
             paren_idx = item.find("(")
             if paren_idx != -1:
                 raw_name = item[:paren_idx].strip()
-                args_str, _ = _extract_balanced_call_args(item, paren_idx)
+                args_str, _ = _extract_balanced_call_args(item, paren_idx, is_csharp=True)
             else:
                 raw_name = item
                 args_str = ""
@@ -910,6 +1012,10 @@ def _collect_cs_attr_blocks(cleaned: str) -> list[list[tuple[int, int]]]:
             if ch == in_q:
                 in_q = None
             i += 1
+            continue
+        v_end = _skip_cs_verbatim_string(cleaned, i)
+        if v_end != -1:
+            i = v_end
             continue
         if ch in ('"', "'"):
             in_q = ch
@@ -960,12 +1066,12 @@ def _parse_cs_fluent_chain_auth(cleaned: str, start_idx: int) -> tuple[str | Non
         if not m_call:
             break
         method_name = m_call.group(1)
-        args_txt, close_p = _extract_balanced_call_args(cleaned, i + m_call.end() - 1)
+        args_txt, close_p = _extract_balanced_call_args(cleaned, i + m_call.end() - 1, is_csharp=True)
         if method_name == "AllowAnonymous":
             has_anon = True
         elif method_name == "RequireAuthorization":
             has_auth = True
-            for arg in _split_top_level_args(args_txt):
+            for arg in _split_top_level_args(args_txt, is_csharp=True):
                 lit, _ = _unquote_str_token(arg.strip())
                 if lit and lit.strip():
                     policies.append(lit.strip())
@@ -1075,7 +1181,7 @@ def collect_aspnet_core_controller_bases(
     for _fp, content in cs_files_content:
         if not content or "class " not in content:
             continue
-        cleaned = _blank_comments_outside_strings(content, hash_comments=False, rust_lifetimes=False)
+        cleaned = _blank_comments_outside_strings(content, hash_comments=False, rust_lifetimes=False, ext=".cs")
         for cname, info in _collect_cs_class_metadata(cleaned).items():
             existing = merged.get(cname)
             if existing is None:
@@ -1249,19 +1355,22 @@ def _extract_aspnet_core_endpoints(
                     )
 
     # 3. Extract Minimal API MapGroup + MapGet/MapPost/... + fluent .RequireAuthorization() / .AllowAnonymous().
+    cs_consts, _, _ = _collect_intra_file_url_env(cleaned, ".cs")
     map_groups: dict[str, tuple[str, str, tuple[str, ...]]] = {}
     for m_mg in re.finditer(
         r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\.MapGroup\s*\(",
         cleaned,
     ):
         var_name, parent_var = m_mg.group(1), m_mg.group(2)
-        args_txt, close_p = _extract_balanced_call_args(cleaned, m_mg.end() - 1)
-        args = _split_top_level_args(args_txt)
+        args_txt, close_p = _extract_balanced_call_args(cleaned, m_mg.end() - 1, is_csharp=True)
+        args = _split_top_level_args(args_txt, is_csharp=True)
         if not args:
             continue
-        raw_pref, _ = _unquote_str_token(args[0])
+        raw_pref, pref_is_t = _unquote_str_token(args[0])
         if raw_pref is None:
             continue
+        if pref_is_t:
+            raw_pref = _expand_template_text(raw_pref, cs_consts)
         p_pref, p_mode, p_pols = map_groups.get(parent_var, ("", "unannotated", ()))
         full_pref = _join_http_paths(p_pref, raw_pref)
         chain_mode, chain_pols = _parse_cs_fluent_chain_auth(cleaned, close_p + 1) if close_p != -1 else (None, [])
@@ -1279,15 +1388,16 @@ def _extract_aspnet_core_endpoints(
         cleaned,
     ):
         obj, verb = m_min.group(1), m_min.group(2).upper()
-        args_txt, close_p = _extract_balanced_call_args(cleaned, m_min.end() - 1)
-        args = _split_top_level_args(args_txt)
+        args_txt, close_p = _extract_balanced_call_args(cleaned, m_min.end() - 1, is_csharp=True)
+        args = _split_top_level_args(args_txt, is_csharp=True)
         if not args:
             continue
-        raw_p, _ = _unquote_str_token(args[0])
+        raw_p, p_is_t = _unquote_str_token(args[0])
         if raw_p is None:
             continue
+        expanded_p = _expand_template_text(raw_p, cs_consts) if p_is_t else raw_p
         g_pref, g_mode, g_pols = map_groups.get(obj, ("", "unannotated", ()))
-        norm_p = _join_http_paths(g_pref, raw_p)
+        norm_p = _join_http_paths(g_pref, expanded_p)
         if not norm_p:
             continue
         chain_mode, chain_pols = _parse_cs_fluent_chain_auth(cleaned, close_p + 1) if close_p != -1 else (None, [])
@@ -1606,10 +1716,10 @@ def extract_http_endpoints_with_metadata(
     if not content:
         return []
     suffix = p.suffix.lower()
-    if suffix == ".cs":
+    if suffix in (".cs", ".csx"):
         if "Http" not in content and ".Map" not in content:
             return []
-        cleaned = _blank_comments_outside_strings(content, hash_comments=False, rust_lifetimes=False)
+        cleaned = blank_comments_outside_strings(content, suffix)
         struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
         return _extract_aspnet_core_endpoints(cleaned, struct_syms, base_controllers=base_controllers)
 
@@ -1632,11 +1742,7 @@ def extract_http_endpoints_with_metadata(
         )
     if not out:
         return out
-    cleaned = _blank_comments_outside_strings(
-        content,
-        hash_comments=(suffix == ".py"),
-        rust_lifetimes=(suffix == ".rs"),
-    )
+    cleaned = blank_comments_outside_strings(content, suffix)
     if suffix in (".java", ".kt", ".kts"):
         return _enrich_spring_endpoint_auth(cleaned, struct_syms, out)
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
@@ -1670,9 +1776,9 @@ def _extract_polyglot_http_requests(
     seen: set[tuple[str, int]] = set()
 
     for block_text, line_offset in blocks:
-        cleaned = _blank_comments_outside_strings(
+        cleaned = blank_comments_outside_strings(
             block_text,
-            hash_comments=(suffix == ".py"),
+            suffix,
             rust_lifetimes=False,
         )
         consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)

@@ -36,8 +36,20 @@ from eidos.core.spec.models import (
     infer_entity_type_from_path,
     resolve_entity_prefix_meta,
 )
-from eidos.core.spec.parser import YamlError, safe_load_yaml
-from eidos.core.spec.surface_validator import PublicSurfaceValidator, _safe_glob
+from eidos.core.spec.parser import (
+    YamlError,
+    is_root_system_spec_file,
+    resolve_local_schema_ref,
+    safe_load_yaml,
+)
+from eidos.core.spec.surface_validator import (
+    PublicSurfaceValidator,
+    resolve_all_source_paths,
+    resolve_source_path,
+)
+from eidos.core.spec.surface_validator import (
+    _safe_glob as _safe_glob,
+)
 from eidos.core.workspace.assets import get_v1_schemas_dir
 from eidos.core.workspace.config import (
     CONFIG_FILENAME,
@@ -46,10 +58,7 @@ from eidos.core.workspace.config import (
     load_repo_config_with_errors,
     validate_config_file,
 )
-from eidos.core.workspace.project import (
-    expand_brace_globs,
-    resolve_spec_and_repo_roots,
-)
+from eidos.core.workspace.project import resolve_spec_and_repo_roots
 
 _ID_PATTERN_PREFIX_RE = re.compile(r"^\^?([A-Z][A-Z0-9]*-)")
 _DYNAMIC_ENTITY_ID_PREFIXES: set[str] = set(ENTITY_ID_PREFIXES)
@@ -298,8 +307,6 @@ class SpecValidator:
                     continue
             return str(res_fp).replace("\\", "/")
 
-        from eidos.core.spec.parser import _NON_ROOT_SPEC_SUBDIRS
-
         def _load_or_validate(fp: Path) -> SpecDocument | None:
             try:
                 rel_fp_parts = fp.resolve().relative_to(spec_root).parts
@@ -315,20 +322,7 @@ class SpecValidator:
                 st = fp.stat()
             except OSError:
                 return None
-            parent_lower = fp.parent.name.lower()
-            ancestor_lowers = [p.lower() for p in fp.parts[:-1]]
-            is_root_system = (
-                fp.name == "system.adoc"
-                and rel_fp_parts == ("system.adoc",)
-                and parent_lower not in _NON_ROOT_SPEC_SUBDIRS
-                and (
-                    parent_lower == "eidos"
-                    or (
-                        "eidos" not in ancestor_lowers
-                        and (not fp.parent.parent or fp.parent.parent.name.lower() not in _NON_ROOT_SPEC_SUBDIRS)
-                    )
-                )
-            )
+            is_root_system = rel_fp_parts == ("system.adoc",) and is_root_system_spec_file(fp)
             if st.st_size == 0 and is_root_system:
                 return None
 
@@ -692,24 +686,23 @@ class SpecValidator:
             return
 
         if "$ref" in schema_node:
-            ref_val = str(schema_node["$ref"])
-            if ref_val.startswith("#/$defs/"):
-                def_name = ref_val.split("/")[-1]
+            if str(schema_node["$ref"]).startswith("#/$defs/"):
                 root_schema = self.resolve_schema(doc) or {}
-                resolved_def = (root_schema.get("$defs") or {}).get(def_name)
-                if isinstance(resolved_def, dict):
-                    merged_node = {**resolved_def, **{k: v for k, v in schema_node.items() if k != "$ref"}}
-                    self._validate_schema_references(
-                        merged_node,
-                        value,
-                        field_path,
-                        doc,
-                        catalog_ids,
-                        report,
-                        entity_types,
-                        root_dir=root_dir,
-                        deprecated_severity=deprecated_severity,
-                    )
+                defs = root_schema.get("$defs")
+                if isinstance(defs, dict):
+                    merged_node = resolve_local_schema_ref(schema_node, defs)
+                    if "$ref" not in merged_node:
+                        self._validate_schema_references(
+                            merged_node,
+                            value,
+                            field_path,
+                            doc,
+                            catalog_ids,
+                            report,
+                            entity_types,
+                            root_dir=root_dir,
+                            deprecated_severity=deprecated_severity,
+                        )
             return
 
         ref_meta = schema_node.get("x-eidos-ref")
@@ -1215,36 +1208,11 @@ class SpecValidator:
 
     def _resolve_all_source_paths(self, repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]:
         """Resolve a non-.adoc source path or glob pattern (including {a,b} brace globs) to all matching paths."""
-        p = raw_path.strip()
-        if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc"):
-            return []
-        resolved: list[Path] = []
-        seen: set[Path] = set()
-        for expanded in expand_brace_globs(p):
-            if not any(ch in expanded for ch in ("*", "?")):
-                matched_literal = False
-                for base in (repo_root, root_dir):
-                    cand = base / expanded
-                    if cand.exists():
-                        if cand not in seen:
-                            seen.add(cand)
-                            resolved.append(cand)
-                        matched_literal = True
-                        break
-                if matched_literal:
-                    continue
-            if any(ch in expanded for ch in ("*", "?", "[")):
-                matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
-                for m in matches:
-                    if m not in seen:
-                        seen.add(m)
-                        resolved.append(m)
-        return resolved
+        return resolve_all_source_paths(repo_root, root_dir, raw_path)
 
     def _resolve_source_path(self, repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:
         """Resolve a non-.adoc source path or glob pattern (including {a,b} brace globs) against repo_root or root_dir."""
-        matches = self._resolve_all_source_paths(repo_root, root_dir, raw_path)
-        return matches[0] if matches else None
+        return resolve_source_path(repo_root, root_dir, raw_path)
 
     _TEST_SYMBOL_CACHE: ClassVar[dict[tuple[str, int, str], tuple[set[str], set[str]]]] = {}
 
@@ -1471,22 +1439,8 @@ class SpecValidator:
             if status in inactive_statuses:
                 continue
 
-            if doc.doc_type == "tech/container":
-                missing_sp = False
-                for raw_p in model.source_paths():
-                    if (
-                        raw_p.strip().upper() not in ("N/A", "TBD", "NONE")
-                        and self._resolve_source_path(repo_root, root_dir, raw_p) is None
-                    ):
-                        missing_sp = True
-                        report.broken_references.append(
-                            f"Broken source_path in {doc.file_path.name}: "
-                            f"Container '{doc.doc_id}' references '{raw_p}' which does not exist on disk"
-                        )
-                if not missing_sp:
-                    active_arch_docs.append(doc)
-                    _run_surface_check(doc)
-            elif doc.doc_type == "tech/component":
+            if doc.doc_type in ("tech/container", "tech/component"):
+                entity_label = "Container" if doc.doc_type == "tech/container" else "Component"
                 missing_sp = False
                 for raw_sp in model.source_paths():
                     if (
@@ -1496,7 +1450,7 @@ class SpecValidator:
                         missing_sp = True
                         report.broken_references.append(
                             f"Broken source_path in {doc.file_path.name}: "
-                            f"Component '{doc.doc_id}' references '{raw_sp}' which does not exist on disk"
+                            f"{entity_label} '{doc.doc_id}' references '{raw_sp}' which does not exist on disk"
                         )
                 if not missing_sp:
                     active_arch_docs.append(doc)

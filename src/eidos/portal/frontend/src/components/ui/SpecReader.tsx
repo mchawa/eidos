@@ -167,9 +167,10 @@ export function SpecReader({
       if (headings.length === 0) return;
 
       const containerTop =
-        scrollTarget instanceof Window
+        scrollTarget === window ||
+        typeof (scrollTarget as HTMLElement).getBoundingClientRect !== "function"
           ? 0
-          : scrollTarget.getBoundingClientRect().top;
+          : (scrollTarget as HTMLElement).getBoundingClientRect().top;
 
       for (let i = headings.length - 1; i >= 0; i--) {
         const el = headings[i];

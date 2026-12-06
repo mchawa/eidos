@@ -9,6 +9,7 @@ import re
 import sqlite3
 import tomllib
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,17 @@ import orjson
 from eidos.core.index.ast_indexer import AstGrepIndexer
 from eidos.core.index.ast_preprocess import CodeSymbol
 from eidos.core.index.http_linker import _derive_http_request_edges
-from eidos.core.index.storage import _resolve_conn_db_path, upsert_edge
+from eidos.core.index.storage import (
+    _resolve_conn_db_path,
+    build_spec_path_resolver,
+    is_active_entity_status,
+    iter_sqlite_chunks,
+    json_dumps,
+    parse_json_dict,
+    resolve_repo_root_from_conn,
+    upsert_edge,
+)
+from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _is_test_dir_segment,
@@ -28,19 +39,18 @@ from eidos.core.workspace.project import (
     is_excluded_by_config,
     is_polyglot_test_file,
     match_path_pattern,
+    matches_owned_paths,
+    normalize_rel_path,
 )
 
 _CODE_EXTS = frozenset(AstGrepIndexer.LANGUAGE_MAP.keys())
+_NAMESPACE_EXTS: tuple[str, ...] = (".cs", ".java", ".kt", ".kts")
 _FILE_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{3,}")
 
-
-def _json_dumps(data: Any) -> str:
-    return orjson.dumps(data, default=str).decode("utf-8")
+_json_dumps = json_dumps
 
 
 def _normalize_rel_path(path: str) -> str:
-    from eidos.core.workspace.project import normalize_rel_path
-
     return normalize_rel_path(path, strip_leading_slash=False, strip_trailing_slash=True)
 
 
@@ -74,11 +84,8 @@ class _CodeOwnershipResolver:
         self._component_patterns: list[tuple[str, str]] = []
         self._declared_by: dict[str, set[str]] = {}
         for row in conn.execute("SELECT id, data_json FROM entities WHERE type = 'tech/component' ORDER BY id;"):
-            try:
-                fm = orjson.loads(row["data_json"])
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(fm, dict):
+            fm = parse_json_dict(row["data_json"])
+            if not fm:
                 continue
             raw = fm.get("source_path")
             paths = raw if isinstance(raw, list) else ([raw] if raw else [])
@@ -292,12 +299,9 @@ def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
     ent_row = conn.execute("SELECT data_json FROM entities WHERE id = ?;", (entity_id,)).fetchone()
     patterns: list[str] = []
     if ent_row and ent_row["data_json"]:
-        try:
-            fm = orjson.loads(ent_row["data_json"])
-            if isinstance(fm, dict):
-                patterns = extract_entity_paths(fm)
-        except (TypeError, ValueError):
-            patterns = []
+        fm = parse_json_dict(ent_row["data_json"])
+        if fm:
+            patterns = extract_entity_paths(fm)
 
     cand_files = [
         r[0]
@@ -909,6 +913,18 @@ def build_php_composer_context_from_db(
     if not any(kf.endswith(".php") for kf in norm_known):
         return None
     eff_root = Path(repo_root).resolve() if repo_root is not None else None
+    if repo_config is None and eff_root is not None:
+        db_file = _resolve_conn_db_path(conn)
+        cand_eidos = (
+            db_file.parent.parent
+            if (db_file is not None and db_file.name == "index.db" and db_file.parent.name == ".cache")
+            else None
+        )
+        if cand_eidos is not None and (cand_eidos.is_relative_to(eff_root) or (cand_eidos / "eidos.yaml").is_file()):
+            eff_eidos = cand_eidos
+        else:
+            eff_eidos = eff_root / "eidos"
+        repo_config = load_repo_config_with_errors(eidos_dir=eff_eidos, repo_root=eff_root)[0]
     ws_exclude = repo_config.workspace.exclude if repo_config is not None else ()
     nested_roots = (
         set(discover_nested_subproject_roots(eff_root, repo_config=repo_config)) if eff_root is not None else set()
@@ -1114,6 +1130,261 @@ def resolve_import_target_file(
     return module_to_file.get(imp.rsplit("/", 1)[0])
 
 
+@dataclass
+class PolyglotImportContext:
+    """Precomputed polyglot module/package/crate/Composer/namespace resolution context."""
+
+    repo_root: Path | None
+    known_files: set[str]
+    module_to_file: dict[str, str]
+    go_modules: list[tuple[str, str]]
+    go_files_by_dir: dict[str, list[str]]
+    rust_crates: dict[str, str]
+    php_context: dict[str, Any] | None
+    ns_to_files: dict[str, set[str]]
+    file_declared_ns: dict[str, set[str]]
+
+
+def load_component_to_container_map(
+    conn: sqlite3.Connection,
+    *,
+    active_only: bool = False,
+) -> dict[str, str]:
+    """Build ``CMP-* -> CNT-*`` parent mapping from ``entities.data_json['container']`` and ``part_of`` edges."""
+    cmp_to_cnt: dict[str, str] = {}
+    active_cmps: set[str] = set()
+    active_cnts: set[str] = set()
+    with contextlib.suppress(sqlite3.OperationalError):
+        resolve_ref = build_spec_path_resolver(conn)
+        if active_only:
+            for cid_row in conn.execute("SELECT id, status FROM entities WHERE type = 'tech/container';").fetchall():
+                cnt_id = str(cid_row["id"] or "").strip()
+                if cnt_id and is_active_entity_status(cid_row["status"]):
+                    active_cnts.add(cnt_id)
+        for row in conn.execute("SELECT id, status, data_json FROM entities WHERE type = 'tech/component';").fetchall():
+            eid = str(row["id"] or "").strip()
+            if not eid:
+                continue
+            if active_only:
+                if not is_active_entity_status(row["status"]):
+                    continue
+                active_cmps.add(eid)
+            fm = parse_json_dict(row["data_json"])
+            raw_cnt = fm.get("container")
+            if raw_cnt:
+                rcnt = str(resolve_ref(raw_cnt) or "").strip()
+                if rcnt.startswith("CNT-") and (not active_only or rcnt in active_cnts):
+                    cmp_to_cnt[eid] = rcnt
+        for src_id, dst_id in conn.execute("SELECT source_id, target_id FROM edges WHERE rel_type = 'part_of';"):
+            s = str(src_id or "").strip()
+            d = str(dst_id or "").strip()
+            if not s or not d:
+                continue
+            if active_only and (s not in active_cmps or d not in active_cnts):
+                continue
+            cmp_to_cnt[s] = d
+    return cmp_to_cnt
+
+
+def resolve_unindexed_file_owners(
+    rel_path: str,
+    components: Iterable[dict[str, Any]],
+) -> list[str]:
+    """Resolve ``rel_path`` against ``components`` evaluating ``CMP-*`` (``tech/component``) ahead of ``CNT-*`` (``tech/container``)."""
+    norm_rel = _normalize_rel_path(rel_path)
+    if not norm_rel:
+        return []
+    cmp_hits: list[tuple[int, str]] = []
+    cnt_hits: list[tuple[int, str]] = []
+    for comp in components:
+        if not isinstance(comp, dict):
+            continue
+        cid = str(comp.get("id") or "").strip()
+        if not cid or not is_active_entity_status(comp.get("status", "active")):
+            continue
+        raw_paths = comp.get("_owned_paths")
+        patterns = list(raw_paths) if isinstance(raw_paths, (list, tuple)) else extract_entity_paths(comp)
+        if not patterns:
+            continue
+        expanded_patterns: list[str] = []
+        for pat in patterns:
+            expanded_patterns.extend(expand_brace_globs(str(pat)))
+        matched, specificity = matches_owned_paths(norm_rel, expanded_patterns)
+        if not matched:
+            continue
+        etype = str(comp.get("type") or "").strip()
+        is_cmp = etype == "tech/component" or (not etype and cid.startswith("CMP-"))
+        if is_cmp:
+            cmp_hits.append((specificity, cid))
+        else:
+            cnt_hits.append((specificity, cid))
+    if cmp_hits:
+        best_spec = max(s for s, _ in cmp_hits)
+        return [cid for _s, cid in sorted((s, cid) for s, cid in cmp_hits if s == best_spec)]
+    if cnt_hits:
+        best_spec = max(s for s, _ in cnt_hits)
+        return [cid for _s, cid in sorted((s, cid) for s, cid in cnt_hits if s == best_spec)]
+    return []
+
+
+def build_polyglot_import_context(
+    conn: sqlite3.Connection,
+    *,
+    repo_root: Path | None = None,
+    repo_config: Any = None,
+    known_files: Iterable[str] | None = None,
+) -> PolyglotImportContext:
+    """Build a unified polyglot module, Go package, Rust crate, PHP Composer, and C#/Java/Kotlin namespace context."""
+    eff_root = resolve_repo_root_from_conn(conn, fallback=repo_root)
+    if known_files is None:
+        norm_known: set[str] = set()
+        with contextlib.suppress(sqlite3.OperationalError):
+            for (fp,) in conn.execute(
+                "SELECT DISTINCT file_path FROM code_symbols WHERE is_test = 0 "
+                "UNION SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';"
+            ).fetchall():
+                if fp:
+                    norm_fp = _normalize_rel_path(str(fp))
+                    if norm_fp:
+                        norm_known.add(norm_fp)
+    else:
+        norm_known = {_normalize_rel_path(str(f)) for f in known_files if f and _normalize_rel_path(str(f))}
+
+    module_to_file = build_module_to_file_map(norm_known)
+    go_modules = discover_go_module_roots(eff_root, norm_known)
+    go_files_by_dir: dict[str, list[str]] = {}
+    for kf in sorted(norm_known):
+        if kf.endswith(".go") and not kf.endswith("_test.go"):
+            go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
+    rust_crates = discover_rust_crate_map(eff_root, norm_known)
+    php_context = build_php_composer_context_from_db(conn, eff_root, norm_known, repo_config=repo_config)
+
+    ns_to_files: dict[str, set[str]] = {}
+    file_declared_ns: dict[str, set[str]] = {}
+    with contextlib.suppress(sqlite3.OperationalError):
+        for row in conn.execute(
+            "SELECT symbol, file_path FROM code_symbols WHERE kind = 'namespace' AND is_primary = 1 AND is_test = 0;"
+        ).fetchall():
+            ns_name = str(row["symbol"] or "").strip()
+            ns_file = _normalize_rel_path(str(row["file_path"] or ""))
+            if ns_name and ns_file and ns_file in norm_known:
+                ns_to_files.setdefault(ns_name, set()).add(ns_file)
+                file_declared_ns.setdefault(ns_file, set()).add(ns_name)
+
+    return PolyglotImportContext(
+        repo_root=eff_root,
+        known_files=norm_known,
+        module_to_file=module_to_file,
+        go_modules=go_modules,
+        go_files_by_dir=go_files_by_dir,
+        rust_crates=rust_crates,
+        php_context=php_context,
+        ns_to_files=ns_to_files,
+        file_declared_ns=file_declared_ns,
+    )
+
+
+def build_reverse_test_import_map(
+    conn: sqlite3.Connection,
+    *,
+    repo_root: Path | None = None,
+    repo_config: Any = None,
+    fallback_parent: bool = False,
+    include_same_pkg_go_tests: bool = True,
+    known_files: Iterable[str] | None = None,
+    test_files: Iterable[str] | None = None,
+) -> dict[str, set[str]]:
+    """Map each production source file to test files importing it (with C#/Java/Kotlin namespaces & optional Go ``*_test.go``)."""
+    poly_ctx = build_polyglot_import_context(
+        conn,
+        repo_root=repo_root,
+        repo_config=repo_config,
+        known_files=known_files,
+    )
+    importers_by_target: dict[str, set[str]] = {}
+    if not poly_ctx.known_files:
+        return importers_by_target
+
+    clean_test_filter = (
+        sorted({_normalize_rel_path(str(tf)) for tf in test_files if tf and _normalize_rel_path(str(tf))})
+        if test_files is not None
+        else None
+    )
+    test_import_rows: list[Any] = []
+    with contextlib.suppress(sqlite3.OperationalError):
+        if clean_test_filter is not None:
+            for chunk in iter_sqlite_chunks(clean_test_filter):
+                ph = ",".join("?" for _ in chunk)
+                test_import_rows.extend(
+                    conn.execute(
+                        f"SELECT file_path, symbol FROM code_symbols WHERE is_test = 1 AND kind = 'import' AND file_path IN ({ph});",
+                        tuple(chunk),
+                    ).fetchall()
+                )
+        else:
+            test_import_rows = conn.execute(
+                "SELECT file_path, symbol FROM code_symbols WHERE is_test = 1 AND kind = 'import';"
+            ).fetchall()
+
+    for r in test_import_rows:
+        tf = _normalize_rel_path(str(r["file_path"] or ""))
+        imp_sym = str(r["symbol"] or "").strip()
+        if not tf or not imp_sym:
+            continue
+        targets = resolve_import_target_files(
+            tf,
+            imp_sym,
+            poly_ctx.known_files,
+            poly_ctx.module_to_file,
+            fallback_parent=fallback_parent,
+            repo_root=poly_ctx.repo_root,
+            go_modules=poly_ctx.go_modules,
+            go_files_by_dir=poly_ctx.go_files_by_dir,
+            rust_crates=poly_ctx.rust_crates,
+            php_context=poly_ctx.php_context,
+        )
+        if not targets and tf.endswith(_NAMESPACE_EXTS) and poly_ctx.ns_to_files:
+            probe = imp_sym[:-2] if imp_sym.endswith(".*") else imp_sym
+            while probe:
+                if probe in poly_ctx.ns_to_files:
+                    targets = sorted(poly_ctx.ns_to_files[probe])
+                    break
+                if "." not in probe:
+                    break
+                probe = probe.rsplit(".", 1)[0]
+        for tgt in targets:
+            ntgt = _normalize_rel_path(str(tgt))
+            if ntgt and ntgt != tf:
+                importers_by_target.setdefault(ntgt, set()).add(tf)
+
+    if include_same_pkg_go_tests and poly_ctx.go_files_by_dir:
+        go_test_files: set[str] = set()
+        if clean_test_filter is not None:
+            go_test_files.update(tf for tf in clean_test_filter if tf.endswith("_test.go"))
+        else:
+            with contextlib.suppress(sqlite3.OperationalError):
+                for (gtf,) in conn.execute(
+                    "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/test' AND lower(rel_path) LIKE '%_test.go' "
+                    "UNION SELECT DISTINCT file_path FROM code_symbols WHERE is_test = 1 AND lower(file_path) LIKE '%_test.go';"
+                ).fetchall():
+                    if gtf:
+                        norm_gtf = _normalize_rel_path(str(gtf))
+                        if norm_gtf.endswith("_test.go"):
+                            go_test_files.add(norm_gtf)
+        if go_test_files:
+            go_tests_by_dir: dict[str, set[str]] = {}
+            for gtf in go_test_files:
+                go_tests_by_dir.setdefault(posixpath.dirname(gtf), set()).add(gtf)
+            for pkg_dir, src_go_files in poly_ctx.go_files_by_dir.items():
+                dir_tests = go_tests_by_dir.get(pkg_dir)
+                if not dir_tests:
+                    continue
+                for src_go in src_go_files:
+                    importers_by_target.setdefault(src_go, set()).update(tf for tf in dir_tests if tf != src_go)
+
+    return importers_by_target
+
+
 def _derive_ast_import_edges(
     conn: sqlite3.Connection,
     resolver: _CodeOwnershipResolver | None = None,
@@ -1129,9 +1400,7 @@ def _derive_ast_import_edges(
     conn.execute("DELETE FROM edges WHERE rel_type = 'consumes_api';")
     conn.execute("DELETE FROM edges WHERE rel_type = 'consumes' AND provenance = 'ast_http';")
 
-    comp_to_cnt: dict[str, str] = {}
-    for src_id, dst_id in conn.execute("SELECT source_id, target_id FROM edges WHERE rel_type = 'part_of';"):
-        comp_to_cnt[src_id] = dst_id
+    comp_to_cnt = load_component_to_container_map(conn)
 
     def _effective_cnt_and_comp(rel_path: str, ent_id: str = "") -> tuple[str, str]:
         if not ent_id:
@@ -1173,20 +1442,18 @@ def _derive_ast_import_edges(
             known_files.add(_normalize_rel_path(fp))
     known_files.update(resolver.declared_files())
 
-    eff_root = Path(repo_root).resolve() if repo_root is not None else None
-    if eff_root is None:
-        db_file = _resolve_conn_db_path(conn)
-        if db_file is not None and db_file.parent.name == ".cache" and db_file.parent.parent.name == "eidos":
-            eff_root = db_file.parents[2]
-
-    module_to_file = build_module_to_file_map(known_files)
-    go_modules = discover_go_module_roots(eff_root, known_files)
-    go_files_by_dir: dict[str, list[str]] = {}
-    for kf in sorted(known_files):
-        if kf.endswith(".go") and not kf.endswith("_test.go"):
-            go_files_by_dir.setdefault(posixpath.dirname(kf), []).append(kf)
-    rust_crates = _discover_rust_crate_map(eff_root, known_files)
-    php_context = build_php_composer_context_from_db(conn, eff_root, known_files, repo_config=repo_config)
+    poly_ctx = build_polyglot_import_context(
+        conn,
+        repo_root=repo_root,
+        repo_config=repo_config,
+        known_files=known_files,
+    )
+    eff_root = poly_ctx.repo_root
+    module_to_file = poly_ctx.module_to_file
+    go_modules = poly_ctx.go_modules
+    go_files_by_dir = poly_ctx.go_files_by_dir
+    rust_crates = poly_ctx.rust_crates
+    php_context = poly_ctx.php_context
 
     ns_to_owners: dict[str, set[tuple[str, str]]] = {}
     file_declared_ns: dict[str, set[str]] = {}
@@ -1207,7 +1474,7 @@ def _derive_ast_import_edges(
     csproj_cnt_deps: set[tuple[str, str]] = set()
 
     if eff_root is not None and eff_root.is_dir():
-        nested_roots = set(discover_nested_subproject_roots(eff_root))
+        nested_roots = set(discover_nested_subproject_roots(eff_root, repo_config=repo_config))
         pkg_dirs = resolver.package_dirs()
         seen_csproj: set[Path] = set()
         csproj_files: list[Path] = []
@@ -1342,15 +1609,16 @@ def _derive_ast_import_edges(
         )
 
         if not dst_files:
-            if src_file.endswith((".cs", ".java", ".kt", ".kts")):
-                clean_imp = imp[:-2] if imp.endswith(".*") else imp
+            if src_file.endswith(_NAMESPACE_EXTS):
+                probe = imp[:-2] if imp.endswith(".*") else imp
                 matched_ns = ""
-                if clean_imp in ns_to_owners:
-                    matched_ns = clean_imp
-                elif "." in clean_imp:
-                    parent_ns = clean_imp.rsplit(".", 1)[0]
-                    if parent_ns in ns_to_owners:
-                        matched_ns = parent_ns
+                while probe:
+                    if probe in ns_to_owners:
+                        matched_ns = probe
+                        break
+                    if "." not in probe:
+                        break
+                    probe = probe.rsplit(".", 1)[0]
                 if matched_ns and matched_ns not in file_declared_ns.get(src_file, ()):
                     target_owners = ns_to_owners[matched_ns]
                     src_cnt, src_cmp = _effective_cnt_and_comp(src_file, row["entity_id"])

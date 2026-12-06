@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.workspace.project import resolve_spec_and_repo_roots
+from eidos.core.workspace.project import normalize_rel_path, resolve_spec_and_repo_roots
 
 
 def validate_import_boundary_declarations(
@@ -102,10 +102,7 @@ def validate_import_boundary_declarations(
 
 
 def _strip_dot_slash_prefix(ref: str) -> str:
-    clean = ref.strip().replace("\\", "/")
-    while clean.startswith("./"):
-        clean = clean[2:]
-    return clean
+    return normalize_rel_path(ref, strip_leading_slash=False, strip_trailing_slash=False)
 
 
 def _build_resolved_doc_path_to_id_map(documents: list[SpecDocument]) -> dict[Path, str]:

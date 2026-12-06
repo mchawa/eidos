@@ -16,6 +16,8 @@ from eidos.core.index.storage import (
     NON_AST_SYMBOL_KINDS as _NON_AST_SYMBOL_KINDS,
 )
 from eidos.core.index.storage import (
+    escape_sql_like,
+    parse_json_dict,
     provenance_to_confidence,
 )
 from eidos.core.index.storage import (
@@ -299,7 +301,7 @@ def execute_fts_query(
     id_boost_params: list[str] = []
     if explicit_ids:
         explicit_json = orjson.dumps(explicit_ids).decode("utf-8")
-        escaped_kw_ids = [eid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for eid in explicit_ids]
+        escaped_kw_ids = [escape_sql_like(eid) for eid in explicit_ids]
         escaped_kw_json = orjson.dumps(escaped_kw_ids).decode("utf-8")
         id_boost_sql = (
             "(CASE WHEN UPPER(e.id) IN (SELECT value FROM json_each(?)) "
@@ -363,7 +365,7 @@ def execute_fts_query(
             )
             rows_out: list[dict[str, Any]] = []
             for row in cursor.fetchall():
-                data = orjson.loads(row["data_json"])
+                data = parse_json_dict(row["data_json"])
                 raw_sp = data.get("source_path") or ""
                 source_path = (
                     raw_sp[0] if isinstance(raw_sp, list) and raw_sp else (raw_sp if isinstance(raw_sp, str) else "")
@@ -448,8 +450,7 @@ def execute_fts_query(
         return []
 
 
-def _escape_like(val: str) -> str:
-    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+_escape_like = escape_sql_like
 
 
 def find_symbol_in_db(

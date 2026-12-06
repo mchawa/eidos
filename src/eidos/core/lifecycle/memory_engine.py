@@ -9,7 +9,6 @@ formal ``DEC-*``, ``INV-*``, or ``POL-*`` specifications.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import re
 import secrets
@@ -22,10 +21,8 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.context_globs import _expand_context_file_pattern, _has_glob_magic, expand_brace_globs
+from eidos.core.index.context_globs import _expand_context_file_pattern, _has_glob_magic
 from eidos.core.index.context_memories import (
-    _resolve_git_head_sha,
-    _scan_memory_h2_sections,
     evaluate_memory_freshness,
     extract_memory_sections,
     resolve_memory_freshness_batch,
@@ -33,10 +30,18 @@ from eidos.core.index.context_memories import (
 from eidos.core.index.fts_query import FTS_COLUMN_WEIGHTS, build_fts_match_query, execute_fts_query
 from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.index.traversal import resolve_symbol_or_path_in_db
+from eidos.core.lifecycle.catalog import resolve_safe_archive_dest
 from eidos.core.spec.models import SpecDocument
-from eidos.core.spec.parser import dump_spec_document, parse_spec_file
+from eidos.core.spec.parser import dump_spec_document, parse_spec_file, scan_asciidoc_h2_sections
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import find_repo_root
+from eidos.core.workspace.project import (
+    atomic_write_bytes,
+    check_not_symlink,
+    expand_brace_globs,
+    find_repo_root,
+    normalize_rel_path,
+    read_git_head_sha,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -80,6 +85,30 @@ def _resolve_repo_root(eidos_dir: Path) -> Path:
 def _memory_dirs(eidos_dir: Path) -> tuple[Path, Path]:
     mem_dir = eidos_dir / "memory"
     return mem_dir, mem_dir / "archive"
+
+
+def _check_memory_write_dirs_not_symlink(eidos_dir: Path) -> None:
+    """Reject symlinked ``eidos_dir`` (or symlinked ancestors) and ``eidos/memory`` before write/mkdir operations."""
+    import contextlib
+    import tempfile
+
+    if eidos_dir.is_symlink():
+        raise ValueError(f"Specifications directory '{eidos_dir}' cannot be a symbolic link.")
+    stop_ancestors: set[Path] = set()
+    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+        stop_ancestors.add(base)
+        with contextlib.suppress(OSError):
+            stop_ancestors.add(base.resolve())
+    for anc in eidos_dir.parents:
+        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+            break
+        if anc.is_symlink():
+            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
+        if anc in stop_ancestors or anc.absolute() in stop_ancestors or (anc / ".git").exists():
+            break
+    mem_dir, arch_dir = _memory_dirs(eidos_dir)
+    check_not_symlink(mem_dir, root=eidos_dir, error_cls=ValueError)
+    check_not_symlink(arch_dir, root=eidos_dir, error_cls=ValueError)
 
 
 def _validate_iso_date(raw: str, field_name: str) -> str:
@@ -141,27 +170,11 @@ def _safe_target_lists(fm: dict[str, Any]) -> tuple[list[str], list[str]]:
 
 def _has_symlink_component(path: Path, stop_at: Path) -> bool:
     """Return True if ``path`` or any ancestor up to ``stop_at`` is a symbolic link."""
-    if stop_at.is_symlink():
-        return True
-    stop_set = {stop_at, stop_at.absolute()}
     try:
-        stop_resolved: Path | None = stop_at.resolve()
-        stop_set.add(stop_resolved)
-    except OSError:
-        stop_resolved = None
-    cur = path
-    while True:
-        if cur.is_symlink():
-            return True
-        if cur in stop_set:
-            return False
-        if stop_resolved is not None:
-            with contextlib.suppress(OSError):
-                if cur.resolve() == stop_resolved:
-                    return False
-        if cur.parent == cur:
-            return False
-        cur = cur.parent
+        check_not_symlink(path, stop_at=stop_at)
+        return False
+    except ValueError:
+        return True
 
 
 def _normalize_code_lang(raw_lang: str) -> str:
@@ -449,12 +462,17 @@ def _derive_memory_summary(title: str, guidance: str) -> str:
 
 def _extract_raw_memory_sections(body: str) -> tuple[str, str, str, str, list[tuple[str, str]]]:
     """Losslessly extract ``(preamble, guidance, why, why_heading, extra_sections)`` ignoring headings in code blocks."""
-    preamble, scanned = _scan_memory_h2_sections(body)
+    scanned, _has_h2 = scan_asciidoc_h2_sections(body)
+    preamble = ""
+    h2_items = scanned
+    if scanned and scanned[0][0] == "":
+        preamble = scanned[0][1]
+        h2_items = scanned[1:]
     guidance_raw = ""
     why_raw = ""
     why_heading = "Why"
     extra: list[tuple[str, str]] = []
-    for heading_orig, content in scanned:
+    for heading_orig, content in h2_items:
         heading_low = heading_orig.lower()
         if heading_low == "guidance" and not guidance_raw:
             guidance_raw = content
@@ -499,10 +517,7 @@ def _render_memory_body(title: str, guidance: str, why: str) -> str:
 
 
 def _normalize_memory_path(raw: str) -> str:
-    norm = raw.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
+    return normalize_rel_path(raw, strip_leading_slash=False, strip_trailing_slash=False)
 
 
 def infer_memory_entities_for_paths(eidos_dir: Path, paths: Sequence[str]) -> list[str]:
@@ -766,6 +781,77 @@ def resolve_promotion_target(
     )
 
 
+def _load_normalized_spec_embeddings(
+    conn: Any,
+    *,
+    exclude_id: str | None = None,
+    expected_blob_len: int | None = None,
+) -> list[tuple[str, str, str, str, Any]] | None:
+    """Load and L2-normalize ``spec_embeddings`` rows when the semantic index is complete and consistent."""
+    import numpy as np
+
+    from eidos.core.index.semantic import is_semantic_index_complete, unpack_embedding_f32
+
+    if not is_semantic_index_complete(conn):
+        return None
+
+    expected_rows = conn.execute(
+        """
+        SELECT COUNT(*) FROM entities e
+        JOIN specs_fts f ON f.entity_id = e.id
+        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
+          AND (e.type != 'agent/memory' OR e.status = 'active')
+          AND (? IS NULL OR e.id != ?);
+        """,
+        (exclude_id, exclude_id),
+    ).fetchone()
+    expected_count = int(expected_rows[0]) if expected_rows else 0
+
+    rows = conn.execute(
+        """
+        SELECT s.entity_id, s.embedding, e.type, e.title, e.file_path
+        FROM spec_embeddings s
+        JOIN entities e ON e.id = s.entity_id
+        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
+          AND (e.type != 'agent/memory' OR e.status = 'active')
+          AND (? IS NULL OR e.id != ?);
+        """,
+        (exclude_id, exclude_id),
+    ).fetchall()
+    if len(rows) < expected_count:
+        return None
+
+    expected_dim: int | None = (expected_blob_len // 4) if expected_blob_len is not None else None
+    out: list[tuple[str, str, str, str, Any]] = []
+    for row in rows:
+        blob = row["embedding"]
+        if not isinstance(blob, (bytes, bytearray, memoryview)) or len(blob) == 0 or len(blob) % 4 != 0:
+            return None
+        if expected_blob_len is not None and len(blob) != expected_blob_len:
+            return None
+        try:
+            vec = np.asarray(unpack_embedding_f32(blob), dtype=np.float32)
+        except (ValueError, TypeError, struct.error):
+            return None
+        if expected_dim is None:
+            expected_dim = int(vec.shape[0])
+        elif int(vec.shape[0]) != expected_dim:
+            return None
+        v_norm = float(np.linalg.norm(vec))
+        if v_norm <= 1e-12:
+            return None
+        out.append(
+            (
+                str(row["entity_id"]),
+                str(row["type"]),
+                str(row["title"] or row["entity_id"]),
+                str(row["file_path"] or ""),
+                vec / v_norm,
+            )
+        )
+    return out
+
+
 def _scan_precomputed_semantic_overlaps(
     conn: Any,
     eidos_dir: Path,
@@ -804,58 +890,20 @@ def _scan_precomputed_semantic_overlaps(
         _logger.debug("Semantic query encoding failed during memory overlap scan; falling back to lexical: %s", exc)
         return None
 
-    expected_rows = conn.execute(
-        """
-        SELECT COUNT(*) FROM entities e
-        JOIN specs_fts f ON f.entity_id = e.id
-        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-          AND (e.type != 'agent/memory' OR e.status = 'active')
-          AND (? IS NULL OR e.id != ?);
-        """,
-        (exclude_id, exclude_id),
-    ).fetchone()
-    expected_count = int(expected_rows[0]) if expected_rows else 0
-
-    rows = conn.execute(
-        """
-        SELECT s.entity_id, s.embedding, e.type, e.title, e.file_path
-        FROM spec_embeddings s
-        JOIN entities e ON e.id = s.entity_id
-        WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-          AND (e.type != 'agent/memory' OR e.status = 'active')
-          AND (? IS NULL OR e.id != ?);
-        """,
-        (exclude_id, exclude_id),
-    ).fetchall()
-
-    # Fall back cleanly to BM25 whenever newly added memories or specs lack pre-computed embeddings
-    if len(rows) < expected_count:
+    loaded = _load_normalized_spec_embeddings(conn, exclude_id=exclude_id, expected_blob_len=expected_blob_len)
+    if loaded is None:
         return None
 
     dup_memories: list[dict[str, Any]] = []
     spec_overlaps: list[dict[str, Any]] = []
-    for row in rows:
-        eid = str(row["entity_id"])
-        blob = row["embedding"]
-        if not isinstance(blob, (bytes, bytearray, memoryview)) or len(blob) != expected_blob_len:
-            return None
-        try:
-            vec = np.asarray(unpack_embedding_f32(blob), dtype=np.float32)
-        except (ValueError, TypeError, struct.error):
-            return None
-        if vec.shape != q_vec.shape:
-            return None
-        v_norm = float(np.linalg.norm(vec))
-        if v_norm <= 1e-12:
-            continue
-        cos = float(np.dot(vec / v_norm, q_vec))
-        etype = str(row["type"])
+    for eid, etype, etitle, epath, uvec in loaded:
+        cos = float(np.dot(uvec, q_vec))
         if etype == "agent/memory" and cos >= DUP_MEMORY_SEMANTIC_THRESHOLD:
             dup_memories.append(
                 {
                     "id": eid,
-                    "title": str(row["title"] or eid),
-                    "file_path": str(row["file_path"] or ""),
+                    "title": etitle,
+                    "file_path": epath,
                     "score": round(cos, 4),
                     "method": "semantic",
                 }
@@ -865,8 +913,8 @@ def _scan_precomputed_semantic_overlaps(
                 {
                     "id": eid,
                     "type": etype,
-                    "title": str(row["title"] or eid),
-                    "file_path": str(row["file_path"] or ""),
+                    "title": etitle,
+                    "file_path": epath,
                     "score": round(cos, 4),
                     "method": "semantic",
                 }
@@ -985,6 +1033,93 @@ def detect_memory_overlaps(
     return _scan_bm25_overlaps(conn, query_text, exclude_id=exclude_id)
 
 
+def _validate_memory_fields(
+    *,
+    title: str | None = None,
+    category: str | None = None,
+    summary: str | None = None,
+    status: str | None = None,
+    status_label: str = "status",
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Validate optional memory scalar fields, returning normalized ``(title, category, summary, status)``."""
+    norm_title: str | None = None
+    if title is not None:
+        norm_title = " ".join(title.split()).strip()
+        if not norm_title:
+            raise ValueError("Memory --title cannot be empty.")
+
+    norm_cat: str | None = None
+    if category is not None:
+        norm_cat = category.strip().lower()
+        if norm_cat == "user":
+            raise ValueError(
+                "Category 'user' is excluded from Git-tracked eidos/memory/. "
+                "Keep personal developer preferences in client-native memory; use feedback, project, or reference for shared team knowledge."
+            )
+        if norm_cat not in VALID_MEMORY_CATEGORIES:
+            raise ValueError(f"Invalid category '{category}'. Expected one of: {', '.join(VALID_MEMORY_CATEGORIES)}.")
+
+    norm_summary: str | None = None
+    if summary is not None:
+        norm_summary = " ".join(summary.split()).strip()
+        if not norm_summary:
+            raise ValueError("Memory --summary cannot be empty.")
+        if len(norm_summary) > _SUMMARY_MAX_LEN:
+            raise ValueError(
+                f"Memory --summary exceeds {_SUMMARY_MAX_LEN} characters ({len(norm_summary)} chars); keep summaries concise."
+            )
+
+    norm_status: str | None = None
+    if status is not None:
+        norm_status = status.strip().lower()
+        if norm_status not in ("active", "draft"):
+            raise ValueError(f"Invalid {status_label} '{status}'. Expected 'active' or 'draft'.")
+
+    return norm_title, norm_cat, norm_summary, norm_status
+
+
+def _persist_validated_memory_doc(
+    eidos_dir: Path,
+    target_file: Path,
+    fm: dict[str, Any],
+    body: str,
+    *,
+    doc_id: str,
+    error_prefix: str,
+    unlink_source: Path | None = None,
+) -> tuple[Any, Path, str]:
+    """Schema-validate, write ``target_file``, optionally unlink ``unlink_source``, sync index, and return ``(idx, repo_root, rel_path)``."""
+    _check_memory_write_dirs_not_symlink(eidos_dir)
+    check_not_symlink(target_file, root=eidos_dir, error_cls=ValueError)
+    doc = SpecDocument(
+        file_path=target_file,
+        frontmatter=fm,
+        body=body,
+        doc_type="agent/memory",
+        doc_id=doc_id,
+    )
+    errors = SpecValidator().validate_document(doc, root_dir=eidos_dir)
+    if errors:
+        raise ValueError(f"{error_prefix}: {'; '.join(errors)}")
+
+    atomic_write_bytes(
+        target_file,
+        dump_spec_document(fm, body).encode("utf-8"),
+        root=eidos_dir,
+        error_cls=ValueError,
+    )
+    if unlink_source is not None and unlink_source.resolve() != target_file.resolve() and unlink_source.exists():
+        unlink_source.unlink()
+
+    idx = _sync_index_silently(eidos_dir)
+    repo_root = _resolve_repo_root(eidos_dir)
+    try:
+        rel_path = target_file.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        rel_path = target_file.as_posix()
+    return idx, repo_root, rel_path
+
+
 def add_memory(
     eidos_dir: Path,
     *,
@@ -1002,33 +1137,19 @@ def add_memory(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Create a schema-validated ``agent/memory`` file under ``eidos/memory/`` and report non-blocking overlap hints."""
-    clean_title = " ".join((title or "").split()).strip()
-    if not clean_title:
-        raise ValueError("Memory --title cannot be empty.")
-
-    clean_cat = (category or "").strip().lower()
-    if clean_cat == "user":
-        raise ValueError(
-            "Category 'user' is excluded from Git-tracked eidos/memory/. "
-            "Keep personal developer preferences in client-native memory; use feedback, project, or reference for shared team knowledge."
-        )
-    if clean_cat not in VALID_MEMORY_CATEGORIES:
-        raise ValueError(f"Invalid category '{category}'. Expected one of: {', '.join(VALID_MEMORY_CATEGORIES)}.")
-
-    if summary is None:
-        clean_summary = _derive_memory_summary(clean_title, guidance)
-    else:
-        clean_summary = " ".join((summary or "").split()).strip()
-        if not clean_summary:
-            raise ValueError("Memory --summary cannot be empty.")
-        if len(clean_summary) > _SUMMARY_MAX_LEN:
-            raise ValueError(
-                f"Memory --summary exceeds {_SUMMARY_MAX_LEN} characters ({len(clean_summary)} chars); keep summaries concise."
-            )
-
-    clean_status = (status or "active").strip().lower()
-    if clean_status not in ("active", "draft"):
-        raise ValueError(f"Invalid initial status '{status}'. Expected 'active' or 'draft'.")
+    _check_memory_write_dirs_not_symlink(eidos_dir)
+    val_title, val_cat, val_summary, val_status = _validate_memory_fields(
+        title=title or "",
+        category=category or "",
+        summary=summary,
+        status=status or "active",
+        status_label="initial status",
+    )
+    assert val_title is not None and val_cat is not None and val_status is not None
+    clean_title = val_title
+    clean_cat = val_cat
+    clean_status = val_status
+    clean_summary = val_summary if val_summary is not None else _derive_memory_summary(clean_title, guidance)
 
     clean_expires: str | None = None
     if expires_at is not None:
@@ -1046,7 +1167,7 @@ def add_memory(
     overlaps = detect_memory_overlaps(eidos_dir, clean_title, clean_summary, use_semantic=use_semantic)
 
     repo_root = _resolve_repo_root(eidos_dir)
-    head_sha = _resolve_git_head_sha(repo_root)
+    head_sha = read_git_head_sha(repo_root)
     verified_at = (today or date.today()).isoformat()
     mem_id, filename = generate_memory_id(clean_title, eidos_dir)
 
@@ -1075,26 +1196,14 @@ def add_memory(
     mem_dir, _ = _memory_dirs(eidos_dir)
     target_file = mem_dir / filename
 
-    # Validate before writing to disk
-    doc = SpecDocument(
-        file_path=target_file,
-        frontmatter=fm,
-        body=body,
-        doc_type="agent/memory",
+    _idx, _repo_root, rel_path = _persist_validated_memory_doc(
+        eidos_dir,
+        target_file,
+        fm,
+        body,
         doc_id=mem_id,
+        error_prefix="Memory failed agent/memory schema validation",
     )
-    errors = SpecValidator().validate_document(doc, root_dir=eidos_dir)
-    if errors:
-        raise ValueError(f"Memory failed agent/memory schema validation: {'; '.join(errors)}")
-
-    mem_dir.mkdir(parents=True, exist_ok=True)
-    target_file.write_text(dump_spec_document(fm, body), encoding="utf-8")
-    _sync_index_silently(eidos_dir)
-
-    try:
-        rel_path = target_file.resolve().relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        rel_path = target_file.as_posix()
 
     return {
         "id": mem_id,
@@ -1133,6 +1242,7 @@ def update_memory(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Update an active or draft ``agent/memory`` entry in place, re-stamp verification, and report overlaps."""
+    _check_memory_write_dirs_not_symlink(eidos_dir)
     if clear_expires and expires_at is not None:
         raise ValueError("Cannot combine --clear-expires with --expires.")
 
@@ -1148,45 +1258,33 @@ def update_memory(
         raise ValueError(f"Cannot update archived or promoted memory '{doc.doc_id or target}' (status: {cur_status}).")
 
     mem_id = str(fm.get("id") or doc.doc_id or mem_path.stem)
-
-    if title is not None:
-        clean_title = " ".join(title.split()).strip()
-        if not clean_title:
-            raise ValueError("Memory --title cannot be empty.")
-        fm["title"] = clean_title
+    val_title, val_cat, val_summary, val_status = _validate_memory_fields(
+        title=title,
+        category=category,
+        summary=summary,
+        status=status,
+    )
+    if val_title is not None:
+        fm["title"] = val_title
+        clean_title = val_title
     else:
         clean_title = " ".join(str(fm.get("title") or mem_id).split()).strip()
 
-    if category is not None:
-        clean_cat = category.strip().lower()
-        if clean_cat == "user":
-            raise ValueError(
-                "Category 'user' is excluded from Git-tracked eidos/memory/. "
-                "Keep personal developer preferences in client-native memory; use feedback, project, or reference for shared team knowledge."
-            )
-        if clean_cat not in VALID_MEMORY_CATEGORIES:
-            raise ValueError(f"Invalid category '{category}'. Expected one of: {', '.join(VALID_MEMORY_CATEGORIES)}.")
-        fm["category"] = clean_cat
+    if val_cat is not None:
+        fm["category"] = val_cat
+        clean_cat = val_cat
     else:
         clean_cat = str(fm.get("category") or "feedback").strip().lower()
 
-    if status is not None:
-        clean_status = status.strip().lower()
-        if clean_status not in ("active", "draft"):
-            raise ValueError(f"Invalid status '{status}'. Expected 'active' or 'draft'.")
-        fm["status"] = clean_status
+    if val_status is not None:
+        fm["status"] = val_status
+        clean_status = val_status
     else:
         clean_status = cur_status
 
-    if summary is not None:
-        clean_summary = " ".join(summary.split()).strip()
-        if not clean_summary:
-            raise ValueError("Memory --summary cannot be empty.")
-        if len(clean_summary) > _SUMMARY_MAX_LEN:
-            raise ValueError(
-                f"Memory --summary exceeds {_SUMMARY_MAX_LEN} characters ({len(clean_summary)} chars); keep summaries concise."
-            )
-        fm["summary"] = clean_summary
+    if val_summary is not None:
+        fm["summary"] = val_summary
+        clean_summary = val_summary
     else:
         clean_summary = str(fm.get("summary") or "").strip()
 
@@ -1244,23 +1342,12 @@ def update_memory(
 
     effective_today = today or date.today()
     repo_root = _resolve_repo_root(eidos_dir)
-    head_sha = _resolve_git_head_sha(repo_root)
+    head_sha = read_git_head_sha(repo_root)
     fm["verified_at"] = effective_today.isoformat()
     if head_sha:
         fm["verified_commit"] = head_sha
     else:
         fm.pop("verified_commit", None)
-
-    updated_doc = SpecDocument(
-        file_path=mem_path,
-        frontmatter=fm,
-        body=body,
-        doc_type="agent/memory",
-        doc_id=mem_id,
-    )
-    errors = SpecValidator().validate_document(updated_doc, root_dir=eidos_dir)
-    if errors:
-        raise ValueError(f"Updated memory failed schema validation: {'; '.join(errors)}")
 
     overlaps = detect_memory_overlaps(
         eidos_dir,
@@ -1270,8 +1357,14 @@ def update_memory(
         use_semantic=use_semantic,
     )
 
-    mem_path.write_text(dump_spec_document(fm, body), encoding="utf-8")
-    idx = _sync_index_silently(eidos_dir)
+    idx, repo_root, rel_path = _persist_validated_memory_doc(
+        eidos_dir,
+        mem_path,
+        fm,
+        body,
+        doc_id=mem_id,
+        error_prefix="Updated memory failed schema validation",
+    )
     conn = idx._get_connection()
     catalog_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall()}
     fresh, reason = (
@@ -1281,11 +1374,6 @@ def update_memory(
             repo_root, fm, catalog_ids, today=effective_today, head_sha=head_sha, eidos_dir=eidos_dir
         )
     )
-
-    try:
-        rel_path = mem_path.resolve().relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        rel_path = mem_path.as_posix()
 
     return {
         "id": mem_id,
@@ -1541,36 +1629,14 @@ def show_memory(eidos_dir: Path, target: str, *, today: date | None = None) -> d
 
 def _unique_archive_dest(arch_dir: Path, mem_path: Path) -> Path:
     """Resolve an archive destination path inside ``arch_dir`` without overwriting a distinct file or following symlinks."""
-    if arch_dir.is_symlink():
-        raise ValueError(f"Archive directory '{arch_dir}' cannot be a symlink.")
-    if Path(mem_path.name).name != mem_path.name or mem_path.name in ("", ".", ".."):
-        raise ValueError(f"Invalid memory filename '{mem_path.name}'.")
-    arch_dir.mkdir(parents=True, exist_ok=True)
-    if arch_dir.is_symlink():
-        raise ValueError(f"Archive directory '{arch_dir}' cannot be a symlink.")
-    arch_root = arch_dir.resolve()
-
-    raw_cand = arch_dir / mem_path.name
-    if not raw_cand.is_symlink():
-        cand = raw_cand.resolve()
-        if not cand.is_relative_to(arch_root):
-            raise ValueError(f"Archive destination '{raw_cand}' resolves outside '{arch_dir}'.")
-        if not mem_path.is_symlink() and cand == mem_path.resolve():
-            return cand
-        if not raw_cand.exists() and not cand.exists():
-            return cand
-
-    for idx in range(1, 65):
-        suffix = str(idx) if idx <= 32 else secrets.token_hex(2)
-        alt = arch_dir / f"{mem_path.stem}-{suffix}.adoc"
-        if alt.is_symlink() or alt.exists():
-            continue
-        alt_res = alt.resolve()
-        if not alt_res.is_relative_to(arch_root):
-            raise ValueError(f"Archive destination '{alt}' resolves outside '{arch_dir}'.")
-        if not alt_res.exists():
-            return alt_res
-    raise ValueError(f"Archive destination collision for '{mem_path.name}' under '{arch_dir}'.")
+    return resolve_safe_archive_dest(
+        arch_dir,
+        mem_path.name,
+        create_dir=True,
+        src_path=mem_path,
+        strict_primary_symlink=False,
+        filename_label="memory",
+    )
 
 
 def verify_memory(
@@ -1582,6 +1648,7 @@ def verify_memory(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Refresh ``verified_at`` and ``verified_commit`` on a memory after re-confirming it against live code."""
+    _check_memory_write_dirs_not_symlink(eidos_dir)
     if clear_expires and expires_at is not None:
         raise ValueError("Cannot combine --clear-expires with --expires.")
 
@@ -1598,7 +1665,7 @@ def verify_memory(
 
     effective_today = today or date.today()
     repo_root = _resolve_repo_root(eidos_dir)
-    head_sha = _resolve_git_head_sha(repo_root)
+    head_sha = read_git_head_sha(repo_root)
 
     fm["verified_at"] = effective_today.isoformat()
     if head_sha:
@@ -1611,19 +1678,15 @@ def verify_memory(
     elif expires_at is not None:
         fm["expires_at"] = _validate_iso_date(expires_at, "--expires")
 
-    updated_doc = SpecDocument(
-        file_path=mem_path,
-        frontmatter=fm,
-        body=doc.body,
-        doc_type="agent/memory",
-        doc_id=str(fm.get("id") or doc.doc_id),
+    doc_id = str(fm.get("id") or doc.doc_id)
+    idx, repo_root, rel_path = _persist_validated_memory_doc(
+        eidos_dir,
+        mem_path,
+        fm,
+        doc.body,
+        doc_id=doc_id,
+        error_prefix="Updated memory failed schema validation",
     )
-    errors = SpecValidator().validate_document(updated_doc, root_dir=eidos_dir)
-    if errors:
-        raise ValueError(f"Updated memory failed schema validation: {'; '.join(errors)}")
-
-    mem_path.write_text(dump_spec_document(fm, doc.body), encoding="utf-8")
-    idx = _sync_index_silently(eidos_dir)
     conn = idx._get_connection()
     catalog_ids = {str(r[0]) for r in conn.execute("SELECT id FROM entities;").fetchall()}
     fresh, reason = (
@@ -1634,13 +1697,8 @@ def verify_memory(
         )
     )
 
-    try:
-        rel_path = mem_path.resolve().relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        rel_path = mem_path.as_posix()
-
     return {
-        "id": str(fm.get("id") or doc.doc_id),
+        "id": doc_id,
         "verified_at": fm["verified_at"],
         "verified_commit": fm.get("verified_commit"),
         "expires_at": fm.get("expires_at"),
@@ -1658,6 +1716,7 @@ def archive_memory(
     reason: str | None = None,
 ) -> dict[str, Any]:
     """Transition a team memory to ``status: archived`` and move it into ``eidos/memory/archive/``."""
+    _check_memory_write_dirs_not_symlink(eidos_dir)
     mem_path = find_memory_by_id_or_path(eidos_dir, target, include_archived=True)
     doc = parse_spec_file(mem_path)
     fm = dict(doc.frontmatter or {})
@@ -1682,35 +1741,24 @@ def archive_memory(
 
     _, arch_dir = _memory_dirs(eidos_dir)
     dest_path = _unique_archive_dest(arch_dir, mem_path)
-
-    updated_doc = SpecDocument(
-        file_path=dest_path,
-        frontmatter=fm,
-        body=body,
-        doc_type="agent/memory",
-        doc_id=str(fm.get("id") or doc.doc_id),
+    doc_id = str(fm.get("id") or doc.doc_id)
+    was_moved = mem_path.resolve() != dest_path
+    _idx, _repo_root, rel_path = _persist_validated_memory_doc(
+        eidos_dir,
+        dest_path,
+        fm,
+        body,
+        doc_id=doc_id,
+        error_prefix="Archived memory failed schema validation",
+        unlink_source=mem_path,
     )
-    errors = SpecValidator().validate_document(updated_doc, root_dir=eidos_dir)
-    if errors:
-        raise ValueError(f"Archived memory failed schema validation: {'; '.join(errors)}")
-
-    dest_path.write_text(dump_spec_document(fm, body), encoding="utf-8")
-    if mem_path.resolve() != dest_path and mem_path.exists():
-        mem_path.unlink()
-
-    _sync_index_silently(eidos_dir)
-    repo_root = _resolve_repo_root(eidos_dir)
-    try:
-        rel_path = dest_path.relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        rel_path = dest_path.as_posix()
 
     return {
-        "id": str(fm.get("id") or doc.doc_id),
+        "id": doc_id,
         "status": "archived",
         "path": str(dest_path),
         "relative_path": rel_path,
-        "moved": mem_path.resolve() != dest_path,
+        "moved": was_moved,
     }
 
 
@@ -1723,6 +1771,7 @@ def promote_memory(
     archive: bool = True,
 ) -> dict[str, Any]:
     """Mark a team memory ``status: promoted`` linked to a verified ``DEC-*``, ``INV-*``, or ``POL-*`` spec."""
+    _check_memory_write_dirs_not_symlink(eidos_dir)
     resolved_target = resolve_promotion_target(eidos_dir, spec_id, kind=to_kind)
     mem_path = find_memory_by_id_or_path(eidos_dir, target, include_archived=True)
     doc = parse_spec_file(mem_path)
@@ -1735,31 +1784,19 @@ def promote_memory(
 
     _, arch_dir = _memory_dirs(eidos_dir)
     dest_path = _unique_archive_dest(arch_dir, mem_path) if archive else mem_path.resolve()
-
-    updated_doc = SpecDocument(
-        file_path=dest_path,
-        frontmatter=fm,
-        body=doc.body,
-        doc_type="agent/memory",
-        doc_id=str(fm.get("id") or doc.doc_id),
+    doc_id = str(fm.get("id") or doc.doc_id)
+    _idx, _repo_root, rel_path = _persist_validated_memory_doc(
+        eidos_dir,
+        dest_path,
+        fm,
+        doc.body,
+        doc_id=doc_id,
+        error_prefix="Promoted memory failed schema validation",
+        unlink_source=mem_path,
     )
-    errors = SpecValidator().validate_document(updated_doc, root_dir=eidos_dir)
-    if errors:
-        raise ValueError(f"Promoted memory failed schema validation: {'; '.join(errors)}")
-
-    dest_path.write_text(dump_spec_document(fm, doc.body), encoding="utf-8")
-    if dest_path != mem_path.resolve() and mem_path.exists():
-        mem_path.unlink()
-
-    _sync_index_silently(eidos_dir)
-    repo_root = _resolve_repo_root(eidos_dir)
-    try:
-        rel_path = dest_path.relative_to(repo_root.resolve()).as_posix()
-    except ValueError:
-        rel_path = dest_path.as_posix()
 
     return {
-        "id": str(fm.get("id") or doc.doc_id),
+        "id": doc_id,
         "status": "promoted",
         "promoted_to": resolved_target["id"],
         "target": resolved_target,
@@ -1784,57 +1821,20 @@ def _audit_overlaps_for_active_memories(
         try:
             import numpy as np
 
-            from eidos.core.index.semantic import is_semantic_index_complete, unpack_embedding_f32
-
-            if is_semantic_index_complete(conn):
-                expected_spec_row = conn.execute(
-                    """
-                    SELECT COUNT(*) FROM entities e
-                    JOIN specs_fts f ON f.entity_id = e.id
-                    WHERE e.type IN ('product/policy', 'invariant');
-                    """
-                ).fetchone()
-                expected_spec_count = int(expected_spec_row[0]) if expected_spec_row else 0
-                rows = conn.execute(
-                    """
-                    SELECT s.entity_id, s.embedding, e.type, e.title
-                    FROM spec_embeddings s
-                    JOIN entities e ON e.id = s.entity_id
-                    WHERE e.type IN ('agent/memory', 'product/policy', 'invariant')
-                      AND (e.type != 'agent/memory' OR e.status = 'active');
-                    """
-                ).fetchall()
-                mem_vecs: list[tuple[str, str, Any]] = []
-                spec_vecs: list[tuple[str, str, str, Any]] = []
+            loaded = _load_normalized_spec_embeddings(conn)
+            if loaded is not None:
                 active_ids = {e["id"] for e in active_entries}
-                expected_dim: int | None = None
-                valid_blobs = True
-                for row in rows:
-                    blob = row["embedding"]
-                    if not isinstance(blob, (bytes, bytearray, memoryview)) or len(blob) == 0 or len(blob) % 4 != 0:
-                        valid_blobs = False
-                        break
-                    try:
-                        vec = np.asarray(unpack_embedding_f32(blob), dtype=np.float32)
-                    except (ValueError, TypeError, struct.error):
-                        valid_blobs = False
-                        break
-                    if expected_dim is None:
-                        expected_dim = int(vec.shape[0])
-                    elif int(vec.shape[0]) != expected_dim:
-                        valid_blobs = False
-                        break
-                    norm = float(np.linalg.norm(vec))
-                    if norm <= 1e-12:
-                        continue
-                    uvec = vec / norm
-                    if row["type"] == "agent/memory" and row["entity_id"] in active_ids:
-                        mem_vecs.append((str(row["entity_id"]), str(row["title"] or row["entity_id"]), uvec))
-                    elif row["type"] in ("product/policy", "invariant"):
-                        spec_vecs.append(
-                            (str(row["entity_id"]), str(row["type"]), str(row["title"] or row["entity_id"]), uvec)
-                        )
-                if valid_blobs and len(mem_vecs) == len(active_entries) and len(spec_vecs) >= expected_spec_count:
+                mem_vecs = [
+                    (eid, etitle, uvec)
+                    for eid, etype, etitle, _epath, uvec in loaded
+                    if etype == "agent/memory" and eid in active_ids
+                ]
+                spec_vecs = [
+                    (eid, etype, etitle, uvec)
+                    for eid, etype, etitle, _epath, uvec in loaded
+                    if etype in ("product/policy", "invariant")
+                ]
+                if len(mem_vecs) == len(active_entries):
                     dup_pairs: list[dict[str, Any]] = []
                     for i in range(len(mem_vecs)):
                         for j in range(i + 1, len(mem_vecs)):

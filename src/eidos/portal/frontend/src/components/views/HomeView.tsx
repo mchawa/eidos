@@ -22,6 +22,7 @@ import {
   formatDisplayTitle,
   humanizeInvariantTitle,
   resolveEntityTitle,
+  resolvePrecomputedTitle,
   useEntityLabels,
 } from "@/lib/presentation";
 import type { PortalData, SpecDriftStatus } from "@/types";
@@ -375,16 +376,18 @@ export function HomeView({
                     </div>
                     <div className="space-y-1.5">
                       {(data.governance_health.hotspots || []).slice(0, 3).map((hs) => {
-                        const displayTitle =
-                          hs.title && hs.title !== hs.entity_id
-                            ? hs.title
-                            : resolveEntityTitle(hs.entity_id, labelIndex, "Component");
-                        const containerTitle =
-                          hs.container_title && hs.container_title !== hs.container_id
-                            ? hs.container_title
-                            : hs.container_id
-                            ? resolveEntityTitle(hs.container_id, labelIndex, "")
-                            : "";
+                        const displayTitle = resolvePrecomputedTitle(
+                          hs.title,
+                          hs.entity_id,
+                          labelIndex,
+                          "Component"
+                        );
+                        const containerTitle = resolvePrecomputedTitle(
+                          hs.container_title,
+                          hs.container_id,
+                          labelIndex,
+                          ""
+                        );
                         const badgeVariant =
                           hs.risk_level === "high"
                             ? "warning"
@@ -432,14 +435,18 @@ export function HomeView({
                       {(data.governance_health.shadow_boundary_violations || [])
                         .slice(0, 3)
                         .map((sv, idx) => {
-                          const titleA =
-                            sv.container_a_title && sv.container_a_title !== sv.container_a
-                              ? sv.container_a_title
-                              : resolveEntityTitle(sv.container_a, labelIndex, "Area");
-                          const titleB =
-                            sv.container_b_title && sv.container_b_title !== sv.container_b
-                              ? sv.container_b_title
-                              : resolveEntityTitle(sv.container_b, labelIndex, "Area");
+                          const titleA = resolvePrecomputedTitle(
+                            sv.container_a_title,
+                            sv.container_a,
+                            labelIndex,
+                            "Area"
+                          );
+                          const titleB = resolvePrecomputedTitle(
+                            sv.container_b_title,
+                            sv.container_b,
+                            labelIndex,
+                            "Area"
+                          );
                           return (
                             <div
                               key={`${sv.container_a}-${sv.container_b}-${idx}`}

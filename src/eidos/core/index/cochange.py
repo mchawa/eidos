@@ -11,13 +11,18 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.index.code_graph import _CodeOwnershipResolver, _normalize_rel_path
-from eidos.core.index.storage import upsert_edge
+from eidos.core.index.storage import iter_sqlite_chunks, upsert_edge
 from eidos.core.workspace.project import (
-    discover_nested_subproject_roots,
+    discover_nested_subproject_prefixes,
     find_git_root,
     is_excluded_by_config,
     is_generated_or_vendored,
     is_polyglot_test_file,
+    resolve_git_dirs,
+    scope_git_paths_to_subproject,
+)
+from eidos.core.workspace.project import (
+    read_git_head_sha as read_git_head_sha,
 )
 
 DEFAULT_COCHANGE_WINDOW_COMMITS = 500
@@ -75,103 +80,14 @@ _IGNORED_PREFIXES = (
 
 
 def _is_hex_sha(value: str) -> bool:
-    return len(value) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in value)
+    return len(value) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in value)
 
 
 def _resolve_git_dirs(repo_root: Path) -> tuple[Path, Path, Path] | None:
     """Return ``(git_root, git_dir, common_dir)`` for a normal repo or linked Git worktree."""
     git_root = find_git_root(repo_root)
-    if git_root is None:
-        return None
-    dot_git = git_root / ".git"
-    if dot_git.is_dir():
-        return git_root, dot_git, dot_git
-    if not dot_git.is_file():
-        return None
-    try:
-        raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
-    except OSError:
-        return None
-    if not raw.startswith("gitdir:"):
-        return None
-    raw_dir = raw.split(":", 1)[1].strip()
-    if not raw_dir:
-        return None
-    git_dir = Path(raw_dir)
-    if not git_dir.is_absolute():
-        git_dir = (git_root / git_dir).resolve()
-    common_dir = git_dir
-    commondir_file = git_dir / "commondir"
-    if commondir_file.is_file():
-        try:
-            common_raw = commondir_file.read_text(encoding="utf-8", errors="ignore").strip()
-        except OSError:
-            common_raw = ""
-        if common_raw:
-            cand = Path(common_raw)
-            common_dir = cand if cand.is_absolute() else (git_dir / cand).resolve()
-    return git_root, git_dir, common_dir
-
-
-def read_git_head_sha(repo_root: Path) -> str | None:
-    """Resolve current Git ``HEAD`` commit SHA without spawning a subprocess when loose/packed refs exist.
-
-    Supports normal repositories, nested monorepo sub-projects (via ``find_git_root``), and linked
-    Git worktrees (resolving ``<gitdir>/commondir`` for shared loose and packed refs), falling back
-    to ``git rev-parse --verify HEAD`` only for non-standard ref backends.
-    """
-    resolved = _resolve_git_dirs(repo_root)
-    if resolved is None:
-        return None
-    git_root, git_dir, common_dir = resolved
-    head_file = git_dir / "HEAD"
-    if head_file.is_file():
-        try:
-            head_txt = head_file.read_text(encoding="utf-8", errors="ignore").strip()
-        except OSError:
-            head_txt = ""
-        if _is_hex_sha(head_txt):
-            return head_txt.lower()
-        if head_txt.startswith("ref:"):
-            ref_rel = head_txt.split(":", 1)[1].strip()
-            if ref_rel:
-                for base_dir in (git_dir, common_dir):
-                    ref_path = base_dir / ref_rel
-                    if ref_path.is_file():
-                        try:
-                            sha = ref_path.read_text(encoding="utf-8", errors="ignore").strip()
-                        except OSError:
-                            sha = ""
-                        if _is_hex_sha(sha):
-                            return sha.lower()
-                packed_refs = common_dir / "packed-refs"
-                if packed_refs.is_file():
-                    try:
-                        for line in packed_refs.read_text(encoding="utf-8", errors="ignore").splitlines():
-                            if not line or line.startswith(("#", "^")):
-                                continue
-                            parts = line.split()
-                            if len(parts) >= 2 and parts[1] == ref_rel and _is_hex_sha(parts[0]):
-                                return parts[0].lower()
-                    except OSError:
-                        pass
-
-    try:
-        res = subprocess.run(
-            ["git", "rev-parse", "--verify", "HEAD"],
-            cwd=git_root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-    except OSError:
-        return None
-    if res.returncode != 0:
-        return None
-    sha = res.stdout.strip()
-    return sha.lower() if _is_hex_sha(sha) else None
+    dirs = resolve_git_dirs(git_root) if git_root is not None else None
+    return (git_root, dirs[0], dirs[1]) if (git_root is not None and dirs is not None) else None
 
 
 def _cochange_config_signature(
@@ -204,7 +120,11 @@ def _is_static_ignored_cochange_path(
         return True
     if any(lower.startswith(pref) for pref in _IGNORED_PREFIXES):
         return True
-    if any(norm == pref or norm.startswith(f"{pref}/") for pref in nested_prefixes):
+    if any(
+        norm == pref.rstrip("/") or norm.startswith(f"{pref.rstrip('/')}/")
+        for pref in nested_prefixes
+        if pref.strip("/")
+    ):
         return True
     if ws_exclude and is_excluded_by_config(norm, ws_exclude):
         return True
@@ -590,16 +510,7 @@ def sync_git_cochange(
         )
         return {"mode": "shallow_skip", "commits_scanned": len(commits), "projected_edges": 0}
 
-    nested_roots = discover_nested_subproject_roots(resolved_root, repo_config=repo_config)
-    nested_prefixes: list[str] = []
-    for nr in nested_roots:
-        try:
-            rel_nr = nr.resolve().relative_to(resolved_root).as_posix().strip("/")
-        except ValueError:
-            continue
-        if rel_nr and rel_nr != ".":
-            nested_prefixes.append(rel_nr)
-    nested_prefixes_t = tuple(nested_prefixes)
+    nested_prefixes_t = discover_nested_subproject_prefixes(resolved_root, repo_config=repo_config)
 
     tau_sec = float(max(1, half_life_days)) * 86400.0
     new_anchor_ts = max(prev_anchor_ts, max_commit_ts) if commits else prev_anchor_ts
@@ -615,8 +526,14 @@ def sync_git_cochange(
     pair_weight: dict[tuple[str, str], float] = defaultdict(float)
     pair_last_ts: dict[tuple[str, str], int] = defaultdict(int)
 
-    # Batch-evaluate static ignore rules and linguist-generated/vendored attributes once per unique path
-    unique_raw_files = sorted({f for _sha, _ts, raw_files in commits for f in raw_files})
+    # Batch-evaluate subproject scoping, static ignore rules, and linguist-generated/vendored attributes once per unique path
+    unique_raw_files = scope_git_paths_to_subproject(
+        (f for _sha, _ts, raw_files in commits for f in raw_files),
+        git_root=None,
+        repo_root=resolved_root,
+        nested_prefixes=nested_prefixes_t,
+        repo_config=repo_config,
+    )
     non_ignored_candidates = [
         f
         for f in unique_raw_files
@@ -759,10 +676,8 @@ def query_cochanged_files(
             static_couplings.add((ns, nt))
             static_couplings.add((nt, ns))
 
-    chunk_size = 400
     src_weights: dict[str, float] = {}
-    for start in range(0, len(clean_inputs), chunk_size):
-        chunk = clean_inputs[start : start + chunk_size]
+    for chunk in iter_sqlite_chunks(clean_inputs):
         ph = ",".join("?" for _ in chunk)
         for r in conn.execute(
             f"SELECT file_path, weighted_commits FROM git_file_commits WHERE file_path IN ({ph});",
@@ -775,8 +690,7 @@ def query_cochanged_files(
 
     raw_rows: list[tuple[Any, Any, Any, Any]] = []
     seen_pairs: set[tuple[str, str]] = set()
-    for start in range(0, len(clean_inputs), chunk_size):
-        chunk = clean_inputs[start : start + chunk_size]
+    for chunk in iter_sqlite_chunks(clean_inputs):
         ph = ",".join("?" for _ in chunk)
         for row in conn.execute(
             f"""
@@ -809,10 +723,8 @@ def query_cochanged_files(
     if not cand_files:
         return []
 
-    cand_list = sorted(cand_files)
     dst_weights: dict[str, float] = {}
-    for start in range(0, len(cand_list), chunk_size):
-        chunk = cand_list[start : start + chunk_size]
+    for chunk in iter_sqlite_chunks(sorted(cand_files)):
         c_ph = ",".join("?" for _ in chunk)
         for r in conn.execute(
             f"SELECT file_path, weighted_commits FROM git_file_commits WHERE file_path IN ({c_ph});",

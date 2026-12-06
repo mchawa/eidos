@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import os
+import secrets
 import subprocess
 import threading
 from collections.abc import Iterable
@@ -12,8 +13,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from eidos.core.spec.parser import _NON_ROOT_SPEC_SUBDIRS, parse_spec_file
-from eidos.core.workspace.config import DEFAULT_CONFIG, EidosConfig, load_repo_config_with_errors
+from eidos.core.spec.parser import (
+    extract_frontmatter,
+    is_root_system_spec_file,
+    parse_spec_file,
+)
+from eidos.core.workspace.config import (
+    DEFAULT_CONFIG,
+    EidosConfig,
+    expand_brace_globs,
+    has_brace_glob,
+    load_repo_config_with_errors,
+    parse_first_brace_group,
+)
 
 STANDARD_EXCLUDED_DIRS = {
     ".git",
@@ -287,7 +299,8 @@ def _has_eidos_markers(cand: Path) -> bool:
 
 def find_git_root(start_dir: Path | None = None) -> Path | None:
     """Find the enclosing Git worktree root (.git) across ancestor directories, or None if not in a Git repo."""
-    cwd = (start_dir or Path.cwd()).resolve()
+    raw = start_dir or Path.cwd()
+    cwd = raw.resolve() if raw.exists() else raw.parent.resolve()
     if cwd.is_file():
         cwd = cwd.parent
 
@@ -296,6 +309,218 @@ def find_git_root(start_dir: Path | None = None) -> Path | None:
             return parent
 
     return None
+
+
+def _is_hex_git_oid(value: str) -> bool:
+    return len(value) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def resolve_git_dirs(repo_root: Path) -> tuple[Path, Path] | None:
+    """Resolve ``(git_dir, common_dir)`` for a standard checkout or linked Git worktree, or ``None``."""
+    git_root = find_git_root(repo_root)
+    if git_root is None:
+        return None
+    dot_git = git_root / ".git"
+    if dot_git.is_dir():
+        resolved_dg = dot_git.resolve()
+        return resolved_dg, resolved_dg
+    if not dot_git.is_file():
+        return None
+    try:
+        raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return None
+    if not raw.startswith("gitdir:"):
+        return None
+    raw_dir = raw.split(":", 1)[1].strip()
+    if not raw_dir:
+        return None
+    cand_git = Path(raw_dir)
+    git_dir = cand_git.resolve() if cand_git.is_absolute() else (git_root / cand_git).resolve()
+    common_dir = git_dir
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file():
+        try:
+            common_raw = commondir_file.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            common_raw = ""
+        if common_raw:
+            cand_common = Path(common_raw)
+            common_dir = cand_common.resolve() if cand_common.is_absolute() else (git_dir / cand_common).resolve()
+    return git_dir, common_dir
+
+
+def read_git_head_sha(repo_root: Path, *, ref: str = "HEAD") -> str | None:
+    """Resolve ``ref`` (zero-subprocess loose/packed-ref fast path for ``HEAD``) to a lowercased 40/64-hex OID."""
+    if not is_safe_git_ref(ref):
+        return None
+    git_root = find_git_root(repo_root)
+    if git_root is None:
+        return None
+    dirs = resolve_git_dirs(git_root)
+    if dirs is None:
+        return None
+
+    if ref == "HEAD":
+        git_dir, common_dir = dirs
+        cur_ref_file: Path | None = git_dir / "HEAD"
+        cur_ref_name: str | None = None
+        for _ in range(8):
+            txt = ""
+            if cur_ref_file is not None and cur_ref_file.is_file():
+                try:
+                    txt = cur_ref_file.read_text(encoding="utf-8", errors="ignore").strip()
+                except OSError:
+                    txt = ""
+            elif cur_ref_name is not None:
+                for base_dir in dict.fromkeys((git_dir, common_dir)):
+                    cand_ref = base_dir / cur_ref_name
+                    if cand_ref.is_file():
+                        try:
+                            txt = cand_ref.read_text(encoding="utf-8", errors="ignore").strip()
+                        except OSError:
+                            txt = ""
+                        if txt:
+                            break
+            if not txt:
+                if cur_ref_name is not None:
+                    for base_dir in dict.fromkeys((common_dir, git_dir)):
+                        packed_refs = base_dir / "packed-refs"
+                        if not packed_refs.is_file():
+                            continue
+                        try:
+                            for line in packed_refs.read_text(encoding="utf-8", errors="ignore").splitlines():
+                                if not line or line.startswith(("#", "^")):
+                                    continue
+                                parts = line.split()
+                                if len(parts) >= 2 and parts[1] == cur_ref_name and _is_hex_git_oid(parts[0]):
+                                    return parts[0].lower()
+                        except OSError:
+                            continue
+                break
+            if _is_hex_git_oid(txt):
+                return txt.lower()
+            if not txt.startswith("ref:"):
+                break
+            nxt_ref = txt.split(":", 1)[1].strip()
+            if not nxt_ref.startswith("refs/") or "\\" in nxt_ref or ".." in Path(nxt_ref).parts:
+                break
+            cur_ref_file = None
+            cur_ref_name = nxt_ref
+
+    rev_arg = ref if ref.endswith("^{commit}") else f"{ref}^{{commit}}"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        res = subprocess.run(
+            ["git", "-C", str(git_root), "rev-parse", "--verify", "--quiet", "--end-of-options", rev_arg],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0:
+            sha = res.stdout.strip()
+            if _is_hex_git_oid(sha):
+                return sha.lower()
+    return None
+
+
+def is_shallow_git_repository(repo_root: Path) -> bool:
+    """Return True when ``repo_root`` (standard checkout or linked Git worktree) is a shallow repository."""
+    dirs = resolve_git_dirs(repo_root)
+    if dirs is None:
+        return False
+    git_dir, common_dir = dirs
+    return (git_dir / "shallow").is_file() or (common_dir / "shallow").is_file()
+
+
+def check_not_symlink(
+    path: Path,
+    *,
+    root: Path | None = None,
+    stop_at: Path | None = None,
+    error_cls: type[Exception] = ValueError,
+) -> None:
+    """Raise ``error_cls`` if ``path``, ``root``, ``stop_at``, or any ancestor up to ``root``/``stop_at`` is a symlink."""
+    if path.is_symlink():
+        raise error_cls(f"Destination path '{path}' is a symlink; refusing to operate through symlink.")
+    stop_raw: set[Path] = set()
+    stop_resolved: set[Path] = set()
+    for bound, label in ((root, "root"), (stop_at, "boundary")):
+        if bound is not None:
+            if bound.is_symlink():
+                raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
+            stop_raw.add(bound)
+            stop_raw.add(bound.absolute())
+            with contextlib.suppress(OSError):
+                stop_resolved.add(bound.resolve(strict=False))
+
+    if stop_raw or stop_resolved:
+        if path in stop_raw or path.absolute() in stop_raw:
+            return
+        with contextlib.suppress(OSError):
+            if path.resolve(strict=False) in stop_resolved:
+                return
+
+    for parent in path.parents:
+        if (
+            not stop_raw
+            and not stop_resolved
+            and parent.parent == Path(parent.anchor)
+            and parent.name in ("tmp", "var", "etc")
+        ):
+            break
+        if parent.is_symlink():
+            raise error_cls(
+                f"Parent directory '{parent}' of '{path}' is a symlink; refusing to operate through symlink."
+            )
+        if stop_raw or stop_resolved:
+            if parent in stop_raw or parent.absolute() in stop_raw:
+                break
+            with contextlib.suppress(OSError):
+                if parent.resolve(strict=False) in stop_resolved:
+                    break
+
+
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    root: Path | None = None,
+    default_mode: int = 0o666,
+    error_cls: type[Exception] = ValueError,
+) -> None:
+    """Atomically write ``data`` to ``path``, rejecting symlinks and preserving permissions (or ``default_mode & ~umask``)."""
+    check_not_symlink(path, root=root, error_cls=error_cls)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_not_symlink(path, root=root, error_cls=error_cls)
+
+    existing_mode = (path.stat().st_mode & 0o7777) if path.exists() else None
+    create_mode = 0o600 if existing_mode is not None else default_mode
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp_path: Path | None = None
+    try:
+        for _ in range(32):
+            cand = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
+            try:
+                fd = os.open(str(cand), open_flags, create_mode)
+            except FileExistsError:
+                continue
+            tmp_path = cand
+            break
+        else:  # pragma: no cover
+            raise RuntimeError(f"Could not allocate temporary file in '{path.parent}'.")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
 
 
 def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[str, int], ...]:
@@ -546,17 +771,8 @@ def resolve_spec_and_repo_roots(
             return True
         if cand.name == "eidos":
             return _has_eidos_markers(cand)
-        if (cand / "system.adoc").is_file():
-            cand_lower = cand.name.lower()
-            ancestor_lowers = [p.lower() for p in cand.parts[:-1]]
-            if cand_lower not in _NON_ROOT_SPEC_SUBDIRS and (
-                cand_lower == "eidos"
-                or (
-                    "eidos" not in ancestor_lowers
-                    and (not cand.parent or cand.parent.name.lower() not in _NON_ROOT_SPEC_SUBDIRS)
-                )
-            ):
-                return True
+        if (cand / "system.adoc").is_file() and is_root_system_spec_file(cand / "system.adoc"):
+            return True
         if (cand / "architecture").is_dir():
             arch = cand / "architecture"
             if (
@@ -785,6 +1001,55 @@ def _has_excluded_dir_part(rel_path: str, excluded: set[str] | frozenset[str] = 
     return any(part in excluded for part in parts[:-1])
 
 
+def discover_nested_subproject_prefixes(
+    repo_root: Path,
+    *,
+    repo_config: EidosConfig | None = None,
+) -> tuple[str, ...]:
+    """Return trailing-slash POSIX prefixes (e.g. ``('services/billing/',)``) for nested sub-projects."""
+    root = repo_root.resolve()
+    nested_roots = discover_nested_subproject_roots(root, repo_config=repo_config)
+    return tuple(f"{nr.relative_to(root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(root))
+
+
+def scope_git_paths_to_subproject(
+    raw_paths: Iterable[str],
+    *,
+    git_root: Path | None,
+    repo_root: Path,
+    nested_prefixes: tuple[str, ...] | None = None,
+    repo_config: EidosConfig | None = None,
+) -> list[str]:
+    """Filter worktree-relative Git paths to ``repo_root``, strip its subproject prefix, and exclude nested subprojects."""
+    resolved_repo = repo_root.resolve()
+    resolved_git = git_root.resolve() if git_root is not None else None
+    eff_nested = (
+        discover_nested_subproject_prefixes(resolved_repo, repo_config=repo_config)
+        if nested_prefixes is None
+        else tuple(f"{p.strip('/')}/" for p in nested_prefixes if p.strip("/"))
+    )
+
+    prefix_with_slash = ""
+    if resolved_git is not None and resolved_repo != resolved_git and resolved_repo.is_relative_to(resolved_git):
+        rel_prefix = resolved_repo.relative_to(resolved_git).as_posix().strip("/")
+        if rel_prefix:
+            prefix_with_slash = f"{rel_prefix}/"
+
+    scoped: set[str] = set()
+    for raw in raw_paths:
+        norm = raw.strip("\r\n").replace("\\", "/")
+        if not norm:
+            continue
+        if prefix_with_slash:
+            if not norm.startswith(prefix_with_slash):
+                continue
+            norm = norm[len(prefix_with_slash) :]
+        if not norm or (eff_nested and norm.startswith(eff_nested)):
+            continue
+        scoped.add(norm)
+    return sorted(scoped)
+
+
 def get_tracked_files(
     repo_root: Path,
     include_untracked: bool = True,
@@ -801,7 +1066,7 @@ def get_tracked_files(
     )
     ws_exclude = cfg.workspace.exclude
     nested_roots = discover_nested_subproject_roots(root, repo_config=cfg)
-    nested_prefixes: tuple[str, ...] = tuple(
+    nested_prefixes = tuple(
         f"{nr.relative_to(root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(root)
     )
 
@@ -1030,6 +1295,203 @@ def is_polyglot_test_file(
 _PLACEHOLDER_PATHS = frozenset({"N/A", "TBD", "NONE"})
 
 
+def discover_container_package_paths(eidos_dir: Path) -> list[str]:
+    """Scan ``architecture/containers/*.adoc`` for declared ``source_path`` prefixes."""
+    cnt_dir = eidos_dir / "architecture" / "containers"
+    if not cnt_dir.is_dir():
+        return []
+    pkg_paths: list[str] = []
+    for adoc in sorted(cnt_dir.glob("*.adoc")):
+        try:
+            content = adoc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        fm, _body, _err = extract_frontmatter(content)
+        if not isinstance(fm, dict):
+            continue
+        raw_paths: list[str] = []
+        _append_path_values(raw_paths, fm.get("source_path"))
+        for cand in raw_paths:
+            for exp_cand in expand_brace_globs(cand.strip().strip("\"'").strip()):
+                val = exp_cand.strip()
+                if val.endswith("/**") and not any(ch in val[:-3] for ch in "*?["):
+                    val = val[:-3]
+                val = val.rstrip("/")
+                if val and val not in pkg_paths:
+                    pkg_paths.append(val)
+    return pkg_paths
+
+
+def discover_polyglot_test_files(
+    repo_root: Path,
+    *,
+    eidos_dir: Path | None = None,
+    package_paths: Iterable[str] | None = None,
+    repo_config: EidosConfig | None = None,
+) -> dict[str, Path]:
+    """Discover polyglot test files under ``repo_root`` returning ``{rel_posix_path: abs_path}``."""
+    root = repo_root.resolve()
+    if not root.exists():
+        return {}
+
+    eff_eidos = (
+        (root / eidos_dir).resolve()
+        if (eidos_dir is not None and not eidos_dir.is_absolute())
+        else (eidos_dir.resolve() if eidos_dir is not None else (root / "eidos"))
+    )
+    cfg = (
+        repo_config if repo_config is not None else load_repo_config_with_errors(eidos_dir=eff_eidos, repo_root=root)[0]
+    )
+    ws_exclude = cfg.workspace.exclude
+    pkg_paths = (
+        list(package_paths)
+        if package_paths is not None
+        else (discover_container_package_paths(eff_eidos) if eff_eidos.is_dir() else None)
+    )
+
+    found: dict[str, Path] = {}
+    if find_git_root(root) is not None:
+        tracked_rels = get_tracked_files(root, eidos_dir=eff_eidos, repo_config=cfg)
+        if tracked_rels:
+            for rel in tracked_rels:
+                norm_rel = normalize_rel_path(rel)
+                rel_parts = Path(norm_rel).parts
+                if any(d in STANDARD_EXCLUDED_DIRS or d.startswith(".") for d in rel_parts[:-1]):
+                    continue
+                if is_polyglot_test_file(
+                    Path(norm_rel),
+                    repo_root=root,
+                    package_paths=pkg_paths,
+                    eidos_dir=eff_eidos,
+                    repo_config=cfg,
+                ):
+                    abs_p = root / norm_rel
+                    if abs_p.is_file():
+                        found[norm_rel] = abs_p
+            return dict(sorted(found.items()))
+
+    nested_roots = set(discover_nested_subproject_roots(root, repo_config=cfg))
+    for dirpath, dirnames, filenames in os.walk(root):
+        cur = Path(dirpath)
+        next_dirs: list[str] = []
+        for d in sorted(dirnames):
+            child = cur / d
+            if (
+                d in STANDARD_EXCLUDED_DIRS
+                or d.startswith(".")
+                or child.resolve() in nested_roots
+                or is_dotnet_bin_dir(child)
+            ):
+                continue
+            if ws_exclude:
+                try:
+                    rel_child = child.relative_to(root).as_posix()
+                except ValueError:
+                    rel_child = d
+                if _is_dir_excluded_by_patterns(rel_child, ws_exclude):
+                    continue
+            next_dirs.append(d)
+        dirnames[:] = next_dirs
+
+        for fn in sorted(filenames):
+            file_path = cur / fn
+            if not file_path.is_file():
+                continue
+            try:
+                norm_rel = file_path.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if ws_exclude and is_excluded_by_config(norm_rel, ws_exclude):
+                continue
+            if is_polyglot_test_file(
+                Path(norm_rel),
+                repo_root=root,
+                package_paths=pkg_paths,
+                eidos_dir=eff_eidos,
+                repo_config=cfg,
+            ):
+                found[norm_rel] = file_path
+    return dict(sorted(found.items()))
+
+
+def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tuple[str, str] | None:
+    """Parse ``file::func`` or ``file::Class::method`` into ``(normalized_file, symbol)``, or ``None`` if invalid."""
+    if not isinstance(raw_binding, str):
+        return None
+    s = raw_binding.strip()
+    if not s or s.upper() in _PLACEHOLDER_PATHS:
+        return None
+    if "::" not in s:
+        if not allow_bare_file:
+            return None
+        norm_bare = normalize_rel_path(s)
+        if not norm_bare or norm_bare.upper() in _PLACEHOLDER_PATHS:
+            return None
+        return norm_bare, ""
+    raw_file, raw_sym = s.split("::", 1)
+    if not raw_file.strip():
+        return None
+    norm_file = normalize_rel_path(raw_file)
+    raw_sym_stripped = raw_sym.strip()
+    if (
+        not norm_file
+        or norm_file.upper() in _PLACEHOLDER_PATHS
+        or not raw_sym_stripped
+        or raw_sym_stripped.upper() in _PLACEHOLDER_PATHS
+    ):
+        return None
+    if any(ch.isspace() for ch in raw_sym_stripped):
+        if raw_sym_stripped.startswith(":") or not raw_sym_stripped.strip(": \t\r\n"):
+            return None
+        sym = raw_sym_stripped
+    else:
+        sym_parts = raw_sym_stripped.split("::")
+        if any(not pt.strip() for pt in sym_parts):
+            return None
+        sym = "::".join(pt.strip() for pt in sym_parts)
+    if not sym or sym.upper() in _PLACEHOLDER_PATHS:
+        return None
+    return norm_file, sym
+
+
+def is_test_binding_path_allowed(
+    rel_file: str,
+    repo_root: Path,
+    *,
+    eidos_dir: Path | None = None,
+    repo_config: EidosConfig | None = None,
+) -> tuple[bool, Path | None]:
+    """Verify ``rel_file`` stays strictly inside ``repo_root`` and is not excluded by ``eidos/eidos.yaml``."""
+    raw_str = str(rel_file or "").strip()
+    if not raw_str or Path(raw_str).is_absolute() or raw_str.startswith(("/", "\\")):
+        return False, None
+    norm_input = normalize_rel_path(raw_str)
+    if not norm_input or norm_input.upper() in _PLACEHOLDER_PATHS:
+        return False, None
+    root_res = repo_root.resolve()
+    try:
+        abs_p = (repo_root / norm_input).resolve()
+        if not abs_p.is_relative_to(root_res) or abs_p == root_res:
+            return False, None
+        norm_rel = abs_p.relative_to(root_res).as_posix()
+    except (OSError, ValueError):
+        return False, None
+
+    if repo_config is not None:
+        cfg = repo_config
+    elif eidos_dir is not None or (root_res / "eidos" / "eidos.yaml").exists():
+        cfg, _ = load_repo_config_with_errors(eidos_dir=eidos_dir, repo_root=root_res)
+    else:
+        cfg = DEFAULT_CONFIG
+
+    for check_rel in dict.fromkeys((norm_input, norm_rel)):
+        if cfg.workspace.exclude and is_excluded_by_config(check_rel, cfg.workspace.exclude):
+            return False, None
+        if cfg.workspace.tests.exclude and is_excluded_by_config(check_rel, cfg.workspace.tests.exclude):
+            return False, None
+    return True, abs_p
+
+
 def _append_path_values(target: list[str], raw_val: Any) -> None:
     if isinstance(raw_val, str) and raw_val.strip():
         clean = raw_val.strip().replace("\\", "/")
@@ -1075,63 +1537,7 @@ def _normalize_rel_path(raw: str) -> str:
     return normalize_rel_path(raw, strip_leading_slash=True, strip_trailing_slash=False)
 
 
-def _parse_first_brace_group(pat: str, start: int = 0) -> tuple[int, int, list[str]] | None:
-    """Find the first valid '{a,b}' brace group starting at or after start; returns (open_idx, close_idx, options)."""
-    n = len(pat)
-    idx = start
-    while idx < n:
-        if pat[idx] == "{":
-            depth = 1
-            j = idx + 1
-            parts: list[str] = []
-            seg_start = j
-            while j < n and depth > 0:
-                ch = pat[j]
-                if ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        parts.append(pat[seg_start:j])
-                        break
-                elif ch == "," and depth == 1:
-                    parts.append(pat[seg_start:j])
-                    seg_start = j + 1
-                j += 1
-            if depth == 0 and len(parts) >= 2:
-                return idx, j, parts
-        idx += 1
-    return None
-
-
-def has_brace_glob(pat: str) -> bool:
-    """Return True if pat contains a valid '{a,b}' brace expansion group."""
-    return _parse_first_brace_group(pat, 0) is not None
-
-
-def expand_brace_globs(pattern: str, *, max_expansions: int = 256) -> list[str]:
-    """Deterministically expand '{a,b}' brace expressions (including nested/multiple groups) with a hard expansion cap."""
-    parsed = _parse_first_brace_group(pattern, 0)
-    if parsed is None:
-        return [pattern]
-    cap = max(1, max_expansions)
-    expanded: list[str] = []
-    seen: set[str] = set()
-    stack: list[str] = [pattern]
-    while stack and len(expanded) < cap:
-        cur = stack.pop()
-        group = _parse_first_brace_group(cur, 0)
-        if group is None:
-            if cur not in seen:
-                seen.add(cur)
-                expanded.append(cur)
-            continue
-        open_idx, close_idx, options = group
-        prefix = cur[:open_idx]
-        suffix = cur[close_idx + 1 :]
-        for opt in reversed(options):
-            stack.append(f"{prefix}{opt}{suffix}")
-    return expanded
+_parse_first_brace_group = parse_first_brace_group
 
 
 def _is_glob_segment_or_pattern(pat: str) -> bool:

@@ -13,13 +13,16 @@ source_path: src/eidos/core/spec/parser.py
 Extracts and serializes YAML frontmatter and AsciiDoc body prose from `.adoc` specification files using Rust-backed `fastyaml-rs` (`fast_yaml`) and block-scalar-safe frontmatter splitting.
 
 == Key Responsibilities & Collaborators
-* **Fast YAML Deserialization & Dumping**: Wraps `fast_yaml` in safe loader/dumper helpers (`safe_load_yaml`, `safe_dump_yaml`) with consistent `YamlError` diagnostics, stripping trailing `None` documents emitted when single-document YAML streams end with a trailing `---` or `...` marker.
-* **Frontmatter & Body Separation**: Splits leading `---` YAML frontmatter blocks from AsciiDoc body content (`split_frontmatter_and_body`) without misinterpreting `---` horizontal rules inside multiline YAML block scalars or AsciiDoc prose.
-* **Resilient `SpecDocument` Hydration**: Produces normalized `SpecDocument` instances (`parse_spec_file`, `dump_spec_document`) backed by `CMP-DOMAIN-MODELS`, catching `UnicodeDecodeError` and `OSError` cleanly into structured `SpecDocument.parse_errors` instead of crashing catalog loads.
+* **Fast YAML Deserialization, Inline Comment Splitting & Local `$defs` Resolution**: Wraps `fast_yaml` in safe loader/dumper helpers (`safe_load_yaml`, `safe_dump_yaml`) with consistent `YamlError` diagnostics, stripping trailing `None` documents emitted when single-document YAML streams end with a trailing `---` or `...` marker, splits single-line YAML values from trailing `#` comments with quote/apostrophe/flow-depth awareness (`split_yaml_inline_comment`), and resolves local `#/$defs/...` JSON Schema references via a cycle-safe loop merging sibling keys (`resolve_local_schema_ref`).
+* **Frontmatter Separation & Fence-Aware AsciiDoc Section/Comment Scanning**: Splits leading `---` YAML frontmatter blocks from AsciiDoc body content (`split_frontmatter_and_body`, `extract_frontmatter`) without misinterpreting `---` horizontal rules inside multiline YAML block scalars or AsciiDoc prose, strips pure `/{4,}` AsciiDoc block comments and `^//` line comments without corrupting `https://` URLs (`strip_asciidoc_comments`), scans `== Heading` sections while ignoring fenced/delimited code and comment blocks (`scan_asciidoc_h2_sections`), and extracts first-paragraph or full-section summaries and `*Label:*` bullets (`extract_asciidoc_section_summary`).
+* **Resilient `SpecDocument` Hydration & Root `system.adoc` Detection**: Produces normalized `SpecDocument` instances (`parse_spec_file`, `dump_spec_document`) backed by `CMP-DOMAIN-MODELS`, catching `UnicodeDecodeError` and `OSError` cleanly into structured `SpecDocument.parse_errors` instead of crashing catalog loads, and exposes the canonical root `system.adoc` predicate (`is_root_system_spec_file`, excluding `memory/` and nested `design/systems/*/system.adoc` paths).
 
 == Public Surface
 * `parse_spec_file(file_path: Path) -> SpecDocument`
-* `split_frontmatter_and_body(content: str) -> tuple[str | None, str]`
+* `split_frontmatter_and_body(content: str) -> tuple[str | None, str]`, `extract_frontmatter(content: str) -> tuple[dict | None, str, str | None]`
+* `is_root_system_spec_file(file_path: Path) -> bool`
+* `strip_asciidoc_comments(text: str) -> str`, `scan_asciidoc_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]`, `extract_asciidoc_section_summary(body: str, heading_pattern: str, *, bullet_label_pattern: str | None = None, first_paragraph_only: bool = True) -> str`
+* `split_yaml_inline_comment(val_part: str) -> tuple[str, str]`, `resolve_local_schema_ref(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]`
 * `dump_spec_document(frontmatter: dict, body: str) -> str`
 * `safe_load_yaml(stream_or_str) -> Any`, `safe_dump_yaml(data: Any) -> str`, `YamlError`
 

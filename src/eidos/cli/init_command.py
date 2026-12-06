@@ -3,9 +3,10 @@
 from pathlib import Path
 
 import typer
+from rich.markup import escape
 from rich.table import Table
 
-from eidos.cli._shared import PANEL_SETUP, console, get_global_cli_path
+from eidos.cli._shared import PANEL_SETUP, console, fail_cli, get_global_cli_path
 from eidos.core.lifecycle.initializer import _is_explicit_eidos_spec_dir, init_repository
 
 
@@ -36,7 +37,9 @@ def init_cmd(
     project_dir = target_path if target_path is not None else (get_global_cli_path() or Path("."))
     if _is_explicit_eidos_spec_dir(project_dir):
         project_dir = project_dir.parent if str(project_dir.parent) != "" else Path(".")
-    console.print(f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {project_dir.resolve()}\n")
+    console.print(
+        f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {escape(str(project_dir.resolve()))}\n"
+    )
 
     try:
         success, msg, created_files = init_repository(
@@ -46,12 +49,10 @@ def init_cmd(
             ci=ci,
         )
     except ValueError as exc:
-        console.print(f"[bold red]✗ Initialization Failed:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
+        fail_cli(str(exc), label="✗ Initialization Failed")
 
     if not success:
-        console.print(f"[bold red]✗ Initialization Failed:[/bold red] {msg}")
-        raise typer.Exit(code=1)
+        fail_cli(msg, label="✗ Initialization Failed")
 
     from eidos.plugin.installer import refresh_agents_md_subprojects
     from eidos.plugin.managed_block import BlockStatus
@@ -64,10 +65,10 @@ def init_cmd(
 
     for f in created_files:
         rel = f.relative_to(project_dir) if f.is_relative_to(project_dir) else f
-        table.add_row(f.name, str(rel))
+        table.add_row(escape(f.name), escape(str(rel)))
 
     console.print(table)
-    console.print(f"\n[bold green]✓[/bold green] {msg}")
+    console.print(f"\n[bold green]✓[/bold green] {escape(msg)}")
     if refresh_res is not None and refresh_res.status == BlockStatus.UPDATED:
         console.print("[dim]Refreshed monorepo sub-project list in root AGENTS.md.[/dim]")
     console.print("[dim]Next steps:[/dim]")

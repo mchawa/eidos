@@ -3,9 +3,11 @@
 from pathlib import Path
 
 import typer
+from rich.markup import escape
 
 from eidos.cli._shared import (
     console,
+    fail_cli,
     load_cli_repo_config,
     load_cli_repo_config_with_sources,
     resolve_cli_eidos_dir,
@@ -50,8 +52,7 @@ def serve_cmd(
     """Launch the interactive Eidos Living Web Portal."""
     target = resolve_cli_eidos_dir(target_path)
     if not target.exists():
-        console.print(f"[bold red]Error:[/bold red] Specifications directory '{target}' not found.")
-        raise typer.Exit(code=1)
+        fail_cli(f"Specifications directory '{target}' not found.")
 
     spec_root, repo_root = _resolve_portal_roots(target)
     repo_cfg = load_cli_repo_config(spec_root, repo_root=repo_root)
@@ -85,8 +86,7 @@ def build_site_cmd(
     """Export the Eidos Living Web Portal as a self-contained static web site."""
     target = resolve_cli_eidos_dir(target_path)
     if not target.exists():
-        console.print(f"[bold red]Error:[/bold red] Specifications directory '{target}' not found.")
-        raise typer.Exit(code=1)
+        fail_cli(f"Specifications directory '{target}' not found.")
 
     spec_root, repo_root = _resolve_portal_roots(target)
     repo_cfg, _cfg_path, cfg_sources = load_cli_repo_config_with_sources(spec_root, repo_root=repo_root)
@@ -97,8 +97,10 @@ def build_site_cmd(
     eff_single_file = bool(resolve_param_from_config("single_file", single_file, repo_cfg.portal.build.single_file))
 
     generated_dir = build_static_portal(eidos_dir=spec_root, output_dir=eff_out_dir, single_file=eff_single_file)
-    console.print(f"[bold green]✓ Successfully generated static portal at:[/bold green] {generated_dir.resolve()}")
+    console.print(
+        f"[bold green]✓ Successfully generated static portal at:[/bold green] {escape(str(generated_dir.resolve()))}"
+    )
     if eff_single_file:
         console.print("  Mode: single-file standalone HTML")
-    console.print(f"  Entrypoint: {generated_dir / 'index.html'}")
-    console.print(f"  Data payload: {generated_dir / 'data.json'}")
+    console.print(f"  Entrypoint: {escape(str(generated_dir / 'index.html'))}")
+    console.print(f"  Data payload: {escape(str(generated_dir / 'data.json'))}")

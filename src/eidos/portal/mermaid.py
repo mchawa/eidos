@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
+
 _ACRONYM_MAP: dict[str, str] = {
     "ui": "UI",
     "ux": "UX",
@@ -39,12 +41,12 @@ _ACRONYM_MAP: dict[str, str] = {
 }
 
 _ENTITY_PREFIX_RE = re.compile(
-    r"^(?:SYS|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP)-",
+    r"^(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-",
     re.IGNORECASE,
 )
 
 _RAW_INLINE_ID_RE = re.compile(
-    r"\b(?:SYS|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP)-[A-Z0-9_-]+\b"
+    r"\b(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-[A-Z0-9_-]+\b"
 )
 
 _PAREN_CODE_RE = re.compile(r"\s*\((?:`[^`]+`|[\s,;&/:-]|and|or|plus|via|e\.g\.)+\)", re.IGNORECASE)
@@ -313,6 +315,19 @@ def _classify_container_tier(comp: dict[str, Any]) -> tuple[str, str]:
     return ("tier_core", GENERIC_TIERS["tier_core"]["name"])
 
 
+def _append_actor_edge(
+    actor_edge_lines: list[str],
+    actor_node: str,
+    ep: dict[str, Any],
+    label: str,
+) -> str:
+    """Append a sanitized actor-to-entrypoint Mermaid edge and return the target node ID."""
+    ep_node = str(ep["id"]).replace("-", "_")
+    clean_l = label.replace('"', "'")
+    actor_edge_lines.append(f'  {actor_node} ==>|"{clean_l}"| {ep_node}')
+    return ep_node
+
+
 def _generate_c4_containers_mermaid(
     components: list[dict[str, Any]],
     system_id: str = "SYS-001",
@@ -379,59 +394,38 @@ def _generate_c4_containers_mermaid(
             connected = False
 
             for ep in entrypoints:
-                ep_node = ep["id"].replace("-", "_")
                 ep_type = ep.get("container_type", "")
-
-                is_match = False
                 if ep_type == "cli_app" and any(k in p_text for k in ("developer", "engineer", "agent", "dev", "tech")):
-                    is_match = True
-                    label = "Runs CLI Commands"
+                    _append_actor_edge(actor_edge_lines, node_id, ep, "Runs CLI Commands")
+                    connected = True
                 elif ep_type in ("web_app", "frontend_spa") and any(
                     k in p_text for k in ("product", "design", "architect", "lead", "user", "manager")
                 ):
-                    is_match = True
-                    label = "Browses Web Application"
-                elif ep_type == "cli_app":
-                    label = "Executes Commands"
-                elif ep_type in ("web_app", "frontend_spa"):
-                    label = "Accesses Web Interface"
-                else:
-                    label = "Interacts With"
-
-                if is_match:
-                    clean_l = label.replace('"', "'")
-                    actor_edge_lines.append(f'  {node_id} ==>|"{clean_l}"| {ep_node}')
+                    _append_actor_edge(actor_edge_lines, node_id, ep, "Browses Web Application")
                     connected = True
 
             if not connected and entrypoints:
                 first_ep = entrypoints[0]
-                ep_node = first_ep["id"].replace("-", "_")
-                ep_type = first_ep.get("container_type", "")
-                label = "Runs Commands" if ep_type == "cli_app" else "Interacts With"
-                clean_l = label.replace('"', "'")
-                actor_edge_lines.append(f'  {node_id} ==>|"{clean_l}"| {ep_node}')
+                label = "Runs Commands" if first_ep.get("container_type") == "cli_app" else "Interacts With"
+                _append_actor_edge(actor_edge_lines, node_id, first_ep, label)
     else:
         actor_lines.append(
             "  ACTOR_USERS[\"<div style='padding:6px 10px;'><b>System Users &amp; Clients</b><br/><i>Primary Users</i></div>\"]:::actor"
         )
         actor_nodes_rendered.append("ACTOR_USERS")
         for ep in entrypoints:
-            ep_node = ep["id"].replace("-", "_")
-            ep_type = ep.get("container_type", "")
-            label = "Runs Commands" if ep_type == "cli_app" else "Accesses Interface"
-            clean_l = label.replace('"', "'")
-            actor_edge_lines.append(f'  ACTOR_USERS ==>|"{clean_l}"| {ep_node}')
+            label = "Runs Commands" if ep.get("container_type") == "cli_app" else "Accesses Interface"
+            _append_actor_edge(actor_edge_lines, "ACTOR_USERS", ep, label)
 
     # Ensure every entrypoint has at least one incoming actor connection
     connected_ep_nodes = {line.split()[-1] for line in actor_edge_lines}
     for ep in entrypoints:
-        ep_node = ep["id"].replace("-", "_")
+        ep_node = str(ep["id"]).replace("-", "_")
         if ep_node not in connected_ep_nodes and actor_nodes_rendered:
-            first_actor = actor_nodes_rendered[0]
-            ep_type = ep.get("container_type", "")
-            label = "Browses Application" if ep_type in ("web_app", "frontend_spa") else "Interacts With"
-            clean_l = label.replace('"', "'")
-            actor_edge_lines.append(f'  {first_actor} ==>|"{clean_l}"| {ep_node}')
+            label = (
+                "Browses Application" if ep.get("container_type") in ("web_app", "frontend_spa") else "Interacts With"
+            )
+            _append_actor_edge(actor_edge_lines, actor_nodes_rendered[0], ep, label)
 
     if actor_lines:
         lines.extend(actor_lines)
@@ -585,22 +579,15 @@ def _generate_c4_containers_mermaid(
             tgt_contracts = tgt_c.get("contracts", {})
             tgt_provides = tgt_contracts.get("provides", []) if isinstance(tgt_contracts, dict) else []
 
-            # 1. Matching consumed contract
+            # 1. Matching consumed contract or target-provided contract
             matching_contracts = [ctr for ctr in consumes if ctr in tgt_provides]
-            if matching_contracts:
-                ctr_id = matching_contracts[0]
+            chosen_ctrs = matching_contracts or tgt_provides
+            if chosen_ctrs:
+                ctr_id = chosen_ctrs[0]
                 ctr_meta = contracts_by_id.get(ctr_id, {})
                 proto = ctr_meta.get("protocol")
                 custom_proto = ctr_meta.get("custom_protocol")
-                titles_str = _contract_titles(matching_contracts)
-                label = f"{_humanize_protocol(proto, custom_proto)} • {titles_str}" if proto else f"Uses {titles_str}"
-            # 2. Target provides a contract
-            elif tgt_provides:
-                ctr_id = tgt_provides[0]
-                ctr_meta = contracts_by_id.get(ctr_id, {})
-                proto = ctr_meta.get("protocol")
-                custom_proto = ctr_meta.get("custom_protocol")
-                titles_str = _contract_titles(tgt_provides)
+                titles_str = _contract_titles(chosen_ctrs)
                 label = f"{_humanize_protocol(proto, custom_proto)} • {titles_str}" if proto else f"Uses {titles_str}"
             # 3. Database / Storage target
             elif tgt_c.get("container_type") in ("database", "storage") or any(
@@ -870,9 +857,9 @@ def _extract_or_generate_flow_mermaid(
     clt_lookup = clients_by_id or {}
     scr_lookup = screens_by_id or {}
 
-    match = re.search(r"\[mermaid\]\s*\n----\s*\n(.*?)\n----", body or "", re.DOTALL)
-    if match:
-        sanitized = _sanitize_mermaid_block(match.group(1))
+    first_block = next((b for b in extract_mermaid_blocks(body or "") if not b.unclosed and b.code.strip()), None)
+    if first_block is not None:
+        sanitized = _sanitize_mermaid_block(first_block.code.strip())
         if not sanitized:
             return "flowchart LR\n  Start --> End"
         combined_lookup = {**scr_lookup, **clt_lookup}

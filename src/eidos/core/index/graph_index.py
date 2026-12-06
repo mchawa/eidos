@@ -18,8 +18,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.context import (
     TIER_TOKEN_BUDGETS,
@@ -50,6 +48,7 @@ from eidos.core.index.storage import (
     load_test_binding_cache,
     normalize_confidence_level,
     open_cache_connection,
+    parse_json_dict,
     provenance_to_confidence,
     save_spec_validation_cache,
     save_test_binding_cache,
@@ -119,6 +118,21 @@ def _resolve_index_paths(
         target_eidos = (target_root / "eidos").resolve()
     target_db = Path(db_path).resolve() if db_path is not None else (target_eidos / ".cache" / "index.db").resolve()
     return target_root, target_eidos, target_db
+
+
+def _hydrate_entity_rows(rows: Sequence[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Deserialize ``entities`` SQLite rows into canonical metadata dictionaries."""
+    hydrated: list[dict[str, Any]] = []
+    for r in rows:
+        data = parse_json_dict(r["data_json"])
+        data["id"] = r["id"]
+        data["title"] = r["title"]
+        data["type"] = r["type"]
+        data["domain"] = r["domain"]
+        data["file_path"] = r["file_path"]
+        data["status"] = str(data.get("status") or r["status"] or "active").strip()
+        hydrated.append(data)
+    return hydrated
 
 
 class ArchitecturalIndex:
@@ -515,17 +529,7 @@ class ArchitecturalIndex:
         rows = conn.execute(
             "SELECT id, title, type, status, domain, file_path, data_json FROM entities WHERE type IN ('tech/container', 'tech/component') ORDER BY id;"
         ).fetchall()
-        components = []
-        for r in rows:
-            data = orjson.loads(r["data_json"])
-            data["id"] = r["id"]
-            data["title"] = r["title"]
-            data["type"] = r["type"]
-            data["domain"] = r["domain"]
-            data["file_path"] = r["file_path"]
-            data["status"] = str(data.get("status") or r["status"] or "active").strip()
-            components.append(data)
-        return components
+        return _hydrate_entity_rows(rows)
 
     def get_containers(self) -> list[dict[str, Any]]:
         """Retrieve all C4 containers (Level 2) from the knowledge graph index."""
@@ -551,17 +555,7 @@ class ArchitecturalIndex:
         query += " ORDER BY type, id;"
         conn = self._get_connection()
         rows = conn.execute(query, params).fetchall()
-        entities = []
-        for r in rows:
-            data = orjson.loads(r["data_json"])
-            data["id"] = r["id"]
-            data["title"] = r["title"]
-            data["type"] = r["type"]
-            data["domain"] = r["domain"]
-            data["file_path"] = r["file_path"]
-            data["status"] = str(data.get("status") or r["status"] or "active").strip()
-            entities.append(data)
-        return entities
+        return _hydrate_entity_rows(rows)
 
     def get_spec_catalog(
         self,
