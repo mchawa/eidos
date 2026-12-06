@@ -2,34 +2,16 @@
 
 import os
 import re
-import subprocess
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import orjson
 import typer
 from rich.console import Console
 from rich.markup import escape
 
-from eidos.core.workspace.config import (
-    ConfigValidationError,
-    EidosConfig,
-    load_repo_config_with_errors,
-    load_repo_config_with_sources,
-)
-from eidos.core.workspace.project import (
-    _glob_with_py312_recursive_star,
-    _has_eidos_markers,
-    _safe_is_dir,
-    _safe_is_file,
-    discover_nested_subproject_roots,
-    expand_brace_globs,
-    find_git_root,
-    find_repo_root,
-    has_brace_glob,
-    is_excluded_by_config,
-    resolve_spec_and_repo_roots,
-)
+if TYPE_CHECKING:
+    from eidos.core.workspace.config import EidosConfig
 
 PANEL_SETUP = "Setup & Workspace"
 PANEL_GOVERNANCE = "Governance & Verification"
@@ -73,6 +55,8 @@ def fail_cli(
 
 def has_eidos_markers(cand: Path) -> bool:
     """Return True when ``cand`` looks like an ``eidos/`` specification root directory (ignoring cache-only dirs)."""
+    from eidos.core.workspace.project import _has_eidos_markers
+
     return _has_eidos_markers(cand)
 
 
@@ -100,6 +84,8 @@ def resolve_param_from_config(param_name: str, cli_value: Any, config_value: Any
 
 def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -> Path:
     """Resolve the governing project/sub-project repository root for a standard or custom spec directory."""
+    from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
+
     resolved_eidos = eidos_dir.resolve()
     if resolved_eidos.name == "eidos":
         return resolved_eidos.parent
@@ -144,6 +130,8 @@ def load_cli_repo_config_with_sources(
     json_output: bool = False,
 ) -> tuple[EidosConfig, Path | None, dict[str, str]]:
     """Load optional ``<eidos_dir>/eidos.yaml`` with per-key provenance for CLI commands, failing closed on errors."""
+    from eidos.core.workspace.config import ConfigValidationError, load_repo_config_with_sources
+
     effective_root = repo_root if repo_root is not None else resolve_cli_repo_root(eidos_dir)
     try:
         return load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=effective_root)
@@ -203,6 +191,8 @@ def _lexical_abs_path(raw_path: Path, base_dir: Path) -> Path:
 
 def _resolve_hint_file_eidos_dir(raw_hint: str) -> Path | None:
     """Resolve a target file/glob hint (including planned non-existent subpaths) to its owning sub-project eidos/ dir."""
+    from eidos.core.workspace.project import find_git_root, find_repo_root
+
     cleaned = _strip_glob_prefix(raw_hint)
     if not cleaned:
         return None
@@ -303,6 +293,8 @@ def is_explicit_cli_path(target_path: Path | None, param_name: str = "path") -> 
 
 def discover_workspace_eidos_dirs(start_dir: Path | None = None) -> list[Path]:
     """Return all initialized eidos/ directories under ``start_dir`` (root eidos/ first if present, then sorted nested sub-projects)."""
+    from eidos.core.workspace.project import discover_nested_subproject_roots
+
     base = (start_dir or Path.cwd()).resolve()
     found: list[Path] = []
     seen: set[Path] = set()
@@ -337,6 +329,11 @@ def resolve_uncommitted_workspace_eidos_dirs(
     eidos_dirs: list[Path] | None = None,
 ) -> list[Path]:
     """Return the subset of workspace eidos/ directories whose project tree has uncommitted Git changes."""
+    import subprocess
+
+    from eidos.core.workspace.config import load_repo_config_with_errors
+    from eidos.core.workspace.project import find_git_root, find_repo_root, is_excluded_by_config
+
     base = (base_dir or Path.cwd()).resolve()
     projects = list(eidos_dirs) if eidos_dirs is not None else discover_workspace_eidos_dirs(base)
     if not projects:
@@ -419,6 +416,8 @@ def resolve_git_diff_workspace_eidos_dirs(
     if uncommitted:
         return resolve_uncommitted_workspace_eidos_dirs(base_dir, eidos_dirs=eidos_dirs)
 
+    from eidos.core.workspace.config import load_repo_config_with_errors
+    from eidos.core.workspace.project import find_git_root, is_excluded_by_config
     from eidos.vcs.diff import GitResolutionError, get_git_diff_files
     from eidos.vcs.snapshot import _load_head_commit_config
 
@@ -505,6 +504,8 @@ def route_git_diff_subproject(
 
 def _has_cli_glob_magic(path_str: str) -> bool:
     """Return True when ``path_str`` contains glob wildcards or a multi-option ``{a,b}`` brace group."""
+    from eidos.core.workspace.project import has_brace_glob
+
     return any(ch in path_str for ch in "*?[") or has_brace_glob(path_str)
 
 
@@ -515,6 +516,8 @@ def _escape_glob_brackets(pattern: str) -> str:
 
 def _dir_matches_glob_variants(base_dir: Path, variants: list[str], *, want_files: bool) -> bool:
     """Return True if any brace-expanded ``variant`` matches an existing file or directory under ``base_dir``."""
+    from eidos.core.workspace.project import _glob_with_py312_recursive_star, _safe_is_dir, _safe_is_file
+
     pred = _safe_is_file if want_files else _safe_is_dir
     for variant in variants:
         if not any(ch in variant for ch in ("*", "?")) and pred(base_dir / variant):
@@ -583,6 +586,8 @@ def normalize_cli_repo_paths(
                     parent_pat = (
                         raw_parent if any(not _has_cli_glob_magic(seg) for seg in raw_parent.split("/") if seg) else ""
                     )
+                    from eidos.core.workspace.project import expand_brace_globs
+
                     pat_variants = expand_brace_globs(clean_pat)
                     parent_variants = expand_brace_globs(parent_pat) if parent_pat else []
                     root_has_match = _dir_matches_glob_variants(
@@ -668,6 +673,8 @@ def require_cli_eidos_dir(
     """Resolve the active eidos/ dir, failing closed with discovered sub-project hints at a rootless monorepo."""
     eidos_dir = resolve_cli_eidos_dir(target_path, hint_files=hint_files)
     if not is_explicit_cli_path(target_path, param_name=param_name) and not has_eidos_markers(eidos_dir):
+        from eidos.core.workspace.project import discover_nested_subproject_roots
+
         nested = [sub / "eidos" for sub in discover_nested_subproject_roots(Path.cwd())]
         if nested:
             rel_list = format_rel_eidos_paths(nested)
@@ -685,6 +692,8 @@ def resolve_cli_eidos_dir(
     hint_files: list[str] | None = None,
 ) -> Path:
     """Resolve the active ``eidos/`` specification directory for CLI commands (supporting global -p and monorepo sub-projects)."""
+    from eidos.core.workspace.project import find_git_root, find_repo_root
+
     if not _is_subcommand_cli_path(target_path):
         global_path = get_global_cli_path()
         if global_path is not None:
@@ -721,3 +730,11 @@ def resolve_cli_eidos_dir(
         ):
             return repo / "eidos"
     return target_path
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_glob_with_py312_recursive_star":
+        from eidos.core.workspace.project import _glob_with_py312_recursive_star
+
+        return _glob_with_py312_recursive_star
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

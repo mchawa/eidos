@@ -1,0 +1,95 @@
+---
+type: delta/mutation
+id: DLT-2026-206-ACCELERATE-CLI-STARTUP-VIA-86B8
+title: "Accelerate CLI Startup via Lazy Subcommand Dispatch and Deferred Version Resolution"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate ~160-240 ms of eager import and subprocess startup overhead on every eidos CLI invocation (where eidos --version takes ~239 ms and SQLite-backed find-symbol/context queries spend ~95% of wall time importing unselected command modules and spawning git describe at package import time) without introducing a persistent background daemon (preserving EXP-2026-007's 0 MB idle RSS and POL-ZERO-AI-CALL-DEPENDENCY)."
+mutations:
+  - operation: modify
+    target: CMP-CLI-APP
+    details: "Record DEC-CLI-LAZY-SUBCOMMAND-DISPATCH, attach INV-CLI-LAZY-SUBCOMMAND-STARTUP, replace eager top-level command imports in src/eidos/cli/main.py with LazyTyperGroup backed by declarative LAZY_SUBCOMMANDS and LAZY_ROOT_COMMANDS registries preserving ROOT_COMMAND_ORDER and rich_help_panel layout, and defer heavy core/config/VCS imports inside src/eidos/cli/_shared.py."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-CLI-LAZY-SUBCOMMAND-DISPATCH"
+        invariants.id:
+          - "INV-CLI-LAZY-SUBCOMMAND-STARTUP"
+      body:
+        contains:
+          - "LazyTyperGroup"
+          - "LAZY_SUBCOMMANDS"
+          - "LAZY_ROOT_COMMANDS"
+          - "INV-CLI-LAZY-SUBCOMMAND-STARTUP"
+  - operation: add
+    target: INV-CLI-LAZY-SUBCOMMAND-STARTUP
+    details: "Enforce lazy subcommand import isolation, PEP 562 deferred __version__ resolution (zero eager git describe or importlib.metadata on import eidos), intact root --help panel ordering, and bidirectional CLI contract parity for lazy Click/Typer registries."
+    expect:
+      frontmatter:
+        rule: "Importing eidos or eidos.cli.main and running --version/--help must not eagerly import unselected CLI modules, git describe, or importlib.metadata; LazyTyperGroup preserves ROOT_COMMAND_ORDER, help panels, and CTR-EIDOS-CLI parity."
+        test_binding: "tests/test_cli_lazy_startup.py::test_cli_lazy_subcommand_dispatch_and_deferred_version"
+  - operation: modify
+    target: CMP-PLUGIN-INSTALLER
+    details: "Convert eidos.__version__ in src/eidos/__init__.py to PEP 562 lazy module __getattr__ resolution and defer importlib.metadata and subprocess imports inside _fallback_package_version and resolve_runtime_version so importing eidos never spawns git describe unless __version__ is explicitly read."
+    expect:
+      body:
+        contains:
+          - "__getattr__"
+          - "resolve_runtime_version"
+  - operation: modify
+    target: CNT-EIDOS-CORE
+    details: "Convert top-level package re-exports in src/eidos/core/__init__.py to PEP 562 lazy __getattr__ imports so importing any eidos.core.* submodule does not eagerly load context, code_graph, ast_grep_py, SpecValidator, or jsonschema."
+    expect:
+      body:
+        contains:
+          - "__getattr__"
+          - "src/eidos/core/__init__.py"
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Extend _extract_python_cli_model in src/eidos/core/spec/cli_contract_parity.py to statically resolve declarative lazy Click/Typer command and subcommand registries (dict literals mapping command names to 'module.path:attr' or (module_path, attr, ...) tuples) into sibling AST command discovery without repo-specific hardcoding (INV-ENGINE-GENERICITY)."
+    expect:
+      body:
+        contains:
+          - "lazy"
+          - "cli_contract_parity"
+vcs:
+  branch: main
+  base_commit: 427b5a958cd38b8c3592c331e1e88130810cbeb5
+---
+= SpecDelta: Accelerate CLI Startup via Lazy Subcommand Dispatch and Deferred Version Resolution
+:toc: left
+
+== Problem Statement
+
+Live CLI profiling (`python -X importtime` and wall-clock benchmarks) revealed that `eidos --version` takes **~239 ms** and read-only SQLite queries (`eidos index find-symbol`, `eidos index find-references`, `eidos context -f`) take **~245–274 ms** even though the SQLite queries execute in **~3–10 ms**. Two root causes account for over 90% of that latency:
+
+1. **Eager Package Import Side Effect (`src/eidos/__init__.py`)**: Line 88 executes `__version__ = resolve_runtime_version()` at import time, spawning a `git describe --tags` subprocess and importing `importlib.metadata` (~23–40 ms) on every CLI invocation—even for commands that never access `__version__`.
+2. **Eager 12-Module CLI Fan-Out (`src/eidos/cli/main.py` & `src/eidos/cli/_shared.py`)**: `main.py` eagerly imports all 12 CLI command modules at module load time (~163 ms), pulling in `eidos.core.index.context`, `code_graph`, `http_linker`, `eidos.core.spec.models`, `jsonschema`, `portal`, `plugin`, and `vcs` even when running `eidos --version` or a single `eidos index` / `eidos context` command.
+
+Because `EXP-2026-007` rejected persistent background daemons (`75.89 MB` VmRSS), eliminating eager CLI import overhead is the highest-leverage way to make every agent and developer CLI call feel instantaneous while keeping `0 MB` idle memory.
+
+== Proposed Specification Changes
+
+1. **`CMP-CLI-APP` (`src/eidos/cli/main.py`, `src/eidos/cli/_shared.py`)**:
+   * Record `DEC-CLI-LAZY-SUBCOMMAND-DISPATCH` (rejecting a persistent stdio/socket daemon per `EXP-2026-007` and rejecting raw `sys.argv` bypassing that breaks Click/Typer `--help`, global `-p/--path`, and `CliRunner` parity).
+   * Introduce `LazyTyperGroup(typer.core.TyperGroup)` backed by declarative module-level registries `LAZY_SUBCOMMANDS` (`config`, `spec`, `delta`, `index`, `memory`, `portal`, `plugin`) and `LAZY_ROOT_COMMANDS` (`doctor`, `init`, `validate`, `drift`, `context`; with `info` mounted eagerly) storing `(module_path, attr_or_factory, help_text, rich_help_panel)` metadata so `list_commands`, `format_commands` (`--help`), and `--version` execute without importing any unselected command module, while `get_command` imports and caches only the invoked command module.
+   * Defer heavy non-presentation imports inside `src/eidos/cli/_shared.py` (`eidos.core.workspace.config`, `eidos.core.spec.models`, `eidos.vcs.diff`) into the functions that require them.
+   * Attach component-level invariant `INV-CLI-LAZY-SUBCOMMAND-STARTUP` on `CMP-CLI-APP`.
+2. **`CMP-PLUGIN-INSTALLER` (`src/eidos/__init__.py`)**:
+   * Replace eager module-level `__version__ = resolve_runtime_version()` with PEP 562 `__getattr__(name: str)` returning `resolve_runtime_version()` on demand, and move `import importlib.metadata` / `import subprocess` inside `_fallback_package_version` / `resolve_runtime_version` (preserving `__all__ = ["__version__", "resolve_runtime_version"]` and identical editable-checkout / wheel behavior).
+3. **`CMP-CONTRACT-PARITY-VALIDATOR` (`src/eidos/core/spec/cli_contract_parity.py`)**:
+   * Extend `_extract_python_cli_model` to statically discover Click/Typer commands registered through declarative lazy command dictionaries (supporting both standard Click `"pkg.mod:attr"` strings and tuple descriptors `(module_path, attr_name, ...)`), feeding those sibling modules into the existing AST command/subcommand parity walk so `CTR-EIDOS-CLI` and any external lazy Click/Typer repository remain 100% bidirectionally verified without executing CLI code (`INV-ENGINE-GENERICITY`).
+
+== Implementation Plan
+
+1. **Deferred Package Version Resolution (`CMP-PLUGIN-INSTALLER`)**:
+   * `src/eidos/__init__.py` — Replace eager `__version__` assignment with PEP 562 `__getattr__` and lazy `importlib.metadata`/`subprocess` imports; keep `resolve_runtime_version()` cache semantics unchanged.
+2. **Lazy Typer Root Dispatcher (`CMP-CLI-APP`)**:
+   * `src/eidos/cli/main.py` — Implement `LazyTyperGroup(TyperGroup)` with `LAZY_SUBCOMMANDS` and `LAZY_ROOT_COMMANDS`, preserving exact `ROOT_COMMAND_ORDER`, `rich_help_panel` grouping, global `--path` / `-p`, eager `--version` / `-V`, `info`, and `CliRunner` invocation.
+   * `src/eidos/cli/_shared.py` — Move heavy `eidos.core.workspace.config` and `eidos.vcs.*` imports inside function bodies while preserving every public symbol in `CMP-CLI-APP` `== Public Surface`.
+3. **Generic Lazy-CLI AST Contract Parity (`CMP-CONTRACT-PARITY-VALIDATOR`)**:
+   * `src/eidos/core/spec/cli_contract_parity.py` — Parse declarative lazy command mapping literals in Click/Typer entrypoints and traverse their referenced sibling modules identically to eager `add_typer` / `register(app)` calls (zero hardcoded Eidos identifiers).
+4. **Tests, Benchmarks & Living Specifications**:
+   * `tests/test_cli_lazy_startup.py` — Add `test_cli_lazy_subcommand_dispatch_and_deferred_version` bound to `INV-CLI-LAZY-SUBCOMMAND-STARTUP`, verifying via fresh subprocess `sys.modules` probes that: (a) `import eidos` does not import `importlib.metadata` or invoke `git describe`; (b) `import eidos.cli.main` and `eidos --version` / `eidos --help` do not import unselected command modules (`portal_commands`, `plugin_commands`, `delta_commands`, `jsonschema`, `ast_grep_py`); (c) `eidos index find-symbol` does not import `portal`, `plugin`, or `vcs`; (d) `--help` output and `ROOT_COMMAND_ORDER` match `CTR-EIDOS-CLI`; (e) `cli_contract_parity` verifies generic lazy Click/Typer registries; and (f) median warm CLI startup meets latency expectations (following `MEM-WARM-UP-AND-USE-MEDIAN-LATENCY-WITH-9587`).
+   * Maintain `>= 90%` per-file diff statement coverage (`POL-STATEMENT-TEST-COVERAGE`), update `eidos/architecture/components/cli-app.adoc`, `eidos/architecture/components/plugin-installer.adoc`, and `eidos/architecture/components/contract-parity-validator.adoc`, then verify via `pytest`, `ruff`, `ty check src`, `eidos delta verify`, `eidos delta apply`, and `eidos drift --uncommitted --json`.

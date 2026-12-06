@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import importlib
-import importlib.metadata
 import re
-import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    __version__: str
 
 _RUNTIME_VERSION_CACHE: str | None = None
 _GIT_DESCRIBE_DISTANCE_RE = re.compile(r"-(\d+)-g[0-9a-fA-F]+$")
 _BASE_RELEASE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _LEADING_SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+
+# Clear any previously materialized or monkeypatched lazy attributes on reload so PEP 562 __getattr__ runs cleanly.
+for _lazy_attr in ("__version__", "subprocess"):
+    globals().pop(_lazy_attr, None)
 
 
 def _parse_git_describe_version(raw_describe: str) -> str | None:
@@ -48,9 +54,11 @@ def _fallback_package_version() -> str:
     except ImportError:
         pass
 
+    from importlib import metadata as importlib_metadata
+
     try:
-        return importlib.metadata.version("eidos-ai")
-    except importlib.metadata.PackageNotFoundError:
+        return importlib_metadata.version("eidos-ai")
+    except importlib_metadata.PackageNotFoundError:
         return "0.1.0"
 
 
@@ -65,8 +73,12 @@ def resolve_runtime_version(pkg_root: Path | None = None, *, use_cache: bool = T
     version: str | None = None
 
     if (repo_root / "pyproject.toml").is_file() and (repo_root / ".git").exists():
+        subproc = globals().get("subprocess")
+        if subproc is None:
+            import subprocess as subproc
+
         try:
-            proc = subprocess.run(
+            proc = subproc.run(
                 ["git", "describe", "--tags", "--match", "v[0-9]*"],
                 cwd=str(repo_root),
                 capture_output=True,
@@ -76,7 +88,7 @@ def resolve_runtime_version(pkg_root: Path | None = None, *, use_cache: bool = T
             )
             if proc.returncode == 0:
                 version = _parse_git_describe_version(proc.stdout)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subproc.SubprocessError):
             version = None
 
     final_version = version or _fallback_package_version()
@@ -85,6 +97,19 @@ def resolve_runtime_version(pkg_root: Path | None = None, *, use_cache: bool = T
     return final_version
 
 
-__version__: str = resolve_runtime_version()
+def __getattr__(name: str) -> Any:
+    if name == "__version__":
+        return resolve_runtime_version()
+    if name == "subprocess":
+        import subprocess
+
+        globals()["subprocess"] = subprocess
+        return subprocess
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = ["__version__", "resolve_runtime_version"]

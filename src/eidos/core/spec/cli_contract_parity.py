@@ -4,11 +4,272 @@ import ast
 import contextlib
 import re
 from pathlib import Path
+from typing import Any
 
 from eidos.core.index.ast_preprocess import _parse_python_ast as _parse_python_ast
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import strip_asciidoc_comments as strip_asciidoc_comments
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
+
+_LAZY_CMD_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_LAZY_MOD_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_LAZY_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _collect_lazy_cli_group_context(
+    mod_ast: ast.Module,
+    typer_module_aliases: set[str],
+    typer_class_aliases: set[str],
+    click_module_aliases: set[str],
+    click_group_decorators: set[str],
+    click_group_classes: set[str],
+) -> tuple[list[ast.ClassDef], list[ast.Call]]:
+    """Return ``(lazy_group_classes, lazy_cli_calls)`` anchored strictly to Click/Typer group/app constructs."""
+    lazy_classes: list[ast.ClassDef] = []
+    lazy_calls: list[ast.Call] = []
+    known_group_bases = {"TyperGroup", "Group", "MultiCommand"} | click_group_classes
+
+    for node in ast.walk(mod_ast):
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                base_name = (
+                    base.id if isinstance(base, ast.Name) else (base.attr if isinstance(base, ast.Attribute) else "")
+                )
+                if base_name in known_group_bases:
+                    lazy_classes.append(node)
+                    break
+        elif isinstance(node, ast.Call) and any(kw.arg == "cls" for kw in node.keywords):
+            fn = node.func
+            is_typer_or_click_call = (
+                isinstance(fn, ast.Name) and (fn.id in typer_class_aliases or fn.id in click_group_decorators)
+            ) or (
+                isinstance(fn, ast.Attribute)
+                and isinstance(fn.value, ast.Name)
+                and (
+                    (fn.value.id in typer_module_aliases and fn.attr == "Typer")
+                    or (fn.value.id in click_module_aliases and fn.attr == "group")
+                )
+            )
+            if is_typer_or_click_call:
+                lazy_calls.append(node)
+    return lazy_classes, lazy_calls
+
+
+def _extract_lazy_cli_registry_entries(
+    mod_ast: ast.Module,
+    typer_module_aliases: set[str],
+    typer_class_aliases: set[str],
+    click_module_aliases: set[str],
+    click_group_decorators: set[str],
+    click_group_classes: set[str],
+) -> list[tuple[str, str, str]]:
+    """Extract ``(cmd_name, module_path, attr_name)`` pairs strictly from Click/Typer lazy group dicts."""
+    lazy_classes, lazy_calls = _collect_lazy_cli_group_context(
+        mod_ast,
+        typer_module_aliases,
+        typer_class_aliases,
+        click_module_aliases,
+        click_group_decorators,
+        click_group_classes,
+    )
+    if not lazy_classes and not lazy_calls:
+        return []
+
+    referenced_names: set[str] = set()
+    dict_nodes: list[ast.Dict] = []
+
+    for cls_node in lazy_classes:
+        for child in ast.walk(cls_node):
+            if isinstance(child, ast.Name):
+                referenced_names.add(child.id)
+        for c_stmt in cls_node.body:
+            if isinstance(c_stmt, (ast.Assign, ast.AnnAssign)) and isinstance(c_stmt.value, ast.Dict):
+                dict_nodes.append(c_stmt.value)
+
+    for call_node in lazy_calls:
+        for kw in call_node.keywords:
+            if kw.arg == "cls":
+                continue
+            if isinstance(kw.value, ast.Dict):
+                dict_nodes.append(kw.value)
+            elif isinstance(kw.value, ast.Name):
+                referenced_names.add(kw.value.id)
+
+    for stmt in mod_ast.body:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Dict):
+            if any(isinstance(t, ast.Name) and t.id in referenced_names for t in stmt.targets):
+                dict_nodes.append(stmt.value)
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.value, ast.Dict)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id in referenced_names
+        ):
+            dict_nodes.append(stmt.value)
+
+    entries: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for dnode in dict_nodes:
+        for k_node, v_node in zip(dnode.keys, dnode.values, strict=False):
+            if not (isinstance(k_node, ast.Constant) and isinstance(k_node.value, str)):
+                continue
+            cmd_name = k_node.value.strip()
+            if not _LAZY_CMD_SLUG_RE.fullmatch(cmd_name):
+                continue
+            mod_path = ""
+            attr_name = ""
+            if isinstance(v_node, ast.Constant) and isinstance(v_node.value, str) and ":" in v_node.value:
+                raw_mod, raw_attr = v_node.value.split(":", 1)
+                mod_path, attr_name = raw_mod.strip(), raw_attr.strip()
+            elif isinstance(v_node, (ast.Tuple, ast.List)) and len(v_node.elts) >= 2:
+                e0, e1 = v_node.elts[0], v_node.elts[1]
+                if (
+                    isinstance(e0, ast.Constant)
+                    and isinstance(e0.value, str)
+                    and isinstance(e1, ast.Constant)
+                    and isinstance(e1.value, str)
+                ):
+                    mod_path, attr_name = e0.value.strip(), e1.value.strip()
+            if _LAZY_MOD_PATH_RE.fullmatch(mod_path) and _LAZY_IDENT_RE.fullmatch(attr_name):
+                triple = (cmd_name, mod_path, attr_name)
+                if triple not in seen:
+                    seen.add(triple)
+                    entries.append(triple)
+    return entries
+
+
+def _is_typer_registrar_function(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    """Return the first parameter name if ``fn_node`` registers Typer commands/sub-apps onto it."""
+    if not fn_node.args.args:
+        return None
+    param_name = fn_node.args.args[0].arg
+    for child in ast.walk(fn_node):
+        if (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and isinstance(child.func.value, ast.Name)
+            and child.func.value.id == param_name
+            and child.func.attr in ("command", "add_typer")
+        ):
+            return param_name
+    return None
+
+
+def _extract_click_sibling_model(
+    sib_ast: ast.Module,
+    target_attr: str,
+    extract_cmd_name_fn: Any,
+) -> tuple[bool, set[str], dict[str, set[str]]]:
+    """Verify ``target_attr`` is a Click command/group in ``sib_ast`` and collect its subcommands/nested groups."""
+    click_mods: set[str] = set()
+    click_grps: set[str] = set()
+    click_cmds: set[str] = set()
+    for n in ast.walk(sib_ast):
+        if isinstance(n, ast.Import):
+            for al in n.names:
+                if al.name == "click" or al.name.startswith("click."):
+                    click_mods.add(al.asname or al.name.split(".")[0])
+        elif isinstance(n, ast.ImportFrom) and n.module and (n.module == "click" or n.module.startswith("click.")):
+            for al in n.names:
+                if al.name == "group":
+                    click_grps.add(al.asname or al.name)
+                elif al.name == "command":
+                    click_cmds.add(al.asname or al.name)
+
+    def _is_click_dec(dec: ast.expr, names: set[str], attr_names: tuple[str, ...]) -> bool:
+        dec_target = dec.func if isinstance(dec, ast.Call) else dec
+        return (
+            isinstance(dec_target, ast.Attribute)
+            and isinstance(dec_target.value, ast.Name)
+            and dec_target.value.id in click_mods
+            and dec_target.attr in attr_names
+        ) or (isinstance(dec_target, ast.Name) and dec_target.id in names)
+
+    target_is_click = False
+    target_is_group = False
+    standalone_funcs: dict[str, str] = {}
+    nested_groups: dict[str, str] = {}  # fn_name -> group_cmd_name
+
+    for n in sib_ast.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in n.decorator_list:
+                dec_call = dec if isinstance(dec, ast.Call) else None
+                if _is_click_dec(dec, click_grps, ("group",)):
+                    if n.name == target_attr:
+                        target_is_click = True
+                        target_is_group = True
+                    cmd_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
+                    if cmd_lbl:
+                        standalone_funcs[n.name] = cmd_lbl
+                elif _is_click_dec(dec, click_cmds, ("command",)):
+                    if n.name == target_attr:
+                        target_is_click = True
+                    cmd_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
+                    if cmd_lbl:
+                        standalone_funcs[n.name] = cmd_lbl
+
+    if not target_is_click:
+        return False, set(), {}
+    if not target_is_group:
+        return True, set(), {}
+
+    direct_subs: set[str] = set()
+    nested_subs: dict[str, set[str]] = {}
+    changed = True
+    while changed:
+        changed = False
+        known = {target_attr} | set(nested_groups)
+        for n in ast.walk(sib_ast):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name not in known:
+                for dec in n.decorator_list:
+                    dec_call = dec if isinstance(dec, ast.Call) else None
+                    dec_target = dec_call.func if dec_call else dec
+                    if (
+                        isinstance(dec_target, ast.Attribute)
+                        and isinstance(dec_target.value, ast.Name)
+                        and dec_target.value.id in known
+                        and dec_target.attr in ("command", "group")
+                    ):
+                        sub_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
+                        if not sub_lbl:
+                            continue
+                        parent_id = dec_target.value.id
+                        if dec_target.attr == "group":
+                            nested_groups[n.name] = sub_lbl
+                            changed = True
+                        if parent_id == target_attr:
+                            direct_subs.add(sub_lbl)
+                        else:
+                            nested_subs.setdefault(nested_groups[parent_id], set()).add(sub_lbl)
+                            direct_subs.add(sub_lbl)
+            elif (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id in known
+                and n.func.attr == "add_command"
+                and n.args
+            ):
+                parent_id = n.func.value.id
+                explicit_name = next(
+                    (
+                        kw.value.value
+                        for kw in n.keywords
+                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
+                    ),
+                    None,
+                )
+                arg0 = n.args[0]
+                if not explicit_name and isinstance(arg0, ast.Name):
+                    explicit_name = standalone_funcs.get(arg0.id) or arg0.id.replace("_", "-")
+                if explicit_name:
+                    if parent_id == target_attr:
+                        direct_subs.add(explicit_name)
+                    else:
+                        nested_subs.setdefault(nested_groups[parent_id], set()).add(explicit_name)
+                        direct_subs.add(explicit_name)
+
+    return True, direct_subs, nested_subs
 
 
 def _extract_python_cli_model(
@@ -53,6 +314,7 @@ def _extract_python_cli_model(
     click_module_aliases: set[str] = set()
     click_group_decorators: set[str] = set()
     click_cmd_decorators: set[str] = set()
+    click_group_classes: set[str] = set()
 
     def _register_typer_aliases(mod_ast: ast.AST) -> None:
         for n_imp in ast.walk(mod_ast):
@@ -87,6 +349,8 @@ def _extract_python_cli_model(
                     click_group_decorators.add(alias.asname or alias.name)
                 elif alias.name == "command":
                     click_cmd_decorators.add(alias.asname or alias.name)
+                elif alias.name in ("Group", "MultiCommand"):
+                    click_group_classes.add(alias.asname or alias.name)
 
     def _is_typer_ctor(call_node: ast.AST | None) -> bool:
         if not isinstance(call_node, ast.Call):
@@ -606,8 +870,68 @@ def _extract_python_cli_model(
                                                 (parent_group, gc_grp), set()
                                             ).update(gc_s)
 
+        # Resolve declarative lazy Typer command and subcommand registries (e.g. LazyTyperGroup)
+        lazy_entries = _extract_lazy_cli_registry_entries(
+            tree,
+            typer_module_aliases,
+            typer_class_aliases,
+            click_module_aliases,
+            click_group_decorators,
+            click_group_classes,
+        )
+        for lazy_cmd, lazy_mod, lazy_attr in lazy_entries:
+            sib_tree = _get_sibling_tree(lazy_mod)
+            if sib_tree is None:
+                continue
+            sib_mods_map, sib_imp_map = _scan_module_imports(sib_tree)
+            sib_typer_vars, _ = _collect_typer_vars(sib_tree)
+            sib_fn_defs = {n.name: n for n in sib_tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            if lazy_attr in sib_typer_vars:
+                child_cmds, gc_map, child_pos, gc_pos, _ = _collect_commands_from_ast(
+                    sib_tree, {lazy_attr}, sib_tree, sib_imp_map, sib_mods_map
+                )
+                commands.add(lazy_cmd)
+                grp_set = subcommands_by_group.setdefault(lazy_cmd, set())
+                grp_set.update(child_cmds)
+                for c_name, p_list in child_pos.items():
+                    sub_pos_args[(lazy_cmd, c_name)] = p_list
+                for gc_grp, gc_set in gc_map.items():
+                    grp_set.update(gc_set)
+                    nested_subcommands_by_group.setdefault((lazy_cmd, gc_grp), set()).update(gc_set)
+                for gc_key, p_list in gc_pos.items():
+                    sub_pos_args[(lazy_cmd, *gc_key)] = p_list
+                    if (lazy_cmd, gc_key[-1]) not in sub_pos_args:
+                        sub_pos_args[(lazy_cmd, gc_key[-1])] = p_list
+            elif lazy_attr in sib_fn_defs:
+                fn_node = sib_fn_defs[lazy_attr]
+                app_param = _is_typer_registrar_function(fn_node)
+                if app_param is not None:
+                    sib_cmds, sib_subs, sib_c_pos, sib_s_pos, sib_nested = _collect_commands_from_ast(
+                        fn_node, {app_param}, sib_tree, sib_imp_map, sib_mods_map
+                    )
+                    if lazy_cmd in sib_cmds:
+                        commands.add(lazy_cmd)
+                        if lazy_cmd in sib_c_pos:
+                            cmd_pos_args[lazy_cmd] = sib_c_pos[lazy_cmd]
+                        if lazy_cmd in sib_subs:
+                            subcommands_by_group.setdefault(lazy_cmd, set()).update(sib_subs[lazy_cmd])
+                    else:
+                        commands.update(sib_cmds)
+                        cmd_pos_args.update(sib_c_pos)
+                        for g_name, g_cmds in sib_subs.items():
+                            subcommands_by_group.setdefault(g_name, set()).update(g_cmds)
+                    for sk, sv in sib_s_pos.items():
+                        if lazy_cmd not in sib_cmds or sk[0] == lazy_cmd:
+                            sub_pos_args[sk] = sv
+                    for nk, nv in sib_nested.items():
+                        if lazy_cmd not in sib_cmds or nk[0] == lazy_cmd:
+                            nested_subcommands_by_group.setdefault(nk, set()).update(nv)
+                else:
+                    commands.add(lazy_cmd)
+                    cmd_pos_args[lazy_cmd] = _extract_typer_positional_args(fn_node)
+
     # Click CLI extraction (@click.group / @click.command / @<group>.group / @<group>.command / <group>.add_command)
-    if not commands and (click_module_aliases or click_group_decorators or click_cmd_decorators):
+    if not commands and (click_module_aliases or click_group_decorators or click_cmd_decorators or click_group_classes):
         root_click_groups: set[str] = set()
         sub_click_groups: dict[str, str] = {}  # func_name -> group_command_name
         standalone_click_funcs: dict[str, str] = {}  # func_name -> default_command_name
@@ -793,6 +1117,30 @@ def _extract_python_cli_model(
                 and fn_name not in mounted_via_add_cmd
             ):
                 commands.add(cmd_name)
+
+        # Resolve declarative lazy Click subcommand registries (e.g. click.Group subclass or @click.group(cls=..., lazy_subcommands=...))
+        click_lazy_entries = _extract_lazy_cli_registry_entries(
+            tree,
+            typer_module_aliases,
+            typer_class_aliases,
+            click_module_aliases,
+            click_group_decorators,
+            click_group_classes,
+        )
+        for lazy_cmd, lazy_mod, lazy_attr in click_lazy_entries:
+            sib_tree = _get_sibling_tree(lazy_mod)
+            if sib_tree is None:
+                continue
+            is_valid_click, direct_subs, nested_subs = _extract_click_sibling_model(
+                sib_tree, lazy_attr, _extract_command_name_from_call
+            )
+            if not is_valid_click:
+                continue
+            commands.add(lazy_cmd)
+            if direct_subs:
+                subcommands_by_group.setdefault(lazy_cmd, set()).update(direct_subs)
+            for gc_grp, gc_set in nested_subs.items():
+                nested_subcommands_by_group.setdefault((lazy_cmd, gc_grp), set()).update(gc_set)
 
     # argparse CLI extraction (subparsers.add_parser("cmd"))
     if not commands and has_argparse:
@@ -1064,7 +1412,14 @@ def verify_cli_contract_commands_multi(
             txt = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             txt = ""
-        mounts_children = 0 if any(tok in txt for tok in (".add_typer(", ".register(", ".add_command(")) else 1
+        mounts_children = (
+            0
+            if any(
+                tok in txt
+                for tok in (".add_typer(", ".register(", ".add_command(", "TyperGroup)", "click.Group)", "cls=")
+            )
+            else 1
+        )
         is_entry_stem = 0 if p.stem.lower() in entry_stems else 1
         return (mounts_children, is_entry_stem, p.name)
 
