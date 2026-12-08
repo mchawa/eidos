@@ -213,17 +213,20 @@ def create_spec(
     elif canonical_key == "capability":
         existing_domains = sorted(did for did, (_, dt, _) in specs_by_id.items() if dt == "product/domain")
         resolved_domain = existing_domains[0] if existing_domains else f"DOM-{project_stem}"
-        domain_slug = resolved_domain.lower().removeprefix("dom-")
+        domain_slug = resolved_domain.lower().removeprefix("dom-").replace("_", "-")
 
         existing_cnts = sorted(cid for cid, (_, dt, _) in specs_by_id.items() if dt == "tech/container")
         existing_personas = sorted(pid for pid, (_, dt, _) in specs_by_id.items() if dt == "product/persona")
 
-        exact_dom_dir = eidos_dir / "domains" / domain_slug
-        if exact_dom_dir.is_dir():
-            dest_dir = exact_dom_dir / "capabilities"
+        if resolved_domain in specs_by_id:
+            dest_dir = specs_by_id[resolved_domain][0].parent / "capabilities"
         else:
-            domain_dirs = [d for d in eidos_dir.glob(f"domains/*{domain_slug}*") if d.is_dir()]
-            dest_dir = domain_dirs[0] / "capabilities" if domain_dirs else exact_dom_dir / "capabilities"
+            exact_dom_dir = eidos_dir / "domains" / domain_slug
+            if exact_dom_dir.is_dir():
+                dest_dir = exact_dom_dir / "capabilities"
+            else:
+                domain_dirs = [d for d in eidos_dir.glob(f"domains/*{domain_slug}*") if d.is_dir()]
+                dest_dir = domain_dirs[0] / "capabilities" if domain_dirs else exact_dom_dir / "capabilities"
         dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cap-')}.adoc"
         fm = {
             "type": "product/capability",
@@ -1257,7 +1260,7 @@ def discover_repository_blueprint(
                 mapped_contract_patterns.extend(extract_entity_paths(fm))
                 if str(fm.get("protocol", "")).strip().lower() == "openapi":
                     active_openapi_ids.add(eid)
-                    prov = fm.get("provider")
+                    prov = fm.get("container") or fm.get("provider")
                     if isinstance(prov, str) and prov.strip():
                         openapi_provider_ids.add(prov.strip())
         if active_openapi_ids:

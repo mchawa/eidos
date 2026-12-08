@@ -559,13 +559,22 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         doc_id = c["id"]
         internal_components = [dict(pc_dict) for pc_dict in components_by_container.get(doc_id, [])]
 
+        raw_ctrs = fm.get("contracts")
+        norm_ctrs: dict[str, Any] = {}
+        if isinstance(raw_ctrs, dict):
+            for ck, cv in raw_ctrs.items():
+                if ck in ("provides", "consumes") and isinstance(cv, list):
+                    norm_ctrs[ck] = [_resolve_ref_id(str(item)) if isinstance(item, str) else item for item in cv]
+                else:
+                    norm_ctrs[ck] = cv
+
         comp_dict = {
             "id": c["id"],
             "title": fm.get("title", c["id"]),
             "container_type": fm.get("container_type", "library"),
             "runtime": fm.get("runtime", "N/A"),
             "source_path": src_path_str,
-            "domain": fm.get("domain", "N/A"),
+            "domain": _resolve_ref_id(fm.get("domain", "N/A")) or "N/A",
             "responsibility": resp,
             "summary": resp,
             "internal_components": internal_components,
@@ -573,7 +582,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
                 "internal_containers": list(ast_depends_by_cnt.get(doc_id, [])),
                 "external_services": [],
             },
-            "contracts": fm.get("contracts", {}),
+            "contracts": norm_ctrs,
             "invariants": fm.get("invariants", []),
             "decisions": fm.get("decisions", []),
             "tier": fm.get("tier"),
@@ -588,22 +597,39 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     domains: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/domain", []):
         d = dict(s["frontmatter"])
-        d["title"] = d.get("title") or s.get("title") or d.get("id", "")
+        d["id"] = str(d.get("id") or s.get("id") or "")
+        d["title"] = d.get("title") or s.get("title") or d["id"]
         d["body"] = s.get("body", "")
         d["path"] = s.get("path", "")
         d["mission"] = (
             extract_asciidoc_section_summary(s.get("body", ""), r"^Domain Vision$")
-            or f"Bounded strategic context {d.get('title', d.get('id', ''))}."
+            or f"Bounded strategic context {d.get('title', d['id'])}."
         )
-        d["capabilities"] = list(dom_to_caps.get(str(d.get("id") or ""), []))
+        d["capabilities"] = list(dom_to_caps.get(d["id"], []))
         domains.append(d)
 
     capabilities: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/capability", []):
         c = dict(s["frontmatter"])
+        c["id"] = str(c.get("id") or s.get("id") or "")
+        if isinstance(c.get("domain"), str) and c["domain"].strip():
+            c["domain"] = _resolve_ref_id(c["domain"]) or c["domain"]
+        if isinstance(c.get("business"), dict):
+            biz = dict(c["business"])
+            if isinstance(biz.get("policies"), list):
+                biz["policies"] = [
+                    (_resolve_ref_id(str(p_ref)) or str(p_ref)) if isinstance(p_ref, str) else p_ref
+                    for p_ref in biz["policies"]
+                ]
+            if isinstance(biz.get("personas"), list):
+                biz["personas"] = [
+                    (_resolve_ref_id(str(per_ref)) or str(per_ref)) if isinstance(per_ref, str) else per_ref
+                    for per_ref in biz["personas"]
+                ]
+            c["business"] = biz
         c["body"] = s.get("body", "")
         c["path"] = s.get("path", "")
-        c["title"] = c.get("title") or s.get("title") or c.get("id", "Capability")
+        c["title"] = c.get("title") or s.get("title") or c["id"] or "Capability"
         c["summary"] = extract_asciidoc_section_summary(s.get("body", ""), r"^Job To Be Done\b")
         raw_tech = c.get("technical")
         tech_dict = raw_tech if isinstance(raw_tech, dict) else {}
@@ -614,7 +640,8 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     personas: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/persona", []):
         p = dict(s["frontmatter"])
-        p["title"] = p.get("title") or s.get("title") or p.get("id", "Persona")
+        p["id"] = str(p.get("id") or s.get("id") or "")
+        p["title"] = p.get("title") or s.get("title") or p["id"] or "Persona"
         p["body"] = s.get("body", "")
         p["path"] = s.get("path", "")
         raw_role = p.get("role_type")
@@ -710,6 +737,18 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         )
     for pol in policies:
         _append_decisions(pol.get("decisions", []), pol.get("id", "POL"), "policy")
+    for spec_type, src_label in (
+        ("tech/contract", "contract"),
+        ("design/system", "design_system"),
+        ("design/client", "client"),
+        ("design/screen", "screen"),
+        ("design/ui-component", "ui_component"),
+        ("design/flow", "flow"),
+        ("delta/mutation", "delta"),
+    ):
+        for s in specs_by_type.get(spec_type, []):
+            fm = s.get("frontmatter") or {}
+            _append_decisions(fm.get("decisions", []), str(s.get("id") or ""), src_label)
 
     # 3. Multi-Design Systems, Tokens, UI Components, Clients, Flows, and Screens
     design_data = _extract_design_systems(

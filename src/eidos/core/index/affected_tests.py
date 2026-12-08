@@ -244,14 +244,17 @@ def compute_affected_tests(
         pass
 
     def _expand_owner_governance_entities(seed_entities: set[str]) -> set[str]:
-        """Expand seed entities to owning CMP/CNT, directly implementing CAP-*, and directly governing POL-*.
+        """Expand seed entities to owning CMP/CNT, directly implementing CAP-*, and governing POL-*.
 
         Avoids hub fan-out through parent CNT-* to unrelated sibling capabilities or sibling components.
         """
         expanded = set(seed_entities)
         for eid in list(seed_entities):
-            expanded.update(entity_to_caps.get(eid, ()))
+            caps = entity_to_caps.get(eid, ())
+            expanded.update(caps)
             expanded.update(entity_to_pols.get(eid, ()))
+            for cap_id in caps:
+                expanded.update(entity_to_pols.get(cap_id, ()))
             parent_cnt = cmp_to_cnt.get(eid)
             if parent_cnt and parent_cnt in active_entities:
                 expanded.add(parent_cnt)

@@ -650,7 +650,7 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
             needs_emb = stored_emb_ver != EMBEDDING_SCHEMA_VERSION or not spec_embeddings_compatible
             if needs_tbc:
                 conn.execute("DELETE FROM test_binding_cache;")
-                conn.execute("UPDATE indexed_files SET mtime = -1.0 WHERE doc_type = 'code/test';")
+                conn.execute("UPDATE indexed_files SET mtime = -1.0, sha256 = '' WHERE doc_type = 'code/test';")
                 conn.execute(
                     "INSERT OR REPLACE INTO metadata (key, value) VALUES ('test_binding_cache_ver', ?);",
                     (_TEST_BINDING_CACHE_VERSION,),
@@ -884,11 +884,15 @@ def get_cached_spec_document(
         if mem_hit is not None and mem_hit[0] == mtime_ns and mem_hit[1] == st_size:
             return clone_spec_document(mem_hit[3], file_path), mem_hit[2], mtime_ns
         if cached_row is not None and cached_row["mtime_ns"] == mtime_ns:
-            reconstructed = _reconstruct_spec_doc_from_json(res_fp, cached_row["doc_json"])
-            if reconstructed is not None:
-                row_sha = str(cached_row["sha256"])
-                _PARSED_SPEC_MEM_CACHE[res_fp] = (mtime_ns, st_size, row_sha, reconstructed)
-                return clone_spec_document(reconstructed, file_path), row_sha, mtime_ns
+            raw_json = cached_row["doc_json"]
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                row_meta = orjson.loads(raw_json)
+                if isinstance(row_meta, dict) and row_meta.get("st_size") == st_size:
+                    reconstructed = _reconstruct_spec_doc_from_json(res_fp, raw_json)
+                    if reconstructed is not None:
+                        row_sha = str(cached_row["sha256"])
+                        _PARSED_SPEC_MEM_CACHE[res_fp] = (mtime_ns, st_size, row_sha, reconstructed)
+                        return clone_spec_document(reconstructed, file_path), row_sha, mtime_ns
 
     if st_size == 0 and not raw_bytes:
         empty_sha = hashlib.sha256(b"").hexdigest()

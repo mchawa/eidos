@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
+from eidos.core.workspace.project import find_git_root
 
 _logger = logging.getLogger(__name__)
 
@@ -230,10 +231,20 @@ class ChangelogGenerator:
         commits_by_path: dict[Path, str] = {}
         commits_by_id: dict[str, str] = {}
         with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
-            rel_deltas = str(deltas_dir.resolve().relative_to(self.root)).replace("\\", "/")
+            resolved_root = self.root.resolve()
+            resolved_deltas = deltas_dir.resolve()
+            git_root = (find_git_root(resolved_root) or resolved_root).resolve()
+            rel_deltas = str(resolved_deltas.relative_to(resolved_root)).replace("\\", "/")
+            git_rel_deltas = (
+                str(resolved_deltas.relative_to(git_root)).replace("\\", "/")
+                if resolved_deltas.is_relative_to(git_root)
+                else rel_deltas
+            )
             output = subprocess.check_output(
                 [
                     "git",
+                    "-c",
+                    "core.quotePath=false",
                     "log",
                     "--reverse",
                     "--name-only",
@@ -257,7 +268,7 @@ class ChangelogGenerator:
                     events.append((current_sha, line))
 
             blob_specs = [f"{sha}:{rel_line}" for sha, rel_line in events]
-            blobs = _git_batch_read_blobs(self.root, blob_specs)
+            blobs = _git_batch_read_blobs(git_root, blob_specs)
 
             applied_by_fname: dict[str, str] = {}
             paths_by_fname: dict[str, set[Path]] = {}
@@ -269,7 +280,7 @@ class ChangelogGenerator:
                     continue
                 fname = Path(rel_line).name
                 fname_key = fname.lower()
-                full_p = (self.root / rel_line).resolve()
+                full_p = (git_root / rel_line).resolve()
                 hot_p = (deltas_dir / fname).resolve()
                 archive_p = (deltas_dir / "archive" / fname).resolve()
                 paths_by_fname.setdefault(fname_key, set()).update((full_p, hot_p, archive_p))
@@ -294,7 +305,7 @@ class ChangelogGenerator:
 
             # Detect deltas that transitioned to frontmatter status: applied only in the uncommitted working tree
             diff_names_out = subprocess.check_output(
-                ["git", "diff", "HEAD", "--name-only", "--", rel_deltas],
+                ["git", "-c", "core.quotePath=false", "diff", "HEAD", "--name-only", "--", rel_deltas],
                 cwd=self.root,
                 text=True,
                 stderr=subprocess.DEVNULL,
@@ -309,15 +320,15 @@ class ChangelogGenerator:
                         dict.fromkeys(
                             [
                                 rel_f.replace("\\", "/"),
-                                f"{rel_deltas}/{fname}",
-                                f"{rel_deltas}/archive/{fname}",
+                                f"{git_rel_deltas}/{fname}",
+                                f"{git_rel_deltas}/archive/{fname}",
                             ]
                         )
                     )
                     row_specs = [f"HEAD:{c}" for c in cands]
                     head_specs.extend(row_specs)
                     dirty_candidates.append((rel_f, row_specs))
-                head_blobs = _git_batch_read_blobs(self.root, head_specs)
+                head_blobs = _git_batch_read_blobs(git_root, head_specs)
                 for rel_f, row_specs in dirty_candidates:
                     was_applied_at_head = False
                     head_ids: set[str] = set()
@@ -333,13 +344,13 @@ class ChangelogGenerator:
                         fname = Path(rel_f).name
                         fname_key = fname.lower()
                         for p in (
-                            (self.root / rel_f).resolve(),
+                            (git_root / rel_f).resolve(),
                             (deltas_dir / fname).resolve(),
                             (deltas_dir / "archive" / fname).resolve(),
                             *paths_by_fname.get(fname_key, set()),
                         ):
                             commits_by_path.pop(p, None)
-                        disk_p = (self.root / rel_f).resolve()
+                        disk_p = (git_root / rel_f).resolve()
                         if disk_p.is_file():
                             with contextlib.suppress(OSError):
                                 _, disk_id = _frontmatter_status_and_id(disk_p.read_text(encoding="utf-8"))

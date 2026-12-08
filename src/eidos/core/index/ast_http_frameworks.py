@@ -646,7 +646,7 @@ def _enrich_spring_endpoint_auth(
             win_lines.append(ln)
         for idx in range(ep_idx + 1, min(len(lines), ep_idx + 4)):
             ln = lines[idx]
-            if "@" in ln:
+            if ln.lstrip().startswith("@"):
                 win_lines.append(ln)
             elif "{" in ln or ";" in ln:
                 break
@@ -739,7 +739,7 @@ def _enrich_nestjs_endpoint_auth(
             win_lines.append(ln)
         for idx in range(ep_idx + 1, min(len(lines), ep_idx + 4)):
             ln = lines[idx]
-            if "@" in ln:
+            if ln.lstrip().startswith("@"):
                 win_lines.append(ln)
             elif "{" in ln or ";" in ln:
                 break
@@ -823,11 +823,13 @@ def _enrich_fastapi_endpoint_auth(cleaned: str, metas: list[HttpEndpointMeta]) -
         end_idx = min(len(lines), max(ep.line_end, ep.line_start) + 8)
         snippet = "\n".join(lines[start_idx:end_idx])
         # Cut snippet at the start of the next decorator/def body after the handler signature ':'
-        m_sig_end = re.search(
-            r"(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\((?:[^()]|\([^()]*\))*\)\s*(?:->[^:]+)?:", snippet
-        )
-        if m_sig_end:
-            snippet = snippet[: m_sig_end.end()]
+        m_def_head = re.search(r"(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", snippet)
+        if m_def_head:
+            _, close_p = _extract_balanced_call_args(snippet, m_def_head.end() - 1)
+            if close_p != -1:
+                m_colon = re.match(r"\s*(?:->[^:]+)?:", snippet[close_p + 1 :])
+                if m_colon:
+                    snippet = snippet[: close_p + 1 + m_colon.end()]
         dec_line = lines[start_idx] if start_idx < len(lines) else ""
         m_obj = re.search(r"@([A-Za-z_][A-Za-z0-9_]*)\.", dec_line)
         r_deps = list(router_deps.get(m_obj.group(1), [])) if m_obj else []

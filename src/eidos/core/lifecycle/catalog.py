@@ -659,8 +659,9 @@ def _build_spec_catalog_with_invariants(
     if not eidos_dir.exists():
         return {}, {}
 
-    resolved_eidos = eidos_dir.resolve()
-    repo_root = resolved_eidos.parent if resolved_eidos.name == "eidos" else resolved_eidos
+    from eidos.core.workspace.project import resolve_spec_and_repo_roots
+
+    resolved_eidos, repo_root = resolve_spec_and_repo_roots(eidos_dir)
     from eidos.core.index.graph_index import get_architectural_index
 
     idx = get_architectural_index(eidos_dir=resolved_eidos, repo_root=repo_root)

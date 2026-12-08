@@ -365,7 +365,7 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                     EidosPortalHandler._cached_portal_gzip_bytes,
                 )
             data = get_portal_data(self.eidos_dir)
-            raw_bytes = orjson.dumps(data)
+            raw_bytes = orjson.dumps(data, default=str, option=orjson.OPT_NON_STR_KEYS)
             gz_bytes = gzip.compress(raw_bytes, compresslevel=5)
             EidosPortalHandler._cached_portal_data = data
             EidosPortalHandler._cached_portal_json_bytes = raw_bytes
@@ -714,7 +714,7 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         self._send_negotiated_bytes("application/json; charset=utf-8", raw_bytes, gz_bytes)
 
     def _send_json(self, data: dict[str, Any]) -> None:
-        self._send_json_bytes(orjson.dumps(data))
+        self._send_json_bytes(orjson.dumps(data, default=str, option=orjson.OPT_NON_STR_KEYS))
 
     def log_message(self, format: str, *args: Any) -> None:
         # Suppress noisy standard request logging in production/CLI

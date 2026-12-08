@@ -55,8 +55,28 @@ def _resolve_design_entity_ref(
         resolved_id = parsed_id or f"{prefix}{clean_slug.upper()}"
         return resolved_id, clean_slug
 
-    clean_slug = raw_clean.lower().removeprefix(prefix_lower)
-    resolved_id = raw_clean.upper() if raw_clean.upper().startswith(prefix) else f"{prefix}{clean_slug.upper()}"
+    clean_slug = raw_clean.lower().removeprefix(prefix_lower).replace("_", "-")
+    resolved_id = (
+        raw_clean.upper()
+        if raw_clean.upper().startswith(prefix)
+        else f"{prefix}{raw_clean.lower().removeprefix(prefix_lower).upper()}"
+    )
+    # Prefer the existing parent spec's actual directory slug when it already exists on disk
+    parent_bucket = "systems" if prefix == "DS-" else ("clients" if prefix == "CLT-" else "")
+    if parent_bucket and eidos_dir is not None:
+        search_root = eidos_dir / "design" / parent_bucket
+        if search_root.is_dir():
+            from eidos.core.spec.parser import parse_spec_file
+
+            for cand_file in sorted(search_root.glob(f"*/{default_filename}")):
+                if not cand_file.is_file() or cand_file.is_symlink():
+                    continue
+                try:
+                    parsed_doc = parse_spec_file(cand_file)
+                    if isinstance(parsed_doc.doc_id, str) and parsed_doc.doc_id.strip().upper() == resolved_id:
+                        return parsed_doc.doc_id.strip(), cand_file.parent.name
+                except (OSError, ValueError) as exc:
+                    _logger.debug("Skipping unreadable design spec %s: %s", cand_file, exc)
     return resolved_id, clean_slug
 
 

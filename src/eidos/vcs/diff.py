@@ -286,18 +286,19 @@ def _resolve_base_and_merge_base(
         resolved_mb = _resolve_merge_base(repo, resolved_base, head_ref, fail_loudly=True)
         return resolved_base, resolved_mb, False
 
-    head_sha = ""
-    if head_ref != "HEAD":
-        head_check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
-            cwd=repo,
-            capture_output=True,
-            check=False,
-        )
-        if head_check.returncode != 0:
+    head_check = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
+        cwd=repo,
+        capture_output=True,
+        check=False,
+    )
+    if head_check.returncode != 0:
+        if head_ref != "HEAD":
             raise GitResolutionError(
                 f"Cannot resolve head Git reference '{head_ref}'. Ensure the reference exists and is fetched."
             )
+        head_sha = ""
+    else:
         head_sha = _stdout_str(head_check)
 
     parent_ref = f"{head_ref}~1" if head_ref != "HEAD" else "HEAD~1"
@@ -318,37 +319,33 @@ def _resolve_base_and_merge_base(
             )
         return None, None, True
 
-    mb = _resolve_merge_base(repo, candidate, head_ref, fail_loudly=False)
-    if mb:
-        if head_ref != "HEAD" and head_sha and mb == head_sha and candidate != parent_ref:
-            prev_check = subprocess.run(
-                ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
-                cwd=repo,
-                capture_output=True,
-                check=False,
-            )
-            if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
-                mb = None
-            elif _is_shallow_repository(git_root):
-                raise GitResolutionError(
-                    "Cannot resolve base Git reference in a shallow clone (--is-shallow-repository detected; "
-                    f"'{candidate}' points to '{head_ref}' with fetch-depth: 1). "
-                    "Fetch full history (fetch-depth: 0) or pass --uncommitted."
-                )
-            elif _git_commit_count(repo, head_ref) != 1:
-                mb = None
-        if mb:
-            return candidate, mb, False
-
-    # Fallback scan if the initial candidate had no common ancestor with head_ref
-    if not head_sha:
-        head_check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
+    def _is_self_ancestor_merge_base(cand_name: str, cand_mb: str, *, err_noun: str) -> bool:
+        if cand_name == parent_ref or not head_sha or cand_mb != head_sha:
+            return False
+        prev_check = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
             cwd=repo,
             capture_output=True,
             check=False,
         )
-        head_sha = _stdout_str(head_check) if head_check.returncode == 0 else ""
+        if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
+            return True
+        if _is_shallow_repository(git_root):
+            raise GitResolutionError(
+                f"Cannot resolve {err_noun} in a shallow clone (--is-shallow-repository detected; "
+                f"'{cand_name}' points to '{head_ref}' with fetch-depth: 1). "
+                "Fetch full history (fetch-depth: 0) or pass --uncommitted."
+            )
+        return _git_commit_count(repo, head_ref) != 1
+
+    mb = _resolve_merge_base(repo, candidate, head_ref, fail_loudly=False)
+    if mb:
+        if _is_self_ancestor_merge_base(candidate, mb, err_noun="base Git reference"):
+            mb = None
+        if mb:
+            return candidate, mb, False
+
+    # Fallback scan if the initial candidate had no common ancestor with head_ref
     start_idx = eff_candidates.index(candidate) + 1 if candidate in eff_candidates else 0
     for rem_cand in eff_candidates[start_idx:]:
         _validate_git_ref(rem_cand, label="base Git reference")
@@ -360,25 +357,12 @@ def _resolve_base_and_merge_base(
         )
         if check.returncode == 0:
             cand_sha = _stdout_str(check)
-            if rem_cand != parent_ref and head_sha and cand_sha == head_sha:
-                prev_check = subprocess.run(
-                    ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
-                    cwd=repo,
-                    capture_output=True,
-                    check=False,
-                )
-                if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
-                    continue
-                if _is_shallow_repository(git_root):
-                    raise GitResolutionError(
-                        "Cannot resolve merge base in a shallow clone (--is-shallow-repository detected; "
-                        f"'{rem_cand}' points to '{head_ref}' with fetch-depth: 1). "
-                        "Fetch full history (fetch-depth: 0) or pass --uncommitted."
-                    )
-                if _git_commit_count(repo, head_ref) != 1:
-                    continue
+            if _is_self_ancestor_merge_base(rem_cand, cand_sha, err_noun="merge base"):
+                continue
             rem_mb = _resolve_merge_base(repo, rem_cand, head_ref, fail_loudly=False)
             if rem_mb:
+                if _is_self_ancestor_merge_base(rem_cand, rem_mb, err_noun="merge base"):
+                    continue
                 return rem_cand, rem_mb, False
 
     if _is_shallow_repository(git_root):

@@ -20,7 +20,7 @@ import contextlib
 import enum
 import hashlib
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -315,6 +315,7 @@ def remove_managed_block(
     *,
     content: str | Callable[[Mapping[str, str]], str] | None = None,
     remove_target: str | None = None,
+    remove_targets: Collection[str] | None = None,
     keep_target: Callable[[str, str], bool] | None = None,
     unlink_if_empty: bool = True,
     force: bool = False,
@@ -345,11 +346,17 @@ def remove_managed_block(
     if block is None:
         return BlockResult(BlockStatus.UNCHANGED, path)
 
-    if remove_target is not None or keep_target is not None:
+    to_remove: set[str] = set()
+    if remove_target is not None:
+        to_remove.add(remove_target)
+    if remove_targets is not None:
+        to_remove.update(remove_targets)
+
+    if to_remove or keep_target is not None:
         targets = {
             t: d
             for t, d in block.targets.items()
-            if (remove_target is None or t != remove_target) and (keep_target is None or keep_target(t, d))
+            if (not to_remove or t not in to_remove) and (keep_target is None or keep_target(t, d))
         }
         targets = dict(sorted(targets.items()))
         if targets and content is not None:

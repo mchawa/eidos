@@ -65,10 +65,12 @@ export function HomeView({
   const driftClean = driftStatus
     ? Boolean(driftStatus.is_clean && !driftStatus.drift_detected && !driftStatus.error)
     : Boolean(overview.is_clean);
-  const driftImpactedFiles = [
-    ...(driftStatus?.changed_files || []),
-    ...(driftStatus?.unmapped_files || []),
-  ];
+  const driftImpactedFiles = Array.from(
+    new Set([
+      ...(driftStatus?.changed_files || []),
+      ...(driftStatus?.unmapped_files || []),
+    ])
+  );
   const driftTouchedComponents = driftStatus?.touched_components || [];
 
   const metricCards = [

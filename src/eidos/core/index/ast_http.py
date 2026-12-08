@@ -20,6 +20,7 @@ from eidos.core.index.ast_http_expr import (
     _enclosing_parent_at_line,
     _eval_url_expr,
     _extract_balanced_call_args,
+    _extract_js_object_prop_value,
     _join_http_paths,
     _split_top_level_args,
     normalize_http_route_path,
@@ -134,7 +135,13 @@ def _extract_polyglot_http_endpoints(
 
     is_next_route = bool(_NEXT_APP_ROUTE_RE.search(rel_posix))
     if not is_next_route:
-        if suffix == ".py" and "@" not in content and "Route(" not in content:
+        if (
+            suffix == ".py"
+            and "@" not in content
+            and "Route(" not in content
+            and "add_api_route" not in content
+            and "add_route" not in content
+        ):
             return []
         if suffix in (
             ".ts",
@@ -439,7 +446,11 @@ def _extract_polyglot_http_endpoints(
         cls_prefixes: dict[str, str] = {}
         for cls_sym in [s for s in struct_syms if s.kind == "class"]:
             cls_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
-            win = cleaned[max(0, cls_idx - 260) : cls_idx + 200]
+            m_cls_decl = re.search(rf"\b(?:class|record|interface)\s+{re.escape(cls_sym.name)}\b", cleaned[cls_idx:])
+            brace_search_start = cls_idx + m_cls_decl.end() if m_cls_decl else cls_idx
+            cls_body_brace = cleaned.find("{", brace_search_start)
+            win_end = cls_body_brace if cls_body_brace != -1 else brace_search_start + 120
+            win = cleaned[max(0, cls_idx - 260) : win_end]
             m_rm = re.search(r"@RequestMapping\s*\(", win)
             if m_rm:
                 rm_args, _ = _extract_balanced_call_args(win, m_rm.end() - 1)
@@ -656,13 +667,13 @@ def _extract_polyglot_http_requests(
         for m_ax_cfg in re.finditer(r"(?<![.\w$])axios\s*\(\s*\{", cleaned):
             open_paren = cleaned.find("(", m_ax_cfg.start())
             args_txt, close_idx = _extract_balanced_call_args(cleaned, open_paren)
-            m_url = re.search(r"\burl\s*:\s*([^,\n}]+)", args_txt)
-            if m_url:
+            raw_url = _extract_js_object_prop_value(args_txt, "url")
+            if raw_url:
                 m_meth = re.search(r"\bmethod\s*:\s*[\"']([A-Za-z]+)[\"']", args_txt)
                 verb = m_meth.group(1) if m_meth else "GET"
-                norm_p = _eval_url_expr(m_url.group(1), consts, helpers, "")
+                norm_p = _eval_url_expr(raw_url, consts, helpers, "")
                 if norm_p:
-                    _emit_req(verb, norm_p, m_url.group(1), m_ax_cfg.start(), close_idx)
+                    _emit_req(verb, norm_p, raw_url, m_ax_cfg.start(), close_idx)
 
         ts_clients = {
             "axios": "",
@@ -674,13 +685,42 @@ def _extract_polyglot_http_requests(
             **clients,
         }
         for m_cl in re.finditer(
-            r"((?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|head|options)\s*(?:<[^>()]+>)?\s*\(",
+            r"((?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|head|options)\s*(?=[<(])",
             cleaned,
         ):
             obj, verb = m_cl.group(1), m_cl.group(2)
             if obj not in ts_clients:
                 continue
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_cl.end() - 1)
+            pos = m_cl.end()
+            n_cl = len(cleaned)
+            if pos < n_cl and cleaned[pos] == "<":
+                g_depth = 0
+                in_q: str | None = None
+                esc = False
+                while pos < n_cl:
+                    ch = cleaned[pos]
+                    if esc:
+                        esc = False
+                    elif in_q is not None:
+                        if ch == "\\":
+                            esc = True
+                        elif ch == in_q:
+                            in_q = None
+                    elif ch in ("'", '"', "`"):
+                        in_q = ch
+                    elif ch == "<":
+                        g_depth += 1
+                    elif ch == ">" and (pos == 0 or cleaned[pos - 1] != "="):
+                        g_depth -= 1
+                        if g_depth == 0:
+                            pos += 1
+                            break
+                    pos += 1
+                while pos < n_cl and cleaned[pos].isspace():
+                    pos += 1
+            if pos >= n_cl or cleaned[pos] != "(":
+                continue
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, pos)
             args = _split_top_level_args(args_txt)
             if not args:
                 continue

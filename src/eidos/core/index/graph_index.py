@@ -14,6 +14,7 @@ import contextlib
 import sqlite3
 import threading
 import time
+import weakref
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -156,7 +157,7 @@ class ArchitecturalIndex:
 
         self._local = threading.local()
         self._conns_lock = threading.Lock()
-        self._conns: list[tuple[int, sqlite3.Connection]] = []
+        self._conns: list[tuple[weakref.ref[threading.Thread], sqlite3.Connection]] = []
         self._closed: bool = False
         self._generation: int = 0
         self._last_synced_check: float = 0.0
@@ -185,23 +186,57 @@ class ArchitecturalIndex:
                 self._closed = False
                 self._local._entry = (self._generation, value, self._db_file_identity())
                 if not any(conn is value for _, conn in self._conns):
-                    self._conns.append((threading.get_ident(), value))
+                    self._conns.append((weakref.ref(threading.current_thread()), value))
+
+    def _prune_dead_connections(self) -> None:
+        """Remove and close tracked SQLite connections belonging to exited threads."""
+        stale_conns: list[sqlite3.Connection] = []
+        with self._conns_lock:
+            live_conns: list[tuple[weakref.ref[threading.Thread], sqlite3.Connection]] = []
+            for owner_ref, existing_conn in self._conns:
+                owner = owner_ref()
+                if owner is None or not owner.is_alive():
+                    stale_conns.append(existing_conn)
+                else:
+                    live_conns.append((owner_ref, existing_conn))
+            self._conns = live_conns
+        for stale in stale_conns:
+            with contextlib.suppress(sqlite3.Error):
+                stale.close()
 
     def _get_connection(self) -> sqlite3.Connection:
         entry = getattr(self._local, "_entry", None)
         if not self._closed and entry is not None and entry[0] == self._generation:
             recorded_id = entry[2] if len(entry) >= 3 else None
             if recorded_id is None or self._db_file_identity() == recorded_id:
+                if len(self._conns) > 1:
+                    self._prune_dead_connections()
                 return entry[1]
         if entry is not None:
             with contextlib.suppress(sqlite3.Error):
                 entry[1].close()
         conn = open_cache_connection(self.db_path)
         file_id = self._db_file_identity()
+        cur_thread = threading.current_thread()
+        cur_ref = weakref.ref(cur_thread)
+        stale_conns: list[sqlite3.Connection] = []
         with self._conns_lock:
             self._closed = False
             self._local._entry = (self._generation, conn, file_id)
-            self._conns.append((threading.get_ident(), conn))
+            live_conns: list[tuple[weakref.ref[threading.Thread], sqlite3.Connection]] = []
+            for owner_ref, existing_conn in self._conns:
+                owner = owner_ref()
+                if owner is None or not owner.is_alive():
+                    stale_conns.append(existing_conn)
+                elif owner is cur_thread and entry is not None and existing_conn is entry[1]:
+                    continue
+                else:
+                    live_conns.append((owner_ref, existing_conn))
+            live_conns.append((cur_ref, conn))
+            self._conns = live_conns
+        for stale in stale_conns:
+            with contextlib.suppress(sqlite3.Error):
+                stale.close()
         return conn
 
     def _init_db(self) -> None:
@@ -215,11 +250,11 @@ class ArchitecturalIndex:
             conns_to_close = list(self._conns)
             self._conns.clear()
         self._local.__dict__.clear()
-        cur_tid = threading.get_ident()
-        alive_tids = {th.ident for th in threading.enumerate() if th.ident is not None}
-        for owner_tid, conn in conns_to_close:
+        cur_thread = threading.current_thread()
+        for owner_ref, conn in conns_to_close:
+            owner = owner_ref()
             # Never close another live thread's active sqlite3.Connection cross-thread (causes C-level SIGSEGV).
-            if owner_tid == cur_tid or owner_tid not in alive_tids:
+            if owner is None or owner is cur_thread or not owner.is_alive():
                 with contextlib.suppress(sqlite3.Error):
                     conn.close()
 

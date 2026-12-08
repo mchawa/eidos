@@ -738,7 +738,8 @@ def extract_invariants_and_verify(
             else inv.get("test_binding")
         )
         rule = (getattr(inv, "rule", None) or "") if not isinstance(inv, dict) else inv.get("rule", "")
-        is_pending_draft_tbd = doc_status in ("draft", "planned") and str(tb or "").strip().upper() == "TBD"
+        tb_norm = str(tb or "").strip().upper()
+        is_pending_draft_tbd = doc_status in ("draft", "planned") and (not tb_norm or tb_norm == "TBD")
         matching = _verify_single_invariant(iid, tb, repo_root, cached_tests, inv_to_test_funcs, repo_config=eff_cfg)
         invariants.append(
             InvariantTrace(
@@ -795,7 +796,7 @@ def extract_invariants_and_verify(
                 continue
             model = doc.model
             doc_status = str(model.status or "active").strip().lower()
-            if doc_status in ("deprecated", "archived", "rejected", "superseded"):
+            if doc_status in ("deprecated", "archived", "rejected", "superseded", "retired"):
                 continue
             inv_list = [*model.invariants, *model.technical.invariants]
             seen_doc_invs: set[str] = set()

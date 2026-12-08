@@ -67,8 +67,13 @@ function splitMermaidStatements(line: string): string[] {
       inQuote = ch;
       cur += ch;
     } else if (ch === ";") {
-      parts.push(cur);
-      cur = "";
+      // Do not split on HTML/Mermaid entity terminators like `&amp;` or `#59;`
+      if (/(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
+        cur += ch;
+      } else {
+        parts.push(cur);
+        cur = "";
+      }
     } else {
       cur += ch;
     }
@@ -78,7 +83,16 @@ function splitMermaidStatements(line: string): string[] {
 }
 
 export function sanitizeMermaidCode(rawCode: string): string {
-  const withoutDirectives = (rawCode || "").replace(/%%\{[\s\S]*?\}%%/g, "");
+  // Iteratively strip Mermaid v12 YAML frontmatter and `%%{...}%%` directives to a fixed point
+  // to defeat stacked frontmatters, directive-before-frontmatter smuggling, and nested decoys.
+  let withoutDirectives = rawCode || "";
+  let prev = "";
+  while (withoutDirectives !== prev) {
+    prev = withoutDirectives;
+    withoutDirectives = withoutDirectives
+      .replace(/^\s*---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "")
+      .replace(/%%\{[\s\S]*?\}%%/g, "");
+  }
   const unsafeClickStmtRe = /^\s*click\b.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)/i;
   const cleanedLines: string[] = [];
   for (const line of withoutDirectives.split("\n")) {

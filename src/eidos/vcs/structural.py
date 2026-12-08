@@ -552,7 +552,9 @@ def _collect_1hop_spec_targets(
 
         if self_type == "tech/component" or (not self_type and sid.startswith("CMP-")):
             parent_cnt = str(self_data.get("container") or "").strip()
-            if parent_cnt and parent_cnt not in seed_ids:
+            parent_cnt_norm = parent_cnt.replace("\\", "/").lower()
+            is_path_ref = "/" in parent_cnt_norm or parent_cnt_norm.endswith(".adoc")
+            if parent_cnt and not is_path_ref and parent_cnt not in seed_ids:
                 seed_ids.add(parent_cnt)
                 allowed_ids.add(parent_cnt.lower())
                 queue.append(parent_cnt)
@@ -560,9 +562,28 @@ def _collect_1hop_spec_targets(
                 if nb.get("type") != "tech/container":
                     continue
                 nb_id = str(nb.get("id") or "").strip()
-                if nb_id and nb_id == parent_cnt and nb_id not in seed_ids:
+                nb_fp = (
+                    str(nb.get("file_path") or (nb.get("data") or {}).get("file_path") or "").replace("\\", "/").lower()
+                )
+                nb_rel = str(nb.get("via_rel_type") or "").strip()
+                matches_parent = (
+                    (not is_path_ref and nb_id == parent_cnt)
+                    or (is_path_ref and nb_rel == "part_of")
+                    or (
+                        is_path_ref
+                        and bool(nb_fp)
+                        and (
+                            nb_fp == parent_cnt_norm
+                            or nb_fp.endswith(f"/{parent_cnt_norm}")
+                            or parent_cnt_norm.endswith(f"/{nb_fp}")
+                        )
+                    )
+                )
+                if nb_id and matches_parent and nb_id not in seed_ids:
                     seed_ids.add(nb_id)
                     allowed_ids.add(nb_id.lower())
+                    if nb_fp:
+                        allowed_paths.add(nb_fp)
                     queue.append(nb_id)
 
     for sid in seed_ids:

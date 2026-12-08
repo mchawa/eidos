@@ -383,7 +383,9 @@ def evaluate_import_boundaries(
                 if same_cnt and not allow_has_cmp:
                     continue
                 if dst_ent not in allow_ids and (not dst_cnt or dst_cnt not in allow_ids):
-                    if dst_cnt and (src_cmp, dst_cnt) in ratchet_map and (src_cmp, dst_ent) not in ratchet_map:
+                    if (src_cmp, dst_ent) in ratchet_map:
+                        target_key = dst_ent
+                    elif dst_cnt and (src_cmp, dst_cnt) in ratchet_map:
                         target_key = dst_cnt
                     else:
                         target_key = dst_ent if (allow_has_cmp or not dst_cnt) else dst_cnt
@@ -445,11 +447,35 @@ def evaluate_import_boundaries(
         if (r_src, r_dst) in handled_ratchet_pairs:
             continue
         if r_src.startswith("CMP-"):
-            obs_rem = sum(
-                1
-                for r in coupling_rows
-                if r["source_entity_id"] == r_src and (r["target_entity_id"] == r_dst or r["target_cnt_id"] == r_dst)
-            )
+            if r_src in cmp_bounds:
+                _c_rel, c_fp, c_ib = cmp_bounds[r_src]
+                c_parent = cmp_to_cnt.get(r_src, "")
+                c_allow = {_res_id(x, c_fp) for x in c_ib.allow if x}
+                c_deny = {_res_id(x, c_fp) for x in c_ib.deny if x}
+                c_allow_has_cmp = any(a.startswith("CMP-") for a in c_allow)
+                obs_rem = 0
+                for r in coupling_rows:
+                    if r["source_entity_id"] != r_src:
+                        continue
+                    de = str(r["target_entity_id"] or "")
+                    dc = str(r["target_cnt_id"] or "")
+                    if de != r_dst and dc != r_dst:
+                        continue
+                    is_denied = de in c_deny or (bool(dc) and dc != c_parent and dc in c_deny)
+                    is_not_allowed = False
+                    if not is_denied and c_allow:
+                        same_c = bool(c_parent and dc == c_parent)
+                        if not (same_c and not c_allow_has_cmp):
+                            is_not_allowed = de not in c_allow and (not dc or dc not in c_allow)
+                    if is_denied or is_not_allowed:
+                        obs_rem += 1
+            else:
+                obs_rem = sum(
+                    1
+                    for r in coupling_rows
+                    if r["source_entity_id"] == r_src
+                    and (r["target_entity_id"] == r_dst or r["target_cnt_id"] == r_dst)
+                )
         else:
             obs_rem = len(cnt_couplings.get((r_src, r_dst), []))
         if obs_rem < max_imp:

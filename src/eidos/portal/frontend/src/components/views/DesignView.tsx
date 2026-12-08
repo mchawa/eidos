@@ -278,28 +278,38 @@ export function DesignView({
     setFullscreenFlow(flow);
   }, []);
 
+  const lastConsumedDesignKeyRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (!initialSelectedId) return;
+    if (!initialSelectedId) {
+      lastConsumedDesignKeyRef.current = null;
+      return;
+    }
+    const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
+    if (lastConsumedDesignKeyRef.current === key) return;
     const ds = design_systems.find((s) => s.id === initialSelectedId);
     if (ds) {
+      lastConsumedDesignKeyRef.current = key;
       setSelectedDSId(ds.id);
       setActiveTab("tokens");
       return;
     }
     const clt = clients.find((c) => c.id === initialSelectedId);
     if (clt) {
+      lastConsumedDesignKeyRef.current = key;
       setSelectedClientId(clt.id);
       setActiveTab("clients");
       return;
     }
     const scr = screens.find((s) => s.id === initialSelectedId);
     if (scr) {
+      lastConsumedDesignKeyRef.current = key;
       setSelectedScreenId(scr.id);
       setActiveTab("screens");
       return;
     }
     const uic = ui_components.find((u) => u.id === initialSelectedId);
     if (uic) {
+      lastConsumedDesignKeyRef.current = key;
       setActiveTab("components");
       if (hasSpecBodyOrChunk(uic.id, uic.body)) {
         setInspectingItem({
@@ -313,6 +323,7 @@ export function DesignView({
     }
     const fl = flows.find((f) => f.id === initialSelectedId);
     if (fl) {
+      lastConsumedDesignKeyRef.current = key;
       setActiveTab("flows");
       if (hasSpecBodyOrChunk(fl.id, fl.body)) {
         setInspectingItem({
@@ -378,8 +389,9 @@ export function DesignView({
     );
   }
 
+  const activeClientId = activeClient?.id || selectedClientId;
   const clientFlows = flows.filter(
-    (f) => f.client === selectedClientId || (Array.isArray(f.clients) && f.clients.includes(selectedClientId))
+    (f) => f.client === activeClientId || (Array.isArray(f.clients) && f.clients.includes(activeClientId))
   );
 
   const omnichannelFlows = flows.filter(
@@ -871,21 +883,29 @@ export function DesignView({
 
               {/* Supported Screens & Capabilities */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-border/60 text-xs">
-                <div className="space-y-1.5">
-                  <span className="text-[11px] font-bold text-foreground uppercase tracking-wider block">
-                    Supported Screens ({activeClient.screens?.length || screens.length})
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(activeClient.screens || screens.map((s) => s.id)).map((scr, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2.5 py-0.5 rounded-lg bg-muted/40 border border-border/60 text-[11px] text-foreground"
-                      >
-                        {resolveEntityTitle(String(scr), labelIndex)}
+                {(() => {
+                  const displayedClientScreens =
+                    activeClient.screens && activeClient.screens.length > 0
+                      ? activeClient.screens
+                      : screens.map((s) => s.id);
+                  return (
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-bold text-foreground uppercase tracking-wider block">
+                        Supported Screens ({displayedClientScreens.length})
                       </span>
-                    ))}
-                  </div>
-                </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {displayedClientScreens.map((scr, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2.5 py-0.5 rounded-lg bg-muted/40 border border-border/60 text-[11px] text-foreground"
+                          >
+                            {resolveEntityTitle(String(scr), labelIndex)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="space-y-1.5">
                   <span className="text-[11px] font-bold text-foreground uppercase tracking-wider block">

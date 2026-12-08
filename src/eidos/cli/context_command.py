@@ -32,10 +32,15 @@ def resolve_cli_target_files_and_workspace(
     if files:
         split_files = [part for raw in files for part in split_brace_aware_csv(raw) if part]
 
-    if not is_explicit_cli_path(path) and split_files:
+    explicit_path = is_explicit_cli_path(path)
+    if not explicit_path and split_files:
         ensure_single_subproject_hints(split_files, json_output=json_output, subject="files")
 
-    eidos_dir = require_cli_eidos_dir(path, hint_files=split_files or None, json_output=json_output)
+    eidos_dir = require_cli_eidos_dir(
+        path,
+        hint_files=(split_files or None) if not explicit_path else None,
+        json_output=json_output,
+    )
     if not eidos_dir.exists():
         fail_cli(f"Directory '{eidos_dir}' not found.", json_output=json_output)
 

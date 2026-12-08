@@ -280,7 +280,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
   );
 
   const hierarchicalBranches = React.useMemo<HierarchyBranch[]>(() => {
-    return SPEC_CATEGORIES.map((cat) => {
+    const branches: HierarchyBranch[] = SPEC_CATEGORIES.map((cat) => {
       const catSpecs = filteredSpecs.filter((s) => cat.types.includes(s.type));
       const subgroups: SubGroupNode[] = [];
 
@@ -290,11 +290,15 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         const assignedCaps = new Set<string>();
 
         domainSpecs.forEach((dom) => {
-          const domCaps = capSpecs.filter(
-            (c) =>
-              c.frontmatter?.domain === dom.id ||
-              c.path.includes(dom.id.toLowerCase().replace("dom-", ""))
-          );
+          const domSlug = dom.id.toLowerCase().replace(/^dom-/, "");
+          const domCaps = capSpecs.filter((c) => {
+            const explicitDom = typeof c.frontmatter?.domain === "string" ? c.frontmatter.domain.trim() : "";
+            if (explicitDom) {
+              return explicitDom === dom.id || (Boolean(dom.path) && explicitDom === dom.path);
+            }
+            const normPath = (c.path || "").replace(/\\/g, "/").toLowerCase();
+            return normPath.includes(`/domains/${domSlug}/`) || normPath.startsWith(`domains/${domSlug}/`);
+          });
           domCaps.forEach((c) => assignedCaps.add(c.id));
 
           subgroups.push({
@@ -564,6 +568,32 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         validCount,
       };
     });
+
+    const knownTypes = new Set(SPEC_CATEGORIES.flatMap((c) => c.types));
+    const unknownSpecs = filteredSpecs.filter((s) => !knownTypes.has(s.type));
+    if (unknownSpecs.length > 0) {
+      branches.push({
+        id: "unclassified",
+        name: "Unclassified / Invalid",
+        description: "Specifications with unknown or invalid frontmatter types",
+        icon: AlertCircle,
+        color: "text-rose-500",
+        badgeBg: "bg-rose-500/10 text-rose-500 border-rose-500/20",
+        types: Array.from(new Set(unknownSpecs.map((s) => s.type))),
+        subgroups: [
+          {
+            id: "subgroup-unclassified",
+            name: "Unclassified Specifications",
+            badge: "Invalid",
+            icon: AlertCircle,
+            specs: unknownSpecs,
+          },
+        ],
+        total: unknownSpecs.length,
+        validCount: unknownSpecs.filter((s) => s.is_valid).length,
+      });
+    }
+    return branches;
   }, [filteredSpecs]);
 
   // Flatten ordered entries for breadcrumbs and Prev/Next book navigation
@@ -670,7 +700,12 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
       const matchedSpec = resolveSpecTarget(data.specs, cleaned);
 
       if (!matchedSpec) {
-        requestSpecNavigation(cleaned, { mode: "reader" });
+        const upper = cleaned.toUpperCase();
+        if (upper.startsWith("INV-") || upper.startsWith("DEC-")) {
+          requestSpecNavigation(cleaned, { mode: "entity" });
+        } else {
+          requestSpecNavigation(cleaned, { mode: "reader" });
+        }
         return;
       }
 

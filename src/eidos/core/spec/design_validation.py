@@ -147,14 +147,15 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
                 m_rel: str = manifest_rel,
             ) -> None:
                 nonlocal token_count
+                tok_type = node.get("$type")
+                if tok_type is not None and (not isinstance(tok_type, str) or tok_type not in VALID_DTCG_TYPES):
+                    label = f"token '{path_prefix}'" if "$value" in node else f"token group '{path_prefix or '<root>'}'"
+                    report.broken_references.append(
+                        f"Invalid W3C DTCG token $type in {doc_name} ({m_rel}): "
+                        f"{label} has unsupported $type '{tok_type}'"
+                    )
                 if "$value" in node:
                     token_count += 1
-                    tok_type = node.get("$type")
-                    if tok_type is not None and (not isinstance(tok_type, str) or tok_type not in VALID_DTCG_TYPES):
-                        report.broken_references.append(
-                            f"Invalid W3C DTCG token $type in {doc_name} ({m_rel}): "
-                            f"token '{path_prefix}' has unsupported $type '{tok_type}'"
-                        )
                     return
 
                 child_dicts = {k: v for k, v in node.items() if not str(k).startswith("$") and isinstance(v, dict)}

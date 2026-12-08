@@ -19,7 +19,7 @@ from eidos.core.index.ast_diff import (
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.ast_preprocess import _parse_python_ast
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
-from eidos.core.spec.parser import strip_asciidoc_comments
+from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
 from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
@@ -1096,13 +1096,11 @@ class PublicSurfaceValidator:
     ) -> None:
         """Verify that backticked code symbols under '== Public Surface' in CMP-*/CNT-* specs exist in their source_path."""
         clean_body = self._strip_asciidoc_comments(doc.body or "")
-        sec_m = re.search(
-            r"^==\s+Public Surface\b[^\r\n]*\r?\n(.*?)(?=^==\s+|\Z)",
-            clean_body,
-            re.MULTILINE | re.DOTALL,
-        )
-        if not sec_m:
+        sections, _ = scan_asciidoc_h2_sections(clean_body)
+        ps_bodies = [content for heading, content in sections if re.match(r"^Public Surface\b", heading.strip())]
+        if not ps_bodies:
             return
+        ps_section_text = "\n".join(ps_bodies)
 
         entry_files: list[tuple[str, list[Path]]] = []
         code_files: list[Path] = []
@@ -1230,7 +1228,7 @@ class PublicSurfaceValidator:
         matched_surface_count = 0
         has_php_files = any(cf.suffix.lower() == ".php" for cf in code_files)
         is_php_only = has_php_files and all(cf.suffix.lower() == ".php" for cf in code_files)
-        for s in self._iter_public_surface_candidate_spans(sec_m.group(1)):
+        for s in self._iter_public_surface_candidate_spans(ps_section_text):
             # Normalize Go receiver headers: func (s *Server) Start(...) -> Server.Start(...)
             go_m = re.match(
                 r"^func\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s+)?\*?\s*([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\)\s*([A-Za-z_][A-Za-z0-9_]*.*)$",
@@ -1380,11 +1378,9 @@ class PublicSurfaceValidator:
     def _extract_prose_symbol_candidates(cls, doc: SpecDocument) -> list[tuple[str, str, str, str, bool]]:
         """Extract high-precision explicit code references (Type.member, Type::member, func(...)) outside '== Public Surface'."""
         clean_body = cls._strip_asciidoc_comments(doc.body or "")
-        without_ps = re.sub(
-            r"^==\s+Public Surface\b[^\r\n]*\r?\n.*?(?=^==\s+|\Z)",
-            "",
-            clean_body,
-            flags=re.MULTILINE | re.DOTALL,
+        sections, _ = scan_asciidoc_h2_sections(clean_body)
+        without_ps = "\n".join(
+            content for heading, content in sections if not re.match(r"^Public Surface\b", heading.strip())
         )
         stripped = strip_fenced_code_blocks(without_ps)
         candidates: list[tuple[str, str, str, str, bool]] = []

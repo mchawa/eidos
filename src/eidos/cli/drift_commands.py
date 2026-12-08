@@ -94,7 +94,7 @@ def _evaluate_project_drift(
         repo_root=repo_root,
         base_ref=base,
         head_ref=head,
-        eidos_dir=eidos_dir,
+        eidos_dir=resolved_eidos,
         uncommitted=uncommitted,
         strict=cli_strict,
     )

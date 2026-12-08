@@ -150,7 +150,7 @@ class ContractParityValidator:
             return
         body = self._strip_asciidoc_comments(doc.body or "")
         if has_paths:
-            defined_routes = {str(k) for k in paths}
+            defined_routes = {str(k) for k in paths if str(k).startswith("/")}
             for route in sorted(defined_routes):
                 if not re.search(rf"(?<![A-Za-z0-9_./:~-]){re.escape(route)}(?=$|[\s`\"'|),;\]>])", body):
                     report.broken_references.append(
@@ -245,7 +245,7 @@ class ContractParityValidator:
         body = self._strip_asciidoc_comments(doc.body or "")
         if has_props:
             raw_req = data.get("required")
-            req_source = raw_req if isinstance(raw_req, list) else props.keys()
+            req_source = raw_req if (isinstance(raw_req, list) and len(raw_req) > 0) else props.keys()
             forward_targets = list(dict.fromkeys(str(p) for p in req_source if str(p) in props))
             entity_label = "JSON Schema property"
         else:
@@ -390,10 +390,27 @@ class ContractParityValidator:
         cleaned_sdl = self._strip_graphql_strings_and_comments(text)
         operations: list[str] = []
         for hdr_match in re.finditer(
-            r"\b(?:extend\s+)?type\s+(?:Query|Mutation|Subscription)\b[^;{]*\{",
+            r"\b(?:extend\s+)?type\s+(?:Query|Mutation|Subscription)\b",
             cleaned_sdl,
         ):
-            open_idx = hdr_match.end() - 1
+            pos = hdr_match.end()
+            n_sdl = len(cleaned_sdl)
+            p_depth = 0
+            open_idx = -1
+            while pos < n_sdl:
+                ch = cleaned_sdl[pos]
+                if ch == "(":
+                    p_depth += 1
+                elif ch == ")" and p_depth > 0:
+                    p_depth -= 1
+                elif ch == "{" and p_depth == 0:
+                    open_idx = pos
+                    break
+                elif ch == ";" and p_depth == 0:
+                    break
+                pos += 1
+            if open_idx == -1:
+                continue
             block = _extract_brace_body(cleaned_sdl, open_idx)
             paren_depth = 0
             brace_depth = 0
@@ -525,7 +542,7 @@ class ContractParityValidator:
                 documented[key] = auth_exp
 
         def _is_route_row(clean_cells: list[str], stripped_line: str) -> bool:
-            return any(re.fullmatch(r"/[A-Za-z0-9._~/{}:-]*", c) for c in clean_cells) or bool(
+            return any(re.fullmatch(r"/[A-Za-z0-9._~/{}:<>\[\]-]*", c) for c in clean_cells) or bool(
                 re.search(r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/", stripped_line)
             )
 
@@ -537,25 +554,29 @@ class ContractParityValidator:
                     row_paths: list[str] = []
                     for cell in clean_cells:
                         m_combined = re.fullmatch(
-                            r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:-]*)",
+                            r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:<>\[\]-]*)",
                             cell,
                         )
                         if m_combined:
                             _record(m_combined.group(1), m_combined.group(2), row_auth)
                             continue
-                        if re.fullmatch(r"/[A-Za-z0-9._~/{}:-]*", cell):
+                        if re.fullmatch(r"/[A-Za-z0-9._~/{}:<>\[\]-]*", cell):
                             row_paths.append(cell)
                             continue
-                        cell_verbs = [tok for tok in re.findall(r"\b[A-Z]{3,7}\b", cell) if tok in _HTTP_VERBS]
-                        if cell_verbs and re.fullmatch(r"[A-Za-z,\s/`*]+", cell):
-                            row_methods.extend(cell_verbs)
+                        cell_words = re.findall(r"[A-Za-z]+", cell)
+                        if (
+                            cell_words
+                            and all(w in _HTTP_VERBS for w in cell_words)
+                            and re.fullmatch(r"[A-Za-z,\s/`*]+", cell)
+                        ):
+                            row_methods.extend(cell_words)
                     for verb in row_methods:
                         for path_val in row_paths:
                             _record(verb, path_val, row_auth)
                     continue
 
                 for m in re.finditer(
-                    r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:-]*)(?:\s[^`\r\n]*)?`",
+                    r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:<>\[\]-]*)(?:\s[^`\r\n]*)?`",
                     raw_line,
                 ):
                     clause_before = re.split(r"[.;!?]", raw_line[: m.start()])[-1]

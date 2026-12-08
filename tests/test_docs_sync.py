@@ -1,8 +1,10 @@
 """Tests verifying continuous documentation synchronization and invariant coverage (INV-DOCS-SYNCHRONIZATION, POL-CONTINUOUS-DOCUMENTATION-SYNC)."""
 
 import glob
+import importlib.util
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -144,21 +146,37 @@ def test_zensical_strict_build():
     """Verify INV-DOCS-SYNCHRONIZATION and POL-CONTINUOUS-DOCUMENTATION-SYNC: Zensical strict documentation build succeeds with zero errors."""
     repo_root = Path(__file__).parent.parent
 
-    # Locate zensical executable
+    # Locate zensical executable or run via active interpreter when importable
+    # (handles containerized or relocated checkouts where .venv/bin/zensical carries a stale host shebang).
     zensical_bin = shutil.which("zensical")
-    if not zensical_bin:
+    module_available = importlib.util.find_spec("zensical") is not None
+    if zensical_bin:
+        cmd = [zensical_bin, "build", "--strict"]
+    elif module_available:
+        cmd = [sys.executable, "-m", "zensical", "build", "--strict"]
+    else:
         venv_bin = repo_root / ".venv" / "bin" / "zensical"
         if venv_bin.exists():
-            zensical_bin = str(venv_bin)
+            cmd = [str(venv_bin), "build", "--strict"]
         else:
             pytest.skip("zensical executable not found in PATH or .venv")
 
-    res = subprocess.run(
-        [zensical_bin, "build", "--strict"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        if cmd[0] == sys.executable or not module_available:
+            raise
+        res = subprocess.run(
+            [sys.executable, "-m", "zensical", "build", "--strict"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+        )
     assert res.returncode == 0, f"Zensical build failed with return code {res.returncode}:\n{res.stderr}\n{res.stdout}"
 
     # Verify key generated documentation pages exist

@@ -97,12 +97,21 @@ def _expand_single_context_file_pattern(
     root_posix = resolved_root.as_posix().rstrip("/")
     root_prefix = f"{root_posix}/"
     raw_pat = pattern.strip().replace("\\", "/")
-    if raw_pat.startswith("/"):
-        norm_abs = posixpath.normpath(raw_pat)
-        if norm_abs.startswith(root_prefix):
-            pat = norm_abs[len(root_prefix) :]
+    is_win_abs = len(raw_pat) >= 3 and raw_pat[0].isalpha() and raw_pat[1] == ":" and raw_pat[2] == "/"
+    if raw_pat.startswith("/") or is_win_abs:
+        if is_win_abs:
+            drive = raw_pat[:2]
+            norm_abs = f"{drive}{posixpath.normpath(raw_pat[2:])}"
+            if norm_abs.lower().startswith(root_prefix.lower()):
+                pat = norm_abs[len(root_prefix) :]
+            else:
+                return []
         else:
-            return []
+            norm_abs = posixpath.normpath(raw_pat)
+            if norm_abs.startswith(root_prefix):
+                pat = norm_abs[len(root_prefix) :]
+            else:
+                return []
     else:
         pat = raw_pat
         while pat.startswith("./"):

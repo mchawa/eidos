@@ -71,6 +71,7 @@ from eidos.core.index.sync_dirty import (
     IndexSyncStats,
     _check_php_composer_dirty,
     _compute_repo_config_sha256,
+    _declared_invariant_test_binding_files,
     _delete_test_binding_artifacts,
     _evict_spec_entity_cascade,
     reconcile_code_ownership,
@@ -675,6 +676,7 @@ def _sync_index_locked(
         processed_code: set[str] = set()
         if config_changed:
             conn.execute("DELETE FROM test_binding_cache;")
+        explicit_test_bindings = _declared_invariant_test_binding_files(conn)
         for p in code_updates:
             if not p.is_file():
                 continue
@@ -688,7 +690,10 @@ def _sync_index_locked(
             raw_bytes = p.read_bytes()
             sha = hashlib.sha256(raw_bytes).hexdigest()
 
-            is_test = is_polyglot_test_file(
+            is_explicit_tb = rel_p in explicit_test_bindings and not (
+                cfg.workspace.tests.exclude and is_excluded_by_config(rel_p, cfg.workspace.tests.exclude)
+            )
+            is_test = is_explicit_tb or is_polyglot_test_file(
                 rel_p,
                 repo_root=index.root,
                 eidos_dir=index.eidos_dir,

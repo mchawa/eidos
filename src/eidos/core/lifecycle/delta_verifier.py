@@ -378,10 +378,19 @@ def _resolve_target_path_and_id(
         return target, p.resolve() if p.exists() else p, p.exists()
     if "/" in target or target.endswith(".adoc"):
         clean_p = target.strip("'\"").replace("\\", "/")
-        clean_rel = clean_p.removeprefix("eidos/")
-        for cand in (eidos_dir / clean_p, eidos_dir / clean_rel, Path(clean_p)):
-            if cand.exists() and cand.is_file():
+        resolved_eidos = eidos_dir.resolve()
+        eidos_name_prefix = f"{resolved_eidos.name}/"
+        clean_rel = clean_p.removeprefix(eidos_name_prefix)
+        if clean_rel == clean_p:
+            clean_rel = clean_p.removeprefix("eidos/")
+        for cand in (resolved_eidos / clean_p, resolved_eidos / clean_rel, resolved_eidos.parent / clean_p):
+            try:
                 resolved_cand = cand.resolve()
+            except OSError:
+                continue
+            if not resolved_cand.is_relative_to(resolved_eidos):
+                continue
+            if resolved_cand.exists() and resolved_cand.is_file():
                 for sid, (spath, _, _) in specs_by_id.items():
                     if spath.resolve() == resolved_cand:
                         return sid, resolved_cand, True

@@ -1926,7 +1926,8 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
         "",
     )
     assert "<img" not in seq_mermaid
-    assert "&lt;img" in seq_mermaid
+    assert "#60;img" in seq_mermaid
+    assert "&lt;" not in seq_mermaid
 
     journey_mermaid = _extract_or_generate_flow_mermaid(
         "FLOW-XSS-JOURNEY",

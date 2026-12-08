@@ -9,11 +9,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
+    _is_repo_named_eidos,
     console,
     echo_json,
     fail_cli,
     get_global_cli_path,
-    has_eidos_markers,
     load_cli_repo_config,
     resolve_cli_eidos_dir,
     resolve_cli_repo_root,
@@ -47,7 +47,7 @@ def _resolve_plugin_project_dir(project_dir: Path | None) -> Path | None:
     global_path = get_global_cli_path()
     if global_path is None:
         return None
-    if global_path.name == "eidos" and (has_eidos_markers(global_path) or not (global_path / "eidos").exists()):
+    if global_path.name == "eidos" and not _is_repo_named_eidos(global_path.resolve()):
         return global_path.parent if str(global_path.parent) != "" else Path(".")
     return global_path
 
@@ -55,8 +55,12 @@ def _resolve_plugin_project_dir(project_dir: Path | None) -> Path | None:
 def _load_plugin_repo_config(project_dir: Path | None) -> EidosConfig:
     if project_dir is not None:
         base = project_dir.resolve()
-        cfg_eidos = base if base.name == "eidos" else (base / "eidos")
-        cfg_root = cfg_eidos.parent
+        if base.name == "eidos" and not _is_repo_named_eidos(base):
+            cfg_eidos = base
+            cfg_root = base.parent
+        else:
+            cfg_eidos = base / "eidos"
+            cfg_root = base
     else:
         cfg_eidos = resolve_cli_eidos_dir(None).resolve()
         cfg_root = resolve_cli_repo_root(cfg_eidos, fallback_start=Path.cwd())

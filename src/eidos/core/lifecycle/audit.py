@@ -565,12 +565,16 @@ class AuditEngine:
         is_historical_entity = False
         if ent_meta is not None:
             ent_type, ent_status = ent_meta
-            if ent_type == "product/exploration" or (
-                ent_type == "delta/mutation" and ent_status in ("applied", "rejected")
+            if (
+                ent_type == "product/exploration"
+                or (ent_type == "delta/mutation" and ent_status in ("applied", "rejected"))
+                or (ent_type == "agent/memory" and ent_status in ("archived", "promoted"))
             ):
                 is_historical_entity = True
-        elif (rel_str.startswith("eidos/deltas/") and self._is_delta_applied(rel_path)) or rel_str.startswith(
-            "eidos/explorations/"
+        elif (
+            (rel_str.startswith("eidos/deltas/") and self._is_delta_applied(rel_path))
+            or rel_str.startswith("eidos/explorations/")
+            or rel_str.startswith("eidos/memory/archive/")
         ):
             is_historical_entity = True
 

@@ -91,7 +91,7 @@ def _deduplicate_portal_payload(data: dict[str, Any]) -> dict[str, Any]:
 def _serialize_script_json(payload: dict[str, Any]) -> str:
     """Serialize JSON safely for embedding inside an HTML <script> element."""
     return (
-        orjson.dumps(payload)
+        orjson.dumps(payload, default=str, option=orjson.OPT_NON_STR_KEYS)
         .decode("utf-8")
         .replace("</", "<\\/")
         .replace("<!--", "\\u003c!--")
@@ -188,9 +188,13 @@ def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> d
                 "body": raw_body,
                 "frontmatter": full_fm,
             }
-            (specs_dir / chunk_name).write_bytes(orjson.dumps(chunk_payload))
+            (specs_dir / chunk_name).write_bytes(
+                orjson.dumps(chunk_payload, default=str, option=orjson.OPT_NON_STR_KEYS)
+            )
             spec_copy["body_chunk"] = chunk_rel
-        spec_copy["frontmatter"] = slim_fm
+            spec_copy["frontmatter"] = slim_fm
+        else:
+            spec_copy["frontmatter"] = full_fm
         slim_specs.append(spec_copy)
 
     bootstrap["specs"] = slim_specs
@@ -237,7 +241,7 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
 
     # 2. Write complete standalone data.json for programmatic consumers
     data_file = out_path / "data.json"
-    data_file.write_bytes(orjson.dumps(data, option=orjson.OPT_INDENT_2))
+    data_file.write_bytes(orjson.dumps(data, default=str, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS))
 
     # 3. Emit either single-file archive or chunked local static site (zero remote URLs)
     template_html = get_portal_html_template()

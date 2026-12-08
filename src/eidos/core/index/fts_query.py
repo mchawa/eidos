@@ -544,7 +544,7 @@ def find_references_in_db(
     if not clean:
         return []
     limit = max(1, int(limit))
-    leaf = clean.rsplit("::", 1)[-1].rsplit(".", 1)[-1].strip()
+    leaf = clean.rsplit("::", 1)[-1].rsplit(".", 1)[-1].rsplit("\\", 1)[-1].strip()
     if not leaf:
         return []
     test_filter = "" if include_tests else " AND sr.is_test = 0"

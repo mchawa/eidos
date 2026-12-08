@@ -10,12 +10,14 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
+    _is_repo_named_eidos,
     console,
     discover_workspace_eidos_dirs,
     echo_json,
     fail_cli,
     format_rel_eidos_paths,
     get_global_cli_path,
+    has_eidos_markers,
     is_explicit_cli_path,
     load_cli_repo_config,
     prefix_project_item,
@@ -632,7 +634,7 @@ def spec_discover_cmd(
         eidos_dir = repo_root / "eidos"
     else:
         resolved = effective_path.resolve()
-        if resolved.name == "eidos" or (resolved / "system.adoc").is_file():
+        if (resolved.name == "eidos" and not _is_repo_named_eidos(resolved)) or has_eidos_markers(resolved):
             eidos_dir = resolved
             repo_root = resolve_cli_repo_root(resolved)
         else:

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from eidos.core.index.ast_preprocess import (
     CodeSymbol,
+    _looks_like_rust_lifetime_at,
     _skip_cs_special_string,
     blank_comments_outside_strings,
 )
@@ -122,7 +123,7 @@ def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
     if not t:
         return None, False
     if t.startswith(('$@"', '@$"', '@"')) and t.endswith('"') and _skip_cs_verbatim_string(t, 0) == len(t):
-        pref_len = 3 if t[0] != "@" else 2
+        pref_len = 3 if t.startswith(('$@"', '@$"')) else 2
         if len(t) >= pref_len + 1:
             return t[pref_len:-1].replace('""', '"'), (pref_len == 3)
     nt = len(t)
@@ -217,7 +218,7 @@ def _eval_url_expr(
         return _join_http_paths(base_prefix, resolved) if base_prefix else normalize_http_route_path(resolved)
 
     if "+" in raw and not (raw.startswith(("`", "f'", 'f"', "F'", 'F"', '$"', "$'")) and raw.endswith(("`", "'", '"'))):
-        parts = [p.strip() for p in re.split(r"\+", raw) if p.strip()]
+        parts = _split_top_level_plus(raw)
         if len(parts) >= 2:
             acc: list[str] = []
             has_static = False
@@ -315,13 +316,14 @@ def _collect_intra_file_url_env(
             if lit:
                 helpers[m.group(1)] = (m.group(2), lit)
         for m in re.finditer(
-            r"(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(axios|ky)\.create\s*\(\s*\{([^}]*)\}",
+            r"(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(axios|ky)\.create\s*\(\s*\{",
             cleaned,
         ):
-            cvar, lib, body_txt = m.group(1), m.group(2), m.group(3)
+            cvar, lib = m.group(1), m.group(2)
+            body_txt, _ = _extract_balanced_brace_body(cleaned, m.end() - 1)
             key = "baseURL" if lib == "axios" else "prefixUrl"
-            b_m = re.search(rf"{key}\s*:\s*([^,\n}}]+)", body_txt)
-            clients[cvar] = _eval_url_expr(b_m.group(1), consts, helpers, "") if b_m else ""
+            raw_val = _extract_js_object_prop_value(body_txt, key)
+            clients[cvar] = _eval_url_expr(raw_val, consts, helpers, "") if raw_val else ""
     return consts, helpers, clients
 
 
@@ -455,6 +457,10 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bo
             idx += 3
             continue
         if ch in ("'", '"', "`"):
+            # Do not treat Rust lifetime annotations (e.g. `'static`, `'a`) as opening a single-quoted string
+            if ch == "'" and _looks_like_rust_lifetime_at(text, idx):
+                idx += 1
+                continue
             in_q = ch
             idx += 1
             continue
@@ -466,3 +472,123 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bo
                 return text[open_paren_idx + 1 : idx], idx
         idx += 1
     return "", -1
+
+
+def _split_top_level_plus(expr: str) -> list[str]:
+    """Split an expression on ``+`` operators outside string literals and balanced delimiters."""
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_q: str | None = None
+    esc = False
+    for ch in expr:
+        if esc:
+            cur.append(ch)
+            esc = False
+            continue
+        if in_q is not None:
+            cur.append(ch)
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            cur.append(ch)
+            continue
+        if ch in "([{":
+            depth += 1
+            cur.append(ch)
+            continue
+        if ch in ")]}" and depth > 0:
+            depth -= 1
+            cur.append(ch)
+            continue
+        if ch == "+" and depth == 0:
+            part = "".join(cur).strip()
+            if part:
+                parts.append(part)
+            cur = []
+            continue
+        cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _extract_balanced_brace_body(text: str, open_brace_idx: int) -> tuple[str, int]:
+    """Extract the inner text of a balanced ``{...}`` block starting at ``open_brace_idx``."""
+    n = len(text)
+    if open_brace_idx < 0 or open_brace_idx >= n or text[open_brace_idx] != "{":
+        return "", -1
+    depth = 0
+    in_q: str | None = None
+    esc = False
+    idx = open_brace_idx
+    while idx < n:
+        ch = text[idx]
+        if esc:
+            esc = False
+            idx += 1
+            continue
+        if in_q is not None:
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            idx += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            idx += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : idx], idx
+        idx += 1
+    return text[open_brace_idx + 1 :], n
+
+
+def _extract_js_object_prop_value(body_txt: str, prop_name: str) -> str:
+    """Extract a top-level JS/TS object property expression without splitting on ``}`` inside template literals."""
+    m = re.search(rf"(?<![.\w$]){re.escape(prop_name)}\s*:\s*", body_txt)
+    if not m:
+        return ""
+    idx = m.end()
+    n = len(body_txt)
+    depth = 0
+    in_q: str | None = None
+    esc = False
+    start = idx
+    while idx < n:
+        ch = body_txt[idx]
+        if esc:
+            esc = False
+            idx += 1
+            continue
+        if in_q is not None:
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            idx += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            idx += 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch in (",", "\n") and depth == 0:
+            break
+        idx += 1
+    return body_txt[start:idx].strip()

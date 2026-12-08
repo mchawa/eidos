@@ -29,6 +29,7 @@ from eidos.core.index.storage import (
     _resolve_conn_db_path,
     escape_sql_like,
     json_dumps,
+    parse_json_dict,
 )
 from eidos.core.workspace.config import EidosConfig, find_config_file, load_repo_config_with_errors
 from eidos.core.workspace.project import (
@@ -42,6 +43,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
     is_excluded_by_config,
     is_polyglot_test_file,
+    parse_test_binding,
 )
 
 _GOVERNED_TEXT_EXTS = _CODE_EXTS | frozenset({".md", ".toml", ".json", ".yaml", ".yml"})
@@ -186,6 +188,20 @@ def _check_php_composer_dirty(
     stored_sha = str(meta_row[0]) if meta_row is not None else None
     is_dirty = (stored_sha is None and current_sha != "") or (stored_sha is not None and stored_sha != current_sha)
     return is_dirty, current_sha
+
+
+def _declared_invariant_test_binding_files(conn: sqlite3.Connection) -> set[str]:
+    """Return normalized repo-relative paths explicitly targeted by active spec invariant ``test_binding`` fields."""
+    files: set[str] = set()
+    for row in conn.execute("SELECT data_json FROM entities WHERE type = 'invariant';").fetchall():
+        idata = parse_json_dict(row[0])
+        tb_raw = str(idata.get("test_binding") or "").strip()
+        if not tb_raw or tb_raw.upper() == "TBD":
+            continue
+        parsed = parse_test_binding(tb_raw, allow_bare_file=True)
+        if parsed is not None and parsed[0]:
+            files.add(_normalize_rel_path(parsed[0]))
+    return files
 
 
 def _delete_test_binding_artifacts(conn: sqlite3.Connection, rel_path: str) -> None:
@@ -475,7 +491,9 @@ def reconcile_code_ownership(
             if abs_known.is_file() and _is_governed_source_file(abs_known.name):
                 candidates[rel_code] = abs_known
 
-    # Bidirectional reclassification: demote code/test rows back to code/source when workspace.tests config excludes them.
+    # Bidirectional reclassification: demote code/test rows back to code/source when workspace.tests config excludes them,
+    # while preserving files explicitly targeted by active spec invariant test_binding declarations.
+    explicit_test_bindings = _declared_invariant_test_binding_files(conn)
     existing_tests = [
         r["rel_path"]
         for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/test';").fetchall()
@@ -487,7 +505,10 @@ def reconcile_code_ownership(
             continue
         if ws_exclude and is_excluded_by_config(rel_test, ws_exclude):
             continue
-        if not is_polyglot_test_file(
+        is_explicit_tb = rel_test in explicit_test_bindings and not (
+            cfg.workspace.tests.exclude and is_excluded_by_config(rel_test, cfg.workspace.tests.exclude)
+        )
+        if not is_explicit_tb and not is_polyglot_test_file(
             rel_test,
             repo_root=index.root,
             eidos_dir=index.eidos_dir,

@@ -139,9 +139,11 @@ export function useResolvedSpecBody(
     }
     if (!explicitChunkPath && !chunkPathById.has(specId)) {
       setBody("");
+      setFrontmatter(undefined);
       setLoading(false);
       return;
     }
+    setFrontmatter(undefined);
     setLoading(true);
     loadSpecChunk(specId, explicitChunkPath).then((loaded) => {
       if (cancelled) return;
@@ -150,6 +152,7 @@ export function useResolvedSpecBody(
         setFrontmatter(loaded.frontmatter);
       } else {
         setBody("");
+        setFrontmatter(undefined);
       }
       setLoading(false);
     });

@@ -279,12 +279,14 @@ export function App() {
     (rawId: string, preferredTab?: TabKey) => {
       const id = rawId.trim();
       if (!id) return;
-      if (preferredTab === "catalog") {
+      const upper = id.toUpperCase();
+      const hasStandaloneSpec = Boolean(resolveSpecTarget(data?.specs || [], id));
+
+      if (preferredTab === "catalog" && (hasStandaloneSpec || (!upper.startsWith("DEC-") && !upper.startsWith("INV-")))) {
         selectEntityOnTab("catalog", id);
         return;
       }
 
-      const upper = id.toUpperCase();
       if (upper.startsWith("DEC-")) {
         const matchedDec = (data?.decisions || []).find(
           (d) => d.id && d.id.toUpperCase() === upper
@@ -296,9 +298,12 @@ export function App() {
         }
       }
 
-      selectEntityOnTab(preferredTab || resolveTabForEntityId(id), id);
+      selectEntityOnTab(
+        preferredTab && preferredTab !== "catalog" ? preferredTab : resolveTabForEntityId(id),
+        id
+      );
     },
-    [data?.decisions, selectEntityOnTab]
+    [data?.decisions, data?.specs, selectEntityOnTab]
   );
 
   // Sync URL hash (#/<tab>/<entity-id>) on initial load and hashchange (DEC-PORTAL-HASH-ROUTING)

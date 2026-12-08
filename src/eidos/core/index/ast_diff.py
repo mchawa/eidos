@@ -596,7 +596,70 @@ _PREPROC_VAR_RE = re.compile(r"^\s*([$@][A-Za-z0-9_-]+)\s*:\s*([^;]+);", re.MULT
 _AT_TOKEN_BLOCK_RE = re.compile(r"@(theme|keyframes|font-face)\b([^{]*)\{", re.IGNORECASE)
 _ROUTE_RE = re.compile(r"""\bpath\s*[:=]\s*\{?\s*["'`]([^"'`]+)["'`]""")
 _SVELTE_PROP_RE = re.compile(r"\bexport\s+let\s+([A-Za-z_$][\w$]*)")
-_VUE_PROPS_RE = re.compile(r"defineProps\s*(?:<([^>]*)>)?\s*\(([^)]*)\)", re.DOTALL)
+_VUE_PROPS_START_RE = re.compile(r"\bdefineProps\b")
+
+
+def _extract_vue_define_props(content: str) -> list[tuple[str, str]]:
+    """Extract (type_arg, runtime_arg) pairs from Vue 3 defineProps<...>(...) calls with balanced delimiters."""
+    results: list[tuple[str, str]] = []
+    n = len(content)
+    for m in _VUE_PROPS_START_RE.finditer(content):
+        i = m.end()
+        while i < n and content[i].isspace():
+            i += 1
+        type_arg = ""
+        if i < n and content[i] == "<":
+            depth = 0
+            start = i + 1
+            in_q: str | None = None
+            esc = False
+            while i < n:
+                ch = content[i]
+                if esc:
+                    esc = False
+                elif in_q is not None:
+                    if ch == "\\":
+                        esc = True
+                    elif ch == in_q:
+                        in_q = None
+                elif ch in ("'", '"', "`"):
+                    in_q = ch
+                elif ch == "<":
+                    depth += 1
+                elif ch == ">" and (i == 0 or content[i - 1] != "="):
+                    depth -= 1
+                    if depth == 0:
+                        type_arg = content[start:i]
+                        i += 1
+                        break
+                i += 1
+            while i < n and content[i].isspace():
+                i += 1
+        if i < n and content[i] == "(":
+            depth = 0
+            start = i + 1
+            in_q = None
+            esc = False
+            while i < n:
+                ch = content[i]
+                if esc:
+                    esc = False
+                elif in_q is not None:
+                    if ch == "\\":
+                        esc = True
+                    elif ch == in_q:
+                        in_q = None
+                elif ch in ("'", '"', "`"):
+                    in_q = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        results.append((type_arg, content[start:i]))
+                        break
+                i += 1
+    return results
 
 
 def _balanced_block(content: str, open_idx: int) -> str:
@@ -662,7 +725,7 @@ def _extract_ui_contract(content: str, suffix: str) -> dict[str, set[str]]:
     if suffix == ".svelte":
         framework_props.update(_SVELTE_PROP_RE.findall(content))
     if suffix == ".vue":
-        for type_arg, runtime_arg in _VUE_PROPS_RE.findall(content):
+        for type_arg, runtime_arg in _extract_vue_define_props(content):
             framework_props.add(_normalize_ws(f"{type_arg}|{runtime_arg}"))
 
     return {"exports": exports, "props": props, "routes": routes, "framework_props": framework_props}

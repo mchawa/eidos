@@ -10,6 +10,42 @@
 
 export type HighlightDirection = "all" | "incoming" | "outgoing";
 
+function splitMermaidLineStatements(line: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let inQuote: string | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuote !== null) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < line.length) {
+        cur += line[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      cur += ch;
+    } else if (ch === ";") {
+      if (/(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
+        cur += ch;
+      } else {
+        parts.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  parts.push(cur);
+  return parts;
+}
+
 export interface ParsedMermaidEdge {
   source: string;
   target: string;
@@ -76,8 +112,10 @@ export function parseMermaidEdges(source: string): ParsedMermaidDiagram {
     if (!trimmed || trimmed.startsWith("%%")) continue;
     if (MERMAID_KEYWORD_RE.test(trimmed)) continue;
 
-    // Support semicolon-separated statements on a single line
-    const statements = trimmed.split(";").map((s) => s.trim()).filter(Boolean);
+    // Support semicolon-separated statements on a single line (quote- and entity-aware)
+    const statements = splitMermaidLineStatements(trimmed)
+      .map((s) => s.trim())
+      .filter(Boolean);
     for (const stmt of statements) {
       if (MERMAID_KEYWORD_RE.test(stmt)) continue;
 

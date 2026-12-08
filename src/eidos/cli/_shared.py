@@ -84,11 +84,22 @@ def resolve_param_from_config(param_name: str, cli_value: Any, config_value: Any
     return config_value
 
 
+def _is_repo_named_eidos(path: Path) -> bool:
+    """Return True when ``path`` is named ``eidos`` but is a repository root rather than a spec directory."""
+    if path.name != "eidos":
+        return False
+    if has_eidos_markers(path):
+        return False
+    return (path / "eidos").is_dir() or (path / ".git").exists()
+
+
 def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -> Path:
     """Resolve the governing project/sub-project repository root for a standard or custom spec directory."""
     from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
 
     resolved_eidos = eidos_dir.resolve()
+    if _is_repo_named_eidos(resolved_eidos):
+        return resolved_eidos
     if resolved_eidos.name == "eidos":
         return resolved_eidos.parent
     if resolved_eidos.exists():
@@ -134,9 +145,10 @@ def load_cli_repo_config_with_sources(
     """Load optional ``<eidos_dir>/eidos.yaml`` with per-key provenance for CLI commands, failing closed on errors."""
     from eidos.core.workspace.config import ConfigValidationError, load_repo_config_with_sources
 
-    effective_root = repo_root if repo_root is not None else resolve_cli_repo_root(eidos_dir)
+    anchored_eidos = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    effective_root = repo_root if repo_root is not None else resolve_cli_repo_root(anchored_eidos)
     try:
-        return load_repo_config_with_sources(eidos_dir=eidos_dir, repo_root=effective_root)
+        return load_repo_config_with_sources(eidos_dir=anchored_eidos, repo_root=effective_root)
     except ConfigValidationError as exc:
         fail_cli(
             str(exc),
@@ -696,11 +708,12 @@ def resolve_cli_eidos_dir(
     """Resolve the active ``eidos/`` specification directory for CLI commands (supporting global -p and monorepo sub-projects)."""
     from eidos.core.workspace.project import find_git_root, find_repo_root
 
-    if not _is_subcommand_cli_path(target_path):
-        global_path = get_global_cli_path()
-        if global_path is not None:
-            target_path = global_path
-    if target_path is None or target_path == Path("eidos"):
+    explicit_sub = _is_subcommand_cli_path(target_path)
+    global_path = get_global_cli_path()
+    if not explicit_sub and global_path is not None:
+        target_path = global_path
+    explicit = explicit_sub or (global_path is not None)
+    if target_path is None or (not explicit and target_path == Path("eidos")):
         if hint_files:
             for raw_f in hint_files:
                 if not raw_f or not str(raw_f).strip():

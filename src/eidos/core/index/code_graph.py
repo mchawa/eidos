@@ -44,6 +44,32 @@ from eidos.core.workspace.project import (
 )
 
 _CODE_EXTS = frozenset(AstGrepIndexer.LANGUAGE_MAP.keys())
+_GOVERNED_NON_CODE_EXTS = frozenset(
+    {
+        ".json",
+        ".md",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".txt",
+        ".xml",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".adoc",
+        ".html",
+        ".css",
+        ".scss",
+        ".sql",
+        ".proto",
+        ".graphql",
+        ".gql",
+        ".sh",
+        ".ps1",
+        ".bat",
+    }
+)
+_KNOWN_FILE_EXTS = _CODE_EXTS | _GOVERNED_NON_CODE_EXTS
 _NAMESPACE_EXTS: tuple[str, ...] = (".cs", ".java", ".kt", ".kts")
 _FILE_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{3,}")
 
@@ -83,7 +109,15 @@ class _CodeOwnershipResolver:
         self._component_sources: dict[str, str] = {}
         self._component_patterns: list[tuple[str, str]] = []
         self._declared_by: dict[str, set[str]] = {}
-        for row in conn.execute("SELECT id, data_json FROM entities WHERE type = 'tech/component' ORDER BY id;"):
+        for row in conn.execute(
+            """
+            SELECT id, data_json FROM entities
+            WHERE type = 'tech/component'
+            ORDER BY
+                CASE WHEN LOWER(COALESCE(status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,
+                id;
+            """
+        ):
             fm = parse_json_dict(row["data_json"])
             if not fm:
                 continue
@@ -99,7 +133,9 @@ class _CodeOwnershipResolver:
                         if cid:
                             self._component_patterns.append((norm, cid))
                         continue
-                    if cid and "." not in norm.rsplit("/", 1)[-1]:
+                    last_seg = norm.rsplit("/", 1)[-1]
+                    seg_ext = posixpath.splitext(last_seg)[1].lower()
+                    if cid and (not seg_ext or seg_ext not in _KNOWN_FILE_EXTS):
                         self._component_patterns.append((norm, cid))
                     self._component_sources.setdefault(norm, cid)
                     self._declared_by.setdefault(norm, set()).add(cid)
@@ -112,7 +148,11 @@ class _CodeOwnershipResolver:
                 FROM symbol_mappings s
                 LEFT JOIN entities e ON e.id = s.entity_id
                 WHERE s.kind = 'owned_path'
-                ORDER BY CASE WHEN e.type = 'tech/component' THEN 0 ELSE 1 END, s.entity_id, s.symbol;
+                ORDER BY
+                    CASE WHEN LOWER(COALESCE(e.status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,
+                    CASE WHEN e.type = 'tech/component' THEN 0 ELSE 1 END,
+                    s.entity_id,
+                    s.symbol;
                 """
             )
         ]
@@ -143,7 +183,11 @@ class _CodeOwnershipResolver:
             FROM symbol_mappings s
             LEFT JOIN entities e ON e.id = s.entity_id
             WHERE s.kind = 'package_path'
-            ORDER BY CASE WHEN e.type = 'tech/component' THEN 0 ELSE 1 END, s.entity_id, s.symbol;
+            ORDER BY
+                CASE WHEN LOWER(COALESCE(e.status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,
+                CASE WHEN e.type = 'tech/component' THEN 0 ELSE 1 END,
+                s.entity_id,
+                s.symbol;
             """
         ):
             for exp_pkg in expand_brace_globs(str(r["symbol"])):
@@ -327,7 +371,7 @@ def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
         )
 
 
-_SOURCE_AST_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[list[Any], list[tuple[str, int]], list[Any]]] = {}
+_SOURCE_AST_MEM_CACHE: dict[tuple[Any, ...], tuple[list[Any], list[tuple[str, int]], list[Any]]] = {}
 _TEST_BINDING_MEM_CACHE: dict[tuple[type[Any], str, str], tuple[dict[str, list[str]], str, str]] = {}
 
 
@@ -473,7 +517,11 @@ def index_source_file(
 def build_module_to_file_map(known_files: Iterable[str]) -> dict[str, str]:
     """Map polyglot import module names and stem paths to repo-relative source file paths."""
     module_to_file: dict[str, str] = {}
-    for kf in sorted(known_files):
+    ordered_files = sorted(
+        known_files,
+        key=lambda kf: (1 if posixpath.splitext(kf)[1].lower() in _GOVERNED_NON_CODE_EXTS else 0, kf),
+    )
+    for kf in ordered_files:
         if kf.endswith(".py"):
             no_ext = kf[:-3]
             if no_ext.endswith("/__init__"):

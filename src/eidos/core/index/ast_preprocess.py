@@ -58,11 +58,118 @@ def _extract_sfc_script_blocks(content: str) -> list[tuple[str, int]]:
     return blocks if blocks else [(content, 0)]
 
 
-def _find_body_brace_outside_parens(text: str) -> int:
-    """Return index of first '{' at paren_depth == 0 (outside parentheses and quotes), or -1."""
+_JS_REGEX_EXTS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"})
+_JS_REGEX_PREV_KEYWORDS = frozenset(
+    {"return", "case", "throw", "typeof", "void", "delete", "in", "instanceof", "of", "await", "yield", "else", "do"}
+)
+_JS_REGEX_PREV_PUNCT = frozenset("=([,{;:!?&|+-*~^%<>")
+
+
+def _looks_like_rust_lifetime_at(text: str, pos: int, *, strict_ext: bool = False) -> bool:
+    """Return True when ``text[pos:]`` is a Rust lifetime (e.g. ``'a``, ``'static``) rather than a quoted string."""
+    m = _RUST_LIFETIME_AT_START_RE.match(text[pos : pos + 64])
+    if m is None:
+        return False
+    after = pos + m.end()
+    if text.startswith("://", after):
+        return False
+    if strict_ext:
+        return True
+    j = pos - 1
+    while j >= 0 and text[j] in (" ", "\t"):
+        j -= 1
+    if j >= 0:
+        prev_ch = text[j]
+        if prev_ch in ("&", "<", ",", "+"):
+            return True
+        if prev_ch.isalnum() or prev_ch == "_":
+            w_end = j + 1
+            while j >= 0 and (text[j].isalnum() or text[j] == "_"):
+                j -= 1
+            if text[j + 1 : w_end] in ("mut", "for", "where", "impl", "dyn"):
+                return True
+        elif prev_ch == ":":
+            nl = text.find("\n", after)
+            rest = text[after:] if nl == -1 else text[after:nl]
+            return "'" not in rest
+    nl = text.find("\n", after)
+    rest = text[after:] if nl == -1 else text[after:nl]
+    return "'" not in rest
+
+
+def _skip_rust_raw_string(text: str, pos: int) -> int:
+    """If ``text[pos:]`` starts a Rust raw string (``r"..."``, ``r#"..."#``, ``br#"..."#``, ``cr#"..."#``), return index past closing delimiter, else ``-1``."""
+    n = len(text)
+    if pos < 0 or pos >= n:
+        return -1
+    if pos > 0 and (text[pos - 1].isalnum() or text[pos - 1] == "_"):
+        return -1
+    ch = text[pos]
+    j = pos
+    if ch in ("b", "c") and pos + 1 < n and text[pos + 1] == "r":
+        j = pos + 2
+    elif ch == "r":
+        j = pos + 1
+    else:
+        return -1
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or text[j] != '"':
+        return -1
+    closing = '"' + ("#" * hashes)
+    end = text.find(closing, j + 1)
+    return n if end == -1 else end + len(closing)
+
+
+def _skip_js_regex_literal(text: str, pos: int) -> int:
+    """If ``text[pos] == '/'`` starts a JS/TS regex literal (not division or comment), return index past flags, else ``-1``."""
+    n = len(text)
+    if pos < 0 or pos + 1 >= n or text[pos] != "/" or text[pos + 1] in ("/", "*"):
+        return -1
+    j = pos - 1
+    while j >= 0 and text[j] in (" ", "\t", "\r", "\n"):
+        j -= 1
+    if j >= 0:
+        prev_ch = text[j]
+        if prev_ch not in _JS_REGEX_PREV_PUNCT:
+            if prev_ch.isalnum() or prev_ch in ("_", "$"):
+                w_end = j + 1
+                while j >= 0 and (text[j].isalnum() or text[j] in ("_", "$")):
+                    j -= 1
+                if text[j + 1 : w_end] not in _JS_REGEX_PREV_KEYWORDS:
+                    return -1
+            else:
+                return -1
+    i = pos + 1
+    in_class = False
+    while i < n:
+        c = text[i]
+        if c in ("\n", "\r"):
+            return -1
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "]" and in_class:
+            in_class = False
+        elif c == "/" and not in_class:
+            i += 1
+            while i < n and text[i].isalpha():
+                i += 1
+            return i
+        i += 1
+    return -1
+
+
+def _find_body_brace_outside_parens(text: str, *, allow_rust_lifetimes: bool = False) -> int:
+    """Return index of first '{' at paren_depth == 0 (outside parentheses, angle brackets, and quotes), or -1."""
     if "{" not in text:
         return -1
     paren_depth = 0
+    angle_depth = 0
     in_quote: str | None = None
     escaped = False
     for idx, ch in enumerate(text):
@@ -78,7 +185,7 @@ def _find_body_brace_outside_parens(text: str) -> int:
             continue
         if ch in ("'", '"', "`"):
             # Do not treat Rust lifetime annotations (e.g. <'a>, &'a str) as opening a single-quoted string
-            if ch == "'" and _RUST_LIFETIME_AT_START_RE.match(text[idx:]):
+            if ch == "'" and _looks_like_rust_lifetime_at(text, idx, strict_ext=allow_rust_lifetimes):
                 continue
             in_quote = ch
             continue
@@ -86,22 +193,42 @@ def _find_body_brace_outside_parens(text: str) -> int:
             paren_depth += 1
         elif ch == ")" and paren_depth > 0:
             paren_depth -= 1
-        elif ch == "{" and paren_depth == 0:
+        elif ch == "<":
+            angle_depth += 1
+        elif ch == ">" and angle_depth > 0:
+            if idx == 0 or text[idx - 1] != "=":
+                angle_depth -= 1
+        elif ch == "{" and paren_depth == 0 and angle_depth == 0:
             return idx
     return -1
 
 
 _DECL_KEYWORD_RE = re.compile(r"\b(?:class|interface|struct|enum|trait|type|function|func|fn|fun|def)\b")
+_TS_TYPE_ALIAS_HEAD_RE = re.compile(r"^(?:export\s+)?(?:declare\s+)?type\s+[A-Za-z_$][\w$]*")
 
 
 def _extract_header_signature(node_text: str) -> str:
     """Extract normalized declaration header signature (before body block)."""
     first_lines: list[str] = []
     paren_depth = 0
+    in_block_comment = False
     head_slice = node_text[:2048] if len(node_text) > 2048 else node_text
+    is_ts_type_alias = bool(_TS_TYPE_ALIAS_HEAD_RE.match(head_slice.lstrip()))
     for line in head_slice.splitlines():
         stripped = line.strip()
-        if not stripped or (stripped.startswith(("#", "//", "/*", "*")) and not stripped.startswith("#[")):
+        if not stripped:
+            continue
+        if in_block_comment:
+            if "*/" in stripped:
+                in_block_comment = False
+            continue
+        if stripped.startswith("/*"):
+            if "*/" not in stripped[2:]:
+                in_block_comment = True
+            continue
+        if (
+            stripped.startswith(("#", "//", "*/")) or stripped == "*" or stripped.startswith("* ")
+        ) and not stripped.startswith("#["):
             continue
         first_lines.append(stripped)
         paren_depth += stripped.count("(") - stripped.count(")")
@@ -109,7 +236,8 @@ def _extract_header_signature(node_text: str) -> str:
             (stripped.startswith("@") and not stripped.startswith("@interface")) or stripped.startswith("#[")
         ) and not _DECL_KEYWORD_RE.search(stripped)
         if (
-            paren_depth <= 0
+            not is_ts_type_alias
+            and paren_depth <= 0
             and not is_pure_deco_line
             and (stripped.endswith(":") or _find_body_brace_outside_parens(stripped) != -1)
         ):
@@ -117,12 +245,31 @@ def _extract_header_signature(node_text: str) -> str:
         if len(first_lines) >= 60:
             break
     header = " ".join(first_lines)
-    # Strip trailing body start outside parentheses
-    brace_idx = _find_body_brace_outside_parens(header)
-    if brace_idx != -1:
-        header = header[:brace_idx].strip()
-    elif header.endswith(":"):
-        header = header[:-1].strip()
+    # Strip trailing body start outside parentheses (keep TS object type aliases and inline object return types intact)
+    if not is_ts_type_alias:
+        brace_idx = _find_body_brace_outside_parens(header)
+        if brace_idx != -1:
+            # Handle TS inline object return types (`function get(): { ok: boolean } { ... }`) by finding body `{`
+            before_brace = header[:brace_idx].rstrip()
+            if before_brace.endswith(":") and ")" in before_brace:
+                # Skip balanced return-type object literal `{ ... }` and locate subsequent body `{`
+                depth = 0
+                j = brace_idx
+                while j < len(header):
+                    if header[j] == "{":
+                        depth += 1
+                    elif header[j] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                next_brace = _find_body_brace_outside_parens(header[j + 1 :]) if j + 1 < len(header) else -1
+                if next_brace != -1:
+                    header = header[: j + 1 + next_brace].strip()
+            else:
+                header = before_brace
+        elif header.endswith(":"):
+            header = header[:-1].strip()
     header = re.sub(r"\s+", " ", header)
     header = re.sub(r"\(\s+", "(", header)
     header = re.sub(r",\s*\)", ")", header)
@@ -236,7 +383,7 @@ def _skip_cs_special_string(text: str, pos: int, *, allow_raw: bool = True) -> i
     if ch not in ('"', "@", "$"):
         return -1
     if text.startswith(('$@"', '@$"', '@"'), pos):
-        i = pos + (3 if ch != "@" else 2)
+        i = pos + (3 if text.startswith(('$@"', '@$"'), pos) else 2)
         while i < n:
             if text[i] == '"':
                 if i + 1 < n and text[i + 1] == '"':
@@ -302,6 +449,16 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
             cs_end = _skip_cs_special_string(content, i)
             if cs_end != -1:
                 i = cs_end
+                continue
+        if ext == ".rs" and ch in ("r", "b", "c"):
+            rs_end = _skip_rust_raw_string(content, i)
+            if rs_end != -1:
+                i = rs_end
+                continue
+        if ext in _JS_REGEX_EXTS and ch == "/":
+            rx_end = _skip_js_regex_literal(content, i)
+            if rx_end != -1:
+                i = rx_end
                 continue
         if ext in _RAW_TRIPLE_QUOTE_EXTS and content.startswith('"""', i):
             close = content.find('"""', i + 3)
@@ -500,6 +657,18 @@ def blank_comments_outside_strings(
                 out.append(text[i:cs_end])
                 i = cs_end
                 continue
+        if (norm_ext == ".rs" or (not norm_ext and not use_hash)) and ch in ("r", "b", "c"):
+            rs_end = _skip_rust_raw_string(text, i)
+            if rs_end != -1:
+                out.append(text[i:rs_end])
+                i = rs_end
+                continue
+        if norm_ext in _JS_REGEX_EXTS and ch == "/":
+            rx_end = _skip_js_regex_literal(text, i)
+            if rx_end != -1:
+                out.append(text[i:rx_end])
+                i = rx_end
+                continue
         if (use_hash and (text.startswith('"""', i) or text.startswith("'''", i))) or (
             allow_raw_triple and text.startswith('"""', i)
         ):
@@ -508,12 +677,10 @@ def blank_comments_outside_strings(
             i += 3
             continue
         if ch in ("'", '"', "`"):
-            if check_rust_lt and ch == "'":
-                m_lt = _RUST_LIFETIME_AT_START_RE.match(text[i : i + 64])
-                if m_lt is not None and not text.startswith("://", i + m_lt.end()):
-                    out.append(ch)
-                    i += 1
-                    continue
+            if check_rust_lt and ch == "'" and _looks_like_rust_lifetime_at(text, i, strict_ext=(norm_ext == ".rs")):
+                out.append(ch)
+                i += 1
+                continue
             in_q = ch
             out.append(ch)
             i += 1
@@ -682,7 +849,7 @@ class TestFunctionBinding:
 
 
 _RUST_PUB_RE = re.compile(
-    r"(?:^|\s)pub(?:\s*\([^)]*\))?\s+(?:async\s+|unsafe\s+|const\s+|extern\s+(?:\"[^\"]*\"\s+)?)?(?:fn|struct|enum|trait|type|const|static)\b"
+    r"(?:^|\s)pub(?:\s*\([^)]*\))?\s+(?:(?:async|unsafe|const|default)\s+|extern\s+(?:\"[^\"]*\"\s+)?)*(?:fn|struct|enum|trait|type|const|static)\b"
 )
 _JAVA_KT_PRIVATE_RE = re.compile(r"(?:^|\s)(?:private|internal)\s+")
 _TS_PRIVATE_METHOD_RE = re.compile(r"^(?:private\s+|protected\s+|#)")
@@ -1088,7 +1255,8 @@ def _evaluate_symbol_visibility(
         if parent_is_interface_or_trait or rust_is_trait_impl:
             return True
         if sig:
-            sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0]
+            sig_head = re.sub(r"^pub\s*\([^)]*\)", "pub", sig)
+            sig_prefix = re.split(r"[(=]", sig_head, maxsplit=1)[0]
             return bool(_RUST_PUB_RE.search(sig_prefix))
         return not sym.name.startswith("_")
 

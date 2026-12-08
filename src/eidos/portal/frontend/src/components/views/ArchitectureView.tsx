@@ -107,6 +107,16 @@ export type C4ResolvedNodeMatch =
     }
   | { kind: "persona"; entityId: string; label: string };
 
+function extractMermaidNodeCoreId(nid: string): string {
+  return (nid || "").replace(/^flowchart-/, "").replace(/-\d+$/, "");
+}
+
+function matchesEntityToken(text: string, entityId: string): boolean {
+  if (!text || !entityId) return false;
+  const escaped = entityId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`).test(text);
+}
+
 /**
  * Resolve a Mermaid node ID or rendered C4 SVG `<g class="node">` element to its governing
  * Eidos entity across C4 Levels 1, 2, and 3 (or exact parsed Mermaid node tokens).
@@ -117,6 +127,7 @@ export function resolveC4DiagramNode(
   options?: { level?: 1 | 2 | 3; selectedContainerId?: string }
 ): C4ResolvedNodeMatch | null {
   const nid = input.nodeId || "";
+  const coreId = extractMermaidNodeCoreId(nid);
   const text = input.text || "";
   const entityAttr = input.entityAttr || "";
   const sysId = data.overview?.system_id || "SYS";
@@ -128,9 +139,11 @@ export function resolveC4DiagramNode(
   if (level === 1) {
     if (
       entityAttr === sysId ||
+      coreId === "SYS" ||
+      coreId === sysSlug ||
+      coreId === sysId ||
       (sysTitle && text.includes(sysTitle)) ||
-      (sysId && text.includes(sysId)) ||
-      nid.includes("SYS")
+      (sysId && matchesEntityToken(text, sysId))
     ) {
       return { kind: "system", entityId: sysId, label: sysTitle || "System" };
     }
@@ -138,14 +151,16 @@ export function resolveC4DiagramNode(
   }
 
   if (level === 2) {
-    const matched = (data.components || []).find(
-      (c) =>
+    const matched = (data.components || []).find((c) => {
+      const slug = sanitizeNodeSlug(c.id);
+      return (
         entityAttr === c.id ||
-        nid.includes(sanitizeNodeSlug(c.id)) ||
-        nid.includes(c.id) ||
+        coreId === slug ||
+        coreId === c.id ||
         (c.title && text.includes(c.title)) ||
-        text.includes(c.id)
-    );
+        matchesEntityToken(text, c.id)
+      );
+    });
     if (matched) {
       return {
         kind: "container",
@@ -158,12 +173,14 @@ export function resolveC4DiagramNode(
   }
 
   if (level === 3) {
-    const peerMatch = (data.components || []).find(
-      (c) =>
+    const peerMatch = (data.components || []).find((c) => {
+      const slug = sanitizeNodeSlug(c.id);
+      return (
         (entityAttr === c.id && c.id !== selectedContainerId) ||
-        nid.includes(`peer_${sanitizeNodeSlug(c.id)}`) ||
-        (text.includes(c.id) && (text.includes("Related Container") || nid.includes("peer_")))
-    );
+        coreId === `peer_${slug}` ||
+        (matchesEntityToken(text, c.id) && (text.includes("Related Container") || coreId.startsWith("peer_")))
+      );
+    });
     if (peerMatch) {
       return {
         kind: "container",
@@ -174,13 +191,16 @@ export function resolveC4DiagramNode(
       };
     }
 
-    const ctrMatch = (data.contracts || []).find(
-      (ct) =>
+    const ctrMatch = (data.contracts || []).find((ct) => {
+      const slug = sanitizeNodeSlug(ct.id);
+      return (
         entityAttr === ct.id ||
-        nid.includes(`ctr_${sanitizeNodeSlug(ct.id)}`) ||
-        nid.includes(sanitizeNodeSlug(ct.id)) ||
-        text.includes(ct.id)
-    );
+        coreId === `ctr_${slug}` ||
+        coreId === slug ||
+        coreId === ct.id ||
+        matchesEntityToken(text, ct.id)
+      );
+    });
     if (ctrMatch) {
       return {
         kind: "contract",
@@ -192,17 +212,20 @@ export function resolveC4DiagramNode(
 
     const currentComp = (data.components || []).find((c) => c.id === selectedContainerId);
     if (currentComp) {
-      const matchedSub = (currentComp.internal_components || []).find(
-        (sub, idx) =>
+      const matchedSub = (currentComp.internal_components || []).find((sub, idx) => {
+        const subSlug = sub.id ? sanitizeNodeSlug(sub.id) : "";
+        return (
           (sub.id &&
             (entityAttr === sub.id ||
-              nid.includes(`mod_${sanitizeNodeSlug(sub.id)}`) ||
-              nid.includes(sanitizeNodeSlug(sub.id)))) ||
+              coreId === `mod_${subSlug}` ||
+              coreId === subSlug ||
+              coreId === sub.id)) ||
           (selectedContainerId &&
-            nid.includes(`mod_${sanitizeNodeSlug(selectedContainerId)}_${idx}`)) ||
+            coreId === `mod_${sanitizeNodeSlug(selectedContainerId)}_${idx}`) ||
           (sub.title && text.includes(formatDisplayTitle(sub.title, sub.id))) ||
           (sub.title && text.includes(sub.title))
-      );
+        );
+      });
       if (matchedSub) {
         return {
           kind: "subcomponent",
@@ -463,8 +486,15 @@ export function ArchitectureView({
     [data.components, data.contracts, openC4Inspector]
   );
 
+  const lastConsumedArchKeyRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (!initialComponentId) return;
+    if (!initialComponentId) {
+      lastConsumedArchKeyRef.current = null;
+      return;
+    }
+    const key = `${initialComponentId}:${initialComponentNonce ?? 0}`;
+    if (lastConsumedArchKeyRef.current === key) return;
+    lastConsumedArchKeyRef.current = key;
     inspectArchitectureEntityById(initialComponentId, { drillLevel3: true });
   }, [initialComponentId, initialComponentNonce, inspectArchitectureEntityById]);
 
@@ -607,9 +637,16 @@ export function ArchitectureView({
       const explicit = el.getAttribute("data-c4-entity") || "";
       if (explicit === entityId) return true;
       const txt = el.textContent || "";
-      const nid = el.id || "";
+      const coreId = extractMermaidNodeCoreId(el.id || "");
       const slug = sanitizeNodeSlug(entityId);
-      return txt.includes(entityId) || nid.includes(slug) || nid.includes(entityId);
+      return (
+        coreId === slug ||
+        coreId === entityId ||
+        coreId === `peer_${slug}` ||
+        coreId === `mod_${slug}` ||
+        coreId === `ctr_${slug}` ||
+        matchesEntityToken(txt, entityId)
+      );
     };
 
     const impactedMermaidNodeIds = new Set<string>();

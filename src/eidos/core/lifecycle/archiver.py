@@ -1,5 +1,6 @@
 """Lossless two-tier SpecDelta and Exploration archive partitioning (CMP-DELTA-ENGINE)."""
 
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -13,7 +14,7 @@ from eidos.core.lifecycle.catalog import (
 )
 from eidos.core.spec.parser import _parse_spec_content, extract_asciidoc_section_summary
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import atomic_write_bytes
+from eidos.core.workspace.project import atomic_write_bytes, resolve_spec_and_repo_roots
 
 _resolve_safe_archive_dest = resolve_safe_archive_dest
 
@@ -48,6 +49,143 @@ def _empty_archive_summary() -> dict[str, Any]:
         "archived_ids": [],
         "retained_ids": [],
     }
+
+
+def _rewrite_adoc_path_ref(
+    val: str,
+    *,
+    source_file: Path,
+    new_source_file: Path,
+    moved_map: dict[Path, Path],
+    spec_root: Path,
+    repo_root: Path,
+) -> str:
+    """Rewrite a single ``.adoc`` frontmatter path reference after archiving spec files."""
+    if not val.endswith(".adoc") or any(ch.isspace() for ch in val):
+        return val
+    norm_val = val.replace("\\", "/")
+    candidates: list[tuple[str, Path]] = [
+        ("repo", repo_root / norm_val),
+        ("spec", spec_root / norm_val),
+        ("doc", source_file.parent / norm_val),
+    ]
+    matched_kind: str | None = None
+    target_abs: Path | None = None
+    for kind, cand in candidates:
+        res = cand.resolve(strict=False)
+        if res in moved_map:
+            matched_kind = kind
+            target_abs = moved_map[res]
+            break
+    if target_abs is None and source_file != new_source_file:
+        # Archived spec itself moved one directory deeper: update its doc-relative refs that didn't move
+        doc_res = (source_file.parent / norm_val).resolve(strict=False)
+        if doc_res.is_file() and (norm_val.startswith("./") or norm_val.startswith("../")):
+            return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
+        return val
+    if target_abs is None or matched_kind is None:
+        return val
+    if matched_kind == "repo":
+        try:
+            return target_abs.relative_to(repo_root).as_posix()
+        except ValueError:
+            return val
+    if matched_kind == "spec":
+        try:
+            return target_abs.relative_to(spec_root).as_posix()
+        except ValueError:
+            return val
+    return Path(os.path.relpath(target_abs, new_source_file.parent)).as_posix()
+
+
+def _rewrite_frontmatter_adoc_refs(
+    obj: Any,
+    *,
+    source_file: Path,
+    new_source_file: Path,
+    moved_map: dict[Path, Path],
+    spec_root: Path,
+    repo_root: Path,
+) -> tuple[Any, bool]:
+    """Recursively rewrite moved ``.adoc`` references inside a frontmatter mapping."""
+    if isinstance(obj, str):
+        rewritten = _rewrite_adoc_path_ref(
+            obj,
+            source_file=source_file,
+            new_source_file=new_source_file,
+            moved_map=moved_map,
+            spec_root=spec_root,
+            repo_root=repo_root,
+        )
+        return rewritten, rewritten != obj
+    if isinstance(obj, list):
+        changed = False
+        out_list = []
+        for item in obj:
+            new_item, item_changed = _rewrite_frontmatter_adoc_refs(
+                item,
+                source_file=source_file,
+                new_source_file=new_source_file,
+                moved_map=moved_map,
+                spec_root=spec_root,
+                repo_root=repo_root,
+            )
+            if item_changed:
+                changed = True
+            out_list.append(new_item)
+        return out_list, changed
+    if isinstance(obj, dict):
+        changed = False
+        out_dict: dict[Any, Any] = {}
+        for k, v in obj.items():
+            new_v, v_changed = _rewrite_frontmatter_adoc_refs(
+                v,
+                source_file=source_file,
+                new_source_file=new_source_file,
+                moved_map=moved_map,
+                spec_root=spec_root,
+                repo_root=repo_root,
+            )
+            if v_changed:
+                changed = True
+            out_dict[k] = new_v
+        return out_dict, changed
+    return obj, False
+
+
+def _update_referencing_specs_after_archive(
+    eidos_resolved: Path,
+    moved_map: dict[Path, Path],
+) -> None:
+    """Update ``.adoc`` frontmatter path references in remaining specs pointing at archived files."""
+    if not moved_map:
+        return
+    spec_root, repo_root = resolve_spec_and_repo_roots(eidos_resolved)
+    moved_old_names = {old_p.name for old_p in moved_map}
+    for spec_fp in sorted(eidos_resolved.rglob("*.adoc")):
+        if not spec_fp.is_file() or spec_fp.is_symlink():
+            continue
+        try:
+            raw_text = spec_fp.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not any(name in raw_text for name in moved_old_names):
+            continue
+        parsed = _parse_spec_content(spec_fp, raw_text)
+        if not parsed.frontmatter:
+            continue
+        new_fm, changed = _rewrite_frontmatter_adoc_refs(
+            parsed.frontmatter,
+            source_file=spec_fp.resolve(),
+            new_source_file=spec_fp.resolve(),
+            moved_map=moved_map,
+            spec_root=spec_root,
+            repo_root=repo_root,
+        )
+        if not changed:
+            continue
+        updated = _render_spec(new_fm, parsed.body)
+        atomic_write_bytes(spec_fp, updated.encode("utf-8"), root=eidos_resolved, error_cls=ValueError)
 
 
 def _archive_spec_collection(
@@ -126,17 +264,31 @@ def _archive_spec_collection(
     bytes_after = 0
     archived_ids: list[str] = []
     validator = SpecValidator() if (to_archive and not dry_run) else None
+    spec_root, repo_root = resolve_spec_and_repo_roots(eidos_resolved)
+    planned_moves: list[tuple[Path, Path, dict[str, Any], str, str, Any]] = []
+    moved_map: dict[Path, Path] = {}
 
     for _, p, doc in to_archive:
         fm = dict(doc.frontmatter or {})
         doc_id = str(doc.doc_id or p.stem.upper())
         title = str(fm.get("title") or doc.title or doc_id)
-        orig_size = p.stat().st_size
+        dest_p = _resolve_safe_archive_dest(archive_dir, p.name, doc_id, create_dir=not dry_run)
+        planned_moves.append((p, dest_p, fm, doc_id, title, doc))
+        moved_map[p.resolve()] = dest_p.resolve(strict=False)
 
-        slim_content = render_slim_fn(fm, doc_id, title, doc)
+    for p, dest_p, fm, doc_id, title, doc in planned_moves:
+        orig_size = p.stat().st_size
+        rewritten_fm, _ = _rewrite_frontmatter_adoc_refs(
+            fm,
+            source_file=p.resolve(),
+            new_source_file=dest_p.resolve(strict=False),
+            moved_map=moved_map,
+            spec_root=spec_root,
+            repo_root=repo_root,
+        )
+        slim_content = render_slim_fn(rewritten_fm, doc_id, title, doc)
         slim_size = len(slim_content.encode("utf-8"))
 
-        dest_p = _resolve_safe_archive_dest(archive_dir, p.name, doc_id, create_dir=not dry_run)
         if not dry_run:
             assert validator is not None
             slim_doc = _parse_spec_content(dest_p, slim_content)
@@ -151,6 +303,9 @@ def _archive_spec_collection(
         bytes_before += orig_size
         bytes_after += slim_size
         archived_ids.append(doc_id)
+
+    if not dry_run and moved_map:
+        _update_referencing_specs_after_archive(eidos_resolved, moved_map)
 
     return {
         "archived_count": len(archived_ids),

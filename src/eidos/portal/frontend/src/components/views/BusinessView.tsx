@@ -81,30 +81,41 @@ export function BusinessView({
   >("all");
   const [searchQuery, setSearchQuery] = React.useState<string>("");
 
+  const lastConsumedBusinessKeyRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (!initialSelectedId) return;
+    if (!initialSelectedId) {
+      lastConsumedBusinessKeyRef.current = null;
+      return;
+    }
+    const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
+    if (lastConsumedBusinessKeyRef.current === key) return;
     const pol = (policies || []).find((p) => p.id === initialSelectedId);
     if (pol) {
+      lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "policy", item: pol });
       return;
     }
     const dom = (domains || []).find((d) => d.id === initialSelectedId);
     if (dom) {
+      lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "domain", item: dom });
       return;
     }
     const cap = (capabilities || []).find((c) => c.id === initialSelectedId);
     if (cap) {
+      lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "capability", item: cap });
       return;
     }
     const per = (personas || []).find((p) => p.id === initialSelectedId);
     if (per) {
+      lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "persona", item: per });
       return;
     }
     const inv = (invariants || []).find((i) => i.id === initialSelectedId);
     if (inv) {
+      lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "invariant", item: inv });
       return;
     }
@@ -113,7 +124,10 @@ export function BusinessView({
   // Quick lookup maps for cross-entity references
   const domainsById = React.useMemo(() => {
     const map = new Map<string, SpecDomain>();
-    domains.forEach((d) => map.set(d.id, d));
+    domains.forEach((d) => {
+      map.set(d.id, d);
+      if (d.path) map.set(d.path, d);
+    });
     return map;
   }, [domains]);
 
@@ -432,7 +446,9 @@ export function BusinessView({
           <div className="divide-y divide-border/70 border-y border-border/70">
             {filteredPolicies.map((pol) => {
               const boundCapabilities = capabilities.filter((c) =>
-                c.business?.policies?.some((pRef) => pRef.includes(pol.id))
+                c.business?.policies?.some(
+                  (pRef) => pRef === pol.id || (Boolean(pol.path) && pRef === pol.path) || pRef.includes(pol.id)
+                )
               );
               const ruleCount = pol.invariants?.length || 0;
 
@@ -685,9 +701,13 @@ export function BusinessView({
                 )}
 
                 {(() => {
+                  const polPath = selectedEntity.item.path;
                   const boundCaps = capabilities.filter((c) =>
-                    c.business?.policies?.some((pRef) =>
-                      pRef.includes(selectedEntity.item.id)
+                    c.business?.policies?.some(
+                      (pRef) =>
+                        pRef === selectedEntity.item.id ||
+                        (Boolean(polPath) && pRef === polPath) ||
+                        pRef.includes(selectedEntity.item.id)
                     )
                   );
                   if (boundCaps.length === 0) return null;

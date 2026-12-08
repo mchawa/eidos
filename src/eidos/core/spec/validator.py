@@ -334,19 +334,21 @@ class SpecValidator:
             if row is not None and row["mtime_ns"] == mtime_ns and row["schema_hash"] == effective_schema_hash:
                 with contextlib.suppress(ValueError, TypeError, KeyError):
                     doc_data = orjson.loads(row["doc_json"])
-                    schema_errs = list(doc_data.get("errors", [])) if isinstance(doc_data, dict) else []
-                    cached_doc, _, _ = get_cached_spec_document(
-                        fp, mtime_ns=mtime_ns, st_size=st.st_size, cached_row=row
-                    )
-                    if cached_doc is not None:
-                        cached_doc.errors = list(schema_errs)
-                        if (
-                            cached_doc.doc_type == "delta/mutation"
-                            and (cached_doc.model.status or "").lower() == "applied"
-                            and not schema_errs
-                        ):
-                            fast_pathed_applied_deltas.add(str(fp.resolve()))
-                        return cached_doc
+                    cached_size = doc_data.get("st_size") if isinstance(doc_data, dict) else None
+                    if cached_size == st.st_size:
+                        schema_errs = list(doc_data.get("errors", [])) if isinstance(doc_data, dict) else []
+                        cached_doc, _, _ = get_cached_spec_document(
+                            fp, mtime_ns=mtime_ns, st_size=st.st_size, cached_row=row
+                        )
+                        if cached_doc is not None:
+                            cached_doc.errors = list(schema_errs)
+                            if (
+                                cached_doc.doc_type == "delta/mutation"
+                                and (cached_doc.model.status or "").lower() == "applied"
+                                and not schema_errs
+                            ):
+                                fast_pathed_applied_deltas.add(str(fp.resolve()))
+                            return cached_doc
 
             doc, sha256, mtime_ns = get_cached_spec_document(fp, mtime_ns=mtime_ns, st_size=st.st_size, cached_row=row)
             if doc is None or not sha256:
@@ -358,13 +360,20 @@ class SpecValidator:
                 with contextlib.suppress(ValueError, TypeError, KeyError):
                     doc_data = orjson.loads(row["doc_json"])
                     schema_errs = list(doc_data.get("errors", [])) if isinstance(doc_data, dict) else []
+                    if isinstance(doc_data, dict) and doc_data.get("st_size") != st.st_size:
+                        doc_data["st_size"] = st.st_size
+                        updated_json = orjson.dumps(
+                            doc_data, default=str, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS
+                        ).decode("utf-8")
+                    else:
+                        updated_json = row["doc_json"]
                     to_upsert.append(
                         (
                             rel_key,
                             mtime_ns,
                             sha256,
                             effective_schema_hash,
-                            row["doc_json"],
+                            updated_json,
                         )
                     )
                     doc.errors = list(schema_errs)
@@ -387,6 +396,7 @@ class SpecValidator:
                 "body": doc.body,
                 "parse_errors": parse_errs,
                 "errors": schema_errs,
+                "st_size": st.st_size,
             }
             to_upsert.append(
                 (
@@ -589,6 +599,7 @@ class SpecValidator:
         # references (such as SYS-* or CNT-*) do not falsely fail.
         spec_root, _ = resolve_spec_and_repo_roots(root_dir)
         resolved_root = root_dir.resolve()
+        sibling_docs: dict[str, SpecDocument] = {}
         if (
             spec_root != resolved_root
             and resolved_root.is_relative_to(spec_root)
@@ -611,6 +622,7 @@ class SpecValidator:
                         continue
                     if isinstance(ext_doc.doc_id, str) and ext_doc.doc_id:
                         catalog_ids.add(ext_doc.doc_id)
+                        sibling_docs.setdefault(ext_doc.doc_id, ext_doc)
                         if isinstance(ext_doc.doc_type, str) and ext_doc.doc_type:
                             entity_types.setdefault(ext_doc.doc_id, ext_doc.doc_type)
                     for inv in ext_doc.model.all_invariants():
@@ -618,19 +630,24 @@ class SpecValidator:
                             catalog_ids.add(inv.id)
                             entity_types.setdefault(inv.id, "invariant")
 
-        for doc in report.documents:
-            # 2. Check relative file paths ending in .adoc
-            self._check_dict_references(doc.frontmatter, doc.file_path, root_dir, report, doc_type=doc.doc_type)
+        prev_sibling_docs = getattr(self, "_sibling_entity_docs", None)
+        self._sibling_entity_docs = sibling_docs
+        try:
+            for doc in report.documents:
+                # 2. Check relative file paths ending in .adoc
+                self._check_dict_references(doc.frontmatter, doc.file_path, root_dir, report, doc_type=doc.doc_type)
 
-            # 3. Check semantic entity ID cross-references
-            self._validate_semantic_references(
-                doc,
-                catalog_ids,
-                report,
-                root_dir,
-                entity_types,
-                deprecated_severity=eff_checks.deprecated_references,
-            )
+                # 3. Check semantic entity ID cross-references
+                self._validate_semantic_references(
+                    doc,
+                    catalog_ids,
+                    report,
+                    root_dir,
+                    entity_types,
+                    deprecated_severity=eff_checks.deprecated_references,
+                )
+        finally:
+            self._sibling_entity_docs = prev_sibling_docs or {}
 
         # 4. Check source/contract file paths on disk and CLI contract command parity
         self._validate_source_and_contract_paths(report, root_dir, checks=eff_checks)
@@ -962,7 +979,7 @@ class SpecValidator:
                 )
                 return
 
-        target_doc = report.entity_index.get(val)
+        target_doc = report.entity_index.get(val) or getattr(self, "_sibling_entity_docs", {}).get(val)
         if target_doc is not None:
             self._warn_if_deprecated_dependency(
                 doc,
@@ -1162,9 +1179,35 @@ class SpecValidator:
         if eff_doc_type == "agent/memory":
             return
         is_delta = eff_doc_type == "delta/mutation"
+        _prose_fm_keys = frozenset(
+            {
+                "title",
+                "description",
+                "summary",
+                "decision",
+                "rationale",
+                "rule",
+                "motivation",
+                "details",
+                "option",
+                "reason",
+                "notes",
+                "jtbd",
+                "role",
+                "goal",
+                "pain_point",
+                "action",
+                "outcome",
+                "trigger",
+                "condition",
+                "label",
+            }
+        )
         if isinstance(val, dict):
             delta_status = str(val.get("status") or "").strip().lower() if is_delta else ""
             for k, v in val.items():
+                if k in _prose_fm_keys:
+                    continue
                 if is_delta:
                     if k in ("tombstone", "expect"):
                         continue
@@ -1192,7 +1235,7 @@ class SpecValidator:
         elif isinstance(val, list):
             for item in val:
                 self._check_dict_references(item, source_file, root_dir, report, doc_type=eff_doc_type)
-        elif isinstance(val, str) and val.endswith(".adoc"):
+        elif isinstance(val, str) and val.endswith(".adoc") and not any(ch.isspace() for ch in val):
             spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, source_file)
             ref_path_from_repo = repo_root / val
             ref_path_from_spec = spec_root / val

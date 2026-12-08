@@ -73,8 +73,8 @@ export function CommandDialog({
       .filter(
         (it) =>
           (it.searchText && it.searchText.includes(q)) ||
-          it.id.toLowerCase().includes(q) ||
-          it.title.toLowerCase().includes(q) ||
+          (it.id || "").toLowerCase().includes(q) ||
+          (it.title || "").toLowerCase().includes(q) ||
           (it.subtitle && it.subtitle.toLowerCase().includes(q))
       )
       .slice(0, 50);

@@ -21,7 +21,7 @@ export interface SpecLike {
   path: string;
 }
 
-const SPEC_ID_RE = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$/;
+const SPEC_ID_RE = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9_]+)+$/;
 
 export function looksLikeSpecId(value: string): boolean {
   return SPEC_ID_RE.test(value);

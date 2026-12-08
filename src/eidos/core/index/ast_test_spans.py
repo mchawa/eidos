@@ -99,6 +99,20 @@ def extract_decorator_info(node: Any, lang: str = "") -> tuple[int, list[str]]:
                 d_txt = re.sub(r"\s+", " ", ch.text().strip())
                 if d_txt and d_txt not in decorators:
                     decorators.append(d_txt)
+    elif lang in ("java", "kotlin"):
+        for ch in node.children():
+            if ch.kind() == "modifiers":
+                for mod in ch.children():
+                    if mod.kind() in ("annotation", "marker_annotation"):
+                        start_line = min(start_line, mod.range().start.line + 1)
+                        d_txt = re.sub(r"\s+", " ", mod.text().strip())
+                        if d_txt and d_txt not in decorators:
+                            decorators.append(d_txt)
+            elif ch.kind() in ("annotation", "marker_annotation"):
+                start_line = min(start_line, ch.range().start.line + 1)
+                d_txt = re.sub(r"\s+", " ", ch.text().strip())
+                if d_txt and d_txt not in decorators:
+                    decorators.append(d_txt)
 
     # 2. Check preceding sibling decorator / attribute_item nodes (e.g. Rust #[...], TS method @decorator)
     sibling_decos: list[str] = []
@@ -149,18 +163,41 @@ def extract_ts_test_call_title(c: Any) -> str | None:
     if not (is_direct_or_member or is_parameterized_each):
         return None
 
+    # Skip tests nested inside a skipped suite (describe.skip / xdescribe / context.skip / suite.skip)
+    anc = c.parent()
+    while anc is not None:
+        if anc.kind() == "call_expression":
+            anc_fn = anc.field("function")
+            if anc_fn is not None:
+                anc_fn_txt = re.sub(r"\s+", " ", anc_fn.text().strip())
+                if re.match(
+                    r"^(?:(?:describe|context|suite)\.(?:skip|todo|fixme)|xdescribe|xcontext|fdescribe\.skip)(?:\b|$)",
+                    anc_fn_txt,
+                ):
+                    return None
+        anc = anc.parent()
+
     args = c.field("arguments")
     if args is None:
         return None
-    arg_children = [ch for ch in args.children() if ch.text() not in ("(", ")", ",")]
+    arg_children = [
+        ch
+        for ch in args.children()
+        if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
+    ]
     first_arg = arg_children[0] if arg_children else None
     if first_arg is None:
         return None
     raw_arg = first_arg.text().strip()
     if is_deno and any(re.search(r"\bignore\s*:\s*true\b", ch.text()) for ch in arg_children):
         return None
-    if raw_arg.startswith(("'", '"', "`")) and len(raw_arg) >= 2:
-        title = raw_arg.strip("'\"`")
+    if (
+        first_arg.kind() in ("string", "template_string")
+        and len(raw_arg) >= 2
+        and raw_arg[0] in ("'", '"', "`")
+        and raw_arg[-1] == raw_arg[0]
+    ):
+        title = raw_arg[1:-1]
         return title if title else None
     if is_deno:
         m_obj = re.search(r"""\bname\s*:\s*(['"`])(.*?)\1""", raw_arg)
@@ -183,15 +220,24 @@ def extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, 
         if args is None:
             continue
         first_arg = next(
-            (ch for ch in args.children() if ch.text() not in ("(", ")", ",")),
+            (
+                ch
+                for ch in args.children()
+                if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
+            ),
             None,
         )
         if first_arg is None:
             continue
         raw_arg = first_arg.text().strip()
-        if not (raw_arg.startswith(('"', "`", "'")) and len(raw_arg) >= 2):
+        if not (
+            first_arg.kind() in ("interpreted_string_literal", "raw_string_literal")
+            and len(raw_arg) >= 2
+            and raw_arg[0] in ('"', "`", "'")
+            and raw_arg[-1] == raw_arg[0]
+        ):
             continue
-        sub_name = raw_arg.strip("\"'`")
+        sub_name = raw_arg[1:-1]
         if not sub_name:
             continue
         srng = sub_call.range()
@@ -269,15 +315,20 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
             dec_start, dec_list = extract_decorator_info(fn, sg_lang)
             if any(
                 re.match(
-                    r"^(?:@(?:pytest\.mark\.skip|unittest\.skip|Disabled|Ignore)(?:\s*\(|$)|#\[\s*ignore\b)",
+                    r"^(?:@(?:(?:[\w.]+\.)?(?:pytest\.mark\.skip|unittest\.skip|Disabled|Ignore))(?:\s*\(|$)|#\[\s*ignore\b)",
                     d,
                 )
                 or (
                     sg_lang == "csharp"
-                    and re.match(
-                        r"^\[\s*(?:[\w.]+\.)?(?:Ignore\b|(?:Fact|Theory)\s*\([^]]*\bSkip\s*=)",
-                        d,
-                        re.IGNORECASE,
+                    and (
+                        bool(re.search(r"(?:^|\[|,)\s*(?:[\w.]+\.)?Ignore(?:Attribute)?\b", d, re.IGNORECASE))
+                        or bool(
+                            re.search(
+                                r"(?:^|\[|,)\s*(?:[\w.]+\.)?(?:Fact|Theory)(?:Attribute)?\s*\([^)]*\bSkip\s*=",
+                                d,
+                                re.IGNORECASE,
+                            )
+                        )
                     )
                 )
                 for d in dec_list
@@ -294,13 +345,20 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
             prefix = _extract_preceding_context(lines, start_line)
             full_text = f"{prefix}\n{base_text}" if prefix else base_text
 
+            is_java_kt_test_anno = sg_lang in ("java", "kotlin") and any(
+                re.match(
+                    r"^@(?:[\w.]+\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b",
+                    d,
+                )
+                for d in dec_list
+            )
             is_test = (
                 fname.startswith("test_")
                 or fname.endswith("_test")
                 or (fname.startswith("Test") and sg_lang != "python")
                 or (fname.startswith("test") and sg_lang != "python")
-                or bool(_RUST_TEST_ATTR_RE.search(full_text))
-                or "@Test" in full_text
+                or (sg_lang == "rust" and bool(_RUST_TEST_ATTR_RE.search(full_text)))
+                or is_java_kt_test_anno
                 or (
                     sg_lang == "csharp"
                     and bool(

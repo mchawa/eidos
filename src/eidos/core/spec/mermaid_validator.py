@@ -244,6 +244,20 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
             idx += 1
             continue
 
+        # Skip Markdown fenced code blocks (``` / ~~~) so embedded AsciiDoc examples aren't parsed
+        m_md_fence = re.match(r"^(`{3,}|~{3,})", stripped)
+        if m_md_fence:
+            md_ch = m_md_fence.group(1)[0]
+            md_len = len(m_md_fence.group(1))
+            idx += 1
+            while idx < total:
+                s_ln = lines[idx].strip()
+                if len(s_ln) >= md_len and s_ln == md_ch * len(s_ln):
+                    break
+                idx += 1
+            idx += 1
+            continue
+
         # Skip non-mermaid delimited listing/literal/passthrough blocks so embedded examples aren't parsed
         m_other_fence = _FENCE_RE.match(stripped) or _PASSTHROUGH_FENCE_RE.match(stripped)
         if m_other_fence:
@@ -262,9 +276,20 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
         header_kind = "source,mermaid" if m_attr.group(2) else "mermaid"
         attr_line_1based = idx + 1
         scan = idx + 1
-        # Allow optional AsciiDoc block title (`.Title`) or extra attribute lines before opening fence
-        while scan < total and (lines[scan].strip().startswith("//") or _BLOCK_META_LINE_RE.match(lines[scan].strip())):
-            scan += 1
+        # Allow optional AsciiDoc block title (`.Title`), comments (`//` or `////...////`), or extra attribute lines before opening fence
+        while scan < total:
+            s_scan = lines[scan].strip()
+            if len(s_scan) >= 4 and s_scan == "/" * len(s_scan):
+                delim = s_scan
+                scan += 1
+                while scan < total and lines[scan].strip() != delim:
+                    scan += 1
+                scan += 1
+                continue
+            if s_scan.startswith("//") or _BLOCK_META_LINE_RE.match(s_scan):
+                scan += 1
+                continue
+            break
         if scan >= total:
             idx += 1
             continue

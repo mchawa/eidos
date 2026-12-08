@@ -8,7 +8,7 @@ import hashlib
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -252,6 +252,15 @@ def _install_linked_or_copied_skill(
         if copy:
             dest_skill_dir.unlink()
             created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
+            remaining_targets = _read_agents_md_targets(root)
+            if (
+                not _canonical_agents_skill_still_referenced(root, remaining_targets)
+                and _can_use_canonical_agents_dir(root)
+                and canonical_skill_dir.is_dir()
+            ):
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(canonical_skill_dir)
+                _prune_empty_dirs_list(root, (".agents/skills", ".agents"))
             return created, dest_skill_dir
         canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=force, skipped_out=skipped_out)
         return [dest_skill_dir, *canonical_created], canonical_skill_dir
@@ -640,7 +649,12 @@ def refresh_agents_md_subprojects(project_dir: Path) -> BlockResult | None:
         return None
 
 
-def prune_agents_md_block(root: Path, target_name: str) -> BlockResult | None:
+def prune_agents_md_block(
+    root: Path,
+    target_name: str,
+    *,
+    extra_remove_targets: Collection[str] | None = None,
+) -> BlockResult | None:
     """Prune `target_name` from the root AGENTS.md block, removing the block (and empty AGENTS.md) when zero targets remain."""
     agents_md = root / AGENTS_MD_FILENAME
     if not agents_md.exists() or agents_md.is_symlink():
@@ -660,6 +674,7 @@ def prune_agents_md_block(root: Path, target_name: str) -> BlockResult | None:
             AGENTS_MD_BLOCK,
             content=renderer,
             remove_target=target_name,
+            remove_targets=extra_remove_targets,
             keep_target=lambda t, d: _is_target_still_installed(root, t, d),
             unlink_if_empty=True,
             root=root,
@@ -821,9 +836,16 @@ class TargetAdapter:
             created_files=created,
         )
 
-    def uninstall(self, root: Path, *, allow_external_cli: bool = True) -> UninstallResult:
+    def uninstall(
+        self,
+        root: Path,
+        *,
+        allow_external_cli: bool = True,
+        batch_remove_targets: Collection[str] | None = None,
+        removed_in_batch: bool = False,
+    ) -> UninstallResult:
         """Execute declarative uninstallation pipeline for this target."""
-        was_removed = False
+        was_removed = removed_in_batch
 
         if self.requires_external_cli and run_external_skills_remove(
             root, [self.name], allow_external_cli=allow_external_cli
@@ -833,7 +855,8 @@ class TargetAdapter:
         if self.extra_uninstall_hook is not None and self.extra_uninstall_hook(root):
             was_removed = True
 
-        agents_res = prune_agents_md_block(root, self.name)
+        agents_res = prune_agents_md_block(root, self.name, extra_remove_targets=batch_remove_targets)
+        agents_modified = agents_res is not None and agents_res.status is BlockStatus.MODIFIED
         if agents_res is not None and agents_res.status in (BlockStatus.REMOVED, BlockStatus.UPDATED):
             was_removed = True
 
@@ -875,12 +898,29 @@ class TargetAdapter:
         dest_rel = self.uninstall_destination_subdir or self.plugin_subdir or self.install_destination_subdir or ""
         destination = (root / dest_rel) if dest_rel else root
         rel_str = str(destination.relative_to(root) if destination.is_relative_to(root) else destination)
+        if agents_modified and not was_removed:
+            return UninstallResult(
+                target=self.name,
+                destination=destination,
+                success=False,
+                message=(
+                    f"Could not prune '{self.name}' from AGENTS.md: managed block was hand-edited while other targets "
+                    f"remain ({agents_res.detail}). Uninstall all targets together or run 'eidos plugin install --force'."
+                ),
+                removed=False,
+            )
         msg_template = self.uninstall_removed_message if was_removed else self.uninstall_clean_message
+        msg = msg_template.format(rel=rel_str)
+        if agents_modified:
+            msg = (
+                f"{msg} Note: AGENTS.md managed block was hand-edited while other targets remain; "
+                f"'{self.name}' marker was preserved."
+            )
         return UninstallResult(
             target=self.name,
             destination=destination,
             success=True,
-            message=msg_template.format(rel=rel_str),
+            message=msg,
             removed=was_removed,
         )
 
@@ -1278,13 +1318,35 @@ def uninstall_plugin(
     targets_to_run, batch_mode = _normalize_install_targets(target)
     errors: list[tuple[str, Exception]] = []
 
-    for slug in targets_to_run:
-        adapter = _get_adapter_for_target(slug)
+    adapters = [_get_adapter_for_target(slug) for slug in targets_to_run]
+    batch_remove_names = {a.name for a in adapters}
+    initial_agents_targets = _read_agents_md_targets(root)
+    removed_agents_targets: set[str] = set()
+
+    for adapter in adapters:
+        was_batch_removed = adapter.name in removed_agents_targets
         if not batch_mode:
-            results.append(adapter.uninstall(root, allow_external_cli=allow_external_cli))
+            results.append(
+                adapter.uninstall(
+                    root,
+                    allow_external_cli=allow_external_cli,
+                    batch_remove_targets=batch_remove_names,
+                    removed_in_batch=was_batch_removed,
+                )
+            )
             continue
         try:
-            results.append(adapter.uninstall(root, allow_external_cli=allow_external_cli))
+            res = adapter.uninstall(
+                root,
+                allow_external_cli=allow_external_cli,
+                batch_remove_targets=batch_remove_names,
+                removed_in_batch=was_batch_removed,
+            )
+            results.append(res)
+            current_agents_targets = _read_agents_md_targets(root)
+            for tname in initial_agents_targets:
+                if tname in batch_remove_names and tname not in current_agents_targets:
+                    removed_agents_targets.add(tname)
         except Exception as exc:
             errors.append((adapter.name, exc))
 

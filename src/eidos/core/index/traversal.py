@@ -19,6 +19,7 @@ from eidos.core.index.hotspots import (
 from eidos.core.index.storage import (
     allowed_provenances_for_confidence,
     build_spec_path_resolver,
+    escape_sql_like,
     get_cached_spec_document,
     is_active_entity_status,
     json_dumps,
@@ -32,6 +33,45 @@ from eidos.core.workspace.project import (
     match_path_pattern,
     normalize_rel_path,
 )
+
+
+def _resolve_php_fqcn_query(conn: sqlite3.Connection, raw_query: str) -> str | None:
+    """Return normalized PHP FQCN (preserving backslashes) if ``raw_query`` matches an indexed PHP symbol."""
+    raw = (raw_query or "").strip()
+    if "\\" not in raw or raw.startswith((".\\", "..\\")) or (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":"):
+        return None
+    cand = raw.lstrip("\\")
+    if not cand or cand.lower().endswith(".adoc"):
+        return None
+    if "::" not in cand and Path(cand.replace("\\", "/")).suffix.lower() in _FILE_QUERY_EXTS:
+        return None
+    try:
+        if "::" in cand:
+            parent, leaf = cand.rsplit("::", 1)
+            row = conn.execute(
+                """
+                SELECT 1 FROM code_symbols
+                WHERE is_test = 0
+                  AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                  AND ((parent_symbol = ? AND symbol = ?) OR symbol = ?)
+                LIMIT 1;
+                """,
+                (parent.strip(), leaf.strip(), cand),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT 1 FROM code_symbols
+                WHERE is_test = 0
+                  AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                  AND symbol = ?
+                LIMIT 1;
+                """,
+                (cand,),
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return cand if row is not None else None
 
 
 def resolve_blast_radius_targets(
@@ -50,11 +90,14 @@ def resolve_blast_radius_targets(
     if row and row["id"]:
         return [str(row["id"])]
 
-    clean_path = raw_q.replace("\\", "/")
-    while clean_path.startswith("./"):
-        clean_path = clean_path[2:]
-    clean_path = clean_path.strip("/")
-    if clean_path and clean_path.lower().endswith(".adoc"):
+    php_fqcn = _resolve_php_fqcn_query(conn, raw_q)
+    clean_path = php_fqcn if php_fqcn is not None else raw_q.replace("\\", "/")
+    if php_fqcn is None:
+        while clean_path.startswith("./"):
+            clean_path = clean_path[2:]
+        clean_path = clean_path.strip("/")
+    if php_fqcn is None and clean_path and clean_path.lower().endswith(".adoc"):
+        esc_clean = escape_sql_like(clean_path)
         spec_rows = conn.execute(
             """
             SELECT doc_id,
@@ -70,13 +113,13 @@ def resolve_blast_radius_targets(
                 LOWER(rel_path) = LOWER(?)
                 OR LOWER('eidos/' || rel_path) = LOWER(?)
                 OR LOWER(rel_path) = LOWER('eidos/' || ?)
-                OR LOWER(rel_path) LIKE '%/' || LOWER(?)
+                OR LOWER(rel_path) LIKE '%/' || LOWER(?) ESCAPE '\\'
             )
               AND doc_type NOT IN ('code/source', 'code/test')
               AND doc_id IS NOT NULL AND doc_id != ''
             ORDER BY is_exact DESC, length(rel_path) ASC;
             """,
-            (clean_path, clean_path, clean_path, clean_path, clean_path, clean_path, clean_path),
+            (clean_path, clean_path, clean_path, clean_path, clean_path, clean_path, esc_clean),
         ).fetchall()
         if spec_rows:
             if any(r["is_exact"] for r in spec_rows):
@@ -100,11 +143,11 @@ def resolve_blast_radius_targets(
                   LOWER(replace(file_path, '\\', '/')) = LOWER(?)
                   OR LOWER('eidos/' || replace(file_path, '\\', '/')) = LOWER(?)
                   OR LOWER(replace(file_path, '\\', '/')) = LOWER('eidos/' || ?)
-                  OR LOWER(replace(file_path, '\\', '/')) LIKE '%/' || LOWER(?)
+                  OR LOWER(replace(file_path, '\\', '/')) LIKE '%/' || LOWER(?) ESCAPE '\\'
               )
             ORDER BY is_exact DESC, length(file_path) ASC, id ASC;
             """,
-            (clean_path, clean_path, clean_path, clean_path, clean_path, clean_path, clean_path),
+            (clean_path, clean_path, clean_path, clean_path, clean_path, clean_path, esc_clean),
         ).fetchall()
         if ent_rows:
             if any(r["is_exact"] for r in ent_rows):
@@ -167,6 +210,22 @@ def _extract_symbol_query_targets(
             (raw_q,),
         ).fetchone()
         if ent_row is not None:
+            continue
+        php_fqcn = _resolve_php_fqcn_query(conn, raw_q)
+        if php_fqcn is not None:
+            if "::" in php_fqcn:
+                parent, leaf = php_fqcn.rsplit("::", 1)
+                parent = parent.strip()
+                leaf = leaf.strip()
+                if parent and leaf:
+                    spec = (php_fqcn, parent, leaf)
+                    if spec not in seen_qual:
+                        seen_qual.add(spec)
+                        qualified_specs.append(spec)
+            else:
+                leaf = php_fqcn.rsplit("\\", 1)[-1].strip()
+                if leaf:
+                    bare_symbols.add(leaf)
             continue
         clean = raw_q.replace("\\", "/")
         while clean.startswith("./"):
@@ -564,11 +623,15 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     """Find entity IDs matching source path or symbol."""
     cursor = conn.cursor()
 
-    clean = query.strip().replace("\\", "/")
-    while clean.startswith("./"):
-        clean = clean[2:]
-
-    is_file_query = "::" not in clean and ("/" in clean or Path(clean).suffix.lower() in _FILE_QUERY_EXTS)
+    php_fqcn = _resolve_php_fqcn_query(conn, query)
+    if php_fqcn is not None:
+        clean = php_fqcn
+        is_file_query = False
+    else:
+        clean = query.strip().replace("\\", "/")
+        while clean.startswith("./"):
+            clean = clean[2:]
+        is_file_query = "::" not in clean and ("/" in clean or Path(clean).suffix.lower() in _FILE_QUERY_EXTS)
 
     esc_sym = "replace(replace(replace(s.symbol, '\\', '\\\\'), '%', '\\%'), '_', '\\_')"
     if is_file_query:

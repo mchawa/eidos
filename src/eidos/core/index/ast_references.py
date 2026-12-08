@@ -82,8 +82,12 @@ def extract_callee_leaf(expr_text: str) -> str:
     clean = expr_text.strip()
     if not clean:
         return ""
-    # Strip trailing generic arguments (`::<T>` / `<T>`) without truncating chained receivers before `.`/`::`
-    clean = re.sub(r"(?:::)?<[^<>]*>\s*$", "", clean).strip()
+    # Strip trailing generic arguments (`::<T>` / `<T>` / nested `<A<B>>`) without truncating chained receivers before `.`/`::`
+    while True:
+        stripped = re.sub(r"(?:::)?<[^<>]*>\s*$", "", clean).strip()
+        if stripped == clean:
+            break
+        clean = stripped
     # Extract the last member/path segment outside trailing call/index syntax
     best_sep = -1
     depth = 0
@@ -95,8 +99,12 @@ def extract_callee_leaf(expr_text: str) -> str:
         elif (depth == 0 and ch in (".", ":")) or (depth == 0 and ch == ">" and i > 0 and clean[i - 1] == "-"):
             best_sep = i
     tail = clean[best_sep + 1 :] if best_sep >= 0 else clean
-    tail = re.sub(r"(?:::)?<[^<>]*>.*$", "", tail)
-    tail = tail.split("(", 1)[0].split("[", 1)[0].strip()
+    while True:
+        stripped_t = re.sub(r"(?:::)?<[^<>]*>", "", tail)
+        if stripped_t == tail:
+            break
+        tail = stripped_t
+    tail = tail.split("<", 1)[0].split("(", 1)[0].split("[", 1)[0].strip()
     return tail.lstrip("*&!?:")
 
 
@@ -260,11 +268,11 @@ def extract_sg_references_from_block(
                     return refs
     else:
         inheritance_kinds_by_lang: dict[str, tuple[str, ...]] = {
-            "typescript": ("extends_clause", "implements_clause"),
-            "tsx": ("extends_clause", "implements_clause"),
+            "typescript": ("extends_clause", "extends_type_clause", "implements_clause"),
+            "tsx": ("extends_clause", "extends_type_clause", "implements_clause"),
             "javascript": ("class_heritage",),
             "jsx": ("class_heritage",),
-            "java": ("superclass", "super_interfaces"),
+            "java": ("superclass", "super_interfaces", "extends_interfaces"),
             "csharp": ("base_list",),
             "cpp": ("base_class_clause",),
             "kotlin": ("delegation_specifier",),
@@ -272,11 +280,40 @@ def extract_sg_references_from_block(
             "ruby": ("superclass",),
         }
         ident_kinds = ("type_identifier", "identifier", "constant")
+        qual_parent_kinds = (
+            "scoped_type_identifier",
+            "scoped_identifier",
+            "qualified_name",
+            "nested_type_identifier",
+            "member_expression",
+        )
         for hkind in inheritance_kinds_by_lang.get(sg_lang, ()):
             for hnode in _safe_find_all(root, hkind):
                 caller = enclosing_caller_symbol(hnode, sg_lang)
                 for ik in ident_kinds:
                     for ident in _safe_find_all(hnode, ik):
+                        # Skip namespace/package prefix identifiers inside qualified type names (e.g. `com.acme.Base`)
+                        skip_prefix = False
+                        p_chk = ident.parent()
+                        while p_chk is not None and p_chk != hnode:
+                            if p_chk.kind() in qual_parent_kinds:
+                                p_name = p_chk.field("name") or p_chk.field("property")
+                                if p_name is not None and p_name.range().start != ident.range().start:
+                                    skip_prefix = True
+                                    break
+                                if p_name is None:
+                                    # Fallback: rightmost identifier child in qualified_name / scoped_type_identifier
+                                    named_kids = [
+                                        c
+                                        for c in p_chk.children()
+                                        if c.kind() in ident_kinds or c.kind() in qual_parent_kinds
+                                    ]
+                                    if named_kids and named_kids[-1].range().start != ident.range().start:
+                                        skip_prefix = True
+                                        break
+                            p_chk = p_chk.parent()
+                        if skip_prefix:
+                            continue
                         # Tag identifiers nested inside generic type arguments as `type_ref` rather than `inheritance`
                         is_type_arg = False
                         p_anc = ident.parent()

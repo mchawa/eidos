@@ -532,7 +532,7 @@ def index_test_bindings(
         (rel_test, mtime_ns, sha, functions_json, file_tokens_json),
     )
     if test_path.suffix.lower() in _CODE_EXTS:
-        src_cache_key = (type(ast_idx), str(test_path.resolve()), sha) if use_cache else None
+        src_cache_key = (type(ast_idx), "test", str(test_path.resolve()), sha) if use_cache else None
         src_cached = _SOURCE_AST_MEM_CACHE.get(src_cache_key) if src_cache_key is not None else None
         if src_cached is not None:
             test_symbols = list(src_cached[0])
@@ -550,7 +550,11 @@ def index_test_bindings(
                 list(ast_idx.extract_references(test_path, content)) if hasattr(ast_idx, "extract_references") else []
             )
             if src_cache_key is not None:
-                _SOURCE_AST_MEM_CACHE[src_cache_key] = (test_symbols, test_imports, test_references)
+                _SOURCE_AST_MEM_CACHE[src_cache_key] = (
+                    list(test_symbols),
+                    list(test_imports),
+                    list(test_references),
+                )
         known_test_names = {s.name for s in test_symbols} | {
             f"{s.parent_symbol}::{s.name}" for s in test_symbols if s.parent_symbol
         }

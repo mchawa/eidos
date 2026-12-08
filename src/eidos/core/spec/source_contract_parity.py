@@ -171,8 +171,122 @@ def _extract_interface_methods(body_chunk: str, lang: str) -> list[str]:
     return methods
 
 
+def _strip_brace_blocks(chunk: str) -> str:
+    """Strip balanced ``{ ... }`` method/property bodies outside string literals."""
+    out: list[str] = []
+    depth = 0
+    in_q: str | None = None
+    esc = False
+    for ch in chunk:
+        if esc:
+            if depth == 0:
+                out.append(ch)
+            esc = False
+            continue
+        if in_q is not None:
+            if depth == 0:
+                out.append(ch)
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            if depth == 0:
+                out.append(ch)
+            continue
+        if ch == "{":
+            depth += 1
+            continue
+        if ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                out.append(";")
+            continue
+        if depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
 def _strip_member_metadata_and_bodies(body_chunk: str, lang: str) -> str:
-    return _strip_cs_or_jvm_member_metadata(body_chunk, lang)
+    return _strip_brace_blocks(_strip_cs_or_jvm_member_metadata(body_chunk, lang))
+
+
+def _extract_trpc_procedures_from_chunk(chunk: str) -> list[str]:
+    """Extract top-level tRPC procedure names from a router object body (handling multiline chains & z.object({...}))."""
+    procs: list[str] = []
+    n = len(chunk)
+    i = 0
+    depth = 0
+    in_q: str | None = None
+    esc = False
+    # Split router body into top-level comma-separated key: value entries
+    entries: list[str] = []
+    start = 0
+    while i < n:
+        ch = chunk[i]
+        if esc:
+            esc = False
+            i += 1
+            continue
+        if in_q is not None:
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            entries.append(chunk[start:i])
+            start = i + 1
+        i += 1
+    if start < n:
+        entries.append(chunk[start:])
+
+    for entry in entries:
+        m_key = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", entry)
+        if not m_key:
+            continue
+        rhs = entry[m_key.end() :]
+        # Scan rhs at depth 0 for `.query(`, `.mutation(`, or `.subscription(`
+        r_depth = 0
+        r_q: str | None = None
+        r_esc = False
+        j = 0
+        rn = len(rhs)
+        while j < rn:
+            ch = rhs[j]
+            if r_esc:
+                r_esc = False
+                j += 1
+                continue
+            if r_q is not None:
+                if ch == "\\":
+                    r_esc = True
+                elif ch == r_q:
+                    r_q = None
+                j += 1
+                continue
+            if ch in ("'", '"', "`"):
+                r_q = ch
+                j += 1
+                continue
+            if ch in "([{":
+                r_depth += 1
+            elif ch in ")]}" and r_depth > 0:
+                r_depth -= 1
+            elif ch == "." and r_depth == 0 and re.match(r"\.(?:query|mutation|subscription)\s*\(", rhs[j:]):
+                procs.append(m_key.group(1))
+                break
+            j += 1
+    return procs
 
 
 def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
@@ -207,7 +321,17 @@ def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Pat
             defined_symbols.append(iface_name)
             search_start = m.end() - 1 if m.end() > 0 and text[m.end() - 1] == "{" else m.end()
             brace_pos = text.find("{", search_start)
-            if brace_pos != -1 and brace_pos - search_start < 120 and ";" not in text[search_start:brace_pos]:
+            if brace_pos != -1 and brace_pos - search_start < 120:
+                between = text[search_start:brace_pos]
+                if ";" in between:
+                    continue
+                if re.search(
+                    r"\n\s*(?:export\b|function\b|class\b|interface\b|type\b|const\b|let\b|var\b|public\b|private\b|protected\b|internal\b|fun\b|val\b)",
+                    between,
+                ):
+                    continue
+                if lang == "ts" and "=" in between and not re.fullmatch(r"[^=\n]*=\s*", between):
+                    continue
                 brace_body = _extract_brace_body(text, brace_pos)
                 defined_symbols.extend(_extract_interface_methods(brace_body, lang))
 
@@ -243,8 +367,7 @@ def verify_trpc_contract(doc: SpecDocument, spec_file: Path | list[Path], report
         router_starts = [m.end() - 1 for m in _TRPC_ROUTER_HINT_RE.finditer(text)]
         chunks = [_extract_brace_body(text, pos) for pos in router_starts] if router_starts else [text]
         for chunk in chunks:
-            for m in _TRPC_PROC_RE.finditer(chunk):
-                procedures.append(m.group(1))
+            procedures.extend(_extract_trpc_procedures_from_chunk(chunk))
 
     procedures = list(dict.fromkeys(procedures))
     if not procedures:
@@ -498,13 +621,31 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
     if not source_files:
         return
 
+    is_dir_scan = isinstance(spec_file, Path) and spec_file.is_dir()
     all_symbols: list[str] = []
     for path in source_files:
         suffix = path.suffix.lower()
         if suffix in (".json", ".yaml", ".yml"):
-            data = load_contract_mapping_file(doc, path, "MCP", report)
-            if data is None:
-                return
+            if is_dir_scan:
+                from eidos.core.spec.parser import YamlError, safe_load_yaml
+
+                try:
+                    raw_txt = path.read_text(encoding="utf-8")
+                    if suffix == ".json":
+                        import orjson
+
+                        parsed = orjson.loads(raw_txt)
+                    else:
+                        parsed = safe_load_yaml(raw_txt)
+                except (OSError, ValueError, TypeError, YamlError):
+                    continue
+                if not isinstance(parsed, dict) or not any(k in parsed for k in ("tools", "resources", "prompts")):
+                    continue
+                data = parsed
+            else:
+                data = load_contract_mapping_file(doc, path, "MCP", report)
+                if data is None:
+                    return
             for section, name_keys in (
                 ("tools", ("name",)),
                 ("resources", ("uri", "name")),
@@ -521,7 +662,12 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
                                     break
         else:
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
+                from eidos.core.index.ast_preprocess import blank_comments_outside_strings
+
+                text = blank_comments_outside_strings(
+                    path.read_text(encoding="utf-8", errors="replace"),
+                    suffix,
+                )
             except OSError:
                 continue
             tools, resources, prompts = extract_mcp_symbols_from_text(suffix, text)

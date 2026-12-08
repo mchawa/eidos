@@ -817,8 +817,12 @@ def _split_mermaid_statements(line: str) -> list[str]:
             in_q = ch
             cur.append(ch)
         elif ch == ";":
-            parts.append("".join(cur))
-            cur = []
+            cur_s = "".join(cur)
+            if re.search(r"(?:&[A-Za-z0-9#]+|#[0-9]+)$", cur_s):
+                cur.append(ch)
+            else:
+                parts.append(cur_s)
+                cur = []
         else:
             cur.append(ch)
         i += 1
@@ -827,8 +831,16 @@ def _split_mermaid_statements(line: str) -> list[str]:
 
 
 def _sanitize_mermaid_block(raw_code: str) -> str:
-    """Strip unsafe Mermaid directives (`%%{init:...}%%`) and inline/semicolon-chained JS/URI click callbacks."""
-    cleaned = re.sub(r"%%\{.*?\}%%", "", raw_code or "", flags=re.DOTALL)
+    """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config) and JS/URI click callbacks."""
+    cleaned = raw_code or ""
+    # Iteratively strip Mermaid v12 YAML frontmatter and `%%{...}%%` directives to a fixed point
+    # to defeat stacked frontmatters, directive-before-frontmatter smuggling, and nested decoy payloads.
+    while True:
+        next_cleaned = re.sub(r"^\s*---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)", "", cleaned, flags=re.DOTALL)
+        next_cleaned = re.sub(r"%%\{.*?\}%%", "", next_cleaned, flags=re.DOTALL)
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
     safe_lines: list[str] = []
     for line in cleaned.splitlines():
         stmts = _split_mermaid_statements(line)
@@ -842,6 +854,15 @@ def _sanitize_mermaid_block(raw_code: str) -> str:
             indent = indent_match.group(1) if indent_match else ""
             safe_lines.append(f"{indent}{'; '.join(non_empty)}")
     return "\n".join(safe_lines).strip()
+
+
+_SEQ_ESCAPE_TABLE = str.maketrans({"#": "#35;", ";": "#59;", "<": "#60;", ">": "#62;", '"': "#34;"})
+
+
+def _sanitize_sequence_text(raw: str) -> str:
+    """Sanitize prose for Mermaid v12 sequenceDiagram using Mermaid numeric entity codes (never HTML named entities or raw `;`)."""
+    text = re.sub(r"[\r\n]+", " ", raw or "").translate(_SEQ_ESCAPE_TABLE)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _extract_or_generate_flow_mermaid(
@@ -898,23 +919,32 @@ def _extract_or_generate_flow_mermaid(
                 participants.append(clt)
         if not participants:
             participants.append("Client")
+        participant_ids: dict[str, str] = {}
+        used_pids: set[str] = set()
         for idx, p in enumerate(participants):
-            p_clean = re.sub(r"[^a-zA-Z0-9_]", "_", p).strip("_") or f"Client_{idx + 1}"
-            p_label = html.escape(_resolve_client_label(p).replace("\n", " "), quote=True)
+            base_pid = re.sub(r"[^a-zA-Z0-9_]", "_", p).strip("_") or f"Client_{idx + 1}"
+            p_clean = base_pid
+            suffix_n = 2
+            while p_clean in used_pids:
+                p_clean = f"{base_pid}_{suffix_n}"
+                suffix_n += 1
+            used_pids.add(p_clean)
+            participant_ids[p] = p_clean
+            p_label = _sanitize_sequence_text(_resolve_client_label(p)) or p_clean
             lines.append(f"  participant {p_clean} as {p_label}")
         for idx, s in enumerate(steps):
             if not isinstance(s, dict):
                 continue
             raw_clt = str(s.get("client") or participants[0])
-            clt = re.sub(r"[^a-zA-Z0-9_]", "_", raw_clt).strip("_") or "Client_1"
-            raw_title = str(s.get("title") or f"Step {s.get('step') or (idx + 1)}").replace("\n", " ")
-            raw_action = str(s.get("action") or "").replace("\n", " ")
-            raw_outcome = str(s.get("outcome") or "").replace("\n", " ")
-            raw_screen = str(s.get("screen") or "").replace("\n", " ")
-            title = html.escape(raw_title, quote=True)
-            action = html.escape(raw_action, quote=True)
-            outcome = html.escape(raw_outcome, quote=True)
-            screen_label = html.escape(_resolve_screen_label(raw_screen), quote=True) if raw_screen else ""
+            clt = participant_ids.get(raw_clt) or participant_ids[participants[0]]
+            raw_title = str(s.get("title") or f"Step {s.get('step') or (idx + 1)}")
+            raw_action = str(s.get("action") or "")
+            raw_outcome = str(s.get("outcome") or "")
+            raw_screen = str(s.get("screen") or "")
+            title = _sanitize_sequence_text(raw_title)
+            action = _sanitize_sequence_text(raw_action)
+            outcome = _sanitize_sequence_text(raw_outcome)
+            screen_label = _sanitize_sequence_text(_resolve_screen_label(raw_screen)) if raw_screen else ""
             note_suffix = f" ({screen_label})" if screen_label else ""
             lines.append(f"  Note over {clt}: {title}{note_suffix}")
             msg = f"{action} ({outcome})" if outcome else action

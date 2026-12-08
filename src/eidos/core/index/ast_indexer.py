@@ -318,13 +318,25 @@ class AstGrepIndexer(BaseAstIndexer):
         # 1. Classes, Structs & Interfaces
         class_kinds = {
             "python": ["class_definition"],
-            "typescript": ["class_declaration", "interface_declaration", "type_alias_declaration"],
-            "tsx": ["class_declaration", "interface_declaration", "type_alias_declaration"],
+            "typescript": [
+                "class_declaration",
+                "abstract_class_declaration",
+                "enum_declaration",
+                "interface_declaration",
+                "type_alias_declaration",
+            ],
+            "tsx": [
+                "class_declaration",
+                "abstract_class_declaration",
+                "enum_declaration",
+                "interface_declaration",
+                "type_alias_declaration",
+            ],
             "javascript": ["class_declaration"],
             "jsx": ["class_declaration"],
             "rust": ["struct_item", "enum_item", "trait_item"],
             "go": ["type_spec"],
-            "java": ["class_declaration", "interface_declaration"],
+            "java": ["class_declaration", "interface_declaration", "enum_declaration", "record_declaration"],
             "kotlin": ["class_declaration", "object_declaration"],
             "c": ["struct_specifier", "enum_specifier"],
             "cpp": ["class_specifier", "struct_specifier", "enum_specifier"],
@@ -341,6 +353,7 @@ class AstGrepIndexer(BaseAstIndexer):
         }.get(lang, [])
 
         class_nodes: dict[str, Any] = {}
+        class_ranges: list[tuple[str, int, int]] = []
         class_is_public: dict[str, bool] = {}
         interface_or_trait_names: set[str] = set()
         for ck in class_kinds:
@@ -421,7 +434,11 @@ class AstGrepIndexer(BaseAstIndexer):
                             kind_label = "class"
                         sig = hdr_sig
                     else:
-                        kind_label = "interface" if ("interface" in ck or "type_alias" in ck) else "class"
+                        kind_label = (
+                            "interface"
+                            if ("interface" in ck or "type_alias" in ck)
+                            else ("enum" if "enum" in ck else "class")
+                        )
                         sig = hdr_sig
                     if kind_label == "interface" and ck != "type_alias_declaration":
                         interface_or_trait_names.add(cname)
@@ -455,9 +472,10 @@ class AstGrepIndexer(BaseAstIndexer):
                         class_is_public=class_is_public,
                     )
                     sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
-                    class_is_public[cname] = bool(sym.is_public)
+                    class_is_public[cname] = bool(class_is_public.get(cname, False) or sym.is_public)
                     symbols.append(sym)
-                    class_nodes[cname] = m
+                    class_nodes.setdefault(cname, m)
+                    class_ranges.append((cname, m.range().start.line, m.range().end.line))
                     if lang == "csharp" and ck == "record_declaration":
                         plist = m.field("parameters") or next(
                             (ch for ch in m.children() if ch.kind() == "parameter_list"),
@@ -489,10 +507,22 @@ class AstGrepIndexer(BaseAstIndexer):
         # 2. Functions & Methods
         fn_kinds = {
             "python": ["function_definition"],
-            "typescript": ["function_signature", "method_signature", "function_declaration", "method_definition"],
-            "tsx": ["function_signature", "method_signature", "function_declaration", "method_definition"],
-            "javascript": ["function_declaration", "method_definition"],
-            "jsx": ["function_declaration", "method_definition"],
+            "typescript": [
+                "function_signature",
+                "method_signature",
+                "function_declaration",
+                "generator_function_declaration",
+                "method_definition",
+            ],
+            "tsx": [
+                "function_signature",
+                "method_signature",
+                "function_declaration",
+                "generator_function_declaration",
+                "method_definition",
+            ],
+            "javascript": ["function_declaration", "generator_function_declaration", "method_definition"],
+            "jsx": ["function_declaration", "generator_function_declaration", "method_definition"],
             "rust": ["function_signature_item", "function_item"],
             "go": ["function_declaration", "method_declaration", "method_elem"],
             "java": ["method_declaration"],
@@ -512,9 +542,6 @@ class AstGrepIndexer(BaseAstIndexer):
             "swift": ["function_declaration"],
         }.get(lang, [])
 
-        class_ranges = [
-            (cname, cnode.range().start.line, cnode.range().end.line) for cname, cnode in class_nodes.items()
-        ]
         cpp_member_vis: dict[tuple[str, str], bool] = {}
         ts_overload_sig_targets: set[tuple[str, str]] = set()
 
@@ -565,7 +592,8 @@ class AstGrepIndexer(BaseAstIndexer):
                 if parent_cls is None and fk == "method_declaration":
                     recv = m.field("receiver")
                     if recv is not None:
-                        recv_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", recv.text())
+                        recv_clean = re.sub(r"\[[^\]]*\]", "", recv.text())
+                        recv_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", recv_clean)
                         for rtok in reversed(recv_tokens):
                             if rtok in class_nodes:
                                 parent_cls = rtok
@@ -579,13 +607,20 @@ class AstGrepIndexer(BaseAstIndexer):
                             rust_is_trait_impl = any(ch.kind() == "for" for ch in anc_impl.children())
                             impl_type = anc_impl.field("type")
                             if impl_type is not None:
-                                type_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", impl_type.text())
-                                for rtok in type_tokens:
+                                raw_impl_t = impl_type.text()
+                                while "<" in raw_impl_t:
+                                    stripped_t = re.sub(r"<[^<>]*>", "", raw_impl_t)
+                                    if stripped_t == raw_impl_t:
+                                        break
+                                    raw_impl_t = stripped_t
+                                raw_impl_t = re.sub(r"&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s*)?(?:mut\s+)?", "", raw_impl_t)
+                                type_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", raw_impl_t)
+                                for rtok in reversed(type_tokens):
                                     if rtok in class_nodes:
                                         parent_cls = rtok
                                         break
                                 if parent_cls is None and type_tokens:
-                                    parent_cls = type_tokens[0]
+                                    parent_cls = type_tokens[-1]
                             break
                         anc_impl = anc_impl.parent()
 
@@ -884,7 +919,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     fn_node = call.field("function")
                     if fn_node is not None and fn_node.text().strip() == "defineProps":
                         crng = call.range()
-                        csig = _node_header_sig(call, crng)
+                        csig = re.sub(r"\s+", " ", call.text().strip())
                         sym = CodeSymbol(
                             name="defineProps",
                             kind="interface",
