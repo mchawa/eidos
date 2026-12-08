@@ -19,6 +19,7 @@
     "ghcr.io/devcontainer-community/devcontainer-features/astral.sh-uv:latest": {
       "shellautocompletion": true
     },
+    "ghcr.io/devcontainers-extra/features/prek:latest": {},
     "ghcr.io/devcontainers/features/docker-in-docker:latest": {
       "moby": false
     },
@@ -89,15 +90,7 @@
         "donjayamanne.githistory",
         // --- AI Agents & Harness ---
         "google.google-antigravity"
-      ],
-      "settings": {
-        "[markdown]": {
-          "editor.wordWrap": "on"
-        },
-        "markdown.validate.enabled": true,
-        "markdown.validate.fileLinks.enabled": "warning",
-        "markdown.validate.fragmentLinks.enabled": "warning"
-      }
+      ]
     }
   }
 }

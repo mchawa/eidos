@@ -22,7 +22,13 @@ if [ -d "src/eidos/portal/frontend" ] && command -v pnpm &>/dev/null; then
   (cd src/eidos/portal/frontend && pnpm install)
 fi
 
-# 4. Validate Eidos specifications
+# 4. Install git hooks via prek
+if [ -f "prek.toml" ] && command -v prek &>/dev/null && git rev-parse --git-dir &>/dev/null; then
+  echo "==> Installing git hooks via prek..."
+  prek install || true
+fi
+
+# 5. Validate Eidos specifications
 if [ -f ".venv/bin/eidos" ]; then
   echo "==> Validating Eidos living specifications..."
   .venv/bin/eidos validate eidos || true
@@ -34,4 +40,5 @@ echo "   - uv:         $(uv --version)"
 echo "   - python:     $(python --version 2>/dev/null || echo 'not on PATH')"
 echo "   - node:       $(node --version 2>/dev/null || echo 'not on PATH')"
 echo "   - pnpm:       $(pnpm --version 2>/dev/null || echo 'not on PATH')"
+echo "   - prek:       $(prek --version 2>/dev/null || echo 'not on PATH')"
 echo "========================================================"
