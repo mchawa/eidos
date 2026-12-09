@@ -41,6 +41,7 @@ from eidos.core.index.storage import (
     PROVENANCE_TO_CONFIDENCE,
     SCHEMA_VERSION,
     VALID_CONFIDENCE_LEVELS,
+    _is_memory_db_path,
     allowed_provenances_for_confidence,
     clone_spec_document,
     ensure_cache_schema,
@@ -107,17 +108,24 @@ def _resolve_index_paths(
     db_path: Path | None = None,
 ) -> tuple[Path, Path, Path]:
     """Resolve canonical (repo_root, eidos_dir, db_path) triples uniformly."""
-    resolved_eidos_arg = Path(eidos_dir).resolve() if eidos_dir is not None else None
     if repo_root is not None:
         target_root = Path(repo_root).resolve()
-        target_eidos = resolved_eidos_arg if resolved_eidos_arg is not None else (target_root / "eidos").resolve()
-    elif resolved_eidos_arg is not None:
+        if eidos_dir is not None:
+            ed = Path(eidos_dir)
+            target_eidos = ed.resolve() if ed.is_absolute() else (target_root / ed).resolve()
+        else:
+            target_eidos = (target_root / "eidos").resolve()
+    elif eidos_dir is not None:
+        resolved_eidos_arg = Path(eidos_dir).resolve()
         spec_root, target_root = resolve_spec_and_repo_roots(resolved_eidos_arg)
-        target_eidos = resolved_eidos_arg if resolved_eidos_arg.name == "eidos" or not spec_root.exists() else spec_root
+        target_eidos = spec_root if spec_root.exists() else resolved_eidos_arg
     else:
         target_root = find_repo_root(None)
         target_eidos = (target_root / "eidos").resolve()
-    target_db = Path(db_path).resolve() if db_path is not None else (target_eidos / ".cache" / "index.db").resolve()
+    if db_path is not None:
+        target_db = Path(":memory:") if _is_memory_db_path(db_path) else Path(db_path).resolve()
+    else:
+        target_db = (target_eidos / ".cache" / "index.db").resolve()
     return target_root, target_eidos, target_db
 
 
@@ -171,6 +179,8 @@ class ArchitecturalIndex:
 
     def _db_file_identity(self) -> tuple[int, int] | None:
         """Return ``(st_dev, st_ino)`` for ``self.db_path`` when backed by a live file, else ``None``."""
+        if _is_memory_db_path(self.db_path):
+            return None
         try:
             st = self.db_path.stat()
             return (st.st_dev, st.st_ino)

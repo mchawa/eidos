@@ -249,12 +249,16 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
         if m_md_fence:
             md_ch = m_md_fence.group(1)[0]
             md_len = len(m_md_fence.group(1))
-            idx += 1
-            while idx < total:
-                s_ln = lines[idx].strip()
-                if len(s_ln) >= md_len and s_ln == md_ch * len(s_ln):
-                    break
-                idx += 1
+            if not (md_ch == "`" and "`" in stripped[md_len:]):
+                close_idx = idx + 1
+                while close_idx < total:
+                    s_ln = lines[close_idx].strip()
+                    if len(s_ln) >= md_len and s_ln == md_ch * len(s_ln):
+                        break
+                    close_idx += 1
+                if close_idx < total:
+                    idx = close_idx + 1
+                    continue
             idx += 1
             continue
 
@@ -262,9 +266,12 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
         m_other_fence = _FENCE_RE.match(stripped) or _PASSTHROUGH_FENCE_RE.match(stripped)
         if m_other_fence:
             fence = m_other_fence.group(1)
-            idx += 1
-            while idx < total and lines[idx].strip() != fence:
-                idx += 1
+            close_idx = idx + 1
+            while close_idx < total and lines[close_idx].strip() != fence:
+                close_idx += 1
+            if close_idx < total:
+                idx = close_idx + 1
+                continue
             idx += 1
             continue
 

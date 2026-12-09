@@ -537,6 +537,13 @@ def detect_drift(
 
         preexisting_applied_ids: set[str] = set()
         for df in classification.delta_files:
+            df_name_pre = Path(str(df).replace("\\", "/")).name
+            if (
+                df_name_pre.lower() == "readme.adoc"
+                or df_name_pre.startswith("_")
+                or not df_name_pre.lower().endswith(".adoc")
+            ):
+                continue
             old_pre, _ = _fetch_versions(df)
             if old_pre is not None:
                 old_fm_pre, _, _ = extract_frontmatter(old_pre)
@@ -558,6 +565,13 @@ def detect_drift(
                     if Path(df).is_absolute() and Path(df).resolve().is_relative_to(root)
                     else str(df).replace("\\", "/")
                 )
+                delta_name = Path(delta_rel).name
+                if (
+                    delta_name.lower() == "readme.adoc"
+                    or delta_name.startswith("_")
+                    or not delta_name.lower().endswith(".adoc")
+                ):
+                    continue
                 delta_file = (
                     (eval_root / delta_rel) if not Path(df).is_absolute() or snap_root is not None else Path(df)
                 )
@@ -574,7 +588,7 @@ def detect_drift(
                     doc, _, _ = get_cached_spec_document(delta_file)
                     if doc is not None:
                         model = doc.model
-                if model is None or (model.type and model.type != "delta/mutation"):
+                if model is None or model.type != "delta/mutation":
                     continue
                 status = str(model.status or "proposed").strip().lower()
                 if status in ("rejected", "deprecated", "superseded", "archived"):
@@ -1344,7 +1358,7 @@ def detect_drift(
             boundary_violations=boundary_violations,
         )
 
-        all_eval_cfg_errors = list(eval_config_errors)
+        all_eval_cfg_errors = list(dict.fromkeys(_remap_snapshot_str(em, snap_root) for em in eval_config_errors))
         for err_path, errs in validation_report.schema_errors.items():
             if err_path == "eidos.yaml" or err_path.endswith("/eidos.yaml"):
                 for em in errs:

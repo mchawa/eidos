@@ -39,7 +39,7 @@ from eidos.core.lifecycle.memory_engine import (
     update_memory,
     verify_memory,
 )
-from eidos.core.workspace.project import find_git_root
+from eidos.core.workspace.project import find_git_root, normalize_rel_path
 
 memory_app = typer.Typer(
     name="memory",
@@ -63,7 +63,9 @@ def _print_memory_write_summary(
         f"{freshness_part}Verified: {rich_escape(str(res['verified_at']))}"
     )
     if res.get("inferred_entities"):
-        console.print(f"  Auto-anchored entities: [cyan]{', '.join(res['inferred_entities'])}[/cyan]")
+        console.print(
+            f"  Auto-anchored entities: [cyan]{rich_escape(', '.join(str(e) for e in res['inferred_entities']))}[/cyan]"
+        )
     warnings = res.get("warnings") or {}
     for dup in warnings.get("duplicate_memories") or []:
         console.print(
@@ -177,7 +179,7 @@ def memory_add_cmd(
             eidos_dir=resolved_eidos,
             repo_config=repo_cfg,
         )
-        eidos_rel_prefix = resolve_eidos_rel_prefix(resolved_eidos, repo_root)
+        eidos_rel_prefix = normalize_rel_path(resolve_eidos_rel_prefix(resolved_eidos, repo_root))
         mem_dir_prefix = f"{eidos_rel_prefix.lower()}/memory/" if eidos_rel_prefix else "memory/"
 
         diff_candidates = [
@@ -188,11 +190,15 @@ def memory_add_cmd(
             *cls.other_files,
         ]
         for rel_p in diff_candidates:
-            norm_rel = rel_p.replace("\\", "/").lstrip("./")
-            if norm_rel.lower().startswith(mem_dir_prefix) or norm_rel.lower() == mem_dir_prefix.rstrip("/"):
+            norm_rel = normalize_rel_path(rel_p)
+            if (
+                not norm_rel
+                or norm_rel.lower().startswith(mem_dir_prefix)
+                or norm_rel.lower() == mem_dir_prefix.rstrip("/")
+            ):
                 continue
-            if (repo_root / rel_p).exists() and rel_p not in eff_paths:
-                eff_paths.append(rel_p)
+            if (repo_root / norm_rel).exists() and norm_rel not in eff_paths:
+                eff_paths.append(norm_rel)
 
     try:
         res = add_memory(
@@ -348,7 +354,7 @@ def memory_list_cmd(
         return
 
     if not items:
-        console.print(f"[yellow]No team memories found under '{eidos_dir / 'memory'}'.[/yellow]")
+        console.print(f"[yellow]No team memories found under '{rich_escape(str(eidos_dir / 'memory'))}'.[/yellow]")
         return
 
     table = Table(title=f"Team Operational Memories ({len(items)} found)", show_header=True)
@@ -360,12 +366,12 @@ def memory_list_cmd(
     table.add_column("Path", style="dim")
     for item in items:
         table.add_row(
-            item["id"],
-            item["category"],
-            item["status"],
-            item["freshness"],
-            item["summary"],
-            item["relative_path"],
+            rich_escape(str(item["id"])),
+            rich_escape(str(item["category"])),
+            rich_escape(str(item["status"])),
+            rich_escape(str(item["freshness"])),
+            rich_escape(str(item["summary"])),
+            rich_escape(str(item["relative_path"])),
         )
     console.print(table)
 
@@ -403,11 +409,11 @@ def memory_search_cmd(
     table.add_column("Provenance", style="dim")
     for hit in results:
         table.add_row(
-            hit["id"],
-            hit["category"],
-            hit["freshness"],
-            hit["summary"],
-            f"{hit['provenance']} ({hit['confidence']})",
+            rich_escape(str(hit["id"])),
+            rich_escape(str(hit["category"])),
+            rich_escape(str(hit["freshness"])),
+            rich_escape(str(hit["summary"])),
+            rich_escape(f"{hit['provenance']} ({hit['confidence']})"),
         )
     console.print(table)
 
@@ -469,8 +475,8 @@ def memory_verify_cmd(
         return
 
     console.print(
-        f"[bold green]✓ Verified memory:[/bold green] [cyan]{res['id']}[/cyan] "
-        f"(freshness: [yellow]{res['freshness']}[/yellow], verified_at: {res['verified_at']})"
+        f"[bold green]✓ Verified memory:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan] "
+        f"(freshness: [yellow]{rich_escape(str(res['freshness']))}[/yellow], verified_at: {rich_escape(str(res['verified_at']))})"
     )
 
 
@@ -494,7 +500,7 @@ def memory_archive_cmd(
         return
 
     console.print(
-        f"[bold green]✓ Archived memory:[/bold green] [cyan]{res['id']}[/cyan] -> [dim]{res['relative_path']}[/dim]"
+        f"[bold green]✓ Archived memory:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan] -> [dim]{rich_escape(str(res['relative_path']))}[/dim]"
     )
 
 
@@ -591,6 +597,6 @@ def memory_promote_cmd(
         return
 
     console.print(
-        f"[bold green]✓ Promoted memory:[/bold green] [cyan]{res['id']}[/cyan] -> [bold]{res['promoted_to']}[/bold] "
-        f"([dim]{res['relative_path']}[/dim])"
+        f"[bold green]✓ Promoted memory:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan] -> [bold]{rich_escape(str(res['promoted_to']))}[/bold] "
+        f"([dim]{rich_escape(str(res['relative_path']))}[/dim])"
     )

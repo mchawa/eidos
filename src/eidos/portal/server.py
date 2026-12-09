@@ -254,6 +254,7 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
     _cached_portal_data: dict[str, Any] | None = None
     _cached_portal_json_bytes: bytes | None = None
     _cached_portal_gzip_bytes: bytes | None = None
+    _cached_portal_bundle: tuple[tuple[str, int, int, int], dict[str, Any], bytes, bytes] | None = None
     _cached_validation_key: tuple[str, int, int, int] | None = None
     _cached_validation_res: dict[str, Any] | None = None
     _cached_drift_key: tuple[str, int, int, int] | None = None
@@ -353,24 +354,24 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
     def _get_cached_portal_bundle(self) -> tuple[dict[str, Any], bytes, bytes]:
         snap = (str(self.eidos_dir.resolve()), *_compute_eidos_mtime_snapshot(self.eidos_dir))
         with EidosPortalHandler._portal_data_lock:
+            bundle = EidosPortalHandler._cached_portal_bundle
             if (
-                EidosPortalHandler._cache_key == snap
-                and EidosPortalHandler._cached_portal_data is not None
-                and EidosPortalHandler._cached_portal_json_bytes is not None
-                and EidosPortalHandler._cached_portal_gzip_bytes is not None
+                bundle is not None
+                and bundle[0] == snap
+                and EidosPortalHandler._cache_key == snap
+                and EidosPortalHandler._cached_portal_data is bundle[1]
             ):
-                return (
-                    EidosPortalHandler._cached_portal_data,
-                    EidosPortalHandler._cached_portal_json_bytes,
-                    EidosPortalHandler._cached_portal_gzip_bytes,
-                )
+                return (bundle[1], bundle[2], bundle[3])
             data = get_portal_data(self.eidos_dir)
             raw_bytes = orjson.dumps(data, default=str, option=orjson.OPT_NON_STR_KEYS)
             gz_bytes = gzip.compress(raw_bytes, compresslevel=5)
+            # Publish the immutable (snap, data, raw_bytes, gz_bytes) tuple atomically after updating
+            # legacy attributes so lock-free readers can never observe a torn (key, data) pair.
             EidosPortalHandler._cached_portal_data = data
             EidosPortalHandler._cached_portal_json_bytes = raw_bytes
             EidosPortalHandler._cached_portal_gzip_bytes = gz_bytes
             EidosPortalHandler._cache_key = snap
+            EidosPortalHandler._cached_portal_bundle = (snap, data, raw_bytes, gz_bytes)
             return (data, raw_bytes, gz_bytes)
 
     def _get_cached_portal_data(self) -> dict[str, Any]:
@@ -386,13 +387,15 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 and EidosPortalHandler._cached_validation_res is not None
             ):
                 return EidosPortalHandler._cached_validation_res
-            cached_data = EidosPortalHandler._cached_portal_data
+            bundle = EidosPortalHandler._cached_portal_bundle
             if (
-                EidosPortalHandler._cache_key == snap
-                and cached_data is not None
-                and isinstance(cached_data.get("validation"), dict)
+                bundle is not None
+                and bundle[0] == snap
+                and EidosPortalHandler._cache_key is not None
+                and EidosPortalHandler._cached_portal_data is not None
+                and isinstance(bundle[1].get("validation"), dict)
             ):
-                res = dict(cached_data["validation"])
+                res = dict(bundle[1]["validation"])
                 EidosPortalHandler._cached_validation_key = snap
                 EidosPortalHandler._cached_validation_res = res
                 return res
@@ -730,6 +733,7 @@ def run_portal_server(
     """Launch the Eidos Living Web Portal HTTP server."""
     target_dir, _ = _resolve_portal_roots(eidos_dir)
     if EidosPortalHandler.eidos_dir != target_dir:
+        EidosPortalHandler._cached_portal_bundle = None
         EidosPortalHandler._cache_key = None
         EidosPortalHandler._cached_portal_data = None
         EidosPortalHandler._cached_portal_json_bytes = None

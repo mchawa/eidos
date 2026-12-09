@@ -323,7 +323,7 @@ def _append_actor_edge(
 ) -> str:
     """Append a sanitized actor-to-entrypoint Mermaid edge and return the target node ID."""
     ep_node = str(ep["id"]).replace("-", "_")
-    clean_l = label.replace('"', "'")
+    clean_l = label.replace("\n", " ").replace("|", "/").replace('"', "'")
     actor_edge_lines.append(f'  {actor_node} ==>|"{clean_l}"| {ep_node}')
     return ep_node
 
@@ -531,7 +531,7 @@ def _generate_c4_containers_mermaid(
             else:
                 edge_label = "Integrates With"
 
-            clean_edge_l = edge_label.replace('"', "'")
+            clean_edge_l = edge_label.replace("\n", " ").replace("|", "/").replace('"', "'")
             ext_edge_lines.append(f'  {c_node} -.->|"{clean_edge_l}"| {ext_node_id}')
 
     if ext_service_nodes:
@@ -615,7 +615,7 @@ def _generate_c4_containers_mermaid(
             else:
                 label = "Depends On"
 
-            clean_l = label.replace('"', "'")
+            clean_l = label.replace("\n", " ").replace("|", "/").replace('"', "'")
             container_edge_lines.append(f'  {src_node} -->|"{clean_l}"| {tgt_node}')
 
     # Fallback if no container dependencies were declared in frontmatter
@@ -746,9 +746,85 @@ def _generate_c4_component_mermaid(
     return "\n".join(lines)
 
 
+_STATE_MERMAID_RESERVED_IDS: frozenset[str] = frozenset(
+    {
+        "accdescr",
+        "acctitle",
+        "as",
+        "call",
+        "class",
+        "classdef",
+        "click",
+        "default",
+        "direction",
+        "end",
+        "hide",
+        "href",
+        "left",
+        "note",
+        "right",
+        "scale",
+        "state",
+        "statediagram",
+        "style",
+        "title",
+        "width",
+    }
+)
+
+_SEQUENCE_MERMAID_RESERVED_IDS: frozenset[str] = frozenset(
+    {
+        "accdescr",
+        "acctitle",
+        "activate",
+        "actor",
+        "alt",
+        "and",
+        "as",
+        "autonumber",
+        "box",
+        "break",
+        "create",
+        "critical",
+        "deactivate",
+        "destroy",
+        "details",
+        "else",
+        "end",
+        "left",
+        "link",
+        "links",
+        "loop",
+        "note",
+        "off",
+        "opt",
+        "option",
+        "over",
+        "par",
+        "par_over",
+        "participant",
+        "properties",
+        "rect",
+        "right",
+        "sequencediagram",
+        "title",
+    }
+)
+
+
 def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transitions: list[dict[str, Any]]) -> str:
     """Generate Mermaid stateDiagram-v2 syntax for screen state transitions with humanized labels."""
-    clean_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(screen_id or "screen"))
+
+    def _sanitize_state_id(raw_val: Any, fallback_idx: int = 0) -> str:
+        raw_str = str(raw_val or "").strip()
+        cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", raw_str).strip("_")
+        if not cleaned:
+            return f"state_{fallback_idx}"
+        if cleaned.lower() in _STATE_MERMAID_RESERVED_IDS or cleaned[0].isdigit():
+            return f"st_{cleaned}"
+        return cleaned
+
+    clean_id = _sanitize_state_id(screen_id or "screen", 0)
     lines = ["stateDiagram-v2", "  direction LR"]
     if not states:
         display_screen = html.escape(_humanize_token(screen_id) or "Screen", quote=True).replace('"', "'")
@@ -756,28 +832,39 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
         lines.append(f"  [*] --> {clean_id}")
         return "\n".join(lines)
 
-    def _sanitize_state_id(raw_val: Any, fallback_idx: int = 0) -> str:
-        raw_str = str(raw_val or "").strip()
-        cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", raw_str).strip("_")
-        return cleaned or f"state_{fallback_idx}"
-
     state_names: list[str] = []
-    declared: set[str] = set()
+    raw_to_sid: dict[str, str] = {}
+    used_sids: set[str] = set()
     for idx, s in enumerate(states):
         raw_name = (s.get("name") or s.get("id") or f"state_{idx}") if isinstance(s, dict) else (s or f"state_{idx}")
-        sid = _sanitize_state_id(raw_name, idx)
+        raw_key = str(raw_name).strip()
+        if raw_key in raw_to_sid:
+            state_names.append(raw_to_sid[raw_key])
+            continue
+        base_sid = _sanitize_state_id(raw_name, idx)
+        sid = base_sid
+        suffix_n = 2
+        while sid in used_sids:
+            sid = f"{base_sid}_{suffix_n}"
+            suffix_n += 1
+        used_sids.add(sid)
+        raw_to_sid[raw_key] = sid
         state_names.append(sid)
-        if sid not in declared:
-            declared.add(sid)
-            human_label = html.escape(_humanize_token(str(raw_name)) or sid, quote=True).replace('"', "'")
-            lines.append(f'  state "{human_label}" as {sid}')
+        human_label = html.escape(_humanize_token(str(raw_name)) or sid, quote=True).replace('"', "'")
+        lines.append(f'  state "{human_label}" as {sid}')
 
     lines.append(f"  [*] --> {state_names[0]}")
     for t in transitions or []:
         if not isinstance(t, dict):
             continue
-        src = _sanitize_state_id(t.get("from_state") or state_names[0], 0)
-        dst = _sanitize_state_id(t.get("to_state") or state_names[-1], len(state_names) - 1)
+        raw_src = str(t.get("from_state") or "").strip()
+        raw_dst = str(t.get("to_state") or "").strip()
+        src = (raw_to_sid.get(raw_src) or _sanitize_state_id(raw_src, 0)) if raw_src else state_names[0]
+        dst = (
+            (raw_to_sid.get(raw_dst) or _sanitize_state_id(raw_dst, len(state_names) - 1))
+            if raw_dst
+            else state_names[-1]
+        )
         trigger = html.escape(str(t.get("action") or "action").replace("\n", " "), quote=True)
         lines.append(f"  {src} --> {dst}: {trigger}")
 
@@ -795,26 +882,26 @@ _UNSAFE_MERMAID_CLICK_STMT_RE = re.compile(
 
 
 def _split_mermaid_statements(line: str) -> list[str]:
-    """Split a Mermaid line on unquoted ';' delimiters while preserving quoted strings."""
+    """Split a Mermaid line on unquoted ';' delimiters while preserving double-quoted strings."""
     parts: list[str] = []
     cur: list[str] = []
-    in_q: str | None = None
+    in_q = False
     i = 0
     n = len(line)
     while i < n:
         ch = line[i]
-        if in_q is not None:
+        if in_q:
             cur.append(ch)
             if ch == "\\" and i + 1 < n:
                 cur.append(line[i + 1])
                 i += 2
                 continue
-            if ch == in_q:
-                in_q = None
+            if ch == '"':
+                in_q = False
             i += 1
             continue
-        if ch in ('"', "'"):
-            in_q = ch
+        if ch == '"':
+            in_q = True
             cur.append(ch)
         elif ch == ";":
             cur_s = "".join(cur)
@@ -923,6 +1010,8 @@ def _extract_or_generate_flow_mermaid(
         used_pids: set[str] = set()
         for idx, p in enumerate(participants):
             base_pid = re.sub(r"[^a-zA-Z0-9_]", "_", p).strip("_") or f"Client_{idx + 1}"
+            if base_pid.lower() in _SEQUENCE_MERMAID_RESERVED_IDS or base_pid[0].isdigit():
+                base_pid = f"clt_{base_pid}"
             p_clean = base_pid
             suffix_n = 2
             while p_clean in used_pids:

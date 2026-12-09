@@ -29,10 +29,51 @@ from eidos.core.index.storage import (
 from eidos.core.spec.models import resolve_entity_prefix_meta
 from eidos.core.workspace.project import (
     _POLYGLOT_TEST_CODE_EXTS,
+    expand_brace_globs,
     extract_entity_paths,
     match_path_pattern,
     normalize_rel_path,
 )
+
+_NON_PATH_SYMBOL_KINDS: frozenset[str] = frozenset(
+    {
+        "class",
+        "function",
+        "method",
+        "interface",
+        "struct",
+        "enum",
+        "type",
+        "constant",
+        "variable",
+        "property",
+        "enum_case",
+    }
+)
+
+_DOUBLE_COLON_QUAL_SQL = (
+    "file_path LIKE '%.php' "
+    "OR file_path LIKE '%.rs' "
+    "OR file_path LIKE '%.cpp' "
+    "OR file_path LIKE '%.cc' "
+    "OR file_path LIKE '%.cxx' "
+    "OR file_path LIKE '%.hpp' "
+    "OR file_path LIKE '%.hxx' "
+    "OR file_path LIKE '%.hh' "
+    "OR file_path LIKE '%.h' "
+    "OR (file_path LIKE '%.rb' AND kind = 'constant')"
+)
+
+
+def _alternate_qualified_symbol(sym: str) -> str:
+    """Return the alternate qualified separator form (``::`` <-> ``.`` on the last segment) for ``sym``."""
+    if "::" in sym:
+        parent, leaf = sym.rsplit("::", 1)
+        return f"{parent}.{leaf}" if (parent and leaf) else sym
+    if "." in sym:
+        parent, leaf = sym.rsplit(".", 1)
+        return f"{parent}::{leaf}" if (parent and leaf) else sym
+    return sym
 
 
 def _resolve_php_fqcn_query(conn: sqlite3.Connection, raw_query: str) -> str | None:
@@ -157,13 +198,16 @@ def resolve_blast_radius_targets(
     matches = resolve_symbol_or_path_in_db(conn, clean_path or raw_q)
     if not matches:
         return []
-    non_path_kinds = {"class", "function", "method", "interface", "struct", "enum", "type", "constant", "variable"}
+    clean_alt = _alternate_qualified_symbol(clean_path)
+    exact_sym_candidates = {clean_path, clean_alt}
     has_exact_symbol = any(
-        m.get("kind") in non_path_kinds and str(m.get("symbol") or "") == clean_path for m in matches
+        m.get("kind") in _NON_PATH_SYMBOL_KINDS and str(m.get("symbol") or "") in exact_sym_candidates for m in matches
     )
     if has_exact_symbol:
         matches = [
-            m for m in matches if m.get("kind") not in non_path_kinds or str(m.get("symbol") or "") == clean_path
+            m
+            for m in matches
+            if m.get("kind") not in _NON_PATH_SYMBOL_KINDS or str(m.get("symbol") or "") in exact_sym_candidates
         ]
     has_component = any(m.get("type") == "tech/component" for m in matches)
     if has_component:
@@ -234,7 +278,17 @@ def _extract_symbol_query_targets(
         if not clean or clean.lower().endswith(".adoc") or "/" in clean:
             continue
         if "::" not in clean and Path(clean).suffix.lower() in _FILE_QUERY_EXTS:
-            continue
+            exact_file_row = conn.execute(
+                """
+                SELECT 1 FROM symbol_mappings
+                WHERE symbol = ?
+                  AND kind IN ('source_path', 'owned_path', 'inferred_path', 'specification_file', 'test_binding')
+                LIMIT 1;
+                """,
+                (clean,),
+            ).fetchone()
+            if exact_file_row is not None:
+                continue
         if "::" in clean or "." in clean:
             sep = "::" if "::" in clean else "."
             parent, leaf = clean.rsplit(sep, 1)
@@ -555,14 +609,31 @@ def execute_incoming_references(
     target = target_id_or_path.strip().replace("\\", "/")
     while target.startswith("./"):
         target = target[2:]
+    target_clean = target.strip("/")
+    esc_target = escape_sql_like(target_clean)
     row = conn.execute(
         """
-        SELECT doc_id FROM indexed_files
-        WHERE (rel_path = ? OR 'eidos/' || rel_path = ? OR rel_path = 'eidos/' || ?)
+        SELECT doc_id,
+               CASE
+                   WHEN LOWER(rel_path) = LOWER(?)
+                     OR LOWER('eidos/' || rel_path) = LOWER(?)
+                     OR LOWER(rel_path) = LOWER('eidos/' || ?)
+                   THEN 1
+                   ELSE 0
+               END AS is_exact
+        FROM indexed_files
+        WHERE (
+            LOWER(rel_path) = LOWER(?)
+            OR LOWER('eidos/' || rel_path) = LOWER(?)
+            OR LOWER(rel_path) = LOWER('eidos/' || ?)
+            OR LOWER(rel_path) LIKE '%/' || LOWER(?) ESCAPE '\\'
+        )
           AND doc_type NOT IN ('code/source', 'code/test')
+          AND doc_id IS NOT NULL AND doc_id != ''
+        ORDER BY is_exact DESC, length(rel_path) ASC
         LIMIT 1;
         """,
-        (target, target, target),
+        (target_clean, target_clean, target_clean, target_clean, target_clean, target_clean, esc_target),
     ).fetchone()
     if row and row["doc_id"]:
         target = row["doc_id"]
@@ -626,14 +697,49 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     php_fqcn = _resolve_php_fqcn_query(conn, query)
     if php_fqcn is not None:
         clean = php_fqcn
+        is_explicit_path = False
         is_file_query = False
     else:
         clean = query.strip().replace("\\", "/")
         while clean.startswith("./"):
             clean = clean[2:]
-        is_file_query = "::" not in clean and ("/" in clean or Path(clean).suffix.lower() in _FILE_QUERY_EXTS)
+        is_explicit_path = "::" not in clean and "/" in clean
+        is_file_query = is_explicit_path or ("::" not in clean and Path(clean).suffix.lower() in _FILE_QUERY_EXTS)
 
+    clean_alt = _alternate_qualified_symbol(clean)
     esc_sym = "replace(replace(replace(s.symbol, '\\', '\\\\'), '%', '\\%'), '_', '\\_')"
+
+    def _run_symbol_query() -> list[sqlite3.Row]:
+        cursor.execute(
+            f"""
+            WITH all_mappings(symbol, entity_id, kind) AS (
+                SELECT symbol, entity_id, kind FROM symbol_mappings
+                UNION
+                SELECT symbol, entity_id, kind FROM code_symbols WHERE kind NOT IN ('import', 'namespace') AND is_test = 0
+                UNION
+                SELECT parent_symbol || CASE WHEN {_DOUBLE_COLON_QUAL_SQL} THEN '::' ELSE '.' END || symbol,
+                       entity_id,
+                       CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END
+                FROM code_symbols
+                WHERE kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request') AND is_test = 0 AND parent_symbol != ''
+            )
+            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
+            FROM all_mappings s
+            JOIN entities e ON e.id = s.entity_id
+            WHERE s.symbol = ?
+               OR s.symbol = ?
+               OR (? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
+               OR (? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
+               OR ((? LIKE '%.' || {esc_sym} ESCAPE '\\' OR ? LIKE '%::' || {esc_sym} ESCAPE '\\')
+                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case'))
+               OR (? LIKE {esc_sym} || '%' ESCAPE '\\' AND s.kind = 'test_binding')
+            ORDER BY CASE WHEN s.symbol IN (?, ?) THEN 0 ELSE 1 END, length(s.symbol) DESC, s.entity_id ASC
+            LIMIT 25;
+            """,
+            (clean, clean_alt, clean, clean, clean, clean, clean, clean, clean_alt),
+        )
+        return list(cursor.fetchall())
+
     if is_file_query:
         cursor.execute(
             f"""
@@ -649,36 +755,51 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
             """,
             (clean, clean, clean, clean, clean),
         )
+        raw_rows = list(cursor.fetchall())
     else:
-        cursor.execute(
-            f"""
-            WITH all_mappings(symbol, entity_id, kind) AS (
-                SELECT symbol, entity_id, kind FROM symbol_mappings
-                UNION
-                SELECT symbol, entity_id, kind FROM code_symbols WHERE kind NOT IN ('import', 'namespace') AND is_test = 0
-                UNION
-                SELECT parent_symbol || CASE WHEN file_path LIKE '%.php' OR (file_path LIKE '%.rb' AND kind = 'constant') THEN '::' ELSE '.' END || symbol,
-                       entity_id,
-                       CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END
-                FROM code_symbols
-                WHERE kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request') AND is_test = 0 AND parent_symbol != ''
-            )
-            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
-            FROM all_mappings s
-            JOIN entities e ON e.id = s.entity_id
-            WHERE s.symbol = ?
-               OR (? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
-               OR (? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
-               OR ((? LIKE '%.' || {esc_sym} ESCAPE '\\' OR ? LIKE '%::' || {esc_sym} ESCAPE '\\')
-                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type'))
-               OR (? LIKE {esc_sym} || '%' ESCAPE '\\' AND s.kind = 'test_binding')
-            ORDER BY CASE WHEN s.symbol = ? THEN 0 ELSE 1 END, length(s.symbol) DESC, s.entity_id ASC
-            LIMIT 25;
-            """,
-            (clean, clean, clean, clean, clean, clean, clean),
-        )
+        raw_rows = _run_symbol_query()
 
-    raw_rows = cursor.fetchall()
+    glob_scored_matches: list[tuple[int, dict[str, Any]]] = []
+    if is_file_query or "*" in clean:
+        cursor.execute(
+            """
+            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
+            FROM symbol_mappings s
+            JOIN entities e ON e.id = s.entity_id
+            WHERE s.kind IN ('owned_path', 'inferred_path')
+               OR (s.kind = 'package_path' AND instr(s.symbol, '{') > 0);
+            """
+        )
+        for row in cursor.fetchall():
+            score = max((match_path_pattern(clean, pat) for pat in expand_brace_globs(str(row["symbol"]))), default=0)
+            if score > 0:
+                glob_scored_matches.append(
+                    (
+                        score,
+                        {
+                            "symbol": row["symbol"],
+                            "entity_id": row["entity_id"],
+                            "kind": row["kind"],
+                            "type": row["type"],
+                            "title": row["title"],
+                            "file_path": row["file_path"],
+                            "_data_json": row["data_json"],
+                        },
+                    )
+                )
+
+    # Slash-less queries whose suffix happens to match _FILE_QUERY_EXTS (e.g. 'Response.json', 'Worker.go')
+    # fall through to code_symbols only when an exact qualified symbol matches.
+    if is_file_query and not is_explicit_path and not raw_rows:
+        sym_fallback_rows = _run_symbol_query()
+        exact_sym_set = {clean, clean_alt}
+        if any(
+            r["kind"] in _NON_PATH_SYMBOL_KINDS and str(r["symbol"] or "") in exact_sym_set for r in sym_fallback_rows
+        ):
+            raw_rows = sym_fallback_rows
+            glob_scored_matches = []
+            is_file_query = False
+
     pkg_prefix_lengths = [
         len(str(r["symbol"]).rstrip("/"))
         for r in raw_rows
@@ -707,33 +828,17 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
         else:
             exact_or_direct.append(item)
 
-    glob_scored_matches: list[tuple[int, dict[str, Any]]] = []
-    if is_file_query or "*" in clean:
-        cursor.execute(
-            """
-            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
-            FROM symbol_mappings s
-            JOIN entities e ON e.id = s.entity_id
-            WHERE s.kind IN ('owned_path', 'inferred_path');
-            """
-        )
-        for row in cursor.fetchall():
-            score = match_path_pattern(clean, row["symbol"])
-            if score > 0:
-                glob_scored_matches.append(
-                    (
-                        score,
-                        {
-                            "symbol": row["symbol"],
-                            "entity_id": row["entity_id"],
-                            "kind": row["kind"],
-                            "type": row["type"],
-                            "title": row["title"],
-                            "file_path": row["file_path"],
-                            "_data_json": row["data_json"],
-                        },
-                    )
-                )
+    if not is_file_query and ("::" in clean or "." in clean):
+        exact_sym_set = {clean, clean_alt}
+        if any(
+            item["kind"] in _NON_PATH_SYMBOL_KINDS and str(item["symbol"] or "") in exact_sym_set
+            for item in exact_or_direct
+        ):
+            exact_or_direct = [
+                item
+                for item in exact_or_direct
+                if item["kind"] not in _NON_PATH_SYMBOL_KINDS or str(item["symbol"] or "") in exact_sym_set
+            ]
 
     combined_pattern_matches = pkg_prefix_items + glob_scored_matches
     if combined_pattern_matches:
@@ -816,10 +921,11 @@ def query_spec_catalog_in_db(
         ):
             continue
 
-        if rel_fp.startswith("eidos/") and eidos_dir.name == "eidos":
-            p = eidos_dir / rel_fp[6:]
-        elif repo_root is not None and (repo_root / rel_fp).exists():
+        spec_dir_prefix = f"{eidos_dir.name}/"
+        if repo_root is not None and (repo_root / rel_fp).exists():
             p = repo_root / rel_fp
+        elif eidos_dir.name and rel_fp.startswith(spec_dir_prefix):
+            p = eidos_dir / rel_fp[len(spec_dir_prefix) :]
         else:
             p = eidos_dir / rel_fp
 
@@ -1175,7 +1281,8 @@ def compute_governance_health(
         data = parse_json_dict(r["data_json"])
 
         if etype in ("tech/container", "tech/component"):
-            owned_patterns.extend(extract_entity_paths(data))
+            for raw_pat in extract_entity_paths(data):
+                owned_patterns.extend(expand_brace_globs(raw_pat))
             is_component = etype == "tech/component"
             if is_component:
                 comp_total += 1

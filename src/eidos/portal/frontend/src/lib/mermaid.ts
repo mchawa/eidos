@@ -48,23 +48,23 @@ function cleanupOrphanMermaidErrorNodes(uniqueId: string): void {
 function splitMermaidStatements(line: string): string[] {
   const parts: string[] = [];
   let cur = "";
-  let inQuote: string | null = null;
+  let inQuote = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
-    if (inQuote !== null) {
+    if (inQuote) {
       cur += ch;
       if (ch === "\\" && i + 1 < line.length) {
         cur += line[i + 1];
         i += 1;
         continue;
       }
-      if (ch === inQuote) {
-        inQuote = null;
+      if (ch === '"') {
+        inQuote = false;
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      inQuote = ch;
+    if (ch === '"') {
+      inQuote = true;
       cur += ch;
     } else if (ch === ";") {
       // Do not split on HTML/Mermaid entity terminators like `&amp;` or `#59;`

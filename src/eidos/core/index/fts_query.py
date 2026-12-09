@@ -464,8 +464,17 @@ def find_symbol_in_db(
         return []
     cursor = conn.cursor()
     q_alt = q_norm.replace("-", "_") if "-" in q_norm else q_norm.replace("_", "-")
+    if "::" in q_norm:
+        p_part, s_part = q_norm.rsplit("::", 1)
+        q_sep_alt = f"{p_part}.{s_part}" if p_part and s_part else q_norm
+    elif "." in q_norm:
+        p_part, s_part = q_norm.rsplit(".", 1)
+        q_sep_alt = f"{p_part}::{s_part}" if p_part and s_part else q_norm
+    else:
+        q_sep_alt = q_norm
     q_norm_like = f"%{_escape_like(q_norm)}%"
     q_alt_like = f"%{_escape_like(q_alt)}%"
+    q_sep_alt_like = f"%{_escape_like(q_sep_alt)}%"
     cursor.execute(
         """
         WITH all_mappings(symbol, entity_id, kind, is_test) AS (
@@ -473,7 +482,20 @@ def find_symbol_in_db(
             UNION
             SELECT symbol, entity_id, kind, is_test FROM code_symbols WHERE kind NOT IN ('import', 'namespace')
             UNION
-            SELECT parent_symbol || CASE WHEN file_path LIKE '%.php' OR (file_path LIKE '%.rb' AND kind = 'constant') THEN '::' ELSE '.' END || symbol,
+            SELECT parent_symbol || CASE
+                       WHEN file_path LIKE '%.php'
+                         OR file_path LIKE '%.rs'
+                         OR file_path LIKE '%.cpp'
+                         OR file_path LIKE '%.cc'
+                         OR file_path LIKE '%.cxx'
+                         OR file_path LIKE '%.hpp'
+                         OR file_path LIKE '%.hxx'
+                         OR file_path LIKE '%.hh'
+                         OR file_path LIKE '%.h'
+                         OR (file_path LIKE '%.rb' AND kind = 'constant')
+                       THEN '::'
+                       ELSE '.'
+                   END || symbol,
                    entity_id,
                    CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END,
                    is_test
@@ -487,16 +509,18 @@ def find_symbol_in_db(
           AND (
               s.symbol = ?
               OR s.symbol = ?
+              OR s.symbol = ?
+              OR s.symbol LIKE ? ESCAPE '\\'
               OR s.symbol LIKE ? ESCAPE '\\'
               OR s.symbol LIKE ? ESCAPE '\\'
           )
-        ORDER BY CASE WHEN s.symbol IN (?, ?) THEN 0 ELSE 1 END, s.is_test ASC, length(s.symbol) ASC, s.symbol ASC
+        ORDER BY CASE WHEN s.symbol IN (?, ?, ?) THEN 0 ELSE 1 END, s.is_test ASC, length(s.symbol) ASC, s.symbol ASC
         LIMIT ?;
         """,
-        (q_norm, q_alt, q_norm_like, q_alt_like, q_norm, q_alt, limit),
+        (q_norm, q_alt, q_sep_alt, q_norm_like, q_alt_like, q_sep_alt_like, q_norm, q_alt, q_sep_alt, limit),
     )
     results: list[dict[str, Any]] = []
-    seen_loc_keys: set[tuple[str, str, str, int]] = set()
+    seen_loc_keys: set[tuple[str, str, str, int, str, str]] = set()
     for r in cursor.fetchall():
         is_test_flag = bool(r["is_test"])
         rk = str(r["kind"] or "")
@@ -522,8 +546,23 @@ def find_symbol_in_db(
             [] if rk in _NON_AST_SYMBOL_KINDS else resolve_symbol_locations_in_db(conn, r["entity_id"], rk, r["symbol"])
         )
         if locations:
+            sym_str = str(r["symbol"] or "")
             for loc in locations:
-                loc_key = (r["entity_id"], rk, str(loc.get("file") or ""), int(loc.get("line_start") or 0))
+                parent_str = str(loc.get("parent_symbol") or "")
+                if parent_str and sym_str.startswith(f"{parent_str}::"):
+                    bare_sym = sym_str[len(parent_str) + 2 :]
+                elif parent_str and sym_str.startswith(f"{parent_str}."):
+                    bare_sym = sym_str[len(parent_str) + 1 :]
+                else:
+                    bare_sym = sym_str
+                loc_key = (
+                    str(r["entity_id"] or ""),
+                    rk,
+                    str(loc.get("file") or ""),
+                    int(loc.get("line_start") or 0),
+                    bare_sym.lower(),
+                    parent_str.lower(),
+                )
                 if loc_key not in seen_loc_keys:
                     seen_loc_keys.add(loc_key)
                     row_fp = base["file_path"] or str(loc.get("file") or "")

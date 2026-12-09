@@ -101,6 +101,182 @@ _TS_HTTP_ENDPOINT_HINT_RE = re.compile(
     r"@(?:Controller|Get|Post|Put|Patch|Delete|Options|Head)\b|\.(?:get|post|put|patch|delete|options|head)\s*\("
 )
 _TS_HTTP_REQUEST_HINT_RE = re.compile(r"\b(?:fetch|EventSource|axios|ky|http|httpClient)\b")
+_NAMED_ARG_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", re.DOTALL)
+_TS_NON_ROUTER_RECEIVERS = frozenset(
+    {
+        "axios",
+        "ky",
+        "http",
+        "httpClient",
+        "apiClient",
+        "client",
+        "fetch",
+        "Reflect",
+        "Object",
+        "Map",
+        "Set",
+        "WeakMap",
+        "Headers",
+        "URLSearchParams",
+        "FormData",
+        "formData",
+        "params",
+        "searchParams",
+        "cookies",
+        "headers",
+        "cache",
+        "store",
+        "storage",
+        "localStorage",
+        "sessionStorage",
+        "config",
+        "env",
+        "redis",
+        "db",
+        "knex",
+        "prisma",
+        "ctx",
+        "req",
+        "res",
+        "request",
+        "response",
+    }
+)
+_GO_NON_ROUTER_RECEIVERS = frozenset(
+    {
+        "http",
+        "Header",
+        "Headers",
+        "header",
+        "headers",
+        "Query",
+        "query",
+        "Values",
+        "values",
+        "Form",
+        "form",
+        "PostForm",
+        "Params",
+        "params",
+        "Cookies",
+        "cookies",
+        "cache",
+        "store",
+        "kv",
+        "db",
+        "redis",
+        "rdb",
+        "memcache",
+        "map",
+        "dict",
+        "registry",
+        "config",
+        "cfg",
+        "viper",
+        "env",
+        "flag",
+        "flags",
+        "os",
+        "ctx",
+        "context",
+        "req",
+        "request",
+        "resp",
+        "response",
+        "client",
+        "httpClient",
+        "resty",
+    }
+)
+
+
+def _skip_parens_backward(text: str, close_paren_idx: int) -> int:
+    """Return index of matching ``(`` scanning backward from ``text[close_paren_idx] == ')'``, or ``-1``."""
+    depth = 0
+    in_q: str | None = None
+    i = close_paren_idx
+    while i >= 0:
+        ch = text[i]
+        if in_q is not None:
+            if ch == in_q:
+                bs = 0
+                k = i - 1
+                while k >= 0 and text[k] == "\\":
+                    bs += 1
+                    k -= 1
+                if bs % 2 == 0:
+                    in_q = None
+            i -= 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            i -= 1
+            continue
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+        i -= 1
+    return -1
+
+
+def _resolve_ts_chain_receiver(cleaned: str, dot_pos: int) -> tuple[str, str] | None:
+    """Resolve ``(full_receiver, leaf_receiver)`` before ``cleaned[dot_pos] == '.'`` (supporting multiline, ``this.router``, and chains)."""
+    j = dot_pos - 1
+    for _ in range(12):
+        while j >= 0 and cleaned[j] in " \t\r\n":
+            j -= 1
+        if j < 0:
+            return None
+        if cleaned[j] == ")":
+            open_p = _skip_parens_backward(cleaned, j)
+            if open_p < 0:
+                return None
+            k = open_p - 1
+            while k >= 0 and cleaned[k] in " \t\r\n":
+                k -= 1
+            if k < 0 or not (cleaned[k].isalnum() or cleaned[k] in "_$"):
+                return None
+            ident_end = k + 1
+            while k >= 0 and (cleaned[k].isalnum() or cleaned[k] in "_$"):
+                k -= 1
+            callee = cleaned[k + 1 : ident_end]
+            p = k
+            while p >= 0 and cleaned[p] in " \t\r\n":
+                p -= 1
+            if p >= 0 and cleaned[p] == ".":
+                j = p - 1
+                continue
+            return callee, callee
+        if cleaned[j].isalnum() or cleaned[j] in "_$":
+            segs: list[str] = []
+            cur = j
+            while cur >= 0:
+                end_i = cur + 1
+                while cur >= 0 and (cleaned[cur].isalnum() or cleaned[cur] in "_$"):
+                    cur -= 1
+                seg = cleaned[cur + 1 : end_i]
+                if not seg:
+                    break
+                segs.append(seg)
+                p = cur
+                while p >= 0 and cleaned[p] in " \t\r\n":
+                    p -= 1
+                if p >= 0 and cleaned[p] == ".":
+                    cur = p - 1
+                    while cur >= 0 and cleaned[cur] in " \t\r\n":
+                        cur -= 1
+                    if cur >= 0 and (cleaned[cur].isalnum() or cleaned[cur] in "_$"):
+                        continue
+                break
+            if not segs:
+                return None
+            segs.reverse()
+            return ".".join(segs), segs[-1]
+        return None
+    return None
 
 
 def _extract_polyglot_http_endpoints(
@@ -317,11 +493,29 @@ def _extract_polyglot_http_endpoints(
         class_prefixes: dict[str, str] = {}
         for cls_sym in [s for s in struct_syms if s.kind == "class"]:
             cls_start_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
-            window = cleaned[max(0, cls_start_idx - 240) : cls_start_idx + 180]
-            m_ctrl = re.search(r"@Controller\s*\(\s*([^)]*)\)", window)
+            window = cleaned[max(0, cls_start_idx - 260) : cls_start_idx + 220]
+            m_ctrl = re.search(r"@Controller\s*\(", window)
             if m_ctrl is not None:
-                raw_arg = m_ctrl.group(1).strip()
-                lit, _ = _unquote_str_token(raw_arg) if raw_arg else ("", False)
+                raw_arg, _ = _extract_balanced_call_args(window, m_ctrl.end() - 1)
+                raw_arg = raw_arg.strip()
+                lit, is_t = _unquote_str_token(raw_arg) if raw_arg else ("", False)
+                if lit is not None and is_t:
+                    lit = _expand_template_text(lit, consts)
+                if lit is None and raw_arg.startswith("{"):
+                    inner_obj = raw_arg[1:-1] if raw_arg.endswith("}") else raw_arg[1:]
+                    path_expr = _extract_js_object_prop_value(inner_obj, "path")
+                    if path_expr:
+                        if path_expr.startswith("[") and path_expr.endswith("]"):
+                            arr_items = _split_top_level_args(path_expr[1:-1])
+                            path_expr = arr_items[0].strip() if arr_items else ""
+                        if path_expr:
+                            p_lit, p_is_t = _unquote_str_token(path_expr)
+                            if p_lit is not None:
+                                lit = _expand_template_text(p_lit, consts) if p_is_t else p_lit
+                            elif path_expr in consts:
+                                lit = consts[path_expr]
+                elif lit is None and raw_arg in consts:
+                    lit = consts[raw_arg]
                 class_prefixes[cls_sym.name] = lit or ""
 
         for m_nest in re.finditer(r"@(Get|Post|Put|Patch|Delete|Options|Head)\s*\(\s*([^)]*)\)", cleaned):
@@ -329,7 +523,9 @@ def _extract_polyglot_http_endpoints(
             parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
             if parent_cls and parent_cls in class_prefixes:
                 raw_sub = m_nest.group(2).strip()
-                sub_lit, _ = _unquote_str_token(raw_sub) if raw_sub else ("", False)
+                sub_lit, sub_is_t = _unquote_str_token(raw_sub) if raw_sub else ("", False)
+                if sub_lit is not None and sub_is_t:
+                    sub_lit = _expand_template_text(sub_lit, consts)
                 sub_path = sub_lit or ""
                 full_p = _join_http_paths(class_prefixes[parent_cls], sub_path)
                 _emit(m_nest.group(1), full_p, sub_path or "/", m_nest.start(), m_nest.end())
@@ -347,33 +543,27 @@ def _extract_polyglot_http_endpoints(
             router_mounts[m_use.group(2)] = m_use.group(1).strip("\"'")
 
         for m_ex in re.finditer(
-            r"(?<![.\w$])([A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|options|head)\s*\(",
+            r"\.(get|post|put|patch|delete|options|head)\s*\(",
             cleaned,
         ):
-            obj, verb = m_ex.group(1), m_ex.group(2)
-            if obj in clients or obj in (
-                "axios",
-                "ky",
-                "http",
-                "httpClient",
-                "Reflect",
-                "Object",
-                "Map",
-                "Set",
-                "Headers",
-                "URLSearchParams",
-                "formData",
-                "params",
-                "searchParams",
-                "cookies",
-                "headers",
+            verb = m_ex.group(1)
+            recv = _resolve_ts_chain_receiver(cleaned, m_ex.start())
+            if recv is None:
+                continue
+            full_obj, leaf_obj = recv
+            if (
+                full_obj in clients
+                or leaf_obj in clients
+                or full_obj in _TS_NON_ROUTER_RECEIVERS
+                or leaf_obj in _TS_NON_ROUTER_RECEIVERS
             ):
                 continue
             args_txt, close_idx = _extract_balanced_call_args(cleaned, m_ex.end() - 1)
             args = _split_top_level_args(args_txt)
             if len(args) < 2 or args[-1].lstrip().startswith("{"):
                 continue
-            raw_p = _eval_url_expr(args[0], consts, helpers, router_mounts.get(obj, ""))
+            mount_pref = router_mounts.get(full_obj) or router_mounts.get(leaf_obj, "")
+            raw_p = _eval_url_expr(args[0], consts, helpers, mount_pref)
             if raw_p:
                 lit, _ = _unquote_str_token(args[0])
                 _emit(verb, raw_p, lit or args[0].strip(), m_ex.start(), close_idx)
@@ -394,11 +584,29 @@ def _extract_polyglot_http_endpoints(
             verb, route_p = (m_verb.group(1), m_verb.group(2)) if m_verb else ("GET", pat)
             _emit(verb, normalize_http_route_path(route_p), pat, m_hf.start(), m_hf.end())
         for m_ge in re.finditer(
-            r"\b([A-Za-z_][A-Za-z0-9_]*)\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Get|Post|Put|Patch|Delete|Head|Options)\s*\(\s*\"([^\"]+)\"",
+            r"\b([A-Za-z_][A-Za-z0-9_]*)\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Get|Post|Put|Patch|Delete|Head|Options)\s*\(",
             cleaned,
         ):
-            obj, verb, raw_p = m_ge.group(1), m_ge.group(2), m_ge.group(3)
-            _emit(verb, _join_http_paths(go_groups.get(obj, ""), raw_p), raw_p, m_ge.start(), m_ge.end())
+            obj, verb = m_ge.group(1), m_ge.group(2)
+            if obj not in go_groups and obj in _GO_NON_ROUTER_RECEIVERS:
+                continue
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_ge.end() - 1)
+            if close_idx == -1:
+                continue
+            args = _split_top_level_args(args_txt)
+            if len(args) < 2:
+                continue
+            raw_p, _ = _unquote_str_token(args[0])
+            if raw_p is None:
+                continue
+            if raw_p.startswith(("http://", "https://")):
+                continue
+            if not raw_p.startswith("/") and obj not in go_groups:
+                continue
+            # Reject client calls whose second argument is a string literal (e.g. contentType in http.Post)
+            if _unquote_str_token(args[1])[0] is not None:
+                continue
+            _emit(verb, _join_http_paths(go_groups.get(obj, ""), raw_p), raw_p, m_ge.start(), close_idx)
         return results
 
     # 5. Rust: axum Router::route & actix-web attributes
@@ -430,11 +638,11 @@ def _extract_polyglot_http_endpoints(
                 item = arg.strip()
                 if not item:
                     continue
-                if "=" in item:
-                    k, v = item.split("=", 1)
-                    if k.strip() not in ("value", "path"):
+                m_named = _NAMED_ARG_RE.match(item)
+                if m_named:
+                    if m_named.group(1) not in ("value", "path"):
                         continue
-                    item = v.strip()
+                    item = m_named.group(2).strip()
                 if len(item) >= 2 and ((item[0] == "{" and item[-1] == "}") or (item[0] == "[" and item[-1] == "]")):
                     inner_items = _split_top_level_args(item[1:-1])
                     item = inner_items[0].strip() if inner_items else ""
@@ -474,14 +682,17 @@ def _extract_polyglot_http_endpoints(
             args_s, end_idx = _extract_balanced_call_args(cleaned, m_rm.end() - 1)
             if end_idx == -1:
                 continue
-            m_meth = re.search(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)", args_s)
-            if not m_meth:
+            methods = list(
+                dict.fromkeys(re.findall(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)", args_s))
+            )
+            if not methods:
                 continue
             line_no = cleaned.count("\n", 0, m_rm.start()) + 1
             parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
             sub_p = _extract_spring_mapping_path(args_s)
             full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-            _emit(m_meth.group(1), full_p, sub_p or "/", m_rm.start(), end_idx)
+            for meth in methods:
+                _emit(meth, full_p, sub_p or "/", m_rm.start(), end_idx)
         return results
 
     # 7. C# ASP.NET Core: [Route] + [HttpGet]/[HttpPost] + Minimal APIs MapGet/MapPost

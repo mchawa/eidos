@@ -19,6 +19,7 @@ from eidos.core.index.code_graph import (
 )
 from eidos.core.index.context_globs import (
     _expand_context_file_pattern,
+    _has_wildcard_glob,
 )
 from eidos.core.index.context_globs import (
     _has_glob_magic as _has_glob_magic,
@@ -78,6 +79,7 @@ from eidos.core.index.fts_query import (
 from eidos.core.index.storage import (
     CONFIDENCE_RANK,
     EDGE_PROVENANCE_PRECEDENCE,
+    build_spec_path_resolver,
     escape_sql_like,
     is_active_entity_status,
     is_conn_read_only,
@@ -85,6 +87,7 @@ from eidos.core.index.storage import (
 )
 from eidos.core.index.traversal import resolve_symbol_or_path_in_db
 from eidos.core.workspace.config import load_repo_config_with_errors
+from eidos.core.workspace.project import _safe_resolve_or_none
 
 _TASK_COMPOUND_IDENT_RE = re.compile(
     r"\b(?:"
@@ -388,6 +391,14 @@ def build_tiered_context_slice(
         conn = index._get_connection()
     allow_cache_writes = bool(persist_memory_freshness) and not _is_conn_read_only(conn)
     cursor = conn.cursor()
+    resolve_spec_ref = build_spec_path_resolver(conn)
+
+    def _resolve_entity_ref(raw_val: Any, source_fp: Any = None) -> str:
+        val = str(raw_val or "").strip()
+        if not val:
+            return ""
+        src_str = str(source_fp or "").strip() or None
+        return str(resolve_spec_ref(val, src_str) or "").strip()
 
     def _expand_cap_to_components(cap_ids: list[str], member_reason: str, member_ids: list[str] | None = None) -> None:
         if not cap_ids:
@@ -646,6 +657,7 @@ def build_tiered_context_slice(
     requested_files: list[str] = []
     clean_files: list[str] = []
     seen_clean_files: set[str] = set()
+    resolved_root = index.root.resolve()
     for f in raw_files:
         if not f:
             continue
@@ -653,7 +665,13 @@ def build_tiered_context_slice(
             sub_clean = sub.strip()
             if not sub_clean:
                 continue
-            if _has_glob_magic(sub_clean):
+            is_existing_literal = False
+            if _has_glob_magic(sub_clean) and not _has_wildcard_glob(sub_clean):
+                p_probe = Path(sub_clean)
+                cand_probe = p_probe if p_probe.is_absolute() else (resolved_root / sub_clean.replace("\\", "/"))
+                res_probe = _safe_resolve_or_none(cand_probe)
+                is_existing_literal = res_probe is not None and res_probe.exists()
+            if _has_glob_magic(sub_clean) and not is_existing_literal:
                 norm_pat = sub_clean.replace("\\", "/")
                 while norm_pat.startswith("./"):
                     norm_pat = norm_pat[2:]
@@ -914,8 +932,9 @@ def build_tiered_context_slice(
                 p_data.setdefault("file_path", row["file_path"])
                 matched_policies[row["id"]] = p_data
                 _add_reason(row["id"], f"Owning policy of matched invariant {iid}")
+        inv_fp = inv_data.get("file_path")
         for parent_comp_key in ("component_id", "container_id"):
-            parent_comp = inv_data.get(parent_comp_key)
+            parent_comp = _resolve_entity_ref(inv_data.get(parent_comp_key), inv_fp)
             if parent_comp and parent_comp not in matched_components:
                 row = cursor.execute(
                     "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
@@ -930,7 +949,9 @@ def build_tiered_context_slice(
                     if row["id"] not in direct_cnt_ids:
                         direct_cnt_ids.append(row["id"])
                     _add_reason(row["id"], f"Owning component/container of matched invariant {iid}")
-        parent_uic = inv_data.get("design_component_id")
+        parent_uic = inv_data.get("design_component_id") or (
+            inv_data.get("source_id") if inv_data.get("source_doc_type") == "design/ui-component" else None
+        )
         if parent_uic:
             row = cursor.execute(
                 "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
@@ -978,8 +999,10 @@ def build_tiered_context_slice(
         if cid not in prioritized_direct_cnt_ids:
             prioritized_direct_cnt_ids.append(cid)
         c_data = matched_components.get(cid) or {}
-        parent_cnt = str(c_data.get("container") or "").strip()
+        parent_cnt = _resolve_entity_ref(c_data.get("container"), c_data.get("file_path"))
         if parent_cnt:
+            if c_data.get("container") != parent_cnt:
+                c_data["container"] = parent_cnt
             if parent_cnt not in matched_components:
                 row = cursor.execute(
                     "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
@@ -1007,22 +1030,25 @@ def build_tiered_context_slice(
         direct_cnt_ids = prioritized_direct_cnt_ids
 
     for cid, c_data in list(matched_components.items()):
-        parent_cnt = str(c_data.get("container") or "").strip()
-        if parent_cnt and parent_cnt not in matched_components:
-            row = cursor.execute(
-                "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
-                (parent_cnt,),
-            ).fetchone()
-            if row:
-                cnt_data = orjson.loads(row["data_json"])
-                cnt_data["id"] = row["id"]
-                cnt_data["title"] = row["title"]
-                cnt_data.setdefault("file_path", row["file_path"])
-                matched_components[row["id"]] = cnt_data
-                if row["id"] not in direct_cnt_ids and row["id"] not in expanded_cnt_ids:
-                    expanded_cnt_ids.append(row["id"])
-                _add_reason(row["id"], f"Owning container of {cid}")
-                _record_prov(row["id"], "declared_spec", f"{cid}:container")
+        parent_cnt = _resolve_entity_ref(c_data.get("container"), c_data.get("file_path"))
+        if parent_cnt:
+            if c_data.get("container") != parent_cnt:
+                c_data["container"] = parent_cnt
+            if parent_cnt not in matched_components:
+                row = cursor.execute(
+                    "SELECT id, title, type, domain, file_path, data_json FROM entities WHERE id = ?;",
+                    (parent_cnt,),
+                ).fetchone()
+                if row:
+                    cnt_data = orjson.loads(row["data_json"])
+                    cnt_data["id"] = row["id"]
+                    cnt_data["title"] = row["title"]
+                    cnt_data.setdefault("file_path", row["file_path"])
+                    matched_components[row["id"]] = cnt_data
+                    if row["id"] not in direct_cnt_ids and row["id"] not in expanded_cnt_ids:
+                        expanded_cnt_ids.append(row["id"])
+                    _add_reason(row["id"], f"Owning container of {cid}")
+                    _record_prov(row["id"], "declared_spec", f"{cid}:container")
 
     # 5. Expand 1-hop internal dependencies via graph edges (depends_on, consumes_api)
     primary_cids = list(
@@ -1108,15 +1134,26 @@ def build_tiered_context_slice(
             matched_capabilities.setdefault(row["id"], cap_data)
             direct_edge_cap_ids.add(row["id"])
 
-    domains = {c.get("domain") for c in [matched_components[cid] for cid in primary_cids]}
-    domains.discard("")
-    domains.discard(None)
+    domains: set[str] = set()
+    for cid in primary_cids:
+        c_entry = matched_components[cid]
+        dom_val = _resolve_entity_ref(c_entry.get("domain"), c_entry.get("file_path"))
+        if dom_val:
+            if c_entry.get("domain") != dom_val:
+                c_entry["domain"] = dom_val
+            domains.add(dom_val)
     if domains:
-        domains_json = orjson.dumps(sorted(str(d) for d in domains if d)).decode("utf-8")
+        domains_json = orjson.dumps(sorted(domains)).decode("utf-8")
         cursor.execute(
-            "SELECT id, title, type, domain, file_path, data_json FROM entities "
-            "WHERE type = 'product/capability' AND domain IN (SELECT value FROM json_each(?));",
-            (domains_json,),
+            """
+            SELECT id, title, type, domain, file_path, data_json FROM entities
+            WHERE type = 'product/capability'
+              AND (
+                  domain IN (SELECT value FROM json_each(?))
+                  OR id IN (SELECT source_id FROM edges WHERE rel_type = 'realizes' AND target_id IN (SELECT value FROM json_each(?)))
+              );
+            """,
+            (domains_json, domains_json),
         )
         all_matched_comp_ids = set(matched_components.keys())
         for row in cursor.fetchall():
@@ -1124,10 +1161,13 @@ def build_tiered_context_slice(
             cap_data["id"] = row["id"]
             cap_data["title"] = row["title"]
             cap_data.setdefault("file_path", row["file_path"])
+            cap_dom = _resolve_entity_ref(cap_data.get("domain") or row["domain"], cap_data.get("file_path"))
+            if cap_dom and cap_data.get("domain") != cap_dom:
+                cap_data["domain"] = cap_dom
             if direct_edge_cap_ids and row["id"] not in direct_edge_cap_ids:
                 tech_block = cap_data.get("technical") if isinstance(cap_data.get("technical"), dict) else {}
                 bound_targets = {
-                    str(t)
+                    _resolve_entity_ref(t, cap_data.get("file_path"))
                     for t in (tech_block.get("containers") or []) + (tech_block.get("components") or [])
                     if isinstance(t, str) and t.strip()
                 }
@@ -1238,13 +1278,18 @@ def build_tiered_context_slice(
         collected_decs = collect_component_decisions(comp_entry)
         if collected_decs:
             comp_entry["decisions"] = collected_decs
-        dom_id = str(comp_entry.get("domain") or "").strip()
-        if not dom_id:
-            parent_cnt = str(comp_entry.get("container") or "").strip()
-            if parent_cnt and parent_cnt in matched_components:
-                dom_id = str(matched_components[parent_cnt].get("domain") or "").strip()
-                if dom_id:
-                    comp_entry["domain"] = dom_id
+        comp_fp = comp_entry.get("file_path")
+        parent_cnt = _resolve_entity_ref(comp_entry.get("container"), comp_fp)
+        if parent_cnt and comp_entry.get("container") != parent_cnt:
+            comp_entry["container"] = parent_cnt
+        dom_id = _resolve_entity_ref(comp_entry.get("domain"), comp_fp)
+        if dom_id and comp_entry.get("domain") != dom_id:
+            comp_entry["domain"] = dom_id
+        if not dom_id and parent_cnt and parent_cnt in matched_components:
+            parent_entry = matched_components[parent_cnt]
+            dom_id = _resolve_entity_ref(parent_entry.get("domain"), parent_entry.get("file_path"))
+            if dom_id:
+                comp_entry["domain"] = dom_id
         if dom_id:
             comp_domain_ids.add(dom_id)
 
@@ -1263,7 +1308,7 @@ def build_tiered_context_slice(
             {
                 sid
                 for cid, comp_entry in matched_components.items()
-                for sid in (cid, str(comp_entry.get("container") or "").strip())
+                for sid in (cid, _resolve_entity_ref(comp_entry.get("container"), comp_entry.get("file_path")))
                 if sid
             }
         )
@@ -1306,10 +1351,11 @@ def build_tiered_context_slice(
                     }
 
         for cid, comp_entry in matched_components.items():
-            dom_id = str(comp_entry.get("domain") or "").strip()
+            comp_fp = comp_entry.get("file_path")
+            dom_id = _resolve_entity_ref(comp_entry.get("domain"), comp_fp)
             if dom_id and dom_id in domain_path_by_id:
                 comp_entry.setdefault("domain_path", domain_path_by_id[dom_id])
-            parent_cnt = str(comp_entry.get("container") or "").strip()
+            parent_cnt = _resolve_entity_ref(comp_entry.get("container"), comp_fp)
             merged_design: dict[str, dict[str, str]] = {}
             for sid in (cid, parent_cnt):
                 if sid and sid in design_by_scope:
@@ -1340,7 +1386,8 @@ def build_tiered_context_slice(
             return False
         raw_tech = cap_entry.get("technical")
         tech = raw_tech if isinstance(raw_tech, dict) else {}
-        comp_refs = {str(t).strip() for t in (tech.get("components") or []) if isinstance(t, str)}
+        cap_fp = cap_entry.get("file_path")
+        comp_refs = {_resolve_entity_ref(t, cap_fp) for t in (tech.get("components") or []) if isinstance(t, str)}
         return bool(comp_refs & primary_set)
 
     slice_tech_ids = set(matched_components.keys()) | set(matched_contracts.keys())
@@ -1348,11 +1395,17 @@ def build_tiered_context_slice(
     def _cap_relevance_tuple(cap_entry: dict[str, Any]) -> tuple[int, int, int, int, int, int, str]:
         raw_tech = cap_entry.get("technical")
         tech = raw_tech if isinstance(raw_tech, dict) else {}
-        cnt_refs = [str(t).strip() for t in (tech.get("containers") or []) if isinstance(t, str) and str(t).strip()]
+        cap_fp = cap_entry.get("file_path")
+        cnt_refs = [
+            _resolve_entity_ref(t, cap_fp)
+            for t in (tech.get("containers") or [])
+            if isinstance(t, str) and str(t).strip()
+        ]
         primary_cnt_match = bool(cnt_refs and cnt_refs[0] in primary_set)
         binds_primary_cnt = bool(set(cnt_refs) & primary_set)
         binds_comp = _cap_binds_matched_comp(cap_entry)
-        in_domain = cap_entry.get("domain", "") in domains
+        cap_dom_id = _resolve_entity_ref(cap_entry.get("domain"), cap_fp)
+        in_domain = cap_dom_id in domains
         overlap = 0
         if file_tokens:
             cap_tokens = set(_tokenize_text(str(cap_entry.get("title", "")).replace("_", " ").replace("-", " ")))
@@ -1367,7 +1420,9 @@ def build_tiered_context_slice(
         for key in ("containers", "components", "contracts"):
             raw_refs = tech.get(key)
             if isinstance(raw_refs, list):
-                bound_tech_refs.update(str(t).strip() for t in raw_refs if isinstance(t, str) and str(t).strip())
+                bound_tech_refs.update(
+                    _resolve_entity_ref(t, cap_fp) for t in raw_refs if isinstance(t, str) and str(t).strip()
+                )
         shared_links = len(bound_tech_refs & slice_tech_ids)
         raw_invs = tech.get("invariants")
         inv_count = len(raw_invs) if isinstance(raw_invs, list) else 0
@@ -1488,7 +1543,7 @@ def build_tiered_context_slice(
                     """,
                     (own_json, own_json),
                 ).fetchall():
-                    if sym_fp and not _has_glob_magic(str(sym_fp)):
+                    if sym_fp and not _has_wildcard_glob(str(sym_fp)):
                         norm_sf = _normalize_rel_path(str(sym_fp))
                         if norm_sf:
                             primary_comp_file_set.add(norm_sf)

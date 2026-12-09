@@ -13,23 +13,23 @@ export type HighlightDirection = "all" | "incoming" | "outgoing";
 function splitMermaidLineStatements(line: string): string[] {
   const parts: string[] = [];
   let cur = "";
-  let inQuote: string | null = null;
+  let inQuote = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
-    if (inQuote !== null) {
+    if (inQuote) {
       cur += ch;
       if (ch === "\\" && i + 1 < line.length) {
         cur += line[i + 1];
         i += 1;
         continue;
       }
-      if (ch === inQuote) {
-        inQuote = null;
+      if (ch === '"') {
+        inQuote = false;
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      inQuote = ch;
+    if (ch === '"') {
+      inQuote = true;
       cur += ch;
     } else if (ch === ";") {
       if (/(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
@@ -84,14 +84,15 @@ const MERMAID_KEYWORD_RE =
 const NODE_ID_PATTERN = "[A-Za-z_][A-Za-z0-9_-]*";
 
 // Matches directed Mermaid flowchart edges:
-//   A --> B, A -->|label| B, A -- "label" --> B, A ==> B, A ==>|label| B, A -.-> B, A -. "label" .-> B, A -.->|label| B
+//   A --> B, A -->|label| B, A -->|"label | with pipe"| B, A -- "label" --> B,
+//   A ==> B, A ==>|label| B, A -.-> B, A -. "label" .-> B, A -.->|label| B
 const DIRECTED_EDGE_RE = new RegExp(
   `^(${NODE_ID_PATTERN})(?:\\s*(?:\\[[^\\]]*\\]|\\([^)]*\\)|\\{[^}]*\\}))?\\s*` +
     `(?:` +
     `--\\s*(?:"([^"]*)"|([^>-]+?))\\s*-->|` +
     `==\\s*(?:"([^"]*)"|([^>=]+?))\\s*==>|` +
     `-\\.\\s*(?:"([^"]*)"|([^>.]+?))\\s*\\.->|` +
-    `(?:-->|==>|-.->)(?:\\s*\\|([^|]*)\\|)?` +
+    `(?:-->|==>|-.->)(?:\\s*\\|\\s*(?:"([^"]*)"|([^|]*))\\s*\\|)?` +
     `)\\s*` +
     `(${NODE_ID_PATTERN})(?:\\s*(?:\\[[^\\]]*\\]|\\([^)]*\\)|\\{[^}]*\\}))?`
 );
@@ -122,7 +123,7 @@ export function parseMermaidEdges(source: string): ParsedMermaidDiagram {
       const edgeMatch = DIRECTED_EDGE_RE.exec(stmt);
       if (edgeMatch) {
         const src = edgeMatch[1];
-        const dst = edgeMatch[9];
+        const dst = edgeMatch[10];
         const rawLabel =
           edgeMatch[2] ??
           edgeMatch[3] ??
@@ -130,7 +131,8 @@ export function parseMermaidEdges(source: string): ParsedMermaidDiagram {
           edgeMatch[5] ??
           edgeMatch[6] ??
           edgeMatch[7] ??
-          edgeMatch[8];
+          edgeMatch[8] ??
+          edgeMatch[9];
         const label = rawLabel ? rawLabel.trim().replace(/^"(.*)"$/, "$1") : undefined;
         nodeIds.add(src);
         nodeIds.add(dst);
@@ -549,12 +551,288 @@ export function computeFullPageZoom(svgSize: Size2D, viewportSize: Size2D): numb
   return Number(Math.min(1.5, Math.max(optimalScale, 1.0)).toFixed(2));
 }
 
+export interface RectBox2D {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface AffineMatrix2D {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+const IDENTITY_MATRIX: AffineMatrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+function multiplyAffine(m1: AffineMatrix2D, m2: AffineMatrix2D): AffineMatrix2D {
+  return {
+    a: m1.a * m2.a + m1.c * m2.b,
+    b: m1.b * m2.a + m1.d * m2.b,
+    c: m1.a * m2.c + m1.c * m2.d,
+    d: m1.b * m2.c + m1.d * m2.d,
+    e: m1.a * m2.e + m1.c * m2.f + m1.e,
+    f: m1.b * m2.e + m1.d * m2.f + m1.f,
+  };
+}
+
+function invertAffine(m: AffineMatrix2D): AffineMatrix2D | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) {
+    return null;
+  }
+  return {
+    a: m.d / det,
+    b: -m.b / det,
+    c: -m.c / det,
+    d: m.a / det,
+    e: (m.c * m.f - m.d * m.e) / det,
+    f: (m.b * m.e - m.a * m.f) / det,
+  };
+}
+
+function isFiniteAffine(m: unknown): m is AffineMatrix2D {
+  if (!m || typeof m !== "object") return false;
+  const candidate = m as Record<string, unknown>;
+  return (
+    typeof candidate.a === "number" &&
+    typeof candidate.b === "number" &&
+    typeof candidate.c === "number" &&
+    typeof candidate.d === "number" &&
+    typeof candidate.e === "number" &&
+    typeof candidate.f === "number" &&
+    Number.isFinite(candidate.a) &&
+    Number.isFinite(candidate.b) &&
+    Number.isFinite(candidate.c) &&
+    Number.isFinite(candidate.d) &&
+    Number.isFinite(candidate.e) &&
+    Number.isFinite(candidate.f)
+  );
+}
+
+function parseSvgTransformAttribute(raw: string | null | undefined): AffineMatrix2D {
+  if (!raw || !raw.trim()) return IDENTITY_MATRIX;
+  let result = IDENTITY_MATRIX;
+  const fnRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = fnRe.exec(raw)) !== null) {
+    const op = match[1].toLowerCase();
+    const nums = match[2]
+      .trim()
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map((tok) => Number.parseFloat(tok));
+    if (nums.some((n) => !Number.isFinite(n))) continue;
+
+    if (op === "translate" && nums.length >= 1) {
+      result = multiplyAffine(result, {
+        a: 1,
+        b: 0,
+        c: 0,
+        d: 1,
+        e: nums[0],
+        f: nums[1] ?? 0,
+      });
+    } else if (op === "translatex" && nums.length >= 1) {
+      result = multiplyAffine(result, { a: 1, b: 0, c: 0, d: 1, e: nums[0], f: 0 });
+    } else if (op === "translatey" && nums.length >= 1) {
+      result = multiplyAffine(result, { a: 1, b: 0, c: 0, d: 1, e: 0, f: nums[0] });
+    } else if (op === "scale" && nums.length >= 1) {
+      const sx = nums[0];
+      const sy = nums[1] ?? sx;
+      result = multiplyAffine(result, { a: sx, b: 0, c: 0, d: sy, e: 0, f: 0 });
+    } else if (op === "matrix" && nums.length >= 6) {
+      result = multiplyAffine(result, {
+        a: nums[0],
+        b: nums[1],
+        c: nums[2],
+        d: nums[3],
+        e: nums[4],
+        f: nums[5],
+      });
+    } else if (op === "rotate" && nums.length >= 1) {
+      const rad = (nums[0] * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const rot: AffineMatrix2D = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+      if (nums.length >= 3) {
+        const cx = nums[1];
+        const cy = nums[2];
+        result = multiplyAffine(
+          result,
+          multiplyAffine(
+            { a: 1, b: 0, c: 0, d: 1, e: cx, f: cy },
+            multiplyAffine(rot, { a: 1, b: 0, c: 0, d: 1, e: -cx, f: -cy })
+          )
+        );
+      } else {
+        result = multiplyAffine(result, rot);
+      }
+    } else if (op === "skewx" && nums.length >= 1) {
+      const tan = Math.tan((nums[0] * Math.PI) / 180);
+      result = multiplyAffine(result, { a: 1, b: 0, c: tan, d: 1, e: 0, f: 0 });
+    } else if (op === "skewy" && nums.length >= 1) {
+      const tan = Math.tan((nums[0] * Math.PI) / 180);
+      result = multiplyAffine(result, { a: 1, b: tan, c: 0, d: 1, e: 0, f: 0 });
+    }
+  }
+  return result;
+}
+
+function getSvgViewBoxOrigin(svgEl: SVGSVGElement): { x: number; y: number } {
+  const vbAttr = svgEl.getAttribute("viewBox");
+  if (vbAttr) {
+    const parts = vbAttr
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    if (parts.length >= 4 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return { x: parts[0], y: parts[1] };
+    }
+  }
+  const bv = svgEl.viewBox?.baseVal;
+  if (bv && Number.isFinite(bv.x) && Number.isFinite(bv.y)) {
+    return { x: bv.x, y: bv.y };
+  }
+  return { x: 0, y: 0 };
+}
+
+function getElementToSvgMatrix(svgEl: SVGSVGElement, nodeEl: Element): AffineMatrix2D {
+  const gfx = nodeEl as Partial<SVGGraphicsElement>;
+
+  // 1. Prefer native getScreenCTM() / getCTM() in real browsers (cancels CSS zoom/pan & viewBox)
+  for (const getter of ["getScreenCTM", "getCTM"] as const) {
+    try {
+      const svgFn = svgEl[getter];
+      const nodeFn = gfx[getter];
+      if (typeof svgFn === "function" && typeof nodeFn === "function") {
+        const svgCtm = svgFn.call(svgEl);
+        const nodeCtm = nodeFn.call(gfx);
+        if (isFiniteAffine(svgCtm) && isFiniteAffine(nodeCtm)) {
+          const invSvg = invertAffine(svgCtm);
+          if (invSvg) {
+            return multiplyAffine(invSvg, nodeCtm);
+          }
+        }
+      }
+    } catch {
+      // Fall through to attribute-based matrix composition
+    }
+  }
+
+  // 2. Fallback for jsdom / detached SVGs: compose ancestor `transform` attributes up to svgEl
+  const chain: Element[] = [];
+  let cur: Element | null = nodeEl;
+  while (cur && cur !== svgEl) {
+    chain.push(cur);
+    cur = cur.parentElement;
+  }
+  chain.reverse();
+
+  let matrix = IDENTITY_MATRIX;
+  for (const el of chain) {
+    const attrTransform = el.getAttribute("transform");
+    if (attrTransform) {
+      matrix = multiplyAffine(matrix, parseSvgTransformAttribute(attrTransform));
+    } else {
+      const styleTransform = (el as HTMLElement | SVGElement).style?.transform;
+      if (styleTransform && styleTransform !== "none") {
+        matrix = multiplyAffine(matrix, parseSvgTransformAttribute(styleTransform));
+      }
+    }
+  }
+  return matrix;
+}
+
+/**
+ * Compute an SVG node's bounding box in SVG root viewBox-relative coordinates
+ * (`[0..svgWidth, 0..svgHeight]`), accounting for `transform="translate(x, y)"`, ancestor group
+ * transforms, and non-zero `viewBox` `(minX, minY)` origins.
+ */
+export function getSvgNodeBoxInRootSpace(
+  svgEl: SVGSVGElement | null | undefined,
+  nodeEl: Element | null | undefined
+): RectBox2D | null {
+  if (!svgEl || !nodeEl) return null;
+
+  const gfx = nodeEl as Partial<SVGGraphicsElement>;
+  let localBox: RectBox2D | null = null;
+  if (typeof gfx.getBBox === "function") {
+    try {
+      const bbox = gfx.getBBox();
+      if (
+        bbox &&
+        Number.isFinite(bbox.x) &&
+        Number.isFinite(bbox.y) &&
+        Number.isFinite(bbox.width) &&
+        Number.isFinite(bbox.height)
+      ) {
+        localBox = { x: bbox.x, y: bbox.y, width: bbox.width, height: bbox.height };
+      }
+    } catch {
+      localBox = null;
+    }
+  }
+
+  // Fallback for jsdom SVGs without mocked getBBox: inspect direct shape geometry attributes
+  if (!localBox) {
+    const rect = nodeEl.querySelector("rect");
+    if (rect) {
+      const w = Number.parseFloat(rect.getAttribute("width") || "");
+      const h = Number.parseFloat(rect.getAttribute("height") || "");
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        const rx = Number.parseFloat(rect.getAttribute("x") || "0");
+        const ry = Number.parseFloat(rect.getAttribute("y") || "0");
+        localBox = {
+          x: Number.isFinite(rx) ? rx : 0,
+          y: Number.isFinite(ry) ? ry : 0,
+          width: w,
+          height: h,
+        };
+      }
+    }
+  }
+
+  if (!localBox) return null;
+
+  const matrix = getElementToSvgMatrix(svgEl, nodeEl);
+  const corners = [
+    { x: localBox.x, y: localBox.y },
+    { x: localBox.x + localBox.width, y: localBox.y },
+    { x: localBox.x, y: localBox.y + localBox.height },
+    { x: localBox.x + localBox.width, y: localBox.y + localBox.height },
+  ].map((pt) => ({
+    x: matrix.a * pt.x + matrix.c * pt.y + matrix.e,
+    y: matrix.b * pt.x + matrix.d * pt.y + matrix.f,
+  }));
+
+  const minX = Math.min(...corners.map((p) => p.x));
+  const maxX = Math.max(...corners.map((p) => p.x));
+  const minY = Math.min(...corners.map((p) => p.y));
+  const maxY = Math.max(...corners.map((p) => p.y));
+  if (![minX, maxX, minY, maxY].every(Number.isFinite)) {
+    return null;
+  }
+
+  const origin = getSvgViewBoxOrigin(svgEl);
+  return {
+    x: minX - origin.x,
+    y: minY - origin.y,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
 /**
  * Compute pan offset `{ x, y }` to center a highlighted SVG node box inside the diagram stage.
  */
 export function computeCenterPanForNode(
   svgSize: Size2D,
-  nodeBox: { x: number; y: number; width: number; height: number },
+  nodeBox: RectBox2D,
   zoom: number
 ): { x: number; y: number } {
   if (

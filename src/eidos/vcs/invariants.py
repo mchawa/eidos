@@ -21,6 +21,7 @@ from eidos.core.index.ast_indexer import (
     _has_function_level_fixture,
     _strip_commented_out_code_blocks,
     extract_test_file_cache_payload,
+    scan_and_strip_ts_calls,
 )
 from eidos.core.index.ast_preprocess import matches_bound_test_symbol
 from eidos.core.index.storage import (
@@ -66,36 +67,16 @@ _EXACT_INV_OR_POL_RE = re.compile(r"(?<![A-Z0-9_-])((?:INV|POL)-[A-Z0-9]+(?:-[A-
 _EXACT_INV_RE = re.compile(r"(?<![A-Z0-9_-])(INV-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?![A-Z0-9_]|-[A-Z0-9])")
 # Numeric-only IDs (e.g. "INV-2026-000123") denote invoice/sequence numbers unless declared in specs.
 _NUMERIC_INVOICE_ID_RE = re.compile(r"^INV-\d+(?:-\d+)*$")
-_TS_JS_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
-_TS_STR_LIT_PAT = r"('(?:\\.|[^'\\\r\n])*'|\"(?:\\.|[^\"\\\r\n])*\"|`(?:\\[\s\S]|[^`\\])*`)"
-_TS_ACTIVE_CALL_RE = re.compile(
-    r"(?<![A-Za-z0-9_$.])(?:test|it)"
-    r"(?:\s*\.\s*(?:only|concurrent|serial))?"
-    r"(?:\s*\.\s*each\s*\([^)]*\))?"
-    r"\s*\(\s*" + _TS_STR_LIT_PAT
-)
-_TS_DISABLED_OR_SUITE_CALL_RE = re.compile(
-    r"(?<![A-Za-z0-9_$.])(?:"
-    r"(?:test|it)\s*\.\s*(?:skip|todo|fixme)(?:\s*\.\s*each\s*\([^)]*\))?"
-    r"|x(?:it|test)"
-    r"|x?describe(?:\s*\.\s*[A-Za-z_]\w*)?(?:\s*\.\s*each\s*\([^)]*\))?"
-    r")\s*\(\s*" + _TS_STR_LIT_PAT
-)
-_TS_DISABLED_CALL_START_RE = re.compile(
-    r"(?<![A-Za-z0-9_$.])(?:"
-    r"(?:test|it|describe)\s*\.\s*(?:skip|todo|fixme)(?:\s*\.\s*each\s*\([^)]*\))?"
-    r"|x(?:it|test|describe)(?:\s*\.\s*each\s*\([^)]*\))?"
-    r")\s*\("
-)
-_TS_DESCRIBE_TITLE_RE = re.compile(
-    r"((?<![A-Za-z0-9_$.])describe"
-    r"(?:\s*\.\s*[A-Za-z_]\w*)?"
-    r"(?:\s*\.\s*each\s*\([^)]*\))?"
-    r"\s*\(\s*)(?:'(?:\\.|[^'\\\r\n])*'|\"(?:\\.|[^\"\\\r\n])*\"|`(?:\\[\s\S]|[^`\\])*`)"
-)
+_TS_JS_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
 _TS_LEADING_COMMENTS_RE = re.compile(r"\A(?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)+")
 _TS_SLICE_DISABLED_OR_SUITE_HEAD_RE = re.compile(
-    r"^(?:(?:test|it)\s*\.\s*(?:skip|todo|fixme)\b|x(?:it|test)\b|x?describe\b)"
+    r"^(?:"
+    r"(?:test|it)(?:\s*\.\s*(?:only|concurrent|serial|sequential|fails))*\s*\.\s*(?:skip|todo|fixme)\b"
+    r"|test\s*\.\s*describe\b"
+    r"|x(?:it|test|describe|context)\b"
+    r"|f?describe\b"
+    r"|(?:context|suite)\s*\.\s*(?:skip|todo|fixme)\b"
+    r")"
 )
 
 
@@ -122,161 +103,7 @@ def _is_disabled_or_suite_ts_slice(slice_text: str) -> bool:
     return bool(_TS_SLICE_DISABLED_OR_SUITE_HEAD_RE.match(stripped))
 
 
-def _rewind_ts_attached_comment_lines(text: str, line_start: int, min_pos: int) -> int:
-    """Walk backward across immediately preceding comment-only lines attached to a disabled or suite call."""
-    cur = line_start
-    while cur > min_pos:
-        prev_nl = text.rfind("\n", min_pos, cur - 1)
-        cand_start = min_pos if prev_nl == -1 else prev_nl + 1
-        prev_line = text[cand_start : cur - 1].strip()
-        if prev_line.startswith("//"):
-            cur = cand_start
-            continue
-        if prev_line.endswith("*/"):
-            open_blk = text.rfind("/*", min_pos, cur - 1)
-            if open_blk != -1:
-                blk_line_nl = text.rfind("\n", min_pos, open_blk)
-                blk_line_start = min_pos if blk_line_nl == -1 else blk_line_nl + 1
-                if not text[blk_line_start:open_blk].strip():
-                    cur = blk_line_start
-                    continue
-        break
-    return cur
-
-
-def _scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
-    """Comment/string-aware single-pass TS/JS test scanner returning (stripped_code, active_titles, all_titles)."""
-    if not _TS_DISABLED_CALL_START_RE.search(content) and not _TS_DESCRIBE_TITLE_RE.search(content):
-        return content, set(), set()
-
-    n = len(content)
-    pos = 0
-    last_emit = 0
-    chunks: list[str] = []
-    saw_disabled_or_suite = False
-    active_titles: set[str] = set()
-    all_titles: set[str] = set()
-
-    while pos < n:
-        ch = content[pos]
-        if ch == "/" and pos + 1 < n:
-            nxt = content[pos + 1]
-            if nxt == "/":
-                nl = content.find("\n", pos + 2)
-                pos = n if nl == -1 else nl + 1
-                continue
-            if nxt == "*":
-                end_blk = content.find("*/", pos + 2)
-                pos = n if end_blk == -1 else end_blk + 2
-                continue
-        if ch in ("'", '"'):
-            q = ch
-            pos += 1
-            while pos < n and content[pos] not in ("\r", "\n"):
-                if content[pos] == "\\" and pos + 1 < n:
-                    pos += 2
-                    continue
-                if content[pos] == q:
-                    pos += 1
-                    break
-                pos += 1
-            continue
-        if ch == "`":
-            pos += 1
-            while pos < n:
-                if content[pos] == "\\" and pos + 1 < n:
-                    pos += 2
-                    continue
-                if content[pos] == "`":
-                    pos += 1
-                    break
-                pos += 1
-            continue
-
-        if ch in ("t", "i", "d", "x") and (pos == 0 or not (content[pos - 1].isalnum() or content[pos - 1] in "_$.")):
-            m_dis = _TS_DISABLED_CALL_START_RE.match(content, pos)
-            if m_dis is not None:
-                saw_disabled_or_suite = True
-                line_start = max(last_emit, content.rfind("\n", 0, pos) + 1)
-                if not content[line_start:pos].strip():
-                    drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
-                else:
-                    drop_start = pos
-                open_paren = m_dis.end() - 1
-                depth = 0
-                idx = open_paren
-                quote: str | None = None
-                while idx < n:
-                    c = content[idx]
-                    if quote is not None:
-                        if c == "\\" and idx + 1 < n:
-                            idx += 2
-                            continue
-                        if c == quote or (quote in ("'", '"') and c in ("\r", "\n")):
-                            quote = None
-                    else:
-                        if c == "/" and idx + 1 < n and content[idx + 1] == "/":
-                            nl = content.find("\n", idx + 2)
-                            idx = n if nl == -1 else nl + 1
-                            continue
-                        if c == "/" and idx + 1 < n and content[idx + 1] == "*":
-                            end_blk = content.find("*/", idx + 2)
-                            idx = n if end_blk == -1 else end_blk + 2
-                            continue
-                        if c in ("'", '"', "`"):
-                            quote = c
-                        elif c == "(":
-                            depth += 1
-                        elif c == ")":
-                            depth -= 1
-                            if depth == 0:
-                                idx += 1
-                                break
-                    idx += 1
-                disabled_span = content[pos:idx]
-                for m_inner in _TS_DISABLED_OR_SUITE_CALL_RE.finditer(disabled_span):
-                    all_titles.add(m_inner.group(1)[1:-1])
-                for m_inner_act in _TS_ACTIVE_CALL_RE.finditer(disabled_span):
-                    all_titles.add(m_inner_act.group(1)[1:-1])
-                chunks.append(content[last_emit:drop_start])
-                last_emit = idx
-                pos = idx
-                continue
-
-            m_desc = _TS_DESCRIBE_TITLE_RE.match(content, pos)
-            if m_desc is not None:
-                saw_disabled_or_suite = True
-                raw_lit = content[pos + len(m_desc.group(1)) : m_desc.end()]
-                all_titles.add(raw_lit[1:-1])
-                line_start = max(last_emit, content.rfind("\n", 0, pos) + 1)
-                if not content[line_start:pos].strip():
-                    drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
-                    indent_ws = content[line_start:pos]
-                else:
-                    drop_start = pos
-                    indent_ws = ""
-                chunks.append(content[last_emit:drop_start])
-                chunks.append(f'{indent_ws}{m_desc.group(1)}""')
-                last_emit = m_desc.end()
-                pos = m_desc.end()
-                continue
-
-            m_act = _TS_ACTIVE_CALL_RE.match(content, pos)
-            if m_act is not None:
-                act_title = m_act.group(1)[1:-1]
-                active_titles.add(act_title)
-                all_titles.add(act_title)
-                pos = m_act.end()
-                continue
-
-        pos += 1
-
-    if not saw_disabled_or_suite:
-        return content, active_titles, set()
-    if not active_titles:
-        return "", set(), all_titles
-    chunks.append(content[last_emit:])
-    return "".join(chunks), active_titles, all_titles
+_scan_and_strip_ts_calls = scan_and_strip_ts_calls
 
 
 def _strip_ts_disabled_and_suite_calls(content: str) -> str:
@@ -298,6 +125,24 @@ def _filter_valid_test_functions(file_path: str, file_content: str, funcs: dict[
     }
 
 
+def _apply_ts_js_cache_filter(
+    tcontent: str,
+    functions: dict[str, list[str]],
+    file_tokens: list[str],
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Strip disabled TS/JS test calls and bare describe(...) headers from cached function and file tokens."""
+    stripped_ts, active_titles, all_titles = _scan_and_strip_ts_calls(tcontent)
+    if stripped_ts == tcontent:
+        return functions, file_tokens
+    rejected_titles = all_titles - active_titles
+    filtered_funcs = {fname: toks for fname, toks in functions.items() if fname not in rejected_titles}
+    allowed_ts_tokens = set(_EXACT_INV_OR_POL_RE.findall(stripped_ts))
+    for fn_toks in filtered_funcs.values():
+        allowed_ts_tokens.update(fn_toks)
+    filtered_file_tokens = [t for t in file_tokens if t in allowed_ts_tokens]
+    return filtered_funcs, filtered_file_tokens
+
+
 def _build_cached_test_file_entry(
     rel: str,
     tcontent: str,
@@ -307,31 +152,10 @@ def _build_cached_test_file_entry(
 ) -> tuple[_CachedTestFile, str, str]:
     """Extract test functions and file-level tokens in a single AST pass for caching."""
     raw_functions, raw_file_tokens, _, _ = extract_test_file_cache_payload(rel, tcontent, ast_idx)
-    is_ts_js = Path(rel).suffix.lower() in _TS_JS_EXTS
-    if is_ts_js:
-        stripped_ts, active_titles, all_titles = _scan_and_strip_ts_calls(tcontent)
-        has_ts_disabled_or_suite = stripped_ts != tcontent
-        rejected_titles = (all_titles - active_titles) if has_ts_disabled_or_suite else set()
-    else:
-        stripped_ts = tcontent
-        has_ts_disabled_or_suite = False
-        rejected_titles = set()
-
-    functions: dict[str, list[str]] = {}
-    for fname, toks in raw_functions.items():
-        if fname in rejected_titles:
-            continue
-        norm_toks = _normalize_inv_tokens(toks)
-        if norm_toks:
-            functions[fname] = norm_toks
-
-    if has_ts_disabled_or_suite:
-        allowed_ts_tokens = set(_EXACT_INV_OR_POL_RE.findall(stripped_ts))
-        for fn_toks in functions.values():
-            allowed_ts_tokens.update(fn_toks)
-        file_tokens_list = [t for t in _normalize_inv_tokens(raw_file_tokens) if t in allowed_ts_tokens]
-    else:
-        file_tokens_list = _normalize_inv_tokens(raw_file_tokens)
+    functions = {fname: nt for fname, toks in raw_functions.items() if (nt := _normalize_inv_tokens(toks))}
+    file_tokens_list = _normalize_inv_tokens(raw_file_tokens)
+    if Path(rel).suffix.lower() in _TS_JS_EXTS:
+        functions, file_tokens_list = _apply_ts_js_cache_filter(tcontent, functions, file_tokens_list)
 
     functions_json = orjson.dumps(functions, option=orjson.OPT_SORT_KEYS).decode("utf-8")
     file_tokens_json = orjson.dumps(sorted(file_tokens_list)).decode("utf-8")
@@ -395,18 +219,41 @@ def _load_or_update_test_binding_cache(
 
     for rel, file_path, mtime_ns in sorted(discovered, key=lambda item: item[0]):
         seen_rels.add(rel)
+        is_ts_js = Path(rel).suffix.lower() in _TS_JS_EXTS
         row = cached_rows.get(rel)
         if row is not None and row["mtime_ns"] == mtime_ns:
             with contextlib.suppress(ValueError, TypeError, KeyError):
                 raw_fn_map = orjson.loads(row["functions_json"])
                 norm_fn_map = {k: nt for k, v in raw_fn_map.items() if (nt := _normalize_inv_tokens(v))}
+                file_tokens_list = _normalize_inv_tokens(orjson.loads(row["file_tokens_json"]))
+                needs_heal = False
+                if is_ts_js and (norm_fn_map or file_tokens_list):
+                    with contextlib.suppress(OSError):
+                        tcontent = file_path.read_text(encoding="utf-8", errors="replace")
+                        cleaned_fn_map, cleaned_file_tokens = _apply_ts_js_cache_filter(
+                            tcontent, norm_fn_map, file_tokens_list
+                        )
+                        if cleaned_fn_map != norm_fn_map or cleaned_file_tokens != file_tokens_list:
+                            norm_fn_map = cleaned_fn_map
+                            file_tokens_list = cleaned_file_tokens
+                            needs_heal = True
                 result[rel] = _CachedTestFile(
                     file_path=rel,
                     mtime_ns=mtime_ns,
                     sha256=row["sha256"],
                     functions=norm_fn_map,
-                    file_tokens=set(_normalize_inv_tokens(orjson.loads(row["file_tokens_json"]))),
+                    file_tokens=set(file_tokens_list),
                 )
+                if needs_heal:
+                    to_upsert.append(
+                        (
+                            rel,
+                            mtime_ns,
+                            row["sha256"],
+                            orjson.dumps(norm_fn_map, option=orjson.OPT_SORT_KEYS).decode("utf-8"),
+                            orjson.dumps(sorted(file_tokens_list)).decode("utf-8"),
+                        )
+                    )
                 continue
 
         try:
@@ -419,20 +266,33 @@ def _load_or_update_test_binding_cache(
             with contextlib.suppress(ValueError, TypeError, KeyError):
                 raw_fn_map = orjson.loads(row["functions_json"])
                 norm_fn_map = {k: nt for k, v in raw_fn_map.items() if (nt := _normalize_inv_tokens(v))}
+                file_tokens_list = _normalize_inv_tokens(orjson.loads(row["file_tokens_json"]))
+                upsert_fns_json = row["functions_json"]
+                upsert_toks_json = row["file_tokens_json"]
+                if is_ts_js and (norm_fn_map or file_tokens_list):
+                    tcontent = raw_bytes.decode("utf-8", errors="replace")
+                    cleaned_fn_map, cleaned_file_tokens = _apply_ts_js_cache_filter(
+                        tcontent, norm_fn_map, file_tokens_list
+                    )
+                    if cleaned_fn_map != norm_fn_map or cleaned_file_tokens != file_tokens_list:
+                        norm_fn_map = cleaned_fn_map
+                        file_tokens_list = cleaned_file_tokens
+                        upsert_fns_json = orjson.dumps(norm_fn_map, option=orjson.OPT_SORT_KEYS).decode("utf-8")
+                        upsert_toks_json = orjson.dumps(sorted(file_tokens_list)).decode("utf-8")
                 result[rel] = _CachedTestFile(
                     file_path=rel,
                     mtime_ns=mtime_ns,
                     sha256=sha256,
                     functions=norm_fn_map,
-                    file_tokens=set(_normalize_inv_tokens(orjson.loads(row["file_tokens_json"]))),
+                    file_tokens=set(file_tokens_list),
                 )
                 to_upsert.append(
                     (
                         rel,
                         mtime_ns,
                         sha256,
-                        row["functions_json"],
-                        row["file_tokens_json"],
+                        upsert_fns_json,
+                        upsert_toks_json,
                     )
                 )
                 continue

@@ -7,6 +7,7 @@ specification diffs, and evaluates 1-hop and design subgraph coverage.
 from __future__ import annotations
 
 import logging
+import posixpath
 import re
 import sqlite3
 from collections import Counter
@@ -181,7 +182,22 @@ def _structural_addition_for(
     """Return the structural additions or public symbol removals of a structurally changed file."""
     old_content, new_content = smap.versions_of(cf)
     if new_content is None:
-        return None
+        if old_content is None:
+            return None
+        diff = symbol_diff if symbol_diff is not None else smap.diff(cf)
+        removed_keys = list(getattr(diff, "removed", ()))
+        removed_names = list(dict.fromkeys(_clean_symbol_name(diff, k) for k in removed_keys))
+        if not removed_names:
+            return None
+        reasons = list(dict.fromkeys(f"removed {k[0]} '{_clean_symbol_name(diff, k)}'" for k in removed_keys))
+        return _StructuralAddition(
+            file=cf,
+            reasons=reasons,
+            symbol_names=[],
+            is_new_file=False,
+            boundary_symbol_names=[],
+            removed_symbol_names=removed_names,
+        )
     if moved_from is None and old_content is None:
         diff = smap.diff(cf)
         return _StructuralAddition(
@@ -339,6 +355,99 @@ def _declared_source_patterns(frontmatter: dict[str, Any]) -> list[str]:
     return patterns
 
 
+_STALE_SYMBOL_FILE_EXTS = frozenset(
+    {
+        "py",
+        "pyi",
+        "ts",
+        "tsx",
+        "mts",
+        "cts",
+        "js",
+        "jsx",
+        "mjs",
+        "cjs",
+        "java",
+        "kt",
+        "kts",
+        "rs",
+        "go",
+        "cs",
+        "csx",
+        "php",
+        "rb",
+        "c",
+        "h",
+        "cc",
+        "hh",
+        "cpp",
+        "hpp",
+        "cxx",
+        "hxx",
+        "swift",
+        "scala",
+        "sh",
+        "bash",
+        "zsh",
+        "ps1",
+        "bat",
+        "cmd",
+        "lua",
+        "zig",
+        "ex",
+        "exs",
+        "erl",
+        "dart",
+        "css",
+        "scss",
+        "sass",
+        "less",
+        "html",
+        "htm",
+        "xml",
+        "svg",
+        "vue",
+        "svelte",
+        "proto",
+        "graphql",
+        "gql",
+        "sql",
+        "prisma",
+        "tf",
+        "hcl",
+        "adoc",
+        "asciidoc",
+        "md",
+        "markdown",
+        "rst",
+        "txt",
+        "pdf",
+        "json",
+        "jsonc",
+        "json5",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+        "cfg",
+        "conf",
+        "env",
+        "csv",
+    }
+)
+_TRAILING_FILE_EXT_RE = re.compile(r"^(?:\.[A-Za-z0-9_-]+)*\.([A-Za-z0-9]+)(?![A-Za-z0-9_(])")
+
+
+def _has_non_filename_symbol_match(text: str, pat: re.Pattern[str]) -> bool:
+    """Return True if ``pat`` matches ``text`` at any position not followed by a bare filename extension."""
+    for m in pat.finditer(text):
+        ext_m = _TRAILING_FILE_EXT_RE.match(text[m.end() :])
+        if ext_m is not None and ext_m.group(1).lower() in _STALE_SYMBOL_FILE_EXTS:
+            continue
+        return True
+    return False
+
+
 class _SpecDiffInspector:
     """Per-run, cached inspection of how a modified specification changed (DLT-2026-039)."""
 
@@ -492,18 +601,18 @@ class _SpecDiffInspector:
                 cand_syms.append(raw_sym.replace(".", "::"))
             for sym in cand_syms:
                 is_compound = "_" in sym or "." in sym or "::" in sym or any(c.isupper() for c in sym)
+                compound_pat = re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])")
                 matched = False
                 for span in spans:
                     s_clean = span.strip()
                     if s_clean == sym or re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}\s*\(", s_clean):
                         matched = True
                         break
-                    if is_compound and re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])", s_clean):
+                    if is_compound and _has_non_filename_symbol_match(s_clean, compound_pat):
                         matched = True
                         break
                 if not matched and ("_" in sym or "." in sym or "::" in sym):
-                    pat = re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])")
-                    matched = any(pat.search(line) for line in lines)
+                    matched = any(_has_non_filename_symbol_match(line, compound_pat) for line in lines)
                 if matched:
                     return True
         return False
@@ -724,7 +833,7 @@ def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str
         for n in idx.get_k_hop_neighborhood(oid, max_depth=1, min_confidence="derived"):
             ntype = n.get("type")
             nid = n.get("id")
-            rel = n.get("relationship")
+            rel = n.get("via_rel_type") or n.get("relationship")
             if ntype in ("design/client", "design/system") and nid:
                 bound.add(nid)
             elif (
@@ -745,20 +854,64 @@ def _collect_design_subgraph(
     bound_ids: set[str],
 ) -> tuple[set[str], set[str]]:
     """Return (spec_paths, entity_ids) of the design subgraph owned by the bound CLT-*/DS-* entities."""
-    by_id = {e.get("id"): e for e in design_entities if e.get("id")}
+    by_id: dict[str, dict[str, Any]] = {
+        str(eid): e for e in design_entities if isinstance((eid := e.get("id")), str) and eid
+    }
+
+    def _clean_rel_posix(raw: str) -> str:
+        norm = posixpath.normpath(raw.replace("\\", "/"))
+        while norm.startswith("./"):
+            norm = norm[2:]
+        return norm.lstrip("/").lower()
+
+    fp_by_id: dict[str, str] = {
+        eid: _clean_rel_posix(str(e.get("file_path") or "")) for eid, e in by_id.items() if e.get("file_path")
+    }
+
+    def _resolve_design_ref(raw_ref: Any, source_fp: str = "") -> str | None:
+        if not isinstance(raw_ref, str):
+            return None
+        ref = raw_ref.strip()
+        if not ref:
+            return None
+        if ref in by_id:
+            return ref
+        ref_norm = ref.replace("\\", "/")
+        candidates: list[str] = []
+        if source_fp and not ref_norm.startswith("/"):
+            src_dir = posixpath.dirname(source_fp.replace("\\", "/"))
+            joined = posixpath.normpath(posixpath.join(src_dir, ref_norm)) if src_dir else posixpath.normpath(ref_norm)
+            if joined and not joined.startswith(".."):
+                candidates.append(_clean_rel_posix(joined))
+        cleaned = posixpath.normpath(ref_norm)
+        if cleaned and not cleaned.startswith(".."):
+            cleaned_norm = _clean_rel_posix(cleaned)
+            if cleaned_norm not in candidates:
+                candidates.append(cleaned_norm)
+        for cand in candidates:
+            for eid, efp in fp_by_id.items():
+                if efp == cand:
+                    return eid
+            suffix_hits = [eid for eid, efp in fp_by_id.items() if efp.endswith("/" + cand) or cand.endswith("/" + efp)]
+            if len(suffix_hits) == 1:
+                return suffix_hits[0]
+        return None
+
     ids = {b for b in bound_ids if b in by_id}
     changed = True
     while changed:
         changed = False
         for eid in list(ids):
             e = by_id.get(eid, {})
+            e_fp = str(e.get("file_path") or "")
             candidates: list[Any] = [
                 e.get("design_system"),
                 e.get("extends"),
             ]
             for ref in candidates:
-                if isinstance(ref, str) and ref in by_id and ref not in ids:
-                    ids.add(ref)
+                resolved = _resolve_design_ref(ref, e_fp)
+                if resolved and resolved not in ids:
+                    ids.add(resolved)
                     changed = True
 
     paths: set[str] = set()
@@ -781,13 +934,14 @@ def _collect_design_subgraph(
                 for ref in e.get(key, []) or []:
                     if isinstance(ref, str) and ref.strip():
                         r_clean = ref.strip().replace("\\", "/")
-                        client_owned_refs.add(r_clean.lower())
-                        if r_clean in by_id:
-                            sub_ids.add(r_clean)
-                            target_fp = str(by_id[r_clean].get("file_path") or "").replace("\\", "/")
+                        resolved_ref = _resolve_design_ref(r_clean, fp)
+                        if resolved_ref:
+                            sub_ids.add(resolved_ref)
+                            target_fp = str(by_id[resolved_ref].get("file_path") or "").replace("\\", "/")
                             if target_fp:
                                 paths.add(target_fp.lower())
                         else:
+                            client_owned_refs.add(r_clean.lower())
                             paths.add(r_clean.lower())
 
     systems = {i for i in ids if by_id[i].get("type") == "design/system"}
@@ -801,7 +955,9 @@ def _collect_design_subgraph(
         fp_low = fp.lower()
         member = False
         if etype == "design/ui-component":
-            member = e.get("design_system") in systems or e.get("implements") in sub_ids
+            ds_ref = _resolve_design_ref(e.get("design_system"), fp)
+            impl_ref = _resolve_design_ref(e.get("implements"), fp)
+            member = ds_ref in systems or impl_ref in sub_ids
         elif etype in ("design/screen", "design/flow"):
             if eid.lower() in client_owned_refs or (
                 fp_low and any(fp_low == r or fp_low.endswith("/" + r) for r in client_owned_refs)
@@ -809,7 +965,7 @@ def _collect_design_subgraph(
                 member = True
             elif etype == "design/flow" and e.get("flow_type") != "cross_client":
                 step_clients = [
-                    str(s.get("client")).strip()
+                    _resolve_design_ref(s.get("client"), fp) or str(s.get("client")).strip()
                     for s in (e.get("steps") or [])
                     if isinstance(s, dict) and isinstance(s.get("client"), str) and str(s.get("client")).strip()
                 ]

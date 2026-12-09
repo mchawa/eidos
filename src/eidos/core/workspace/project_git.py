@@ -355,17 +355,20 @@ def discover_nested_subproject_roots(
         cur = Path(dirpath)
         if cur != root:
             rel_cur = cur.relative_to(root).as_posix()
-            if sub_excl and (
-                is_excluded_by_config(rel_cur, sub_excl) or is_excluded_by_config(f"{rel_cur}/eidos", sub_excl)
-            ):
+            is_sub_excluded = bool(
+                sub_excl
+                and (is_excluded_by_config(rel_cur, sub_excl) or is_excluded_by_config(f"{rel_cur}/eidos", sub_excl))
+            )
+            if is_sub_excluded:
                 if _is_dir_excluded_by_patterns(rel_cur, sub_excl):
                     dirnames[:] = []
-                continue
-            eidos_cand = cur / "eidos"
-            if _has_eidos_markers(eidos_cand) and not _is_inside_plugin_or_assets(eidos_cand, repo_root=root):
-                nested.append(cur.resolve())
-                dirnames[:] = []
-                continue
+                    continue
+            else:
+                eidos_cand = cur / "eidos"
+                if _has_eidos_markers(eidos_cand) and not _is_inside_plugin_or_assets(eidos_cand, repo_root=root):
+                    nested.append(cur.resolve())
+                    dirnames[:] = []
+                    continue
         next_dirs: list[str] = []
         for d in dirnames:
             if d in skip_dirs or d.startswith("."):

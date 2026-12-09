@@ -466,7 +466,7 @@ def load_project(
     elif eidos_dir is not None:
         ed = Path(eidos_dir).resolve()
         spec_root, root = resolve_spec_and_repo_roots(ed)
-        resolved_eidos = ed if ed.name == "eidos" or not spec_root.exists() else spec_root
+        resolved_eidos = spec_root if spec_root.exists() else ed
     else:
         root = find_repo_root(start_dir)
         resolved_eidos = (root / "eidos").resolve()

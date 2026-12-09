@@ -337,9 +337,6 @@ def create_spec(
             for arch_p in archive_dir.glob("*.adoc"):
                 if arch_p.stem.lower().replace("_", "-") == slug:
                     raise FileExistsError(f"Specification document already exists in archive at: {arch_p}")
-        if doc_id in specs_by_id:
-            existing_p = specs_by_id[doc_id][0]
-            raise FileExistsError(f"Specification document '{doc_id}' already exists at: {existing_p}")
         fm = {
             "type": "product/exploration",
             "id": doc_id,
@@ -383,8 +380,20 @@ def create_spec(
     if dest_dir.is_symlink() or dest_file.is_symlink():
         raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link.")
 
+    existing_by_id = {k.upper(): v for k, v in specs_by_id.items()}
+    if doc_id.upper() in existing_by_id:
+        existing_p = existing_by_id[doc_id.upper()][0]
+        raise FileExistsError(f"Specification document '{doc_id}' already exists at: {existing_p}")
+
     if dest_file.exists():
-        raise FileExistsError(f"Specification document already exists at: {dest_file}")
+        allow_empty_system_placeholder = False
+        if canonical_key == "system" and dest_file.is_file() and not dest_file.is_symlink():
+            try:
+                allow_empty_system_placeholder = not dest_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                allow_empty_system_placeholder = False
+        if not allow_empty_system_placeholder:
+            raise FileExistsError(f"Specification document already exists at: {dest_file}")
 
     content = _render_spec(fm, body)
 

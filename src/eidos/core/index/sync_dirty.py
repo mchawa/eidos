@@ -298,7 +298,54 @@ def _extract_test_include_targets(
             pat = raw_norm.strip("/")
             if not pat or any(seg == ".." for seg in pat.split("/")):
                 continue
-            if any(ch in pat for ch in "*?["):
+            has_star_q = any(ch in pat for ch in "*?")
+            has_bracket = "[" in pat
+            handled_literal = False
+            if not has_star_q and has_bracket:
+                lit_full = os.path.normpath(os.path.join(root_str, pat))
+                resolved_lit = _safe_resolve_or_none(Path(lit_full))
+                if (
+                    resolved_lit is not None
+                    and resolved_lit.is_relative_to(root_res)
+                    and lit_full not in nested_dir_strs
+                    and os.path.exists(lit_full)
+                ):
+                    handled_literal = True
+                    if not (ws_exclude and is_excluded_by_config(pat, ws_exclude)):
+                        if os.path.isdir(lit_full):
+                            if lit_full not in seen_dirs:
+                                seen_dirs.add(lit_full)
+                                dirs.append(lit_full)
+                        elif os.path.isfile(lit_full) and lit_full not in seen_files:
+                            seen_files.add(lit_full)
+                            files.append(lit_full)
+            if handled_literal:
+                continue
+            if has_star_q or has_bracket:
+                if has_star_q and has_bracket:
+                    lit_parts: list[str] = []
+                    for part in pat.split("/"):
+                        if any(ch in part for ch in "*?"):
+                            break
+                        if part:
+                            lit_parts.append(part)
+                    lit_prefix = "/".join(lit_parts)
+                    if lit_prefix and "[" in lit_prefix:
+                        lit_full = os.path.normpath(os.path.join(root_str, lit_prefix))
+                        resolved_lit = _safe_resolve_or_none(Path(lit_full))
+                        if (
+                            resolved_lit is not None
+                            and resolved_lit.is_relative_to(root_res)
+                            and lit_full not in nested_dir_strs
+                            and os.path.isdir(lit_full)
+                        ):
+                            if (
+                                not (ws_exclude and _is_dir_excluded_by_patterns(lit_prefix, ws_exclude))
+                                and lit_full not in seen_dirs
+                            ):
+                                seen_dirs.add(lit_full)
+                                dirs.append(lit_full)
+                            continue
                 prefix_parts: list[str] = []
                 for part in pat.split("/"):
                     if any(ch in part for ch in "*?["):
@@ -413,8 +460,18 @@ def reconcile_code_ownership(
     processed: set[str],
     *,
     repo_config: EidosConfig | None = None,
-) -> None:
-    """Recursively index every container package directory and re-attribute files whose owners changed."""
+) -> set[str]:
+    """Recursively index every container package directory and re-attribute files whose owners changed.
+
+    Returns the set of entity IDs whose code-symbol ownership changed during reconciliation.
+    """
+    changed_owner_ids: set[str] = set()
+
+    def _record_owner(eid: Any) -> None:
+        s = str(eid or "").strip()
+        if s and s not in ("source", "tests"):
+            changed_owner_ids.add(s)
+
     cfg = (
         repo_config
         if repo_config is not None
@@ -479,7 +536,7 @@ def reconcile_code_ownership(
         for r in conn.execute("SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'specification_file';")
         if r[0]
         for exp_s in expand_brace_globs(str(r[0]))
-        if not any(ch in exp_s for ch in "*?[")
+        if not any(ch in exp_s for ch in "*?")
     }
     for rel_code in sorted(set(manifest) | resolver.declared_files() | spec_files):
         if nested_prefixes and rel_code.startswith(nested_prefixes):
@@ -535,6 +592,8 @@ def reconcile_code_ownership(
                     resolver,
                     raw_bytes=raw_bytes,
                 )
+                for owner_id in resolver.owners(rel_test):
+                    _record_owner(owner_id)
                 processed.add(rel_test)
             else:
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?;", (rel_test,))
@@ -543,7 +602,10 @@ def reconcile_code_ownership(
     for rel_code, p_file in sorted(candidates.items()):
         if rel_code in processed:
             continue
-        if is_polyglot_test_file(
+        is_explicit_tb = rel_code in explicit_test_bindings and not (
+            cfg.workspace.tests.exclude and is_excluded_by_config(rel_code, cfg.workspace.tests.exclude)
+        )
+        if is_explicit_tb or is_polyglot_test_file(
             rel_code,
             repo_root=index.root,
             eidos_dir=index.eidos_dir,
@@ -551,6 +613,12 @@ def reconcile_code_ownership(
             repo_config=cfg,
         ):
             if rel_code in manifest:
+                _record_owner(manifest[rel_code])
+                for (prev_eid,) in conn.execute(
+                    "SELECT DISTINCT entity_id FROM code_symbols WHERE file_path = ? AND is_test = 0;",
+                    (rel_code,),
+                ).fetchall():
+                    _record_owner(prev_eid)
                 store_code_symbols(conn, rel_code, [], [])
                 conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_code,))
                 stat = p_file.stat()
@@ -569,6 +637,7 @@ def reconcile_code_ownership(
                 processed.add(rel_code)
             continue
         owners = resolver.owners(rel_code)
+        stored: set[str] | None = None
         if rel_code in manifest and manifest[rel_code] == (owners[0] if owners else "source"):
             stored = {
                 r[0]
@@ -578,6 +647,19 @@ def reconcile_code_ownership(
             }
             if not stored or stored == set(owners):
                 continue
+        if stored is None:
+            stored = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT DISTINCT entity_id FROM code_symbols WHERE file_path = ? AND is_test = 0;", (rel_code,)
+                )
+            }
+        if rel_code in manifest:
+            _record_owner(manifest[rel_code])
+        for prev_eid in stored:
+            _record_owner(prev_eid)
+        for new_eid in owners:
+            _record_owner(new_eid)
         stat = p_file.stat()
         raw_bytes = p_file.read_bytes()
         index_source_file(
@@ -590,6 +672,7 @@ def reconcile_code_ownership(
             resolver,
             raw_bytes=raw_bytes,
         )
+    return changed_owner_ids
 
 
 def _discover_sibling_test_dirs(
@@ -750,15 +833,40 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             if not pp:
                 continue
             if any(ch in pp for ch in "*?["):
-                prefix_parts = []
-                for part in pp.split("/"):
-                    if any(ch in part for ch in "*?["):
-                        break
-                    if part:
-                        prefix_parts.append(part)
-                pp = "/".join(prefix_parts)
-            if pp:
-                full_pp = os.path.normpath(os.path.join(root_str, pp))
+                candidates_pp: list[str] = []
+                if not any(ch in pp for ch in "*?"):
+                    lit_full = os.path.normpath(os.path.join(root_str, pp))
+                    if not any(seg == ".." for seg in pp.split("/")) and os.path.exists(lit_full):
+                        candidates_pp.append(pp)
+                else:
+                    lit_parts = []
+                    for part in pp.split("/"):
+                        if any(ch in part for ch in "*?"):
+                            break
+                        if part:
+                            lit_parts.append(part)
+                    lit_pp = "/".join(lit_parts)
+                    if (
+                        lit_pp
+                        and "[" in lit_pp
+                        and not any(seg == ".." for seg in lit_parts)
+                        and os.path.isdir(os.path.normpath(os.path.join(root_str, lit_pp)))
+                    ):
+                        candidates_pp.append(lit_pp)
+                if not candidates_pp:
+                    prefix_parts = []
+                    for part in pp.split("/"):
+                        if any(ch in part for ch in "*?["):
+                            break
+                        if part:
+                            prefix_parts.append(part)
+                    pref = "/".join(prefix_parts)
+                    if pref:
+                        candidates_pp.append(pref)
+            else:
+                candidates_pp = [pp]
+            for cand_pp in candidates_pp:
+                full_pp = os.path.normpath(os.path.join(root_str, cand_pp))
                 if full_pp in nested_dir_strs:
                     continue
                 if os.path.isdir(full_pp):

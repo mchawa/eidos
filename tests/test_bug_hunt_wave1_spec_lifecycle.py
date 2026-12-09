@@ -492,15 +492,19 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     assert resources == ["res://invoices/{id}"]
     assert prompts == []
 
-    # Linear-time MCP & JSON-RPC decorator regex check when stacked with another @decorator instead of def
-    redos_dec_py = f'@mcp.tool("{"a" * 38}")\n@stacked_guard\ndef ignored_fn() -> None:\n    pass\n'
+    # Linear-time MCP & JSON-RPC decorator parsing with stacked @decorators and non-def termination
+    redos_stacked_py = f'@mcp.tool("{"a" * 38}")\n@stacked_guard\ndef stacked_fn() -> None:\n    pass\n'
     t_mcp = time.perf_counter()
-    assert extract_mcp_symbols_from_text(".py", redos_dec_py) == ([], [], [])
+    assert extract_mcp_symbols_from_text(".py", redos_stacked_py) == (["a" * 38], [], [])
     assert (time.perf_counter() - t_mcp) < 0.2
+    redos_non_def_py = f'@mcp.tool("{"a" * 38}")\n@stacked_guard\nNOT_A_DEF = 1\n'
+    t_mcp2 = time.perf_counter()
+    assert extract_mcp_symbols_from_text(".py", redos_non_def_py) == ([], [], [])
+    assert (time.perf_counter() - t_mcp2) < 0.2
 
     rpc_file = tmp_path / "rpc_server.py"
     rpc_file.write_text(
-        f'@server.method("{"b" * 38}")\n@stacked_guard\ndef stacked_non_match() -> int:\n    return -1\n'
+        f'@server.method("{"b" * 38}")\n@stacked_guard\nNOT_A_DEF = -1\n'
         '@server.method(description="desc", annotations={"safe": True})\n'
         "def compute_tax() -> int:\n    return 0\n"
         '@server.method(title="Ignored", name="billing.quote")\n'

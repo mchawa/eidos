@@ -63,8 +63,23 @@ def _print_nested_subproject_tip(
         return
     prefix = "\n" if leading_newline else ""
     console.print(
-        f"{prefix}[dim]Tip: Nested monorepo sub-projects also exist ({', '.join(nested_hints)}) — {action_hint}.[/dim]"
+        f"{prefix}[dim]Tip: Nested monorepo sub-projects also exist ({escape(', '.join(nested_hints))}) — {escape(action_hint)}.[/dim]"
     )
+
+
+def _require_existing_index_eidos_dir(
+    path: Path | None,
+    *,
+    hint_files: list[str] | None = None,
+    json_output: bool = False,
+) -> Path:
+    """Resolve the active eidos/ directory for index commands and fail closed when missing."""
+    eidos_dir = require_cli_eidos_dir(path, hint_files=hint_files, json_output=json_output)
+    if not eidos_dir.exists():
+        fail_cli(f"Directory '{eidos_dir}' not found.", json_output=json_output)
+    if not eidos_dir.is_dir():
+        fail_cli(f"Path '{eidos_dir}' is not a directory.", json_output=json_output)
+    return eidos_dir
 
 
 def _run_with_semantic_progress(mode: str, *, json_output: bool, fn: Callable[[], _T]) -> _T:
@@ -187,7 +202,7 @@ def index_status_cmd(
     ),
 ):
     """Display health, schema version, cache size, AST telemetry, and statistics of the architectural index."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     status = idx.get_index_status()
@@ -200,8 +215,8 @@ def index_status_cmd(
     grid.add_column(style="bold cyan", justify="right")
     grid.add_column(style="white")
 
-    grid.add_row("Database Path:", f"[dim]{status['db_path']}[/dim]")
-    grid.add_row("Schema Version:", f"[green]{status['schema_version']}[/green]")
+    grid.add_row("Database Path:", f"[dim]{escape(str(status['db_path']))}[/dim]")
+    grid.add_row("Schema Version:", f"[green]{escape(str(status['schema_version']))}[/green]")
     grid.add_row("Cache Size:", f"[yellow]{status['db_size_bytes'] / 1024:.1f} KB[/yellow]")
     dirty_label = (
         "[bold red]DIRTY (Needs sync)[/bold red]" if status["is_dirty"] else "[bold green]SYNCED (Clean)[/bold green]"
@@ -212,7 +227,7 @@ def index_status_cmd(
     grid.add_row("Indexed Files:", f"[bold white]{status['total_indexed_files']}[/bold white]")
 
     ast_info = status.get("ast", {})
-    grid.add_row("AST Engine:", f"[magenta]{ast_info.get('engine', 'N/A')}[/magenta]")
+    grid.add_row("AST Engine:", f"[magenta]{escape(str(ast_info.get('engine', 'N/A')))}[/magenta]")
     if "classes" in ast_info:
         cls_count = ast_info.get("classes", 0)
         fn_count = ast_info.get("functions", 0)
@@ -256,7 +271,7 @@ def index_status_cmd(
         elif cc_state == "non_git":
             cc_display = "[dim]UNAVAILABLE (non-Git workspace)[/dim]"
         else:
-            cc_display = f"[dim]{cc_state}[/dim]"
+            cc_display = f"[dim]{escape(cc_state)}[/dim]"
         grid.add_row("Co-Change Graph:", cc_display)
 
     sem_info = status.get("semantic")
@@ -267,7 +282,7 @@ def index_status_cmd(
         stale = int(sem_info.get("stale_or_missing_entities") or 0)
         variant = sem_info.get("active_variant") or ""
         if sem_state == "ready":
-            var_part = f" · {variant}" if variant else ""
+            var_part = f" · {escape(str(variant))}" if variant else ""
             sem_display = f"[bold green]READY[/bold green] [dim]({fresh}/{total_emb} fresh{var_part})[/dim]"
         elif sem_state == "syncing":
             sem_display = (
@@ -301,7 +316,7 @@ def index_status_cmd(
             sem_display = (
                 "[dim]DISABLED (context.semantic.enabled: false in eidos.yaml)[/dim]"
                 if sem_state == "disabled"
-                else f"[dim]{sem_state or 'unknown'}[/dim]"
+                else f"[dim]{escape(sem_state or 'unknown')}[/dim]"
             )
         grid.add_row("Semantic Index:", sem_display)
         if sem_info.get("last_sync_error"):
@@ -319,7 +334,7 @@ def index_status_cmd(
         table.add_column("Type", style="bold cyan")
         table.add_column("Count", justify="right", style="green")
         for etype, count in sorted(status["entity_counts_by_type"].items()):
-            table.add_row(etype, str(count))
+            table.add_row(escape(str(etype)), str(count))
         console.print(table)
 
     if status.get("edge_counts_by_provenance"):
@@ -327,7 +342,7 @@ def index_status_cmd(
         prov_table.add_column("Provenance", style="bold cyan")
         prov_table.add_column("Count", justify="right", style="green")
         for prov, count in sorted(status["edge_counts_by_provenance"].items()):
-            prov_table.add_row(prov, str(count))
+            prov_table.add_row(escape(str(prov)), str(count))
         console.print(prov_table)
 
     if ast_info.get("symbols_by_kind"):
@@ -335,7 +350,7 @@ def index_status_cmd(
         ast_table.add_column("Syntax Kind", style="bold magenta")
         ast_table.add_column("Count", justify="right", style="green")
         for kind, count in sorted(ast_info["symbols_by_kind"].items()):
-            ast_table.add_row(kind, str(count))
+            ast_table.add_row(escape(str(kind)), str(count))
         console.print(ast_table)
 
 
@@ -365,7 +380,7 @@ def index_sync_cmd(
     ),
 ):
     """Synchronize the architectural index with specifications on disk."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
@@ -457,7 +472,7 @@ def index_search_cmd(
     ),
 ):
     """Execute BM25 ranked full-text search (FTS5) with optional Harrier Hybrid RRF across specifications, capabilities, and invariants."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
@@ -472,11 +487,13 @@ def index_search_cmd(
         return
 
     if not results:
-        console.print(f"[yellow]No architectural specifications matched query: '{query}'[/yellow]")
+        console.print(f"[yellow]No architectural specifications matched query: '{escape(query)}'[/yellow]")
         _print_nested_subproject_tip(nested_hints)
         return
 
-    table = Table(title=f"Architectural Search Results for '{query}' ({len(results)} matches)", show_header=True)
+    table = Table(
+        title=f"Architectural Search Results for '{escape(query)}' ({len(results)} matches)", show_header=True
+    )
     table.add_column("Rank", justify="right", style="dim")
     table.add_column("Entity ID", style="bold cyan", no_wrap=True)
     table.add_column("Type", style="yellow")
@@ -488,7 +505,14 @@ def index_search_cmd(
         prov = str(r.get("provenance") or "fts_bm25")
         conf = str(r.get("confidence") or provenance_to_confidence(prov))
         prov_label = f"{prov} ({conf})"
-        table.add_row(f"{r['rank']:.2f}", r["id"], r["type"], r["title"], r.get("domain", "") or "—", prov_label)
+        table.add_row(
+            f"{r['rank']:.2f}",
+            escape(str(r["id"])),
+            escape(str(r["type"])),
+            escape(str(r["title"])),
+            escape(str(r.get("domain", "") or "—")),
+            escape(prov_label),
+        )
 
     console.print(table)
 
@@ -531,16 +555,15 @@ def index_blast_radius_cmd(
 
     is_path_target = _looks_like_path_hint(symbol_or_path)
     path_hints = [symbol_or_path] if (is_path_target and not is_explicit_cli_path(path)) else None
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, hint_files=path_hints, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     effective_target = symbol_or_path
     if is_path_target:
         repo_root = resolve_cli_repo_root(eidos_dir).resolve()
-        raw_p = Path(symbol_or_path)
-        abs_p = raw_p.resolve() if raw_p.is_absolute() else (Path.cwd().resolve() / raw_p).resolve()
-        if abs_p.is_relative_to(repo_root) and (abs_p.exists() or not (repo_root / raw_p).exists()):
-            effective_target = abs_p.relative_to(repo_root).as_posix()
+        norm_targets = normalize_cli_repo_paths([symbol_or_path], repo_root, allow_cwd_glob_fallback=True)
+        if norm_targets:
+            effective_target = norm_targets[0]
     resolved_ids = idx.resolve_blast_radius_targets(effective_target)
     neighbors = (
         idx.get_k_hop_neighborhood(effective_target, max_depth=depth, min_confidence=norm_confidence)
@@ -564,17 +587,17 @@ def index_blast_radius_cmd(
         return
 
     if not neighbors:
-        console.print(f"[yellow]Entity '{symbol_or_path}' not found in architectural graph.[/yellow]")
+        console.print(f"[yellow]Entity '{escape(symbol_or_path)}' not found in architectural graph.[/yellow]")
         return
 
     resolved_str = ", ".join(resolved_ids)
     title_target = (
-        f"'{symbol_or_path}' -> {resolved_str}"
+        f"'{escape(symbol_or_path)}' -> {escape(resolved_str)}"
         if resolved_ids and symbol_or_path.upper() != resolved_str.upper()
-        else f"'{primary_entity_id}'"
+        else f"'{escape(primary_entity_id)}'"
     )
     table = Table(
-        title=f"Blast Radius for {title_target} (Depth: {depth}, Min Confidence: {norm_confidence})",
+        title=f"Blast Radius for {title_target} (Depth: {depth}, Min Confidence: {escape(norm_confidence)})",
         show_header=True,
     )
     table.add_column("Hop", justify="center", style="bold magenta")
@@ -588,7 +611,13 @@ def index_blast_radius_cmd(
         ev = n.get("evidence", "")
         if ev:
             prov_label = f"{prov_label} [{ev}]"
-        table.add_row(str(n["depth"]), n["id"], n["type"], n["title"], prov_label)
+        table.add_row(
+            str(n["depth"]),
+            escape(str(n["id"])),
+            escape(str(n["type"])),
+            escape(str(n["title"])),
+            escape(prov_label),
+        )
 
     console.print(table)
 
@@ -614,7 +643,7 @@ def index_repo_map_cmd(
     ),
 ):
     """Generate a token-budgeted structural repo map outline for AI coding agents."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_max_tokens = int(resolve_param_from_config("max_tokens", max_tokens, repo_cfg.context.repo_map_max_tokens))
     idx = get_architectural_index(eidos_dir=eidos_dir)
@@ -631,7 +660,7 @@ def index_repo_map_cmd(
             payload["nested_subprojects"] = nested_hints
         echo_json(payload)
     else:
-        console.print(repo_map)
+        typer.echo(repo_map)
         _print_nested_subproject_tip(
             nested_hints,
             action_hint="run 'eidos index repo-map --path <subproject>/eidos' to inspect each",
@@ -664,7 +693,7 @@ def index_find_symbol_cmd(
     ),
 ):
     """Locate symbol matches and their associated living component specifications."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     matches = idx.find_symbol(query=query, limit=limit)
@@ -678,11 +707,11 @@ def index_find_symbol_cmd(
         return
 
     if not matches:
-        console.print(f"[yellow]No symbols found matching '{query}'.[/yellow]")
+        console.print(f"[yellow]No symbols found matching '{escape(query)}'.[/yellow]")
         _print_nested_subproject_tip(nested_hints)
         return
 
-    table = Table(title=f"Code Symbols matching '{query}' ({len(matches)} matches)", show_header=True)
+    table = Table(title=f"Code Symbols matching '{escape(query)}' ({len(matches)} matches)", show_header=True)
     table.add_column("Symbol", style="bold cyan")
     table.add_column("Kind", style="yellow")
     table.add_column("Owning Entity", style="bold white", no_wrap=True)
@@ -695,7 +724,13 @@ def index_find_symbol_cmd(
         prov = str(m.get("provenance") or "ast_symbol")
         conf = str(m.get("confidence") or provenance_to_confidence(prov))
         prov_label = f"{prov} ({conf})"
-        table.add_row(m["symbol"], m["kind"], m["entity_id"], location, prov_label)
+        table.add_row(
+            escape(str(m["symbol"])),
+            escape(str(m["kind"])),
+            escape(str(m["entity_id"])),
+            escape(location),
+            escape(prov_label),
+        )
 
     console.print(table)
 
@@ -732,7 +767,7 @@ def index_find_references_cmd(
     ),
 ):
     """Locate AST call, instantiation, and inheritance reference sites for a symbol across governed files."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     refs = idx.find_references(symbol=symbol, limit=limit, include_tests=include_tests)
@@ -807,11 +842,13 @@ def index_semantic_cmd(
     ),
 ):
     """Manage and inspect the optional Harrier-OSS-v1-0.6B ONNX semantic embedding index (status, setup, sync)."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    act = (action or "status").strip().lower()
+    if act not in ("status", "setup", "sync"):
+        fail_cli(f"Unknown semantic action '{action}'. Expected one of: status, setup, sync.", json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_model = str(resolve_param_from_config("model", model, repo_cfg.context.semantic.variant))
     idx = get_architectural_index(eidos_dir=eidos_dir)
-    act = (action or "status").strip().lower()
 
     if act == "status":
         status = idx.get_semantic_status()
@@ -821,8 +858,8 @@ def index_semantic_cmd(
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="bold cyan", justify="right")
         grid.add_column(style="white")
-        grid.add_row("Model ID:", f"[bold white]{status['model_id']}[/bold white]")
-        grid.add_row("Model Directory:", f"[dim]{status['model_dir']}[/dim]")
+        grid.add_row("Model ID:", f"[bold white]{escape(str(status['model_id']))}[/bold white]")
+        grid.add_row("Model Directory:", f"[dim]{escape(str(status['model_dir']))}[/dim]")
         grid.add_row(
             "Runtime Ready:",
             "[bold green]YES[/bold green]"
@@ -831,7 +868,7 @@ def index_semantic_cmd(
         )
         grid.add_row(
             "Model Provisioned:",
-            f"[bold green]YES ({status['active_variant']})[/bold green]"
+            f"[bold green]YES ({escape(str(status['active_variant']))})[/bold green]"
             if status["model_ready"]
             else "[bold yellow]NO (Run eidos index semantic setup)[/bold yellow]",
         )
@@ -863,7 +900,7 @@ def index_semantic_cmd(
             echo_json(res)
         else:
             console.print(
-                f"[bold green]✓ Provisioned Harrier ONNX ({res['variant']}) in {res['model_dir']}.[/bold green] "
+                f"[bold green]✓ Provisioned Harrier ONNX ({escape(str(res['variant']))}) in {escape(str(res['model_dir']))}.[/bold green] "
                 f"[dim](Downloaded {len(res['downloaded'])}, skipped {len(res['skipped'])})[/dim]"
             )
         return
@@ -883,8 +920,6 @@ def index_semantic_cmd(
             _print_semantic_sync_summary(res)
         return
 
-    fail_cli(f"Unknown semantic action '{action}'. Expected one of: status, setup, sync.", json_output=json_output)
-
 
 @index_app.command("health")
 def index_health_cmd(
@@ -901,7 +936,7 @@ def index_health_cmd(
     ),
 ):
     """Display an architecture governance health scorecard across source ownership, Public Surface, contracts, invariants, warnings, and ratchet debt."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     health = idx.get_governance_health()
@@ -994,9 +1029,9 @@ def index_health_cmd(
             lvl = str(h.get("risk_level") or "low").lower()
             color = "red" if lvl == "high" else ("yellow" if lvl == "medium" else "green")
             hs_table.add_row(
-                str(h.get("entity_id") or ""),
+                escape(str(h.get("entity_id") or "")),
                 escape(str(h.get("title") or "")),
-                f"[{color}]{float(h.get('risk_score') or 0.0):.1f} ({lvl})[/{color}]",
+                f"[{color}]{float(h.get('risk_score') or 0.0):.1f} ({escape(lvl)})[/{color}]",
                 f"{int(h.get('commit_count') or 0)}",
                 f"{int(h.get('incoming_fan_in') or 0)} ({int(h.get('incoming_ref_count') or 0)} refs)",
                 f"{int(h.get('invariant_count') or 0)}",
@@ -1019,18 +1054,18 @@ def index_health_cmd(
             pair_label = f"{sv.get('container_a')} <-> {sv.get('container_b')}"
             rules_label = f"{sv.get('rule_a_to_b')} | {sv.get('rule_b_to_a')}"
             sb_table.add_row(
-                pair_label,
+                escape(pair_label),
                 str(int(sv.get("support") or 0)),
                 f"{float(sv.get('confidence') or 0.0):.2f}",
                 f"{float(sv.get('lift') or 0.0):.1f}x",
-                rules_label,
+                escape(rules_label),
             )
         console.print(sb_table)
 
     if src["unowned_files"]:
         preview = ", ".join(src["unowned_files"][:10])
         suffix = f" (+{len(src['unowned_files']) - 10} more)" if len(src["unowned_files"]) > 10 else ""
-        console.print(f"\n[bold yellow]Unowned Code Files:[/bold yellow] {preview}{suffix}")
+        console.print(f"\n[bold yellow]Unowned Code Files:[/bold yellow] {escape(preview)}{suffix}")
 
 
 @index_app.command("eval")
@@ -1088,7 +1123,7 @@ def index_eval_cmd(
             json_output=json_output,
         )
 
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
@@ -1262,7 +1297,7 @@ def index_affected_tests_cmd(
             return
 
     hint_files = split_files if (split_files and not is_explicit_cli_path(effective_path)) else None
-    eidos_dir = require_cli_eidos_dir(effective_path, hint_files=hint_files, json_output=is_json_mode)
+    eidos_dir = _require_existing_index_eidos_dir(effective_path, hint_files=hint_files, json_output=is_json_mode)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=is_json_mode)
     eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
     ws_exclude = tuple(repo_cfg.workspace.exclude)
@@ -1295,7 +1330,7 @@ def index_affected_tests_cmd(
             ):
                 changed_files.append(norm_df)
 
-    idx = get_architectural_index(eidos_dir=eidos_dir, repo_root=repo_root)
+    idx = get_architectural_index(eidos_dir=resolved_eidos, repo_root=repo_root)
     affected = idx.get_affected_tests(changed_files, include_cochange=eff_cochange)
 
     if eff_fmt is not None:

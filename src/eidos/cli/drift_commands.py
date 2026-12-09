@@ -163,7 +163,9 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
     console.print(table)
 
     if result.touched_components:
-        console.print(f"\n[bold blue]Impacted Components:[/bold blue] {', '.join(result.touched_components)}")
+        console.print(
+            f"\n[bold blue]Impacted Components:[/bold blue] {escape(', '.join(str(c) for c in result.touched_components))}"
+        )
 
     has_non_code_drift = bool(result.uncovered_invariants or result.orphan_invariants)
     if result.drift_detected or has_non_code_drift:
@@ -174,7 +176,7 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
         else:
             console.print("\n[bold red]✗ INVARIANT TRACEABILITY DRIFT DETECTED:[/bold red]")
         for rem in result.remediation_suggestions:
-            console.print(f"  [yellow]•[/yellow] {rem}")
+            console.print(f"  [yellow]•[/yellow] {escape(str(rem))}")
         console.print(
             "\n[dim]Tip: Update the impacted living specifications in eidos/ or create a SpecDelta via [bold green]eidos delta create[/bold green].[/dim]"
         )
@@ -183,18 +185,20 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
         if result.validation_report.schema_errors:
             console.print("\n[bold red]✗ Specification Schema Errors:[/bold red]")
             for p, errs in result.validation_report.schema_errors.items():
-                console.print(f"  [red]• {p}:[/red] {'; '.join(errs)}")
+                console.print(f"  [red]• {escape(str(p))}:[/red] {escape('; '.join(str(e) for e in errs))}")
         if result.validation_report.broken_references:
             console.print("\n[bold red]✗ Broken Cross-References:[/bold red]")
             for ref in result.validation_report.broken_references:
-                console.print(f"  [red]•[/red] {ref}")
+                console.print(f"  [red]•[/red] {escape(str(ref))}")
 
     if result.boundary_violations:
         console.print("\n[bold red]✗ Architectural Import Boundary Violations:[/bold red]")
         for bv in result.boundary_violations:
-            ev_str = f" [{'; '.join(bv.get('evidence', [])[:3])}]" if bv.get("evidence") else ""
+            ev_items = bv.get("evidence") or []
+            ev_joined = "; ".join(str(e) for e in ev_items[:3])
+            ev_str = f" {escape('[' + ev_joined + ']')}" if ev_items else ""
             console.print(
-                f"  [red]• {bv['source']} -> {bv['target']}[/red] ({bv['rule']}): "
+                f"  [red]• {escape(str(bv['source']))} -> {escape(str(bv['target']))}[/red] ({escape(str(bv['rule']))}): "
                 f"observed {bv['observed_imports']} coupling(s), max allowed {bv['max_imports']}{ev_str}"
             )
 
@@ -202,22 +206,23 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
         console.print("\n[bold cyan]→ Ratchet Tightening Opportunities (Advisory):[/bold cyan]")
         for sc in result.ratchet_shrink_candidates:
             console.print(
-                f"  [cyan]• {sc['source']} -> {sc['target']}[/cyan] ({sc.get('spec_path', '')}): "
-                f"observed {sc['observed_imports']} < max_imports {sc['max_imports']} ({sc['action']})"
+                f"  [cyan]• {escape(str(sc['source']))} -> {escape(str(sc['target']))}[/cyan] ({escape(str(sc.get('spec_path', '')))}): "
+                f"observed {sc['observed_imports']} < max_imports {sc['max_imports']} ({escape(str(sc['action']))})"
             )
 
     if result.validation_warnings:
         console.print("\n[bold yellow]⚠ Advisory Validation Warnings:[/bold yellow]")
         for warn in result.validation_warnings:
-            console.print(f"  [yellow]•[/yellow] {warn}")
+            console.print(f"  [yellow]•[/yellow] {escape(str(warn))}")
 
     if result.ready_to_apply_deltas:
         console.print("\n[bold yellow]⚠ Open SpecDeltas Ready to Apply (Advisory):[/bold yellow]")
         for rtd in result.ready_to_apply_deltas:
+            rtd_id = escape(str(rtd["id"]))
             console.print(
-                f"  [yellow]• {rtd['id']}[/yellow] ({rtd['path']}, status={rtd['status']}): "
+                f"  [yellow]• {rtd_id}[/yellow] ({escape(str(rtd['path']))}, status={escape(str(rtd['status']))}): "
                 f"{rtd['verified_mutations']}/{rtd['total_mutations']} mutations verified — "
-                f"run [bold green]eidos delta apply {rtd['id']}[/bold green]"
+                f"run [bold green]eidos delta apply {rtd_id}[/bold green]"
             )
 
     if result.untouched_consumers:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
@@ -203,6 +204,23 @@ def _lexical_abs_path(raw_path: Path, base_dir: Path) -> Path:
     return Path(os.path.normpath(str(combined)))
 
 
+def _safe_exists(path: Path) -> bool:
+    """Return ``path.exists()`` while suppressing ``OSError`` and ``ValueError``."""
+    with contextlib.suppress(OSError, ValueError):
+        return path.exists()
+    return False
+
+
+def _nearest_existing_dir_depth(base_dir: Path, rel_parents: list[Path]) -> int:
+    """Return the path-part depth of the deepest existing ancestor directory in ``rel_parents`` under ``base_dir``."""
+    from eidos.core.workspace.project import _safe_is_dir
+
+    for parent in rel_parents:
+        if _safe_is_dir(base_dir / parent):
+            return len(parent.parts)
+    return 0
+
+
 def _resolve_hint_file_eidos_dir(raw_hint: str) -> Path | None:
     """Resolve a target file/glob hint (including planned non-existent subpaths) to its owning sub-project eidos/ dir."""
     from eidos.core.workspace.project import find_git_root, find_repo_root
@@ -215,14 +233,40 @@ def _resolve_hint_file_eidos_dir(raw_hint: str) -> Path | None:
     abs_cand = _lexical_abs_path(cand, cwd_res)
     cwd_git_root = find_git_root(cwd_res)
 
-    existing: Path | None = None
-    for ancestor in (abs_cand, *abs_cand.parents):
-        if ancestor.is_symlink():
-            existing = ancestor.parent
-            break
-        if ancestor.exists():
-            existing = ancestor
-            break
+    walk_base = Path(abs_cand.anchor)
+    if cwd_git_root is not None and abs_cand.is_relative_to(cwd_git_root):
+        walk_base = cwd_git_root
+    elif abs_cand.is_relative_to(cwd_res):
+        walk_base = cwd_res
+    else:
+        for parent in (cwd_res, *cwd_res.parents):
+            if abs_cand.is_relative_to(parent):
+                walk_base = parent
+                break
+
+    existing: Path | None = walk_base if _safe_exists(walk_base) else None
+    if existing is not None and abs_cand != walk_base:
+        cur = walk_base
+        for part in abs_cand.relative_to(walk_base).parts:
+            nxt = cur / part
+            try:
+                is_link = nxt.is_symlink()
+                exists_nxt = False if is_link else nxt.exists()
+            except OSError:
+                existing = cur
+                break
+            if is_link:
+                if cur == Path(cur.anchor) and part in ("tmp", "var", "etc"):
+                    cur = nxt
+                    existing = cur
+                    continue
+                existing = cur
+                break
+            if not exists_nxt:
+                existing = cur
+                break
+            cur = nxt
+            existing = cur
     if existing is None:
         return None
     if (
@@ -625,9 +669,48 @@ def normalize_cli_repo_paths(
             normalized.append(clean_pat)
             continue
 
-        abs_cand = p_f.resolve() if p_f.is_absolute() else (cwd_resolved / p_f).resolve()
-        if abs_cand.is_relative_to(resolved_root) and (abs_cand.exists() or not (resolved_root / p_f).exists()):
+        from eidos.core.workspace.project import _safe_resolve_or_none
+
+        if p_f.is_absolute():
+            abs_cand = _safe_resolve_or_none(p_f) or _lexical_abs_path(p_f, cwd_resolved)
+            if abs_cand.is_relative_to(resolved_root):
+                normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+            else:
+                normalized.append(clean_posix if not allow_cwd_glob_fallback else raw_f)
+            continue
+
+        abs_cand = _safe_resolve_or_none(cwd_resolved / p_f) or _lexical_abs_path(p_f, cwd_resolved)
+        root_lex = _lexical_abs_path(p_f, resolved_root)
+        exists_in_cwd = _safe_exists(abs_cand)
+        exists_in_root = root_lex.is_relative_to(resolved_root) and _safe_exists(root_lex)
+
+        if abs_cand.is_relative_to(resolved_root) and exists_in_cwd:
             normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+        elif exists_in_root:
+            normalized.append(root_lex.relative_to(resolved_root).as_posix())
+        elif abs_cand.is_relative_to(resolved_root):
+            if cwd_resolved != resolved_root and cwd_resolved.is_relative_to(resolved_root):
+                is_explicit_cwd = (
+                    clean_posix.startswith("../")
+                    or clean_posix == ".."
+                    or clean_posix.startswith("./")
+                    or clean_posix == "."
+                )
+                norm_rel_p = Path(os.path.normpath(clean_posix))
+                rel_parents = [parent for parent in norm_rel_p.parents if parent != Path(".")]
+                if is_explicit_cwd or not rel_parents:
+                    normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+                else:
+                    root_depth = _nearest_existing_dir_depth(resolved_root, rel_parents)
+                    cwd_depth = _nearest_existing_dir_depth(cwd_resolved, rel_parents)
+                    if cwd_depth > 0 and cwd_depth >= root_depth:
+                        normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+                    elif root_lex.is_relative_to(resolved_root):
+                        normalized.append(root_lex.relative_to(resolved_root).as_posix())
+                    else:
+                        normalized.append(clean_posix if not allow_cwd_glob_fallback else raw_f)
+            else:
+                normalized.append(abs_cand.relative_to(resolved_root).as_posix())
         else:
             normalized.append(clean_posix if not allow_cwd_glob_fallback else raw_f)
     return normalized

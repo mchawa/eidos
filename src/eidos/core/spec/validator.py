@@ -61,6 +61,7 @@ from eidos.core.workspace.config import (
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
 
 _ID_PATTERN_PREFIX_RE = re.compile(r"^\^?([A-Z][A-Z0-9]*-)")
+_ENTITY_ID_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9]*-[A-Z0-9][A-Z0-9_-]*$")
 _DYNAMIC_ENTITY_ID_PREFIXES: set[str] = set(ENTITY_ID_PREFIXES)
 
 
@@ -98,7 +99,9 @@ def is_entity_id(val: Any) -> bool:
     """Return True if val looks like a standardized Eidos entity ID."""
     if not isinstance(val, str):
         return False
-    val_clean = val.strip().upper()
+    val_clean = val.strip()
+    if not _ENTITY_ID_TOKEN_RE.fullmatch(val_clean):
+        return False
     return any(val_clean.startswith(prefix) for prefix in _DYNAMIC_ENTITY_ID_PREFIXES)
 
 
@@ -897,11 +900,11 @@ class SpecValidator:
         prefixes = tuple(str(p).upper() for p in (ref_meta.get("prefixes") or ()))
         target_types = tuple(str(t) for t in (ref_meta.get("target_types") or ()))
         allow_non_id = bool(ref_meta.get("allow_non_id_string", False))
-        val_upper = val.upper()
-        matches_id = (
+        is_id_token = bool(_ENTITY_ID_TOKEN_RE.fullmatch(val))
+        matches_id = is_id_token and (
             is_entity_id(val)
-            or val_upper.startswith(self.entity_id_prefixes)
-            or (bool(prefixes) and val_upper.startswith(prefixes))
+            or val.startswith(self.entity_id_prefixes)
+            or (bool(prefixes) and val.startswith(prefixes))
         )
 
         if allow_non_id and not matches_id:
@@ -909,7 +912,7 @@ class SpecValidator:
         if not allow_non_id and not matches_id and ("/" in val or " " in val):
             return
 
-        if matches_id and prefixes and not val_upper.startswith(prefixes):
+        if matches_id and prefixes and not val.startswith(prefixes):
             label = ref_meta.get("entity_label") or "entity"
             expected_prefixes = ", ".join(prefixes)
             actual_type = (entity_types or {}).get(val)

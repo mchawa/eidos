@@ -1,5 +1,7 @@
 """Lossless two-tier SpecDelta and Exploration archive partitioning (CMP-DELTA-ENGINE)."""
 
+from __future__ import annotations
+
 import os
 import re
 from collections.abc import Callable
@@ -267,15 +269,25 @@ def _archive_spec_collection(
     spec_root, repo_root = resolve_spec_and_repo_roots(eidos_resolved)
     planned_moves: list[tuple[Path, Path, dict[str, Any], str, str, Any]] = []
     moved_map: dict[Path, Path] = {}
+    reserved_dests: set[Path] = set()
 
     for _, p, doc in to_archive:
         fm = dict(doc.frontmatter or {})
         doc_id = str(doc.doc_id or p.stem.upper())
         title = str(fm.get("title") or doc.title or doc_id)
-        dest_p = _resolve_safe_archive_dest(archive_dir, p.name, doc_id, create_dir=not dry_run)
+        dest_p = _resolve_safe_archive_dest(
+            archive_dir,
+            p.name,
+            doc_id,
+            create_dir=False,
+            reserved_dests=reserved_dests,
+        )
+        dest_res = dest_p.resolve(strict=False)
+        reserved_dests.add(dest_res)
         planned_moves.append((p, dest_p, fm, doc_id, title, doc))
-        moved_map[p.resolve()] = dest_p.resolve(strict=False)
+        moved_map[p.resolve()] = dest_res
 
+    validated_writes: list[tuple[Path, Path, str, int, int, str]] = []
     for p, dest_p, fm, doc_id, title, doc in planned_moves:
         orig_size = p.stat().st_size
         rewritten_fm, _ = _rewrite_frontmatter_adoc_refs(
@@ -297,9 +309,21 @@ def _archive_spec_collection(
                 raise ValueError(
                     f"Archived {entity_error_label} '{doc_id}' failed schema validation: {'; '.join(errors)}"
                 )
+
+        validated_writes.append((p, dest_p, slim_content, orig_size, slim_size, doc_id))
+
+    if not dry_run and validated_writes:
+        if archive_dir.is_symlink():
+            raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        if archive_dir.is_symlink():
+            raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+        for _p, dest_p, slim_content, _orig_size, _slim_size, _doc_id in validated_writes:
             atomic_write_bytes(dest_p, slim_content.encode("utf-8"), root=archive_dir, error_cls=ValueError)
+        for p, _dest_p, _slim_content, _orig_size, _slim_size, _doc_id in validated_writes:
             p.unlink()
 
+    for _p, _dest_p, _slim_content, orig_size, slim_size, doc_id in validated_writes:
         bytes_before += orig_size
         bytes_after += slim_size
         archived_ids.append(doc_id)

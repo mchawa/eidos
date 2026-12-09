@@ -375,9 +375,21 @@ def evaluate_import_boundaries(
             dst_cnt = str(r["target_cnt_id"] or "")
             ev = f"{r['src_file']}:{r['line_start']} -> {r['target_ref']}"
             if dst_ent in deny_ids:
-                grouped_cmp.setdefault((dst_ent, f"{src_cmp}.import_boundary.deny"), []).append(ev)
+                if (src_cmp, dst_ent) in ratchet_map:
+                    target_key = dst_ent
+                elif dst_cnt and (src_cmp, dst_cnt) in ratchet_map:
+                    target_key = dst_cnt
+                else:
+                    target_key = dst_ent
+                grouped_cmp.setdefault((target_key, f"{src_cmp}.import_boundary.deny"), []).append(ev)
             elif dst_cnt and dst_cnt != src_parent_cnt and dst_cnt in deny_ids:
-                grouped_cmp.setdefault((dst_cnt, f"{src_cmp}.import_boundary.deny"), []).append(ev)
+                if dst_ent and (src_cmp, dst_ent) in ratchet_map:
+                    target_key = dst_ent
+                elif (src_cmp, dst_cnt) in ratchet_map:
+                    target_key = dst_cnt
+                else:
+                    target_key = dst_cnt
+                grouped_cmp.setdefault((target_key, f"{src_cmp}.import_boundary.deny"), []).append(ev)
             elif allow_ids:
                 same_cnt = bool(src_parent_cnt and dst_cnt == src_parent_cnt)
                 if same_cnt and not allow_has_cmp:

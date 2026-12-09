@@ -183,15 +183,30 @@ def plugin_uninstall(
 
     try:
         results = uninstall_plugin(target=normalized, project_dir=eff_project_dir)
-        for res in results:
-            if res.removed:
-                console.print(f"[bold green]✓[/bold green] [bold]{res.target.upper()}:[/bold] {res.message}")
-            else:
-                console.print(f"[bold yellow]•[/bold yellow] [bold]{res.target.upper()}:[/bold] {res.message}")
-
-        console.print("\n[bold green]Success![/bold green] Plugin cleanup complete.")
     except Exception as e:
         fail_cli(str(e), label="Uninstall Failed")
+
+    failed = False
+    for res in results:
+        if not res.success:
+            failed = True
+            console.print(
+                f"[bold red]✗[/bold red] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+            )
+        elif res.removed:
+            console.print(
+                f"[bold green]✓[/bold green] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+            )
+        else:
+            console.print(
+                f"[bold yellow]•[/bold yellow] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+            )
+
+    if failed:
+        console.print("\n[bold red]Uninstall Failed:[/bold red] One or more plugin targets could not be removed.")
+        raise typer.Exit(code=1)
+
+    console.print("\n[bold green]Success![/bold green] Plugin cleanup complete.")
 
 
 @plugin_app.command("version")

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from eidos.core.spec.parser import split_yaml_inline_comment
 from eidos.core.workspace.assets import get_plugin_reference_dir
-from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
+from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, check_not_symlink
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
@@ -36,6 +36,8 @@ from eidos.plugin.skills_lock import (
     upsert_skills_lock_entry,
 )
 from eidos.plugin.version import (
+    _has_symlink_segment,
+    _is_canonical_skill_symlink_path,
     get_bundled_plugin_version,
     get_installed_plugin_version,
     resolve_plugin_root,
@@ -138,13 +140,7 @@ def _can_use_canonical_agents_dir(root: Path) -> bool:
 
 def _is_canonical_skill_symlink(skill_dir: Path, root: Path) -> bool:
     """Return True strictly when `skill_dir` is a symlink resolving to non-symlink `<root>/.agents/skills/eidos`."""
-    if not skill_dir.is_symlink() or not _can_use_canonical_agents_dir(root):
-        return False
-    canonical = root / ".agents" / "skills" / EIDOS_SKILL_NAME
-    try:
-        return skill_dir.resolve() == canonical.resolve()
-    except OSError:
-        return False
+    return _is_canonical_skill_symlink_path(skill_dir, root, EIDOS_SKILL_NAME)
 
 
 def _has_local_skill_modifications(installed_skill_dir: Path, bundled_skill_dir: Path) -> bool:
@@ -251,6 +247,17 @@ def _install_linked_or_copied_skill(
             )
         if copy:
             dest_skill_dir.unlink()
+            if not force and canonical_skill_dir.is_dir():
+                dest_skill_dir.mkdir(parents=True, exist_ok=True)
+                for existing_file in sorted(canonical_skill_dir.rglob("*")):
+                    if existing_file.is_symlink() or not existing_file.is_file():
+                        continue
+                    rel = existing_file.relative_to(canonical_skill_dir)
+                    if _has_symlink_segment(canonical_skill_dir, rel):
+                        continue
+                    copied_dest = dest_skill_dir / rel
+                    copied_dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(existing_file, copied_dest)
             created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
             remaining_targets = _read_agents_md_targets(root)
             if (
@@ -479,10 +486,18 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
 
 
 def _prune_empty_dirs_list(root: Path, rel_dirs: tuple[str, ...]) -> None:
-    """Prune empty directories in order if they exist and contain no entries."""
+    """Prune empty directories in order if they exist without traversing any symlinked segment."""
+    root_res = _safe_resolve_or_none(root)
     for rel in rel_dirs:
+        if _has_symlink_segment(root, rel):
+            continue
         d = root / rel
-        if d.exists() and not d.is_symlink() and d.is_dir() and not any(d.iterdir()):
+        if not d.exists() or d.is_symlink() or not d.is_dir():
+            continue
+        d_res = _safe_resolve_or_none(d)
+        if root_res is not None and (d_res is None or not d_res.is_relative_to(root_res) or d_res == root_res):
+            continue
+        if not any(d.iterdir()):
             with contextlib.suppress(OSError):
                 d.rmdir()
 
@@ -509,6 +524,8 @@ def _canonical_agents_skill_still_referenced(root: Path, remaining_targets: dict
     if any(skills_dir == ".agents/skills" for skills_dir in remaining_targets.values()):
         return True
     for skills_rel in _all_known_custom_skill_dirs():
+        if _has_symlink_segment(root, skills_rel):
+            continue
         link_cand = root / skills_rel / EIDOS_SKILL_NAME
         if _is_canonical_skill_symlink(link_cand, root):
             return True
@@ -519,12 +536,24 @@ def _any_eidos_skill_installed(root: Path, remaining_targets: dict[str, str]) ->
     """Return True if any Eidos skill installation remains on disk or in root `AGENTS.md`."""
     if remaining_targets:
         return True
+    root_res = _safe_resolve_or_none(root)
     for skills_rel in (".agents/skills", *_all_known_custom_skill_dirs()):
-        skills_dir = root / skills_rel
-        if skills_dir.is_symlink():
+        if _has_symlink_segment(root, skills_rel):
             continue
-        if (skills_dir / EIDOS_SKILL_NAME / "SKILL.md").is_file():
-            return True
+        skill_dir = root / skills_rel / EIDOS_SKILL_NAME
+        if skills_rel == ".agents/skills":
+            if skill_dir.is_symlink():
+                continue
+        elif skill_dir.is_symlink() and not _is_canonical_skill_symlink(skill_dir, root):
+            continue
+        skill_md = skill_dir / "SKILL.md"
+        if skill_md.is_symlink() or not skill_md.is_file():
+            continue
+        if root_res is not None:
+            md_res = _safe_resolve_or_none(skill_md)
+            if md_res is None or not md_res.is_relative_to(root_res):
+                continue
+        return True
     return False
 
 
@@ -578,10 +607,23 @@ def render_agents_md_block(
 
 def _is_target_still_installed(root: Path, _target_name: str, skills_dir: str) -> bool:
     """Return True if the recorded skills directory still holds an installed `eidos/SKILL.md`."""
-    skills_path = root / skills_dir
-    if skills_path.is_symlink():
+    if _has_symlink_segment(root, skills_dir):
         return False
-    return (skills_path / EIDOS_SKILL_NAME / "SKILL.md").is_file()
+    skill_dir = root / skills_dir / EIDOS_SKILL_NAME
+    if skills_dir == ".agents/skills":
+        if skill_dir.is_symlink():
+            return False
+    elif skill_dir.is_symlink() and not _is_canonical_skill_symlink(skill_dir, root):
+        return False
+    skill_md = skill_dir / "SKILL.md"
+    if skill_md.is_symlink() or not skill_md.is_file():
+        return False
+    root_res = _safe_resolve_or_none(root)
+    if root_res is not None:
+        md_res = _safe_resolve_or_none(skill_md)
+        if md_res is None or not md_res.is_relative_to(root_res):
+            return False
+    return True
 
 
 def project_agents_md_block(
@@ -869,15 +911,24 @@ class TargetAdapter:
 
         if self.use_canonical_link and self.skills_subdir is not None:
             dest_skill_dir = root / self.skills_subdir / EIDOS_SKILL_NAME
-            if not (root / self.skills_subdir).is_symlink():
+            has_symlink_parent = _has_symlink_segment(root, self.skills_subdir) or (
+                self.plugin_subdir is not None and _has_symlink_segment(root, self.plugin_subdir)
+            )
+            if not has_symlink_parent:
                 if dest_skill_dir.is_symlink():
-                    with contextlib.suppress(OSError):
-                        dest_skill_dir.unlink()
-                        was_removed = True
+                    if _is_canonical_skill_symlink(dest_skill_dir, root):
+                        with contextlib.suppress(OSError):
+                            dest_skill_dir.unlink()
+                            was_removed = True
                 elif dest_skill_dir.is_dir():
-                    with contextlib.suppress(OSError):
-                        shutil.rmtree(dest_skill_dir)
-                        was_removed = True
+                    root_res = _safe_resolve_or_none(root)
+                    dest_res = _safe_resolve_or_none(dest_skill_dir)
+                    if root_res is None or (
+                        dest_res is not None and dest_res.is_relative_to(root_res) and dest_res != root_res
+                    ):
+                        with contextlib.suppress(OSError):
+                            shutil.rmtree(dest_skill_dir)
+                            was_removed = True
             _prune_empty_dirs_list(root, self.prune_dirs)
 
         canonical_skill_dir = root / ".agents" / "skills" / EIDOS_SKILL_NAME

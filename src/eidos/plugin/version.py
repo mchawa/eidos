@@ -1,5 +1,7 @@
 """Semantic Versioning (SemVer 2.0.0) validation, parsing, and status inspection for Eidos CLI and Agent Plugins."""
 
+from __future__ import annotations
+
 import os
 import re
 import urllib.error
@@ -11,6 +13,7 @@ import orjson
 
 import eidos
 from eidos import resolve_runtime_version as resolve_runtime_version
+from eidos.core.workspace.project import _safe_resolve_or_none
 
 PYPI_PACKAGE_JSON_URL = "https://pypi.org/pypi/eidos-ai/json"
 PLUGIN_VERSION_FILENAME = "VERSION"
@@ -115,15 +118,23 @@ _PEP440_REST_SUFFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _PEP440_STAGE_MAP: dict[str, tuple[str, str, str]] = {
-    "a": ("pre-a", "pre-0a", "a"),
-    "alpha": ("pre-a", "pre-0a", "alpha"),
-    "b": ("pre-b", "pre-az", "b"),
-    "beta": ("pre-b", "pre-az", "beta"),
+    "a": ("pre-alpha", "pre-0a", "a"),
+    "alpha": ("pre-alpha", "pre-0a", "alpha"),
+    "b": ("pre-beta", "pre-az", "b"),
+    "beta": ("pre-beta", "pre-az", "beta"),
     "c": ("pre-rc", "pre-bz", "rc"),
     "rc": ("pre-rc", "pre-bz", "rc"),
     "pre": ("pre-rc", "pre-bz", "rc"),
     "preview": ("pre-rc", "pre-bz", "rc"),
 }
+_PEP440_COMPARABLE_PATTERN = re.compile(
+    r"^v?(?P<maj>0|[1-9]\d*)\.(?P<min>0|[1-9]\d*)\.(?P<pat>0|[1-9]\d*)"
+    r"(?:(?P<pre_sep>[._-]?)(?P<pre_kind>alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?(?P<pre_num>\d+))?)?"
+    r"(?:(?P<post_sep>[._-]?)(?P<post_kind>post|rev|r)(?:[._-]?(?P<post_num>\d+))?)?"
+    r"(?:[._-]?(?P<dev_kind>dev)(?:[._-]?(?P<dev_num>\d+))?)?$",
+    re.IGNORECASE,
+)
+_LOCAL_META_PATTERN = re.compile(r"^[0-9a-zA-Z._-]+$")
 _PEP440_POST_TAG_DEV_PATTERN = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)\.dev\d+(?:\+[0-9a-zA-Z._-]+)?$",
     re.IGNORECASE,
@@ -177,35 +188,87 @@ def _pep440_to_release_semver(version: str) -> str | None:
 
 
 def _to_comparable_semver(version: str) -> str | None:
-    """Convert SemVer 2.0.0 or PEP 440 pre-release/dev strings into PEP 440-precedence-preserving SemVer."""
+    """Convert SemVer 2.0.0 or PEP 440 pre/post/dev strings into precedence-preserving SemVer 2.0.0."""
     if not isinstance(version, str):
         return None
     cleaned = version.strip()
-    base_no_local = cleaned.split("+", 1)[0]
-    m_pre = _PEP440_PRERELEASE_PATTERN.match(base_no_local)
-    if m_pre:
-        maj = int(m_pre.group("maj"))
-        minor = int(m_pre.group("min"))
-        pat = int(m_pre.group("pat"))
-        pre_kind = m_pre.group("pre_kind")
+    if not cleaned:
+        return None
+    if "+" in cleaned:
+        base_no_local, local_part = cleaned.split("+", 1)
+        if not local_part or not _LOCAL_META_PATTERN.fullmatch(local_part):
+            return None
+    else:
+        base_no_local = cleaned
+
+    m_pep = _PEP440_COMPARABLE_PATTERN.fullmatch(base_no_local)
+    if m_pep:
+        maj = int(m_pep.group("maj"))
+        minor = int(m_pep.group("min"))
+        pat = int(m_pep.group("pat"))
+        pre_kind = m_pep.group("pre_kind")
+        post_kind = m_pep.group("post_kind")
+        dev_kind = m_pep.group("dev_kind")
+
+        if pre_kind is None and post_kind is None and dev_kind is None:
+            return f"{maj}.{minor}.{pat}"
+
         if pre_kind is not None:
-            pre_n = int(m_pre.group("pre_num") or "0")
             stage, zero_dev_stage, _disp_stage = _PEP440_STAGE_MAP[pre_kind.lower()]
-            if m_pre.group("has_pre_dev") is not None:
-                dev_n = int(m_pre.group("pre_dev") or "0")
+            pre_num_raw = m_pep.group("pre_num")
+            if pre_num_raw is None and post_kind is None and dev_kind is None and m_pep.group("pre_sep") == "-":
+                cand = f"{maj}.{minor}.{pat}-{stage}"
+                return cand if is_valid_semver(cand) else None
+            pre_n = int(pre_num_raw or "0")
+            if post_kind is not None:
+                post_n = int(m_pep.group("post_num") or "0")
+                if dev_kind is not None:
+                    dev_n = int(m_pep.group("dev_num") or "0")
+                    post_tag = f"0post.dev.{dev_n}" if post_n == 0 else f"post.{post_n - 1}.zdev.{dev_n}"
+                else:
+                    post_tag = f"post.{post_n}"
+                tag = f"{stage}.{pre_n}.{post_tag}"
+            elif dev_kind is not None:
+                dev_n = int(m_pep.group("dev_num") or "0")
                 tag = f"{zero_dev_stage}.dev.{dev_n}" if pre_n == 0 else f"{stage}.{pre_n - 1}.zdev.{dev_n}"
             else:
                 tag = f"{stage}.{pre_n}"
+            cand = f"{maj}.{minor}.{pat}-{tag}"
+            return cand if is_valid_semver(cand) else None
+
+        if post_kind is not None:
+            post_n = int(m_pep.group("post_num") or "0")
+            if dev_kind is not None:
+                dev_n = int(m_pep.group("dev_num") or "0")
+                post_tag = f"0.0post.dev.{dev_n}" if post_n == 0 else f"0.post.{post_n - 1}.zdev.{dev_n}"
+            else:
+                post_tag = f"0.post.{post_n}"
+            cand = f"{maj}.{minor}.{pat + 1}-{post_tag}"
+            return cand if is_valid_semver(cand) else None
+
+        dev_n = int(m_pep.group("dev_num") or "0")
+        cand = f"{maj}.{minor}.{pat}-dev.{dev_n}"
+        return cand if is_valid_semver(cand) else None
+
+    semver_cand = cleaned[1:] if cleaned.startswith(("v", "V")) else cleaned
+    parsed = parse_semver(semver_cand)
+    if parsed is not None:
+        maj, minor, pat, prerelease, _build = parsed
+        if prerelease is None:
+            return f"{maj}.{minor}.{pat}"
+        parts = prerelease.split(".")
+        first = parts[0]
+        if first.isdigit():
+            parts[0] = str(int(first) + 1)
+        elif first.lower() == "dev":
+            parts[0] = "dev"
+        elif first in _PEP440_STAGE_MAP:
+            parts[0] = _PEP440_STAGE_MAP[first][0]
         else:
-            dev_n = int(m_pre.group("dev_only") or "0")
-            tag = f"dev.{dev_n}"
-        cand = f"{maj}.{minor}.{pat}-{tag}"
-        if is_valid_semver(cand):
-            return cand
-    if is_valid_semver(cleaned):
-        return cleaned
-    if cleaned.startswith(("v", "V")) and is_valid_semver(cleaned[1:]):
-        return cleaned[1:]
+            parts[0] = f"pre-{first}"
+        cand = f"{maj}.{minor}.{pat}-{'.'.join(parts)}"
+        return cand if is_valid_semver(cand) else semver_cand
+
     return normalize_to_semver(cleaned)
 
 
@@ -228,16 +291,16 @@ def get_cli_release_semver() -> str:
             if "-" in stripped_dev and is_valid_semver(stripped_dev):
                 return stripped_dev
             if _PEP440_PRERELEASE_PATTERN.fullmatch(stripped_dev):
-                pre_semver = _pep440_to_release_semver(stripped_dev) or _to_comparable_semver(stripped_dev)
+                pre_semver = _pep440_to_release_semver(stripped_dev)
                 if pre_semver:
                     return pre_semver
-            dev_semver = _pep440_to_release_semver(cleaned) or _to_comparable_semver(cleaned)
+            dev_semver = _pep440_to_release_semver(cleaned)
             if dev_semver:
                 return dev_semver
         if is_valid_semver(cleaned):
             return cleaned
         if _PEP440_PRERELEASE_PATTERN.fullmatch(cleaned.split("+", 1)[0]):
-            pre_semver = _pep440_to_release_semver(cleaned) or _to_comparable_semver(cleaned)
+            pre_semver = _pep440_to_release_semver(cleaned)
             if pre_semver:
                 return pre_semver
         normalized_pkg = normalize_to_semver(cleaned)
@@ -286,6 +349,33 @@ def resolve_plugin_root(project_dir: Path | None = None) -> Path:
 _resolve_plugin_root = resolve_plugin_root
 
 
+def _has_symlink_segment(root: Path, rel_path: str | Path) -> bool:
+    """Return True if any segment from ``root`` through ``rel_path`` is a symlink or escapes ``root``."""
+    rel = Path(str(rel_path).replace("\\", "/"))
+    if rel.is_absolute():
+        return True
+    cur = root
+    for part in rel.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return True
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _is_canonical_skill_symlink_path(skill_dir: Path, root: Path, skill_name: str = "eidos") -> bool:
+    """Return True strictly when ``skill_dir`` is a symlink resolving to non-symlink ``<root>/.agents/skills/<skill_name>``."""
+    if not skill_dir.is_symlink() or _has_symlink_segment(root, f".agents/skills/{skill_name}"):
+        return False
+    canonical = root / ".agents" / "skills" / skill_name
+    skill_res = _safe_resolve_or_none(skill_dir)
+    canonical_res = _safe_resolve_or_none(canonical)
+    return skill_res is not None and canonical_res is not None and skill_res == canonical_res
+
+
 def _resolve_installed_eidos_skill_dir(
     project_dir: Path | None = None,
 ) -> tuple[Path, Path | None]:
@@ -293,19 +383,28 @@ def _resolve_installed_eidos_skill_dir(
     from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, NATIVE_CUSTOM_SKILLS_DIRS
 
     root = _resolve_plugin_root(project_dir=project_dir)
+    root_res = _safe_resolve_or_none(root)
     skill_dirs = list(dict.fromkeys([".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values()]))
 
     for skills_rel in skill_dirs:
+        if _has_symlink_segment(root, skills_rel):
+            continue
         skills_dir = root / skills_rel
         pdir = skills_dir.parent
-        if pdir.is_symlink() or skills_dir.is_symlink():
-            continue
         skill_dir = skills_dir / EIDOS_SKILL_NAME
-        if skills_rel == ".agents/skills" and skill_dir.is_symlink():
+        if skills_rel == ".agents/skills":
+            if skill_dir.is_symlink():
+                continue
+        elif skill_dir.is_symlink() and not _is_canonical_skill_symlink_path(skill_dir, root, EIDOS_SKILL_NAME):
             continue
         skill_md = skill_dir / "SKILL.md"
-        if skill_md.is_file() and not skill_md.is_symlink():
-            return pdir, skill_dir
+        if skill_md.is_symlink() or not skill_md.is_file():
+            continue
+        if root_res is not None:
+            md_res = _safe_resolve_or_none(skill_md)
+            if md_res is None or not md_res.is_relative_to(root_res):
+                continue
+        return pdir, skill_dir
 
     return root / ".agents", None
 
@@ -326,7 +425,6 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
         ACTIVE_EIDOS_SKILLS,
         _all_known_custom_skill_dirs,
         _compute_sha256,
-        _is_canonical_skill_symlink,
         locate_plugin_bundle,
     )
     from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, compute_skill_folder_hash, read_skills_lock
@@ -356,17 +454,14 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
         return sorted(flagged)
 
     for skills_rel in (".agents/skills", *_all_known_custom_skill_dirs()):
+        if _has_symlink_segment(root, skills_rel):
+            continue
         skills_dir = root / skills_rel
-        pdir = skills_dir.parent
-        if pdir.is_symlink() or skills_dir.is_symlink() or not skills_dir.is_dir():
+        if not skills_dir.is_dir():
             continue
         for skill_name in ACTIVE_EIDOS_SKILLS:
             installed_skill_dir = skills_dir / skill_name
-            if not installed_skill_dir.exists():
-                continue
-            if skills_rel != ".agents/skills" and _is_canonical_skill_symlink(installed_skill_dir, root):
-                continue
-            if skills_rel == ".agents/skills" and installed_skill_dir.is_symlink():
+            if not installed_skill_dir.exists() or installed_skill_dir.is_symlink():
                 continue
             bundled_skill_dir = bundle_skills / skill_name
             if not bundled_skill_dir.is_dir():
@@ -406,20 +501,27 @@ def _discover_installed_targets(root: Path) -> list[str]:
                     if s_dir == ".agents/skills":
                         agents_skills_recorded = True
 
+    root_res = _safe_resolve_or_none(root)
     for t_name, skills_rel in NATIVE_CUSTOM_SKILLS_DIRS.items():
-        if (
-            t_name not in installed_targets
-            and not (root / skills_rel).is_symlink()
-            and (root / skills_rel / EIDOS_SKILL_NAME / "SKILL.md").is_file()
-        ):
-            installed_targets.add(t_name)
+        if t_name in installed_targets or _has_symlink_segment(root, skills_rel):
+            continue
+        skill_dir = root / skills_rel / EIDOS_SKILL_NAME
+        if skill_dir.is_symlink() and not _is_canonical_skill_symlink_path(skill_dir, root, EIDOS_SKILL_NAME):
+            continue
+        skill_md = skill_dir / "SKILL.md"
+        if skill_md.is_symlink() or not skill_md.is_file():
+            continue
+        if root_res is not None:
+            md_res = _safe_resolve_or_none(skill_md)
+            if md_res is None or not md_res.is_relative_to(root_res):
+                continue
+        installed_targets.add(t_name)
 
     if (
         not agents_skills_recorded
         and not installed_targets
-        and not (root / ".agents").is_symlink()
-        and not (root / ".agents" / "skills").is_symlink()
-        and not (root / ".agents" / "skills" / EIDOS_SKILL_NAME).is_symlink()
+        and not _has_symlink_segment(root, f".agents/skills/{EIDOS_SKILL_NAME}")
+        and not (root / ".agents" / "skills" / EIDOS_SKILL_NAME / "SKILL.md").is_symlink()
         and (root / ".agents" / "skills" / EIDOS_SKILL_NAME / "SKILL.md").is_file()
     ):
         installed_targets.add("antigravity")

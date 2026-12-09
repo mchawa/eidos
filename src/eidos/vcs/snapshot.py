@@ -318,33 +318,43 @@ def _load_head_commit_config(
         return cfg_env_only
     obj_spec = f"{head_ref}:{rel_config}"
     raw_text = ""
-    is_regular_blob = True
+    is_valid_blob = True
     try:
         ls_res = subprocess.run(
             ["git", "-c", "core.quotePath=false", "ls-tree", "-z", "--end-of-options", head_ref, "--", rel_config],
             cwd=git_root,
             capture_output=True,
-            text=True,
             check=False,
         )
         if ls_res.returncode == 0:
-            records = [r for r in ls_res.stdout.split("\0") if r]
+            ls_out = (
+                ls_res.stdout.decode("utf-8", errors="surrogateescape")
+                if isinstance(ls_res.stdout, bytes)
+                else str(ls_res.stdout or "")
+            )
+            records = [r for r in ls_out.split("\0") if r]
             matched_rec = next((r for r in records if r.split("\t", 1)[-1] == rel_config), "")
             if matched_rec and not matched_rec.startswith(("100644 ", "100755 ")):
-                is_regular_blob = False
+                is_valid_blob = False
             elif matched_rec:
                 res = subprocess.run(
                     ["git", "show", "--end-of-options", obj_spec, "--"],
                     cwd=git_root,
                     capture_output=True,
-                    text=True,
                     check=False,
                 )
-                raw_text = res.stdout if res.returncode == 0 else ""
+                if res.returncode == 0:
+                    if isinstance(res.stdout, bytes):
+                        try:
+                            raw_text = res.stdout.decode("utf-8")
+                        except UnicodeDecodeError:
+                            is_valid_blob = False
+                    elif isinstance(res.stdout, str):
+                        raw_text = res.stdout
     except OSError:
         raw_text = ""
 
-    if not is_regular_blob:
+    if not is_valid_blob:
         cfg_env_only, _errs, _sources = parse_config_yaml_text("", repo_root=None)
         return cfg_env_only
 

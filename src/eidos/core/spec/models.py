@@ -122,6 +122,21 @@ def _infer_from_subdir_segments(
     return None
 
 
+_SPEC_SLUG_PARENT_DIRS: frozenset[str] = _TOP_SPEC_SECTION_DIRS | frozenset(
+    {
+        "systems",
+        "clients",
+        "containers",
+        "components",
+        "contracts",
+        "capabilities",
+        "screens",
+        "flows",
+        "archive",
+    }
+)
+
+
 def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | None:
     """Infer (prefix, doc_type, inferred_entity_id) from a specification file path."""
     clean_p = str(rel_path or "").strip().replace("\\", "/")
@@ -136,13 +151,21 @@ def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | 
 
     dir_lowers = [p.lower() for p in raw_parts[:-1]]
     spec_root_idx = -1
-    for idx, seg in enumerate(dir_lowers):
-        if seg in ("eidos", ".spec") and (idx + 1 == len(dir_lowers) or dir_lowers[idx + 1] in _TOP_SPEC_SECTION_DIRS):
-            spec_root_idx = idx
-            break
-    if spec_root_idx < 0:
-        for idx in range(len(dir_lowers) - 1, -1, -1):
-            if dir_lowers[idx] in ("eidos", ".spec"):
+    if dir_lowers and dir_lowers[0] not in _TOP_SPEC_SECTION_DIRS:
+        for idx, seg in enumerate(dir_lowers):
+            if seg not in ("eidos", ".spec"):
+                continue
+            if idx > 0 and dir_lowers[idx - 1] in _SPEC_SLUG_PARENT_DIRS:
+                continue
+            if idx + 1 < len(dir_lowers) and dir_lowers[idx + 1] in _TOP_SPEC_SECTION_DIRS:
+                spec_root_idx = idx
+                break
+            if idx + 1 == len(dir_lowers) and not any(
+                dir_lowers[j] in ("design", "domains", "architecture")
+                and j + 1 < idx
+                and dir_lowers[j + 1] in ("systems", "clients", "containers", "components", "contracts", "capabilities")
+                for j in range(idx)
+            ):
                 spec_root_idx = idx
                 break
 
@@ -152,7 +175,7 @@ def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | 
         spec_parts = raw_parts
         if len(spec_parts) > 1 and spec_parts[0].lower() not in _TOP_SPEC_SECTION_DIRS:
             for idx in range(len(spec_parts) - 2, -1, -1):
-                if idx > 0 and spec_parts[idx - 1].lower() in ("domains", "systems", "clients"):
+                if idx > 0 and spec_parts[idx - 1].lower() in ("domains", "systems", "clients", "memory"):
                     continue
                 if spec_parts[idx].lower() in _TOP_SPEC_SECTION_DIRS:
                     spec_parts = spec_parts[idx:]

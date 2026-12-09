@@ -1,8 +1,11 @@
 """Shared low-level helpers for the lifecycle components: spec lookup, ID normalization, YAML frontmatter
 surgery, and catalog indexes. This module sits at the bottom of the core import graph (DLT-2026-038)."""
 
+from __future__ import annotations
+
 import contextlib
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +22,7 @@ from eidos.core.spec.parser import (
     split_frontmatter_and_body,
     split_yaml_inline_comment,
 )
+from eidos.core.workspace.project import _safe_resolve_or_none
 
 
 def normalize_id(doc_type_key: str, raw_id: str) -> str:
@@ -404,10 +408,14 @@ def find_spec_by_id_or_path(
     target_clean = target.strip()
     if not target_clean:
         return None
-    eidos_resolved = eidos_dir.resolve()
+    eidos_resolved = _safe_resolve_or_none(eidos_dir)
+    if eidos_resolved is None:
+        return None
 
     def _is_archived_path(cand: Path) -> bool:
-        res = cand.resolve()
+        res = _safe_resolve_or_none(cand)
+        if res is None:
+            return False
         try:
             rel_parts = res.relative_to(eidos_resolved).parts
         except ValueError:
@@ -417,39 +425,47 @@ def find_spec_by_id_or_path(
     def _allowed_archive(cand: Path) -> bool:
         return include_archived or not _is_archived_path(cand)
 
-    # 1. Exact path or relative path (must be a .adoc file inside eidos_dir)
-    direct_path = Path(target_clean)
-    if direct_path.suffix.lower() == ".adoc" and direct_path.exists() and direct_path.is_file():
-        resolved_direct = direct_path.resolve()
-        if resolved_direct.is_relative_to(eidos_resolved) and _allowed_archive(resolved_direct):
-            return resolved_direct
+    def _resolve_contained_adoc(cand: Path) -> Path | None:
+        if cand.suffix.lower() != ".adoc" or cand.is_symlink() or not cand.is_file():
+            return None
+        resolved = _safe_resolve_or_none(cand)
+        if resolved is None or not resolved.is_relative_to(eidos_resolved):
+            return None
+        return resolved if _allowed_archive(resolved) else None
 
-    candidates = [target_clean]
-    if eidos_resolved.name and target_clean.replace("\\", "/").startswith(f"{eidos_resolved.name}/"):
-        candidates.append(target_clean.replace("\\", "/").removeprefix(f"{eidos_resolved.name}/"))
+    # 1. Exact path or relative path (must be a .adoc file inside eidos_dir)
+    resolved_direct = _resolve_contained_adoc(Path(target_clean))
+    if resolved_direct is not None:
+        return resolved_direct
+
+    norm_target = target_clean.replace("\\", "/")
+    candidates = [norm_target]
+    if eidos_resolved.name and norm_target.startswith(f"{eidos_resolved.name}/"):
+        candidates.append(norm_target.removeprefix(f"{eidos_resolved.name}/"))
 
     for cand_str in candidates:
-        rel_path = eidos_dir / cand_str
-        if rel_path.suffix.lower() == ".adoc" and rel_path.exists() and rel_path.is_file():
-            resolved_rel = rel_path.resolve()
-            if resolved_rel.is_relative_to(eidos_resolved) and _allowed_archive(resolved_rel):
-                return resolved_rel
+        resolved_rel = _resolve_contained_adoc(eidos_dir / cand_str)
+        if resolved_rel is not None:
+            return resolved_rel
 
-        if not cand_str.endswith(".adoc"):
-            rel_adoc = eidos_dir / f"{cand_str}.adoc"
-            if rel_adoc.exists() and rel_adoc.is_file():
-                resolved_adoc = rel_adoc.resolve()
-                if resolved_adoc.is_relative_to(eidos_resolved) and _allowed_archive(resolved_adoc):
-                    return resolved_adoc
+        if not cand_str.lower().endswith(".adoc"):
+            resolved_adoc = _resolve_contained_adoc(eidos_dir / f"{cand_str}.adoc")
+            if resolved_adoc is not None:
+                return resolved_adoc
+
+    # Explicit directory-qualified paths must never fall back to basename stripping or DLT-* prefix matching.
+    if "/" in target_clean or "\\" in target_clean:
+        return None
 
     # 2. Search by ID or filename across .adoc files in eidos_dir
     target_lower = target_clean.lower()
+    is_explicit_adoc = target_lower.endswith(".adoc")
     target_stem_lower = target_lower.removesuffix(".adoc")
-    stem_only = Path(target_stem_lower).name.replace("_", "-").rstrip("-")
-    is_bare_year_delta = bool(re.fullmatch(r"dlt-\d{4}", stem_only, re.IGNORECASE))
+    stem_only = target_stem_lower.replace("_", "-").rstrip("-")
+    is_bare_year_delta = not is_explicit_adoc and bool(re.fullmatch(r"dlt-\d{4}", stem_only, re.IGNORECASE))
     if is_bare_year_delta:
         return None
-    prefix_needle = f"{stem_only}-" if stem_only.startswith("dlt-") else ""
+    prefix_needle = f"{stem_only}-" if (not is_explicit_adoc and stem_only.startswith("dlt-")) else ""
     prefix_candidates: list[tuple[Path, str]] = []
     adoc_candidates = sorted(
         eidos_dir.rglob("*.adoc"),
@@ -458,11 +474,13 @@ def find_spec_by_id_or_path(
     for p in adoc_candidates:
         if p.is_symlink():
             continue
-        resolved_p = p.resolve()
-        if not _allowed_archive(resolved_p):
+        resolved_p = _safe_resolve_or_none(p)
+        if resolved_p is None or not resolved_p.is_relative_to(eidos_resolved) or not _allowed_archive(resolved_p):
             continue
-        if p.name.lower() == target_lower or p.stem.lower() == target_stem_lower:
+        if p.name.lower() == target_lower or (not is_explicit_adoc and p.stem.lower() == target_stem_lower):
             return resolved_p
+        if is_explicit_adoc:
+            continue
         matched_prefix = bool(prefix_needle and p.stem.lower().replace("_", "-").startswith(prefix_needle))
         doc_label = p.name
         try:
@@ -555,6 +573,7 @@ def resolve_safe_archive_dest(
     src_path: Path | None = None,
     strict_primary_symlink: bool = True,
     filename_label: str = "archive",
+    reserved_dests: Collection[Path] | None = None,
 ) -> Path:
     """Resolve an archive destination inside ``archive_dir``, refusing symlinks and disambiguating ID/name collisions."""
     if archive_dir.is_symlink():
@@ -567,6 +586,7 @@ def resolve_safe_archive_dest(
             raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link (symlink).")
 
     arch_root = archive_dir.resolve(strict=False)
+    reserved_resolved: set[Path] = {p.resolve(strict=False) for p in reserved_dests} if reserved_dests else set()
     doc_id_upper = str(doc_id or "").strip().upper()
     same_src_resolved = (
         src_path.resolve() if (src_path is not None and not src_path.is_symlink() and src_path.exists()) else None
@@ -580,6 +600,8 @@ def resolve_safe_archive_dest(
         cand_res = cand.resolve(strict=False)
         if not cand_res.is_relative_to(arch_root) or cand_res == arch_root:
             raise ValueError(f"Archive destination '{cand}' resolves outside '{archive_dir}'.")
+        if cand_res in reserved_resolved:
+            return None
         if same_src_resolved is not None and cand_res == same_src_resolved:
             return cand_res if create_dir else cand
         if not cand.exists() and not cand_res.exists():

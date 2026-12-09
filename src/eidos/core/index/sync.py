@@ -566,7 +566,7 @@ def _sync_index_locked(
 
             for pkg_item in pkg_list:
                 for exp_pkg in expand_brace_globs(pkg_item):
-                    if any(ch in exp_pkg for ch in "*?[") or not (index.root / exp_pkg).is_file():
+                    if any(ch in exp_pkg for ch in "*?") or not (index.root / exp_pkg).is_file():
                         continue
                     conn.execute(
                         "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'source_path');", (exp_pkg, doc_id)
@@ -674,6 +674,7 @@ def _sync_index_locked(
         resolver = _CodeOwnershipResolver(conn)
         pkg_dirs = resolver.package_dirs()
         processed_code: set[str] = set()
+        ownership_changed_ids: set[str] = set()
         if config_changed:
             conn.execute("DELETE FROM test_binding_cache;")
         explicit_test_bindings = _declared_invariant_test_binding_files(conn)
@@ -701,13 +702,32 @@ def _sync_index_locked(
                 repo_config=cfg,
             )
 
-            existing = conn.execute("SELECT 1 FROM indexed_files WHERE rel_path = ?", (rel_p,)).fetchone()
+            existing = conn.execute(
+                "SELECT doc_id, doc_type FROM indexed_files WHERE rel_path = ?", (rel_p,)
+            ).fetchone()
             if existing:
                 stats.updated_modified += 1
             else:
                 stats.indexed_new += 1
 
+            prev_code_owners = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT DISTINCT entity_id FROM code_symbols WHERE file_path = ? AND is_test = 0;",
+                    (rel_p,),
+                ).fetchall()
+                if r[0] and str(r[0]) not in ("source", "tests")
+            }
+            if (
+                existing
+                and existing["doc_type"] == "code/source"
+                and existing["doc_id"]
+                and str(existing["doc_id"]) not in ("source", "tests")
+            ):
+                prev_code_owners.add(str(existing["doc_id"]))
+
             if is_test:
+                ownership_changed_ids.update(prev_code_owners)
                 conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_p,))
                 index_test_bindings(conn, ast_idx, p, rel_p, sha=sha, raw_bytes=raw_bytes, mtime_ns=st.st_mtime_ns)
                 conn.execute(
@@ -718,12 +738,17 @@ def _sync_index_locked(
                     (rel_p, mtime, sha),
                 )
             else:
+                new_code_owners = {eid for eid in resolver.owners(rel_p) if eid and eid not in ("source", "tests")}
+                if prev_code_owners != new_code_owners:
+                    ownership_changed_ids.update(prev_code_owners | new_code_owners)
                 _delete_test_binding_artifacts(conn, rel_p)
                 index_source_file(conn, ast_idx, p, rel_p, mtime, sha, resolver, raw_bytes=raw_bytes)
                 processed_code.add(rel_p)
 
         if force or spec_updates or specs_deleted or config_changed:
-            reconcile_code_ownership(index, conn, ast_idx, resolver, processed_code, repo_config=cfg)
+            reconciled_ids = reconcile_code_ownership(index, conn, ast_idx, resolver, processed_code, repo_config=cfg)
+            if reconciled_ids:
+                ownership_changed_ids.update(reconciled_ids)
 
         composer_changed_db, current_composer_sha = _check_php_composer_dirty(
             conn, index.root, ws_exclude, repo_config=cfg
@@ -735,6 +760,7 @@ def _sync_index_locked(
             or spec_updates
             or specs_deleted
             or processed_code
+            or ownership_changed_ids
             or code_deleted
             or config_changed
             or composer_changed
@@ -805,6 +831,7 @@ def _sync_index_locked(
             or spec_updates
             or specs_deleted
             or processed_code
+            or ownership_changed_ids
             or code_deleted
             or config_changed
             or needs_fts_backfill
@@ -820,7 +847,7 @@ def _sync_index_locked(
                 or needs_fts_backfill
                 or needs_const_backfill
             ):
-                fts_target_ids = set(updated_spec_doc_ids)
+                fts_target_ids = set(updated_spec_doc_ids) | ownership_changed_ids
                 if processed_code:
                     for fp in processed_code:
                         fts_target_ids.update(resolver.owners(fp))
@@ -834,13 +861,13 @@ def _sync_index_locked(
                                 fts_target_ids.add(owner_id)
                 if any(
                     conn.execute(
-                        "SELECT 1 FROM entities WHERE id = ? AND type IN ('tech/container', 'tech/component');",
+                        "SELECT 1 FROM entities WHERE id = ? AND type IN ('tech/container', 'tech/component', 'tech/contract');",
                         (uid,),
                     ).fetchone()
                     for uid in updated_spec_doc_ids
                 ):
                     for (cid,) in conn.execute(
-                        "SELECT id FROM entities WHERE type IN ('tech/container', 'tech/component');"
+                        "SELECT id FROM entities WHERE type IN ('tech/container', 'tech/component', 'tech/contract');"
                     ).fetchall():
                         fts_target_ids.add(cid)
             _project_ast_code_symbols_into_fts(

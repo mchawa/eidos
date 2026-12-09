@@ -163,11 +163,11 @@ def _php_tokens(node: Any) -> str:
     return " ".join(filter(None, (_php_tokens(c) for c in children)))
 
 
-def _php_doc(node: Any) -> str:
-    """Extract immediately preceding PHPDoc (`/** ... */`) or comment lines attached to ``node``."""
+def _php_preceding_comments(node: Any) -> list[str]:
+    """Return immediately preceding comment AST sibling texts attached to ``node`` in source order."""
     parent = node.parent()
     if parent is None:
-        return ""
+        return []
     siblings = parent.children()
     target_start = node.range().start.index
     idx = -1
@@ -176,7 +176,7 @@ def _php_doc(node: Any) -> str:
             idx = i
             break
     if idx <= 0:
-        return ""
+        return []
     comments: list[str] = []
     expected_line = node.range().start.line
     for i in range(idx - 1, -1, -1):
@@ -192,25 +192,25 @@ def _php_doc(node: Any) -> str:
         else:
             break
     comments.reverse()
-    return "\n".join(comments)
+    return comments
+
+
+def _php_doc(node: Any) -> str:
+    """Extract immediately preceding PHPDoc (`/** ... */`) or comment lines attached to ``node``."""
+    return "\n".join(_php_preceding_comments(node))
 
 
 def _php_phpdoc_only(node: Any) -> str | None:
-    """Return cleaned PHPDoc block (`/** ... */`) immediately preceding ``node``, if present."""
-    raw = _php_doc(node)
-    if not raw:
-        return None
-    blocks = [part for part in raw.splitlines() if part.strip()]
-    joined = "\n".join(blocks)
-    if "/**" not in joined:
-        return None
-    start = joined.rfind("/**")
-    doc = joined[start:].strip()
-    if doc.startswith("/**") and doc.endswith("*/"):
-        inner = doc[3:-2]
-        cleaned_lines = [re.sub(r"^\s*\*\s?", "", ln).rstrip() for ln in inner.splitlines()]
-        cleaned = "\n".join(cleaned_lines).strip()
-        return cleaned or None
+    """Return cleaned PHPDoc block (`/** ... */`) immediately preceding ``node``, even if followed by ``//`` or ``#`` comments."""
+    comments = _php_preceding_comments(node)
+    for raw_cmt in reversed(comments):
+        doc = raw_cmt.strip()
+        if len(doc) >= 5 and doc.startswith("/**") and doc.endswith("*/"):
+            inner = doc[3:-2]
+            cleaned_lines = [re.sub(r"^\s*\*\s?", "", ln).rstrip() for ln in inner.splitlines()]
+            cleaned = "\n".join(cleaned_lines).strip()
+            if cleaned:
+                return cleaned
     return None
 
 
@@ -657,20 +657,21 @@ def _php_disabled_pest_call(node: Any) -> bool:
             named_args = _php_call_args_named(current)
             if not named_args:
                 return True
+            positional = [v for k, v in named_args if k is None]
             by_name = {k: v for k, v in named_args if k is not None}
-            if by_name:
-                if "condition" in by_name:
-                    cond = by_name["condition"]
-                    if cond.kind() == "boolean" and cond.text().strip().lower() == "true":
-                        return True
-                    continue
-                if "message" in by_name:
+            if "condition" in by_name:
+                cond = by_name["condition"]
+                if cond.kind() == "boolean" and cond.text().strip().lower() == "true":
                     return True
                 continue
-            first = named_args[0][1]
-            if first.kind() in {"string", "encapsed_string"}:
-                return True
-            if first.kind() == "boolean" and first.text().strip().lower() == "true":
+            if positional:
+                first = positional[0]
+                if first.kind() in {"string", "encapsed_string"}:
+                    return True
+                if first.kind() == "boolean" and first.text().strip().lower() == "true":
+                    return True
+                continue
+            if "message" in by_name:
                 return True
     return False
 

@@ -459,10 +459,10 @@ def _advisory_db_lock(
             notified = True
         proc_held = proc_lock.acquire(blocking=True)
 
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = -1
     os_locked = False
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
         os_locked = _acquire_os_file_lock(fd, blocking=False)
         if not os_locked:
@@ -569,7 +569,7 @@ def _unlink_cache_files(db_path: Path) -> None:
                 candidate.unlink()
 
 
-_TEST_BINDING_CACHE_VERSION = "2"
+_TEST_BINDING_CACHE_VERSION = "3"
 _CODE_SYMBOL_CACHE_VERSION = "2"
 
 
@@ -770,15 +770,22 @@ def open_cache_connection(
     ``sqlite3.OperationalError`` if the database file is missing or mid-migration so opportunistic cache
     readers can fall back immediately to live disk parsing without blocking.
     """
-    db_path = Path(db_path).resolve()
-    if not allow_ddl and not db_path.is_file():
-        raise sqlite3.OperationalError(f"SQLite cache does not exist yet at {db_path}")
-    if allow_ddl:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+    is_memory = _is_memory_db_path(db_path)
+    if is_memory:
+        db_path = Path(":memory:")
+        if not allow_ddl:
+            raise sqlite3.OperationalError("SQLite cache does not exist yet for in-memory database")
+    else:
+        db_path = Path(db_path).resolve()
+        if not allow_ddl and not db_path.is_file():
+            raise sqlite3.OperationalError(f"SQLite cache does not exist yet at {db_path}")
+        if allow_ddl:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(3):
         conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(db_path), timeout=sqlite_timeout, check_same_thread=False)
+            conn_target = ":memory:" if is_memory else str(db_path)
+            conn = sqlite3.connect(conn_target, timeout=sqlite_timeout, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             if not allow_ddl:
                 conn.execute("PRAGMA query_only = ON;")
@@ -786,15 +793,16 @@ def open_cache_connection(
                     conn.close()
                     raise sqlite3.OperationalError(f"SQLite cache schema is not initialized at {db_path}")
                 return conn
-            jm_row = conn.execute("PRAGMA journal_mode;").fetchone()
-            if not jm_row or str(jm_row[0]).lower() != "wal":
-                with _advisory_db_lock(db_path, non_blocking=False, notify_wait=True):
-                    jm_recheck = conn.execute("PRAGMA journal_mode;").fetchone()
-                    if not jm_recheck or str(jm_recheck[0]).lower() != "wal":
-                        conn.execute("PRAGMA journal_mode = WAL;")
+            if not is_memory:
+                jm_row = conn.execute("PRAGMA journal_mode;").fetchone()
+                if not jm_row or str(jm_row[0]).lower() != "wal":
+                    with _advisory_db_lock(db_path, non_blocking=False, notify_wait=True):
+                        jm_recheck = conn.execute("PRAGMA journal_mode;").fetchone()
+                        if not jm_recheck or str(jm_recheck[0]).lower() != "wal":
+                            conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA synchronous = NORMAL;")
             conn.execute("PRAGMA foreign_keys = ON;")
-            ensure_cache_schema(conn, db_path=db_path)
+            ensure_cache_schema(conn, db_path=None if is_memory else db_path)
             return conn
         except sqlite3.DatabaseError as exc:
             if conn is not None:
@@ -803,12 +811,12 @@ def open_cache_connection(
             if not allow_ddl:
                 raise
             err_msg = str(exc).lower()
-            if _is_corrupt_database_error(exc) and attempt == 0:
+            if not is_memory and _is_corrupt_database_error(exc) and attempt == 0:
                 with _advisory_db_lock(db_path, non_blocking=True) as acquired:
                     if acquired:
                         _unlink_cache_files(db_path)
                         continue
-            if "schema" in err_msg and attempt < 2:
+            if not is_memory and "schema" in err_msg and attempt < 2:
                 with _advisory_db_lock(db_path, non_blocking=False, notify_wait=True):
                     pass
                 continue

@@ -129,11 +129,15 @@ def _resolve_git_head_sha(eidos_dir: Path) -> str | None:
 
 def _resolve_delta_lookup(eidos_dir: Path, target: str) -> tuple[Path | None, str | None]:
     """Resolve a SpecDelta target across deltas/ and eidos_dir, capturing ambiguity errors cleanly."""
+    target_clean = target.strip()
+    has_path_sep = "/" in target_clean or "\\" in target_clean
+    search_order = (eidos_dir, eidos_dir / "deltas") if has_path_sep else (eidos_dir / "deltas", eidos_dir)
     try:
-        fp = find_spec_by_id_or_path(eidos_dir / "deltas", target)
-        if not fp:
-            fp = find_spec_by_id_or_path(eidos_dir, target)
-        return fp, None
+        for search_dir in search_order:
+            fp = find_spec_by_id_or_path(search_dir, target)
+            if fp:
+                return fp, None
+        return None, None
     except ValueError as exc:
         return None, str(exc)
 

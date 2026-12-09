@@ -788,8 +788,10 @@ def test_orphan_invariants_ignores_commented_out_csharp_blocks_and_invoice_numbe
 
     assert load_test_binding_cache(db_path) == {}
     with contextlib.closing(open_cache_connection(db_path)) as conn:
+        from eidos.core.index.storage import _TEST_BINDING_CACHE_VERSION
+
         ver_row = conn.execute("SELECT value FROM metadata WHERE key = 'test_binding_cache_ver';").fetchone()
-        assert ver_row is not None and ver_row[0] == "2"
+        assert ver_row is not None and ver_row[0] == _TEST_BINDING_CACHE_VERSION
 
     # 4. Run cached detect_orphan_invariants (all_tests_content=None) twice to verify cache rebuild + cache hit
     cached_orphans_1 = detect_orphan_invariants(

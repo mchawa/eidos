@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import posixpath
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -221,7 +222,7 @@ def compute_architectural_hotspots(
         dst_cnt = str(row["target_cnt_id"] or "").strip()
         prov = str(row["provenance"] or "").strip()
         src_file = str(row["src_file"] or "").strip().replace("\\", "/")
-        target_ref = str(row["target_ref"] or "").strip().replace("\\", "/")
+        target_ref = str(row["target_ref"] or "").strip().replace("\\", "/").rstrip("/")
         if dst_ent in components and src_ent and src_ent != dst_ent:
             incoming_caller_pairs[dst_ent].add((src_ent, src_file))
             if prov == "ast_import" and src_file and target_ref:
@@ -232,25 +233,56 @@ def compute_architectural_hotspots(
             if dst_ent in components:
                 cnt_coupling_comps.setdefault((src_cnt, dst_cnt), set()).add(dst_ent)
 
-    # Strictly file-level ast_import-scoped symbol references (mirroring fts_query.py:665-683)
+    # Strictly ast_import-scoped symbol references (exact file_path, Go package dir, and C#/Java/Kotlin namespace:)
     comp_ref_ids: dict[str, set[int]] = {cid: set() for cid in components}
     if ast_import_edges_by_src:
         file_def_symbols: dict[str, set[str]] = {}
+        go_pkg_def_symbols: dict[tuple[str, str], set[str]] = {}
+        go_pkg_any_def_symbols: dict[str, set[str]] = {}
+        comp_all_def_symbols: dict[str, set[str]] = {}
+        file_namespaces: dict[str, list[tuple[str, str]]] = {}
         try:
             sym_rows = conn.execute(
                 """
-                SELECT file_path, symbol FROM code_symbols
+                SELECT entity_id, file_path, symbol, kind FROM code_symbols
                 WHERE is_test = 0 AND is_primary = 1
-                  AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request');
+                  AND kind NOT IN ('import', 'http_endpoint', 'http_request');
                 """
             ).fetchall()
         except sqlite3.OperationalError:
             sym_rows = []
         for row in sym_rows:
+            eid = str(row["entity_id"] or "").strip()
             fp = str(row["file_path"] or "").strip().replace("\\", "/")
-            sym = str(row["symbol"] or "").strip().lower()
-            if fp and sym:
-                file_def_symbols.setdefault(fp, set()).add(sym)
+            raw_sym = str(row["symbol"] or "").strip()
+            kind = str(row["kind"] or "").strip()
+            if not fp or not raw_sym:
+                continue
+            if kind == "namespace":
+                file_namespaces.setdefault(fp, []).append((eid, raw_sym))
+                continue
+            sym = raw_sym.lower()
+            file_def_symbols.setdefault(fp, set()).add(sym)
+            if eid:
+                comp_all_def_symbols.setdefault(eid, set()).add(sym)
+            if fp.endswith(".go"):
+                pkg_dir = posixpath.dirname(fp)
+                if pkg_dir:
+                    go_pkg_any_def_symbols.setdefault(pkg_dir, set()).add(sym)
+                    if eid:
+                        go_pkg_def_symbols.setdefault((eid, pkg_dir), set()).add(sym)
+
+        ns_def_symbols: dict[tuple[str, str], set[str]] = {}
+        ns_any_def_symbols: dict[str, set[str]] = {}
+        for fp, ns_entries in file_namespaces.items():
+            fp_syms = file_def_symbols.get(fp)
+            if not fp_syms:
+                continue
+            for eid, ns_name in ns_entries:
+                ns_key = f"namespace:{ns_name.lower()}"
+                ns_any_def_symbols.setdefault(ns_key, set()).update(fp_syms)
+                if eid:
+                    ns_def_symbols.setdefault((eid, ns_key), set()).update(fp_syms)
 
         if file_def_symbols:
             try:
@@ -266,7 +298,20 @@ def compute_architectural_hotspots(
                         sym_low = str(r["referenced_symbol"] or "").strip().lower()
                         rid = int(r["id"])
                         for target_cid, target_fp in ast_import_edges_by_src.get(sf, ()):
-                            if sym_low in file_def_symbols.get(target_fp, ()):
+                            target_syms = file_def_symbols.get(target_fp)
+                            if not target_syms:
+                                if target_fp.startswith("namespace:"):
+                                    ns_key = target_fp.lower()
+                                    target_syms = (
+                                        ns_def_symbols.get((target_cid, ns_key))
+                                        or ns_any_def_symbols.get(ns_key)
+                                        or comp_all_def_symbols.get(target_cid)
+                                    )
+                                else:
+                                    target_syms = go_pkg_def_symbols.get(
+                                        (target_cid, target_fp)
+                                    ) or go_pkg_any_def_symbols.get(target_fp)
+                            if target_syms and sym_low in target_syms:
                                 comp_ref_ids[target_cid].add(rid)
             except sqlite3.OperationalError:
                 pass

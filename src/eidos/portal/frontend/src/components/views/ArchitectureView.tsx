@@ -38,6 +38,7 @@ import {
   applyC4HeatmapOverlay,
   computeCenterPanForNode,
   computeFullPageZoom,
+  getSvgNodeBoxInRootSpace,
   parseMermaidEdges,
   resolveSvgNodeId,
   restoreC4SvgStyles,
@@ -117,6 +118,27 @@ function matchesEntityToken(text: string, entityId: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`).test(text);
 }
 
+function isActorOrExternalCoreId(
+  coreId: string,
+  personas?: Pick<PortalData, "personas">["personas"]
+): boolean {
+  if (!coreId) return false;
+  if (
+    coreId === "PER" ||
+    coreId.startsWith("PER_") ||
+    coreId.startsWith("PER-") ||
+    coreId === "EXT" ||
+    coreId.startsWith("EXT_") ||
+    coreId.startsWith("EXT-") ||
+    coreId === "ACTOR_USERS"
+  ) {
+    return true;
+  }
+  return Boolean(
+    personas?.some((p) => coreId === sanitizeNodeSlug(p.id) || coreId === p.id)
+  );
+}
+
 /**
  * Resolve a Mermaid node ID or rendered C4 SVG `<g class="node">` element to its governing
  * Eidos entity across C4 Levels 1, 2, and 3 (or exact parsed Mermaid node tokens).
@@ -137,102 +159,203 @@ export function resolveC4DiagramNode(
   const selectedContainerId = options?.selectedContainerId || "";
 
   if (level === 1) {
+    // Pass 1: exact ID match
     if (
       entityAttr === sysId ||
       coreId === "SYS" ||
       coreId === sysSlug ||
-      coreId === sysId ||
-      (sysTitle && text.includes(sysTitle)) ||
-      (sysId && matchesEntityToken(text, sysId))
+      coreId === sysId
     ) {
+      return { kind: "system", entityId: sysId, label: sysTitle || "System" };
+    }
+    // Guard text fallback so Persona / External System nodes are never misclassified as System
+    if (isActorOrExternalCoreId(coreId, data.personas)) {
+      return null;
+    }
+    // Pass 2: text fallback
+    if ((sysId && matchesEntityToken(text, sysId)) || (sysTitle && text.includes(sysTitle))) {
       return { kind: "system", entityId: sysId, label: sysTitle || "System" };
     }
     return null;
   }
 
   if (level === 2) {
-    const matched = (data.components || []).find((c) => {
+    const components = data.components || [];
+    // Pass 1: exact ID match across ALL containers first
+    const exactMatch = components.find((c) => {
       const slug = sanitizeNodeSlug(c.id);
-      return (
-        entityAttr === c.id ||
-        coreId === slug ||
-        coreId === c.id ||
-        (c.title && text.includes(c.title)) ||
-        matchesEntityToken(text, c.id)
-      );
+      return entityAttr === c.id || coreId === slug || coreId === c.id;
     });
-    if (matched) {
+    if (exactMatch) {
       return {
         kind: "container",
-        entityId: matched.id,
-        label: formatDisplayTitle(matched.title, matched.id),
-        component: matched,
+        entityId: exactMatch.id,
+        label: formatDisplayTitle(exactMatch.title, exactMatch.id),
+        component: exactMatch,
+      };
+    }
+    // Guard text fallback so Persona / External nodes are never misclassified as containers
+    if (isActorOrExternalCoreId(coreId, data.personas)) {
+      return null;
+    }
+    // Pass 2: token match, then longest title substring match
+    const tokenMatch = components.find((c) => matchesEntityToken(text, c.id));
+    if (tokenMatch) {
+      return {
+        kind: "container",
+        entityId: tokenMatch.id,
+        label: formatDisplayTitle(tokenMatch.title, tokenMatch.id),
+        component: tokenMatch,
+      };
+    }
+    let bestTitleMatch: SpecComponent | undefined;
+    let bestTitleLen = 0;
+    for (const c of components) {
+      if (c.title && text.includes(c.title) && c.title.length > bestTitleLen) {
+        bestTitleMatch = c;
+        bestTitleLen = c.title.length;
+      }
+    }
+    if (bestTitleMatch) {
+      return {
+        kind: "container",
+        entityId: bestTitleMatch.id,
+        label: formatDisplayTitle(bestTitleMatch.title, bestTitleMatch.id),
+        component: bestTitleMatch,
       };
     }
     return null;
   }
 
   if (level === 3) {
-    const peerMatch = (data.components || []).find((c) => {
+    const components = data.components || [];
+    const contracts = data.contracts || [];
+    const currentComp = components.find((c) => c.id === selectedContainerId);
+
+    // Pass 1: exact ID matches across peers, contracts, and internal subcomponents first
+    const exactPeer = components.find((c) => {
       const slug = sanitizeNodeSlug(c.id);
-      return (
-        (entityAttr === c.id && c.id !== selectedContainerId) ||
-        coreId === `peer_${slug}` ||
-        (matchesEntityToken(text, c.id) && (text.includes("Related Container") || coreId.startsWith("peer_")))
-      );
+      return (entityAttr === c.id && c.id !== selectedContainerId) || coreId === `peer_${slug}`;
     });
-    if (peerMatch) {
+    if (exactPeer) {
       return {
         kind: "container",
-        entityId: peerMatch.id,
-        label: formatDisplayTitle(peerMatch.title, peerMatch.id),
-        component: peerMatch,
+        entityId: exactPeer.id,
+        label: formatDisplayTitle(exactPeer.title, exactPeer.id),
+        component: exactPeer,
         isPeer: true,
       };
     }
 
-    const ctrMatch = (data.contracts || []).find((ct) => {
+    const exactCtr = contracts.find((ct) => {
       const slug = sanitizeNodeSlug(ct.id);
       return (
         entityAttr === ct.id ||
         coreId === `ctr_${slug}` ||
         coreId === slug ||
-        coreId === ct.id ||
-        matchesEntityToken(text, ct.id)
+        coreId === ct.id
       );
     });
-    if (ctrMatch) {
+    if (exactCtr) {
       return {
         kind: "contract",
-        entityId: ctrMatch.id,
-        label: formatDisplayTitle(ctrMatch.title, ctrMatch.id),
-        contract: ctrMatch,
+        entityId: exactCtr.id,
+        label: formatDisplayTitle(exactCtr.title, exactCtr.id),
+        contract: exactCtr,
       };
     }
 
-    const currentComp = (data.components || []).find((c) => c.id === selectedContainerId);
     if (currentComp) {
-      const matchedSub = (currentComp.internal_components || []).find((sub, idx) => {
+      const cntSlug = sanitizeNodeSlug(selectedContainerId);
+      const exactSub = (currentComp.internal_components || []).find((sub, idx) => {
         const subSlug = sub.id ? sanitizeNodeSlug(sub.id) : "";
-        return (
+        return Boolean(
           (sub.id &&
             (entityAttr === sub.id ||
               coreId === `mod_${subSlug}` ||
               coreId === subSlug ||
               coreId === sub.id)) ||
-          (selectedContainerId &&
-            coreId === `mod_${sanitizeNodeSlug(selectedContainerId)}_${idx}`) ||
-          (sub.title && text.includes(formatDisplayTitle(sub.title, sub.id))) ||
-          (sub.title && text.includes(sub.title))
+            (selectedContainerId && coreId === `mod_${cntSlug}_${idx}`)
         );
       });
-      if (matchedSub) {
+      if (exactSub) {
         return {
           kind: "subcomponent",
-          entityId: matchedSub.id || "",
-          label: formatDisplayTitle(matchedSub.title, matchedSub.id),
+          entityId: exactSub.id || "",
+          label: formatDisplayTitle(exactSub.title, exactSub.id),
           parentContainer: currentComp,
-          subcomponent: matchedSub,
+          subcomponent: exactSub,
+        };
+      }
+    }
+
+    // Pass 2: text fallbacks (guarded by explicit Level 3 node prefixes when present)
+    if (!coreId.startsWith("ctr_") && !coreId.startsWith("mod_")) {
+      const textPeer = components.find(
+        (c) =>
+          c.id !== selectedContainerId &&
+          matchesEntityToken(text, c.id) &&
+          (text.includes("Related Container") || coreId.startsWith("peer_"))
+      );
+      if (textPeer) {
+        return {
+          kind: "container",
+          entityId: textPeer.id,
+          label: formatDisplayTitle(textPeer.title, textPeer.id),
+          component: textPeer,
+          isPeer: true,
+        };
+      }
+    }
+
+    if (!coreId.startsWith("peer_") && !coreId.startsWith("mod_")) {
+      const textCtr = contracts.find((ct) => matchesEntityToken(text, ct.id));
+      if (textCtr) {
+        return {
+          kind: "contract",
+          entityId: textCtr.id,
+          label: formatDisplayTitle(textCtr.title, textCtr.id),
+          contract: textCtr,
+        };
+      }
+    }
+
+    if (currentComp && !coreId.startsWith("peer_") && !coreId.startsWith("ctr_")) {
+      const internals = currentComp.internal_components || [];
+      const tokenSub = internals.find((sub) => sub.id && matchesEntityToken(text, sub.id));
+      if (tokenSub) {
+        return {
+          kind: "subcomponent",
+          entityId: tokenSub.id || "",
+          label: formatDisplayTitle(tokenSub.title, tokenSub.id),
+          parentContainer: currentComp,
+          subcomponent: tokenSub,
+        };
+      }
+      let bestSub: NonNullable<SpecComponent["internal_components"]>[number] | undefined;
+      let bestSubLen = 0;
+      for (const sub of internals) {
+        if (!sub.title) continue;
+        const displayTitle = formatDisplayTitle(sub.title, sub.id);
+        let matchedLen = 0;
+        if (displayTitle && text.includes(displayTitle)) {
+          matchedLen = Math.max(matchedLen, displayTitle.length);
+        }
+        if (text.includes(sub.title)) {
+          matchedLen = Math.max(matchedLen, sub.title.length);
+        }
+        if (matchedLen > bestSubLen) {
+          bestSub = sub;
+          bestSubLen = matchedLen;
+        }
+      }
+      if (bestSub) {
+        return {
+          kind: "subcomponent",
+          entityId: bestSub.id || "",
+          label: formatDisplayTitle(bestSub.title, bestSub.id),
+          parentContainer: currentComp,
+          subcomponent: bestSub,
         };
       }
     }
@@ -781,17 +904,15 @@ export function ArchitectureView({
         const nodeEls = Array.from(svgEl.querySelectorAll("g.node, .node"));
         const matchEl = nodeEls.find(
           (el) => resolveSvgNodeId(el, parsedDiagram.nodeIds) === focusNode
-        ) as SVGGraphicsElement | undefined;
-        if (matchEl && typeof matchEl.getBBox === "function") {
-          try {
-            const nodeBox = matchEl.getBBox();
+        );
+        if (matchEl) {
+          const nodeBox = getSvgNodeBoxInRootSpace(svgEl, matchEl);
+          if (nodeBox) {
             nextPan = computeCenterPanForNode(
               { width: svgWidth, height: svgHeight },
               nodeBox,
               nextZoom
             );
-          } catch {
-            nextPan = { x: 0, y: 0 };
           }
         }
       }
@@ -891,7 +1012,10 @@ export function ArchitectureView({
     nodes.forEach((node) => {
       node.classList.add("cursor-pointer");
       const matched = resolveC4DiagramNode(
-        { nodeId: node.id || "", text: node.textContent || "" },
+        {
+          nodeId: node.id || node.getAttribute("data-id") || "",
+          text: node.textContent || "",
+        },
         data,
         { level, selectedContainerId }
       );
@@ -948,7 +1072,7 @@ export function ArchitectureView({
 
     const matched = resolveC4DiagramNode(
       {
-        nodeId: node.id || "",
+        nodeId: node.id || node.getAttribute("data-id") || "",
         text: node.textContent || "",
         entityAttr: node.getAttribute("data-c4-entity") || "",
       },

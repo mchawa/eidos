@@ -269,13 +269,47 @@ class ContractParityValidator:
         )
 
     @staticmethod
+    def _blank_proto_string_literals(text: str) -> str:
+        """Blank single- and double-quoted string literal contents in comment-stripped ``.proto`` text."""
+        if not text or ('"' not in text and "'" not in text):
+            return text
+        out: list[str] = []
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch in ('"', "'"):
+                q = ch
+                out.append(q)
+                i += 1
+                while i < n:
+                    c = text[i]
+                    if c == "\\" and i + 1 < n:
+                        if text[i + 1] == "\n":
+                            out.append("\n")
+                        i += 2
+                        continue
+                    if c == q:
+                        out.append(q)
+                        i += 1
+                        break
+                    if c == "\n":
+                        out.append("\n")
+                    i += 1
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+    @staticmethod
     def _extract_proto_messages_and_enums(stripped_text: str) -> tuple[list[str], set[str]]:
         """Return (top_level_types, all_defined_types) for message and enum declarations in a .proto file."""
+        cleaned_text = ContractParityValidator._blank_proto_string_literals(stripped_text)
         top_level: list[str] = []
         all_types: set[str] = set()
         depth = 0
         token_re = re.compile(r"\b(message|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b|[{}]")
-        for tok in token_re.finditer(stripped_text):
+        for tok in token_re.finditer(cleaned_text):
             raw = tok.group(0)
             if raw == "{":
                 depth += 1
@@ -295,7 +329,7 @@ class ContractParityValidator:
             text = spec_file.read_text(encoding="utf-8")
         except OSError:
             return
-        stripped_text = strip_c_comments(text)
+        stripped_text = self._blank_proto_string_literals(strip_c_comments(text))
         services = re.findall(r"\bservice\s+([A-Za-z_][A-Za-z0-9_]*)\b", stripped_text)
         rpcs = re.findall(r"\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", stripped_text)
         ordered_syms = list(dict.fromkeys([*services, *rpcs]))
@@ -388,6 +422,9 @@ class ContractParityValidator:
         except OSError:
             return
         cleaned_sdl = self._strip_graphql_strings_and_comments(text)
+        gql_top_keywords = frozenset(
+            {"type", "extend", "input", "interface", "union", "enum", "scalar", "directive", "schema"}
+        )
         operations: list[str] = []
         for hdr_match in re.finditer(
             r"\b(?:extend\s+)?type\s+(?:Query|Mutation|Subscription)\b",
@@ -396,19 +433,57 @@ class ContractParityValidator:
             pos = hdr_match.end()
             n_sdl = len(cleaned_sdl)
             p_depth = 0
+            in_implements = False
+            expect_iface_name = False
             open_idx = -1
             while pos < n_sdl:
                 ch = cleaned_sdl[pos]
+                if p_depth > 0:
+                    if ch == "(":
+                        p_depth += 1
+                    elif ch == ")":
+                        p_depth -= 1
+                    pos += 1
+                    continue
+                if ch in " \t\r\n,":
+                    pos += 1
+                    continue
                 if ch == "(":
                     p_depth += 1
-                elif ch == ")" and p_depth > 0:
-                    p_depth -= 1
-                elif ch == "{" and p_depth == 0:
+                    pos += 1
+                    continue
+                if ch == "{":
                     open_idx = pos
                     break
-                elif ch == ";" and p_depth == 0:
+                if ch in (";", "}"):
                     break
-                pos += 1
+                if ch == "@":
+                    in_implements = False
+                    expect_iface_name = False
+                    m_dir = re.match(r"@[A-Za-z_][A-Za-z0-9_]*", cleaned_sdl[pos:])
+                    if not m_dir:
+                        break
+                    pos += m_dir.end()
+                    continue
+                if ch == "&" and in_implements:
+                    expect_iface_name = True
+                    pos += 1
+                    continue
+                m_word = re.match(r"[A-Za-z_][A-Za-z0-9_]*", cleaned_sdl[pos:])
+                if m_word:
+                    word = m_word.group(0)
+                    if word == "implements" and not in_implements:
+                        in_implements = True
+                        expect_iface_name = True
+                        pos += len(word)
+                        continue
+                    if word in gql_top_keywords:
+                        break
+                    if expect_iface_name:
+                        expect_iface_name = False
+                        pos += len(word)
+                        continue
+                break
             if open_idx == -1:
                 continue
             block = _extract_brace_body(cleaned_sdl, open_idx)
@@ -479,46 +554,60 @@ class ContractParityValidator:
         auth_cell: str = "",
     ) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
         """Extract opt-in polyglot auth requirement (mode, policies, roles) from a contract route row or line."""
-        if _AUTH_EXPLICIT_ALLOW_ANON_RE.search(text):
-            return ("allow_anonymous", (), ())
 
-        # Spring annotations (@PermitAll, @PreAuthorize, @Secured, @RolesAllowed)
-        sp_anon, sp_auth, sp_pols, sp_roles = _parse_spring_auth_annotations(text)
-        if sp_anon:
-            return ("allow_anonymous", (), ())
-        if sp_auth:
-            return ("authorize", tuple(sp_pols), tuple(sp_roles))
+        def _extract_explicit(
+            snippet: str,
+            *,
+            require_auth_name: bool,
+        ) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
+            if _AUTH_EXPLICIT_ALLOW_ANON_RE.search(snippet):
+                return ("allow_anonymous", (), ())
 
-        # NestJS decorators (@Public(), @UseGuards(...), @Roles(...))
-        ns_pub, ns_auth, ns_guards, ns_roles = _parse_nestjs_auth_decorators(text)
-        if ns_pub:
-            return ("allow_anonymous", (), ())
-        if ns_auth:
-            return ("authorize", tuple(ns_guards), tuple(ns_roles))
+            # Spring annotations (@PermitAll, @PreAuthorize, @Secured, @RolesAllowed)
+            sp_anon, sp_auth, sp_pols, sp_roles = _parse_spring_auth_annotations(snippet)
+            if sp_anon:
+                return ("allow_anonymous", (), ())
+            if sp_auth:
+                return ("authorize", tuple(sp_pols), tuple(sp_roles))
 
-        # FastAPI Security(...) / Depends(...)
-        fa_deps = _extract_fastapi_auth_deps(text, require_auth_name=False)
-        if fa_deps:
-            return ("authorize", tuple(fa_deps), ())
+            # NestJS decorators (@Public(), @UseGuards(...), @Roles(...))
+            ns_pub, ns_auth, ns_guards, ns_roles = _parse_nestjs_auth_decorators(snippet)
+            if ns_pub:
+                return ("allow_anonymous", (), ())
+            if ns_auth:
+                return ("authorize", tuple(ns_guards), tuple(ns_roles))
 
-        # ASP.NET Core [Authorize(...)] / RequireAuthorization(...)
-        auth_matches = list(_AUTH_EXPLICIT_AUTHORIZE_RE.finditer(text))
-        if auth_matches:
-            policies: list[str] = []
-            roles: list[str] = []
-            for m in auth_matches:
-                args_str = m.group(1) or m.group(2) or ""
-                if args_str.strip():
-                    p_list, r_list = _parse_cs_authorize_args(args_str)
-                    policies.extend(p_list)
-                    roles.extend(r_list)
-            return ("authorize", tuple(dict.fromkeys(policies)), tuple(dict.fromkeys(roles)))
+            # FastAPI Security(...) / Depends(...)
+            fa_deps = _extract_fastapi_auth_deps(snippet, require_auth_name=require_auth_name)
+            if fa_deps:
+                return ("authorize", tuple(fa_deps), ())
+
+            # ASP.NET Core [Authorize(...)] / RequireAuthorization(...)
+            auth_matches = list(_AUTH_EXPLICIT_AUTHORIZE_RE.finditer(snippet))
+            if auth_matches:
+                policies: list[str] = []
+                roles: list[str] = []
+                for m in auth_matches:
+                    args_str = m.group(1) or m.group(2) or ""
+                    if args_str.strip():
+                        p_list, r_list = _parse_cs_authorize_args(args_str)
+                        policies.extend(p_list)
+                        roles.extend(r_list)
+                return ("authorize", tuple(dict.fromkeys(policies)), tuple(dict.fromkeys(roles)))
+            return None
+
         if auth_cell:
+            cell_explicit = _extract_explicit(auth_cell, require_auth_name=False)
+            if cell_explicit is not None:
+                return cell_explicit
             if _AUTH_COL_ANON_RE.search(auth_cell):
                 return ("allow_anonymous", (), ())
             if _AUTH_COL_AUTH_RE.search(auth_cell):
+                row_explicit = _extract_explicit(text, require_auth_name=True)
+                if row_explicit is not None and row_explicit[0] == "authorize":
+                    return row_explicit
                 return ("authorize", (), ())
-        return None
+        return _extract_explicit(text, require_auth_name=True)
 
     def _extract_documented_rest_http_routes(
         self,

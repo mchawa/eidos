@@ -64,15 +64,19 @@ def _scan_cs_attr_bracket(text: str, open_idx: int) -> int:
     return -1
 
 
+_NAMED_ARG_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", re.DOTALL)
+
+
 def _parse_cs_authorize_args(args_str: str) -> tuple[list[str], list[str]]:
     """Extract (policies, roles) from a C# [Authorize(...)] argument list."""
     policies: list[str] = []
     roles: list[str] = []
     for arg in _split_top_level_args(args_str, is_csharp=True):
-        if "=" in arg:
-            key, val = arg.split("=", 1)
-            k = key.strip()
-            lit, _ = _unquote_str_token(val.strip())
+        stripped_arg = arg.strip()
+        m_named = _NAMED_ARG_RE.match(stripped_arg)
+        if m_named:
+            k = m_named.group(1)
+            lit, _ = _unquote_str_token(m_named.group(2).strip())
             if lit is None:
                 continue
             if k == "Policy" and lit.strip():
@@ -80,7 +84,7 @@ def _parse_cs_authorize_args(args_str: str) -> tuple[list[str], list[str]]:
             elif k == "Roles":
                 roles.extend(r.strip() for r in lit.split(",") if r.strip())
         else:
-            lit, _ = _unquote_str_token(arg.strip())
+            lit, _ = _unquote_str_token(stripped_arg)
             if lit and lit.strip():
                 policies.append(lit.strip())
     return policies, roles
@@ -89,13 +93,14 @@ def _parse_cs_authorize_args(args_str: str) -> tuple[list[str], list[str]]:
 def _parse_cs_template_arg(args_str: str) -> str:
     """Extract the route template string literal from [Route(...)] or [HttpGet(...)]."""
     for arg in _split_top_level_args(args_str, is_csharp=True):
-        if "=" in arg:
-            key, val = arg.split("=", 1)
-            if key.strip() == "Template":
-                lit, _ = _unquote_str_token(val.strip())
+        stripped_arg = arg.strip()
+        m_named = _NAMED_ARG_RE.match(stripped_arg)
+        if m_named:
+            if m_named.group(1) == "Template":
+                lit, _ = _unquote_str_token(m_named.group(2).strip())
                 return lit or ""
         else:
-            lit, _ = _unquote_str_token(arg.strip())
+            lit, _ = _unquote_str_token(stripped_arg)
             if lit is not None:
                 return lit
     return ""
@@ -183,7 +188,12 @@ def _collect_cs_attr_blocks(cleaned: str) -> list[list[tuple[int, int]]]:
             j = i - 1
             while j >= 0 and cleaned[j] in " \t\r\n":
                 j -= 1
-            if j < 0 or cleaned[j] in "{};":
+            is_after_preproc = False
+            if j >= 0 and cleaned[j] not in "{};" and "\n" in cleaned[j:i]:
+                prev_line_start = cleaned.rfind("\n", 0, j) + 1
+                if cleaned[prev_line_start : j + 1].lstrip().startswith("#"):
+                    is_after_preproc = True
+            if j < 0 or cleaned[j] in "{};" or is_after_preproc:
                 group: list[tuple[int, int]] = []
                 cur = i
                 while cur < n and cleaned[cur] == "[":
@@ -192,8 +202,14 @@ def _collect_cs_attr_blocks(cleaned: str) -> list[list[tuple[int, int]]]:
                         break
                     group.append((cur, end))
                     nxt = end + 1
-                    while nxt < n and cleaned[nxt] in " \t\r\n":
-                        nxt += 1
+                    while nxt < n:
+                        while nxt < n and cleaned[nxt] in " \t\r\n":
+                            nxt += 1
+                        if nxt < n and cleaned[nxt] == "#":
+                            nl = cleaned.find("\n", nxt)
+                            nxt = n if nl == -1 else nl + 1
+                            continue
+                        break
                     if nxt < n and cleaned[nxt] == "[":
                         cur = nxt
                     else:

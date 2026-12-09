@@ -99,10 +99,27 @@ def _extract_overload_param_suffix(sig: str, name: str) -> str:
     type_params = ""
     if tail.startswith("<"):
         angle_depth = 0
+        in_q: str | None = None
+        esc = False
         for idx, ch in enumerate(tail):
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if in_q is not None:
+                if ch == in_q:
+                    in_q = None
+                continue
+            if ch in ("'", '"', "`"):
+                if ch == "'" and _RUST_LIFETIME_AT_START_RE.match(tail[idx:]):
+                    continue
+                in_q = ch
+                continue
             if ch == "<":
                 angle_depth += 1
-            elif ch == ">":
+            elif ch == ">" and (idx == 0 or tail[idx - 1] not in ("=", "-")):
                 angle_depth -= 1
                 if angle_depth == 0:
                     type_params = re.sub(r"\s+", " ", tail[: idx + 1].strip())
@@ -507,6 +524,87 @@ def _signature_changed(old_sig: str, new_sig: str, *, kind: str = "") -> bool:
     return _normalize_signature_for_diff(old_sig) != _normalize_signature_for_diff(new_sig)
 
 
+def _split_overload_base_name(raw_name: str, known_bases: set[str]) -> str:
+    """Recover the base symbol name from a possibly parameter-disambiguated overload key."""
+    for base in sorted(known_bases, key=len, reverse=True):
+        if raw_name == base:
+            return base
+        if raw_name.startswith(base) and len(raw_name) > len(base) and raw_name[len(base)] in ("(", "<", "#"):
+            return base
+    return re.split(r"[<(#]", raw_name, maxsplit=1)[0] or raw_name
+
+
+def _canonicalize_overload_maps_for_diff(
+    old_map: dict[tuple[str, str, str], str],
+    new_map: dict[tuple[str, str, str], str],
+) -> tuple[dict[tuple[str, str, str], str], dict[tuple[str, str, str], str]]:
+    """Canonicalize overloaded symbol families by parameter suffix on both sides before diffing.
+
+    Prevents key-shift false changes/additions when an added or removed overload sorts first, or when a
+    symbol transitions between single-signature and overloaded forms.
+    """
+    known_bases_by_scope: dict[tuple[str, str], set[str]] = {}
+    for sym_map in (old_map, new_map):
+        by_scope: dict[tuple[str, str], list[str]] = {}
+        for kind, parent, raw_name in sym_map:
+            if kind in ("http_endpoint", "http_request"):
+                continue
+            by_scope.setdefault((kind, parent), []).append(raw_name)
+            if "(" not in raw_name and "<" not in raw_name and "#" not in raw_name:
+                known_bases_by_scope.setdefault((kind, parent), set()).add(raw_name)
+        for scope, names in by_scope.items():
+            if len(names) < 2:
+                continue
+            for n in names:
+                if any(
+                    other != n and other.startswith(n) and len(other) > len(n) and other[len(n)] in ("(", "<", "#")
+                    for other in names
+                ):
+                    known_bases_by_scope.setdefault(scope, set()).add(n)
+
+    old_groups: dict[tuple[str, str, str], list[tuple[tuple[str, str, str], str]]] = {}
+    new_groups: dict[tuple[str, str, str], list[tuple[tuple[str, str, str], str]]] = {}
+    for side_map, groups in ((old_map, old_groups), (new_map, new_groups)):
+        for key, sig in side_map.items():
+            kind, parent, raw_name = key
+            if kind in ("http_endpoint", "http_request"):
+                groups[key] = [(key, sig)]
+                continue
+            base = _split_overload_base_name(raw_name, known_bases_by_scope.get((kind, parent), set()))
+            groups.setdefault((kind, parent, base), []).append((key, sig))
+
+    old_out: dict[tuple[str, str, str], str] = {}
+    new_out: dict[tuple[str, str, str], str] = {}
+    for fam_key in set(old_groups) | set(new_groups):
+        o_items = old_groups.get(fam_key, [])
+        n_items = new_groups.get(fam_key, [])
+        if len(o_items) <= 1 and len(n_items) <= 1:
+            for k, sig in o_items:
+                old_out[k] = sig
+            for k, sig in n_items:
+                new_out[k] = sig
+            continue
+        kind, parent, base = fam_key
+        for side_items, target_out in ((o_items, old_out), (n_items, new_out)):
+            if not side_items:
+                continue
+            scored = [(_extract_overload_param_suffix(sig, base), sig, orig_k) for orig_k, sig in side_items]
+            if all(not ps for ps, _, _ in scored):
+                for _, sig, orig_k in scored:
+                    target_out[orig_k] = sig
+                continue
+            scored.sort(key=lambda item: (item[0], item[1]))
+            for psuffix, sig, _orig_k in scored:
+                disambig = f"{base}{psuffix}" if psuffix else base
+                cand_key = (kind, parent, disambig)
+                n = 2
+                while cand_key in target_out:
+                    cand_key = (kind, parent, f"{disambig}#{n}")
+                    n += 1
+                target_out[cand_key] = sig
+    return old_out, new_out
+
+
 def diff_symbol_maps(
     old_map: dict[tuple[str, str, str], str],
     new_map: dict[tuple[str, str, str], str],
@@ -515,15 +613,19 @@ def diff_symbol_maps(
     new_boundary_map: dict[tuple[str, str, str], str] | None = None,
 ) -> PublicSymbolDiff:
     """Diff two ``public_symbol_map()`` results, optionally tracking boundary-only symbol additions."""
-    added = sorted(set(new_map) - set(old_map))
+    old_canon, new_canon = _canonicalize_overload_maps_for_diff(old_map, new_map)
+    added = sorted(set(new_canon) - set(old_canon))
     if old_boundary_map is not None and new_boundary_map is not None:
-        boundary_added = sorted(set(new_boundary_map) - set(old_boundary_map))
+        old_b_canon, new_b_canon = _canonicalize_overload_maps_for_diff(old_boundary_map, new_boundary_map)
+        boundary_added = sorted(set(new_b_canon) - set(old_b_canon))
     else:
         boundary_added = list(added)
     return PublicSymbolDiff(
         added=added,
-        removed=sorted(set(old_map) - set(new_map)),
-        changed=sorted(k for k in set(old_map) & set(new_map) if _signature_changed(old_map[k], new_map[k], kind=k[0])),
+        removed=sorted(set(old_canon) - set(new_canon)),
+        changed=sorted(
+            k for k in set(old_canon) & set(new_canon) if _signature_changed(old_canon[k], new_canon[k], kind=k[0])
+        ),
         boundary_added=boundary_added,
     )
 

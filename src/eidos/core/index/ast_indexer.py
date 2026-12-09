@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import inspect
 import re
 from pathlib import Path
 from typing import Any, ClassVar
@@ -24,9 +23,11 @@ from eidos.core.index.ast_preprocess import (
     _evaluate_symbol_visibility,
     _extract_c_declarator_name,
     _extract_header_signature,
+    _extract_python_docstring,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _extract_ts_exported_names,
+    _is_ts_enclosing_object_exported,
     _ts_variable_binding_names,
     _unwrap_js_parens,
 )
@@ -101,29 +102,9 @@ from eidos.core.index.ast_test_spans import (
 from eidos.core.index.ast_test_spans import (
     extract_test_file_cache_payload as _extract_test_file_cache_payload_impl,
 )
-
-
-def _extract_python_docstring(node: Any) -> str | None:
-    """Extract and cleandoc the Python docstring from a class_definition or function_definition SgNode."""
-    body = node.field("body")
-    if body is None:
-        return None
-    first_stmt = next((ch for ch in body.children() if ch.kind() not in ("comment", ":", "newline")), None)
-    if first_stmt is None:
-        return None
-    str_node = (
-        first_stmt
-        if first_stmt.kind() == "string"
-        else (
-            next((ch for ch in first_stmt.children() if ch.kind() == "string"), None)
-            if first_stmt.kind() == "expression_statement"
-            else None
-        )
-    )
-    if str_node is None:
-        return None
-    raw = "".join(c.text() for c in str_node.children() if c.kind() in ("string_content", "escape_sequence"))
-    return inspect.cleandoc(raw)
+from eidos.core.index.ast_test_spans import (
+    scan_and_strip_ts_calls as scan_and_strip_ts_calls,
+)
 
 
 class AstGrepIndexer(BaseAstIndexer):
@@ -181,7 +162,7 @@ class AstGrepIndexer(BaseAstIndexer):
             else None
         )
 
-        def _node_header_sig(ast_node: Any, rng_obj: Any) -> str:
+        def _node_header_sig(ast_node: Any, rng_obj: Any, *, body_node_override: Any = None) -> str:
             s_ln = rng_obj.start.line
             s_col = rng_obj.start.column
             if parse_lines is not content_lines and s_ln < len(content_lines) and s_ln < len(parse_lines) and s_col > 0:
@@ -194,26 +175,31 @@ class AstGrepIndexer(BaseAstIndexer):
                     while scan_col < s_col and c_line[scan_col].isspace():
                         scan_col += 1
                     s_col = scan_col
-            body_node = ast_node.field("body")
+            body_node = body_node_override if body_node_override is not None else ast_node.field("body")
+            if body_node is None and lang == "kotlin":
+                body_node = next(
+                    (c for c in ast_node.children() if c.kind() in ("function_body", "class_body")),
+                    None,
+                )
             if body_node is not None:
                 b_start = body_node.range().start
                 b_ln = b_start.line
                 b_col = b_start.column
                 if s_ln == b_ln and s_ln < len(content_lines):
-                    return _extract_header_signature(content_lines[s_ln][s_col:b_col])
+                    return _extract_header_signature(content_lines[s_ln][s_col:b_col], lang=lang)
                 if b_ln > s_ln and s_ln < len(content_lines):
                     first = content_lines[s_ln][s_col:]
                     mid = content_lines[s_ln + 1 : min(b_ln, s_ln + 60)]
                     last = [content_lines[b_ln][:b_col]] if b_ln < len(content_lines) and b_ln <= s_ln + 60 else []
-                    return _extract_header_signature("\n".join([first, *mid, *last]))
+                    return _extract_header_signature("\n".join([first, *mid, *last]), lang=lang)
             e_ln = rng_obj.end.line
             if s_ln == e_ln and s_ln < len(content_lines):
-                return _extract_header_signature(content_lines[s_ln][s_col : rng_obj.end.column])
+                return _extract_header_signature(content_lines[s_ln][s_col : rng_obj.end.column], lang=lang)
             slice_lines = content_lines[s_ln : min(e_ln + 1, s_ln + 60)]
             if not slice_lines:
-                return _extract_header_signature(ast_node.text())
+                return _extract_header_signature(ast_node.text(), lang=lang)
             first = slice_lines[0][s_col:]
-            return _extract_header_signature("\n".join([first, *slice_lines[1:]]))
+            return _extract_header_signature("\n".join([first, *slice_lines[1:]]), lang=lang)
 
         all_fn_kinds = frozenset(
             {
@@ -743,6 +729,13 @@ class AstGrepIndexer(BaseAstIndexer):
                     parent_symbol=parent_cls,
                     signature=sig,
                 )
+                ts_obj_exp = (
+                    _is_ts_enclosing_object_exported(m, ts_exports)
+                    if lang in ("typescript", "tsx", "javascript", "jsx")
+                    and kind_label == "method"
+                    and parent_cls is None
+                    else None
+                )
                 sym.is_public = _evaluate_symbol_visibility(
                     sym,
                     py_dunder_all=py_dunder_all,
@@ -751,6 +744,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     cpp_member_is_private=cpp_member_is_private,
                     parent_is_interface_or_trait=bool(parent_cls and parent_cls in interface_or_trait_names),
                     rust_is_trait_impl=rust_is_trait_impl,
+                    ts_method_enclosing_exported=ts_obj_exp,
                 )
                 sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
                 symbols.append(sym)
@@ -812,11 +806,20 @@ class AstGrepIndexer(BaseAstIndexer):
                         seen_fn_names.add(fname)
                     seen_top_names.add(fname)
                     rng = stmt_node.range() if is_callable else vdecl.range()
-                    sig = (
-                        _node_header_sig(stmt_node, stmt_node.range())
-                        if is_callable
-                        else _compact_variable_signature(vdecl.text())
-                    )
+                    if is_callable:
+                        dp = vdecl.parent()
+                        sig_node = (
+                            vdecl
+                            if dp is not None and sum(1 for c in dp.children() if c.kind() == "variable_declarator") > 1
+                            else stmt_node
+                        )
+                        sig = _node_header_sig(
+                            sig_node,
+                            sig_node.range(),
+                            body_node_override=val_node.field("body") if val_node is not None else None,
+                        )
+                    else:
+                        sig = _compact_variable_signature(vdecl.text())
                     if is_exported_decl and not sig.startswith("export "):
                         sig = f"export {sig}"
                     sym = CodeSymbol(
@@ -882,8 +885,13 @@ class AstGrepIndexer(BaseAstIndexer):
                                 rhs.kind() in callable_val_kinds
                                 or (rhs.kind() == "identifier" and rhs.text().strip() in seen_fn_names)
                             )
+                            cjs_body = (
+                                rhs.field("body")
+                                if (is_fn and rhs is not None and rhs.kind() in callable_val_kinds)
+                                else None
+                            )
                             esig = (
-                                _node_header_sig(stmt, stmt.range())
+                                _node_header_sig(stmt, stmt.range(), body_node_override=cjs_body)
                                 if is_fn
                                 else _compact_variable_signature(stmt.text())
                             )

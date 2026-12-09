@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -133,6 +135,11 @@ def _skip_js_regex_literal(text: str, pos: int) -> int:
         j -= 1
     if j >= 0:
         prev_ch = text[j]
+        # Reject JSX closing tags (`</div>`, `</>`) and postfix/prefix `++` / `--` before division.
+        if prev_ch == "<" and j == pos - 1:
+            return -1
+        if prev_ch in ("+", "-") and j > 0 and text[j - 1] == prev_ch:
+            return -1
         if prev_ch not in _JS_REGEX_PREV_PUNCT:
             if prev_ch.isalnum() or prev_ch in ("_", "$"):
                 w_end = j + 1
@@ -205,16 +212,123 @@ def _find_body_brace_outside_parens(text: str, *, allow_rust_lifetimes: bool = F
 
 _DECL_KEYWORD_RE = re.compile(r"\b(?:class|interface|struct|enum|trait|type|function|func|fn|fun|def)\b")
 _TS_TYPE_ALIAS_HEAD_RE = re.compile(r"^(?:export\s+)?(?:declare\s+)?type\s+[A-Za-z_$][\w$]*")
+_PY_DEF_HEAD_RE = re.compile(r"^(?:async\s+)?def\b")
+_PY_CLASS_HEAD_RE = re.compile(r"^class\b")
 
 
-def _extract_header_signature(node_text: str) -> str:
+def _is_inline_type_brace(before_brace: str) -> bool:
+    """Return True when ``before_brace`` introduces a TS inline object type rather than a function/arrow body."""
+    if ")" not in before_brace:
+        return False
+    if before_brace.endswith((":", "|", "&")):
+        return True
+    if not before_brace.endswith("=>"):
+        return False
+    pre_arrow = before_brace[:-2].rstrip()
+    if not pre_arrow.endswith(")"):
+        return False
+    depth = 0
+    for idx in range(len(pre_arrow) - 1, -1, -1):
+        ch = pre_arrow[idx]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                before_params = pre_arrow[:idx].rstrip()
+                if before_params.endswith(">"):
+                    adepth = 0
+                    for gidx in range(len(before_params) - 1, -1, -1):
+                        gch = before_params[gidx]
+                        if gch == ">":
+                            adepth += 1
+                        elif gch == "<":
+                            adepth -= 1
+                            if adepth == 0:
+                                before_params = before_params[:gidx].rstrip()
+                                break
+                return before_params.endswith((":", "|", "&")) and ")" in before_params
+    return False
+
+
+def _find_decl_body_brace(header: str) -> tuple[int, bool]:
+    """Locate the actual declaration body ``{`` in ``header``, skipping TS inline object return types ``): { ... }``.
+
+    Returns ``(body_brace_idx, in_unclosed_type_brace)``.
+    """
+    brace_idx = _find_body_brace_outside_parens(header)
+    while brace_idx != -1:
+        before_brace = header[:brace_idx].rstrip()
+        if _is_inline_type_brace(before_brace):
+            depth = 0
+            j = brace_idx
+            in_q: str | None = None
+            esc = False
+            n = len(header)
+            while j < n:
+                ch = header[j]
+                if esc:
+                    esc = False
+                elif in_q is not None:
+                    if ch == "\\":
+                        esc = True
+                    elif ch == in_q:
+                        in_q = None
+                elif ch in ("'", '"', "`"):
+                    in_q = ch
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if depth > 0:
+                return -1, True
+            rel_next = _find_body_brace_outside_parens(header[j + 1 :]) if j + 1 < n else -1
+            if rel_next == -1:
+                return -1, False
+            brace_idx = j + 1 + rel_next
+            continue
+        return brace_idx, False
+    return -1, False
+
+
+def _looks_like_python_colon_header(cur_header: str, remaining_lines: list[str], lang: str) -> bool:
+    """Return True when a line-ending ``:`` starts a Python suite rather than C++/C#/Kotlin/Swift inheritance."""
+    if lang:
+        return lang == "python"
+    decl_head = _strip_leading_decorators_from_signature(cur_header).lstrip()
+    if _PY_DEF_HEAD_RE.match(decl_head):
+        return True
+    if not _PY_CLASS_HEAD_RE.match(decl_head):
+        return False
+    for raw_ln in remaining_lines:
+        nxt = raw_ln.strip()
+        if not nxt or nxt.startswith(("#", "//", "/*", "*", "*/")):
+            continue
+        if nxt.startswith(("def ", "async def ", "class ", '"""', "'''", "@", "pass", "...")):
+            return True
+        if "=" in nxt:
+            return True
+        return not (
+            "{" in nxt or nxt.endswith(",") or nxt.startswith(("public ", "private ", "protected ", "virtual "))
+        )
+    return True
+
+
+def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
     """Extract normalized declaration header signature (before body block)."""
     first_lines: list[str] = []
     paren_depth = 0
     in_block_comment = False
+    has_brace = False
     head_slice = node_text[:2048] if len(node_text) > 2048 else node_text
     is_ts_type_alias = bool(_TS_TYPE_ALIAS_HEAD_RE.match(head_slice.lstrip()))
-    for line in head_slice.splitlines():
+    raw_lines = head_slice.splitlines()
+    broke_on_python_colon = False
+    is_python_lang = lang == "python"
+    for line_idx, line in enumerate(raw_lines):
         stripped = line.strip()
         if not stripped:
             continue
@@ -231,44 +345,43 @@ def _extract_header_signature(node_text: str) -> str:
         ) and not stripped.startswith("#["):
             continue
         first_lines.append(stripped)
+        if not has_brace and "{" in stripped:
+            has_brace = True
         paren_depth += stripped.count("(") - stripped.count(")")
         is_pure_deco_line = (
             (stripped.startswith("@") and not stripped.startswith("@interface")) or stripped.startswith("#[")
         ) and not _DECL_KEYWORD_RE.search(stripped)
-        if (
-            not is_ts_type_alias
-            and paren_depth <= 0
-            and not is_pure_deco_line
-            and (stripped.endswith(":") or _find_body_brace_outside_parens(stripped) != -1)
-        ):
-            break
+        if not is_ts_type_alias and paren_depth <= 0 and not is_pure_deco_line:
+            if is_python_lang:
+                if stripped.endswith(":"):
+                    broke_on_python_colon = True
+                    break
+            else:
+                in_type_brace = False
+                if has_brace:
+                    cur_header = " ".join(first_lines)
+                    body_brace_idx, in_type_brace = _find_decl_body_brace(cur_header)
+                    if body_brace_idx != -1:
+                        break
+                if not in_type_brace:
+                    if (
+                        stripped.endswith(":")
+                        and not lang
+                        and _looks_like_python_colon_header(" ".join(first_lines), raw_lines[line_idx + 1 :], lang)
+                    ):
+                        broke_on_python_colon = True
+                        break
+                    if stripped.endswith(";"):
+                        break
         if len(first_lines) >= 60:
             break
     header = " ".join(first_lines)
     # Strip trailing body start outside parentheses (keep TS object type aliases and inline object return types intact)
     if not is_ts_type_alias:
-        brace_idx = _find_body_brace_outside_parens(header)
-        if brace_idx != -1:
-            # Handle TS inline object return types (`function get(): { ok: boolean } { ... }`) by finding body `{`
-            before_brace = header[:brace_idx].rstrip()
-            if before_brace.endswith(":") and ")" in before_brace:
-                # Skip balanced return-type object literal `{ ... }` and locate subsequent body `{`
-                depth = 0
-                j = brace_idx
-                while j < len(header):
-                    if header[j] == "{":
-                        depth += 1
-                    elif header[j] == "}":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    j += 1
-                next_brace = _find_body_brace_outside_parens(header[j + 1 :]) if j + 1 < len(header) else -1
-                if next_brace != -1:
-                    header = header[: j + 1 + next_brace].strip()
-            else:
-                header = before_brace
-        elif header.endswith(":"):
+        body_brace_idx = _find_decl_body_brace(header)[0] if has_brace else -1
+        if body_brace_idx != -1:
+            header = header[:body_brace_idx].rstrip()
+        elif header.endswith(":") and (broke_on_python_colon or _looks_like_python_colon_header(header, [], lang)):
             header = header[:-1].strip()
     header = re.sub(r"\s+", " ", header)
     header = re.sub(r"\(\s+", "(", header)
@@ -308,6 +421,47 @@ _BLOCK_COMMENT_EXTS = frozenset(
 _PREPROC_IF_EXTS = frozenset({".cs", ".csx", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"})
 _SINGLE_QUOTE_STRING_EXTS = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
 _RAW_TRIPLE_QUOTE_EXTS = frozenset({".cs", ".csx", ".java", ".kt", ".kts", ".scala", ".swift"})
+_NO_ESCAPE_TRIPLE_QUOTE_EXTS = frozenset({".kt", ".kts", ".scala"})
+_NESTED_BLOCK_COMMENT_EXTS = frozenset({".rs", ".kt", ".kts", ".swift"})
+_CPP_DIGIT_SEP_EXTS = frozenset({".c", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"})
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_cpp_digit_separator(text: str, pos: int) -> bool:
+    """Return True if ``text[pos] == "'"`` is a C++14/C23 digit separator (not a char literal like ``u8'a'``)."""
+    if pos <= 0 or pos + 1 >= len(text) or text[pos] != "'":
+        return False
+    if text[pos - 1] not in _HEX_CHARS or text[pos + 1] not in _HEX_CHARS:
+        return False
+    j = pos - 1
+    while j >= 0 and (text[j] in _HEX_CHARS or text[j] in ("'", ".", "x", "X", "p", "P")):
+        j -= 1
+    tok_start = j + 1
+    if tok_start > 0 and (text[tok_start - 1].isalnum() or text[tok_start - 1] == "_"):
+        return False
+    first = text[tok_start]
+    return first.isdigit() or (first == "." and tok_start + 1 < pos and text[tok_start + 1].isdigit())
+
+
+def _find_block_comment_end(text: str, start: int, *, nested: bool) -> tuple[int, bool]:
+    """Return ``(end_idx_exclusive, closed)`` for a ``/* ... */`` block comment starting at ``start``."""
+    n = len(text)
+    if not nested:
+        end = text.find("*/", start + 2)
+        return (n, False) if end == -1 else (end + 2, True)
+    depth = 1
+    j = start + 2
+    while j < n and depth > 0:
+        if text[j] == "/" and j + 1 < n and text[j + 1] == "*":
+            depth += 1
+            j += 2
+        elif text[j] == "*" and j + 1 < n and text[j + 1] == "/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j, depth == 0
+
 
 _BLOCK_COMMENT_CODE_RE = re.compile(
     r'(?m)(?:"[^"\n]*"|(?<![A-Za-z])\'[^\'\n]*\'|^\s*(?:\[(?:Fact|Theory|Test\w*|DataTestMethod|Ignore|Skip)\b|\b(?:public|private|protected|internal|static|async)\s+(?:async\s+)?[\w<>\[\]]+\s+\w+\s*\(|\b(?:var|const|let|val)\s+\w+\s*=)|;\s*$)'
@@ -443,8 +597,39 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
     chunks: list[str] = []
     last = 0
     i = 0
+    in_tmpl = False
+    tmpl_brace_stack: list[int] = []
+    allow_js_tmpl = ext in _JS_REGEX_EXTS
+    nested_blk = ext in _NESTED_BLOCK_COMMENT_EXTS
+    check_cpp_sep = ext in _CPP_DIGIT_SEP_EXTS
     while i < n:
         ch = content[i]
+        if in_tmpl:
+            if ch == "\\" and ext != ".go" and i + 1 < n:
+                i += 2
+                continue
+            if allow_js_tmpl and ch == "$" and i + 1 < n and content[i + 1] == "{":
+                tmpl_brace_stack.append(0)
+                in_tmpl = False
+                i += 2
+                continue
+            if ch == "`":
+                in_tmpl = False
+            i += 1
+            continue
+        if tmpl_brace_stack:
+            if ch == "{":
+                tmpl_brace_stack[-1] += 1
+                i += 1
+                continue
+            if ch == "}":
+                if tmpl_brace_stack[-1] > 0:
+                    tmpl_brace_stack[-1] -= 1
+                else:
+                    tmpl_brace_stack.pop()
+                    in_tmpl = True
+                i += 1
+                continue
         if ext in (".cs", ".csx"):
             cs_end = _skip_cs_special_string(content, i)
             if cs_end != -1:
@@ -477,19 +662,14 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
                 i += 1
             continue
         if ch == "`":
+            in_tmpl = True
             i += 1
-            while i < n:
-                c = content[i]
-                if c == "\\" and ext != ".go":
-                    i += 2
-                    continue
-                if c == "`":
-                    i += 1
-                    break
-                i += 1
             continue
         if ch == "'":
             if ext == ".rs" and _RUST_LIFETIME_AT_START_RE.match(content[i : i + 64]):
+                i += 1
+                continue
+            if check_cpp_sep and _is_cpp_digit_separator(content, i):
                 i += 1
                 continue
             i += 1
@@ -508,11 +688,10 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
         if ch == "/" and i + 1 < n:
             nxt = content[i + 1]
             if nxt == "*":
-                end = content.find("*/", i + 2)
-                end_idx = n if end == -1 else end + 2
+                end_idx, closed = _find_block_comment_end(content, i, nested=nested_blk)
                 raw = content[i:end_idx]
                 is_doc = raw.startswith("/*!") or (raw.startswith("/**") and len(raw) > 3 and raw[3] not in "*/")
-                body = raw[2:-2] if end != -1 else raw[2:]
+                body = raw[2:-2] if closed else raw[2:]
                 if "eidos:fixture" not in raw and not is_doc and _looks_like_commented_out_code_block(body):
                     chunks.append(content[last:i])
                     chunks.append(_blank_preserving_newlines(raw))
@@ -620,19 +799,45 @@ def blank_comments_outside_strings(
     allow_cs_verbatim = (not use_hash) and (not norm_ext or norm_ext in (".cs", ".csx"))
     allow_cs_raw = (not use_hash) and norm_ext in (".cs", ".csx")
     allow_raw_triple = norm_ext in _RAW_TRIPLE_QUOTE_EXTS and norm_ext not in (".cs", ".csx")
+    no_escape_triple = norm_ext in _NO_ESCAPE_TRIPLE_QUOTE_EXTS
+    allow_js_tmpl = norm_ext in _JS_REGEX_EXTS or (not norm_ext and not use_hash)
+    nested_blk = norm_ext in _NESTED_BLOCK_COMMENT_EXTS
+    check_cpp_sep = norm_ext in _CPP_DIGIT_SEP_EXTS
 
     out: list[str] = []
     n = len(text)
     i = 0
     in_q: str | None = None
     triple_q: str | None = None
+    tq_starts_cache: dict[str, list[int]] = {}
+    tmpl_brace_stack: list[int] = []
     while i < n:
         ch = text[i]
         if triple_q is not None:
             if ch == "\\" and i + 1 < n:
-                out.append(text[i : i + 2])
-                i += 2
-                continue
+                if not no_escape_triple:
+                    out.append(text[i : i + 2])
+                    i += 2
+                    continue
+                if text.startswith(triple_q, i + 1):
+                    nl_pos = text.find("\n", i + 4)
+                    rest_line = text[i + 4 :] if nl_pos == -1 else text[i + 4 : nl_pos]
+                    if rest_line.count(triple_q) % 2 == 1:
+                        next_tq = rest_line.find(triple_q)
+                        if not any(sep in rest_line[:next_tq] for sep in (";", "=")):
+                            tq_starts = tq_starts_cache.get(triple_q)
+                            if tq_starts is None:
+                                tq_starts = []
+                                p = text.find(triple_q, 0)
+                                while p != -1:
+                                    tq_starts.append(p)
+                                    p = text.find(triple_q, p + 3)
+                                tq_starts_cache[triple_q] = tq_starts
+                            rem_tq = len(tq_starts) - bisect_left(tq_starts, i + 4)
+                            if rem_tq % 2 == 1:
+                                out.append(text[i : i + 2])
+                                i += 2
+                                continue
             if text.startswith(triple_q, i):
                 out.append(triple_q)
                 i += 3
@@ -646,11 +851,32 @@ def blank_comments_outside_strings(
                 out.append(text[i : i + 2])
                 i += 2
                 continue
+            if in_q == "`" and allow_js_tmpl and ch == "$" and i + 1 < n and text[i + 1] == "{":
+                tmpl_brace_stack.append(0)
+                in_q = None
+                out.append("${")
+                i += 2
+                continue
             if ch == in_q:
                 in_q = None
             out.append(ch)
             i += 1
             continue
+        if tmpl_brace_stack:
+            if ch == "{":
+                tmpl_brace_stack[-1] += 1
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "}":
+                if tmpl_brace_stack[-1] > 0:
+                    tmpl_brace_stack[-1] -= 1
+                else:
+                    tmpl_brace_stack.pop()
+                    in_q = "`"
+                out.append(ch)
+                i += 1
+                continue
         if allow_cs_verbatim:
             cs_end = _skip_cs_special_string(text, i, allow_raw=allow_cs_raw)
             if cs_end != -1:
@@ -681,6 +907,10 @@ def blank_comments_outside_strings(
                 out.append(ch)
                 i += 1
                 continue
+            if check_cpp_sep and ch == "'" and _is_cpp_digit_separator(text, i):
+                out.append(ch)
+                i += 1
+                continue
             in_q = ch
             out.append(ch)
             i += 1
@@ -698,14 +928,9 @@ def blank_comments_outside_strings(
                     i += 1
                 continue
             if nxt == "*":
-                out.append("  ")
-                i += 2
-                while i < n and not text.startswith("*/", i):
-                    out.append(text[i] if text[i] in ("\n", "\r") else " ")
-                    i += 1
-                if i < n:
-                    out.append("  ")
-                    i += 2
+                end_idx, _ = _find_block_comment_end(text, i, nested=nested_blk)
+                out.append(_blank_preserving_newlines(text[i:end_idx]))
+                i = end_idx
                 continue
         out.append(ch)
         i += 1
@@ -855,7 +1080,7 @@ _JAVA_KT_PRIVATE_RE = re.compile(r"(?:^|\s)(?:private|internal)\s+")
 _TS_PRIVATE_METHOD_RE = re.compile(r"^(?:private\s+|protected\s+|#)")
 
 
-def _find_matching_delimiter(text: str, open_ch: str, close_ch: str) -> int:
+def _find_matching_delimiter(text: str, open_ch: str, close_ch: str, *, allow_rust_raw: bool = False) -> int:
     """Return index of matching ``close_ch`` balancing ``open_ch`` outside quotes/escapes, or -1."""
     depth = 0
     in_q: str | None = None
@@ -882,6 +1107,11 @@ def _find_matching_delimiter(text: str, open_ch: str, close_ch: str) -> int:
                 in_q = None
             i += 1
             continue
+        if allow_rust_raw and ch in ("r", "b", "c"):
+            rs_end = _skip_rust_raw_string(text, i)
+            if rs_end != -1:
+                i = rs_end
+                continue
         cs_end = _skip_cs_special_string(text, i, allow_raw=(open_ch == "["))
         if cs_end != -1:
             i = cs_end
@@ -891,6 +1121,9 @@ def _find_matching_delimiter(text: str, open_ch: str, close_ch: str) -> int:
             i += 3
             continue
         if ch in ("'", '"', "`"):
+            if allow_rust_raw and ch == "'" and _looks_like_rust_lifetime_at(text, i, strict_ext=True):
+                i += 1
+                continue
             in_q = ch
             i += 1
             continue
@@ -911,18 +1144,23 @@ def _strip_leading_decorators_from_signature(sig: str) -> str:
     s = sig
     while s:
         if s.startswith(("#[", "#![", "[")):
-            end_idx = _find_matching_delimiter(s, "[", "]")
+            end_idx = _find_matching_delimiter(s, "[", "]", allow_rust_raw=s.startswith(("#[", "#![")))
             if end_idx == -1:
                 break
             s = s[end_idx + 1 :].lstrip()
             continue
         if s.startswith("@"):
-            m = re.match(r"^@[A-Za-z_$][A-Za-z0-9_$.]*", s)
+            m = re.match(r"^@[A-Za-z_$][A-Za-z0-9_$.:]*", s)
             if not m:
                 break
             rest = s[m.end() :].lstrip()
             if rest.startswith("("):
                 end_idx = _find_matching_delimiter(rest, "(", ")")
+                if end_idx == -1:
+                    break
+                s = rest[end_idx + 1 :].lstrip()
+            elif m.group(0).endswith(":") and rest.startswith("["):
+                end_idx = _find_matching_delimiter(rest, "[", "]")
                 if end_idx == -1:
                     break
                 s = rest[end_idx + 1 :].lstrip()
@@ -950,6 +1188,29 @@ def _extract_static_str_collection(node: Any) -> set[str] | None:
         sc = "".join(c.text() for c in elt.children() if c.kind() == "string_content")
         items.add(sc)
     return items
+
+
+def _extract_python_docstring(node: Any) -> str | None:
+    """Extract and cleandoc the Python docstring from a class_definition or function_definition SgNode."""
+    body = node.field("body")
+    if body is None:
+        return None
+    first_stmt = next((ch for ch in body.children() if ch.kind() not in ("comment", ":", "newline")), None)
+    if first_stmt is None:
+        return None
+    str_node = (
+        first_stmt
+        if first_stmt.kind() == "string"
+        else (
+            next((ch for ch in first_stmt.children() if ch.kind() == "string"), None)
+            if first_stmt.kind() == "expression_statement"
+            else None
+        )
+    )
+    if str_node is None:
+        return None
+    raw = "".join(c.text() for c in str_node.children() if c.kind() in ("string_content", "escape_sequence"))
+    return inspect.cleandoc(raw)
 
 
 def _extract_python_dunder_all_from_source(content: str, py_root: Any = None) -> set[str] | None:
@@ -1195,6 +1456,34 @@ def _extract_ts_exported_names(content: str, ts_root: Any = None, lang: str = "t
     return exports
 
 
+def _is_ts_enclosing_object_exported(m_node: Any, ts_exports: set[str] | None) -> bool:
+    """Return True if a top-level JS/TS object-literal or anonymous-class method belongs to an exported binding."""
+    anc = m_node.parent()
+    while anc is not None:
+        ak = anc.kind()
+        if ak == "export_statement":
+            return True
+        if ak == "variable_declarator":
+            bnames = _ts_variable_binding_names(anc)
+            if ts_exports and any(bn in ts_exports for bn in bnames):
+                return True
+            decl = anc.parent()
+            return bool(decl is not None and decl.parent() is not None and decl.parent().kind() == "export_statement")
+        if ak == "assignment_expression":
+            left = anc.field("left")
+            if left is not None and left.kind() == "member_expression":
+                if left.text().strip() == "module.exports":
+                    return True
+                obj = left.field("object")
+                if obj is not None and obj.text().strip() in ("exports", "module.exports"):
+                    return True
+            return False
+        if ak in ("program", "statement_block", "arrow_function", "function_expression", "function_declaration"):
+            return False
+        anc = anc.parent()
+    return False
+
+
 _PY_UPPER_CONST_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
 _PY_FINAL_ANN_RE = re.compile(r"^(?:typing\.|typing_extensions\.)?Final(?:\[|$)")
 _PY_TYPE_ALIAS_ANN_RE = re.compile(r"^(?:typing\.|typing_extensions\.)?TypeAlias$")
@@ -1238,6 +1527,7 @@ def _evaluate_symbol_visibility(
     cpp_member_is_private: bool = False,
     parent_is_interface_or_trait: bool = False,
     rust_is_trait_impl: bool = False,
+    ts_method_enclosing_exported: bool | None = None,
 ) -> bool:
     """Evaluate language-native public boundary visibility for a CodeSymbol (DLT-2026-055)."""
     suffix = Path(sym.file_path).suffix.lower()
@@ -1262,11 +1552,17 @@ def _evaluate_symbol_visibility(
 
     if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"):
         if sym.kind == "method":
-            if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, False):
+            if sym.name.startswith(("_", "#")) or _TS_PRIVATE_METHOD_RE.match(sig):
                 return False
-            if sym.parent_symbol and sym.parent_symbol.startswith(("_", "#")):
-                return False
-            return not (sym.name.startswith(("_", "#")) or _TS_PRIVATE_METHOD_RE.match(sig))
+            if sym.parent_symbol:
+                if class_is_public is not None and not class_is_public.get(sym.parent_symbol, False):
+                    return False
+                return not sym.parent_symbol.startswith(("_", "#"))
+            if ts_method_enclosing_exported is not None:
+                return ts_method_enclosing_exported
+            if sig.startswith("export ") or re.match(r"^export\b", sig):
+                return True
+            return bool(ts_exports is not None and sym.name in ts_exports)
         if sig.startswith("export ") or re.match(r"^export\b", sig) or sym.name == "defineProps":
             return True
         return bool(ts_exports is not None and sym.name in ts_exports)

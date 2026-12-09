@@ -97,6 +97,17 @@ class BaseAstIndexer(ABC):
                         src = stmt.field("source")
                         if src is not None:
                             _add(src.text().strip("'\"`"))
+                        else:
+                            req_clause = next(
+                                (ch for ch in stmt.children() if ch.kind() == "import_require_clause"), None
+                            )
+                            if req_clause is not None:
+                                req_src = req_clause.field("source") or next(
+                                    (ch for ch in req_clause.children() if ch.kind() == "string"),
+                                    None,
+                                )
+                                if req_src is not None:
+                                    _add(req_src.text().strip("'\"`"))
                     for call in ts_root.find_all(kind="call_expression"):
                         fn = call.field("function")
                         fn_txt = fn.text().strip() if fn is not None else ""
@@ -104,7 +115,12 @@ class BaseAstIndexer(ABC):
                             args = call.field("arguments")
                             if args is not None:
                                 first_arg = next(
-                                    (ch for ch in args.children() if ch.text() not in ("(", ")", ",")),
+                                    (
+                                        ch
+                                        for ch in args.children()
+                                        if ch.kind() not in ("comment", "line_comment", "block_comment")
+                                        and ch.text() not in ("(", ")", ",")
+                                    ),
                                     None,
                                 )
                                 if first_arg is not None:
@@ -318,6 +334,9 @@ class BaseAstIndexer(ABC):
                     m_field = call.field("method")
                     method_name = m_field.text().strip() if m_field is not None else ""
                     if method_name not in ("require", "require_relative"):
+                        continue
+                    recv_field = call.field("receiver")
+                    if recv_field is not None and recv_field.text().strip() not in ("Kernel", "::Kernel"):
                         continue
                     args = call.field("arguments")
                     if args is not None:

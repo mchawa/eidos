@@ -477,11 +477,7 @@ def _extract_python_cli_model(
         mod_parts = [p for p in mod_clean.split(".") if p]
         if not mod_parts:
             return None
-        mod_leaf = mod_parts[-1]
-        candidates: list[Path] = [
-            cli_file.parent / f"{mod_leaf}.py",
-            cli_file.parent / mod_leaf / "__init__.py",
-        ]
+        candidates: list[Path] = []
         for i in range(len(mod_parts)):
             rel_sub = Path(*mod_parts[i:])
             for search_base in (cli_file.parent, cli_repo_root / "src", cli_repo_root):
@@ -498,7 +494,6 @@ def _extract_python_cli_model(
                     _register_typer_aliases(parsed)
                     consumed_siblings.add(cand_py.resolve())
                     sibling_trees[mod_ref] = parsed
-                    sibling_trees[mod_leaf] = parsed
                     return parsed
         return None
 
@@ -1498,6 +1493,11 @@ def verify_cli_contract_commands_multi(
                             and dec.func.value.id in local_aliases
                             and dec.func.attr == "command"
                         ):
+                            if any(
+                                kw.arg == "hidden" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                                for kw in dec.keywords
+                            ):
+                                continue
                             explicit = next(
                                 (
                                     kw.value.value

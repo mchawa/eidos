@@ -13,7 +13,13 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.context_globs import _GLOB_EXCLUDED_DIRS, _has_glob_magic, expand_brace_globs
+from eidos.core.index.context_globs import (
+    _GLOB_EXCLUDED_DIRS,
+    _glob_with_literal_brackets,
+    _has_glob_magic,
+    _has_wildcard_glob,
+    expand_brace_globs,
+)
 from eidos.core.index.fts_query import execute_fts_query
 from eidos.core.index.storage import (
     _resolve_conn_db_path,
@@ -25,8 +31,8 @@ from eidos.core.index.storage import (
 from eidos.core.spec.parser import scan_asciidoc_h2_sections
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
-    _glob_with_py312_recursive_star,
     _safe_rel_parts,
+    _safe_resolve_or_none,
     is_safe_git_ref,
     match_path_pattern,
     normalize_rel_path,
@@ -156,9 +162,23 @@ def _check_target_paths(repo_root: Path, raw_paths: list[str]) -> tuple[list[str
         for var in variants:
             if _is_unsafe_rel_path(var):
                 continue
+            target_abs = resolved_root / var
+            resolved_target = _safe_resolve_or_none(target_abs)
+            if (
+                resolved_target is not None
+                and resolved_target.exists()
+                and (resolved_target == resolved_root or resolved_target.is_relative_to(resolved_root))
+            ):
+                pat_matched = True
+                sp = f":(literal){var}" if _has_glob_magic(var) else var
+                if sp not in seen_specs:
+                    seen_specs.add(sp)
+                    git_pathspecs.append(sp)
+                continue
             if _has_glob_magic(var):
                 matched_any = False
-                for candidate in _glob_with_py312_recursive_star(resolved_root, var):
+                glob_candidates, eff_glob = _glob_with_literal_brackets(resolved_root, var)
+                for candidate in glob_candidates:
                     rel_parts = _safe_rel_parts(candidate, resolved_root)
                     if not rel_parts or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
                         continue
@@ -166,17 +186,10 @@ def _check_target_paths(repo_root: Path, raw_paths: list[str]) -> tuple[list[str
                     break
                 if matched_any:
                     pat_matched = True
-                    sp = f":(glob){var}"
+                    sp = f":(glob){eff_glob}"
                     if sp not in seen_specs:
                         seen_specs.add(sp)
                         git_pathspecs.append(sp)
-            else:
-                target_abs = resolved_root / var
-                if target_abs.exists():
-                    pat_matched = True
-                    if var not in seen_specs:
-                        seen_specs.add(var)
-                        git_pathspecs.append(var)
         if not pat_matched:
             missing_paths.append(raw_pat.strip())
 
@@ -465,7 +478,7 @@ def attach_context_memories(
         dict.fromkeys(
             f
             for f in (clean_files or ())
-            if isinstance(f, str) and not _has_glob_magic(f) and not _is_unsafe_rel_path(_normalize_target_path(f))
+            if isinstance(f, str) and not _has_wildcard_glob(f) and not _is_unsafe_rel_path(_normalize_target_path(f))
         )
     )
     direct_ids = direct_entity_ids or set()

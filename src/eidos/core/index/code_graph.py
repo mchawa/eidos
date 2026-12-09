@@ -129,13 +129,15 @@ class _CodeOwnershipResolver:
                     norm = _normalize_rel_path(str(sp))
                     if not norm:
                         continue
-                    if any(ch in norm for ch in "*?["):
+                    has_star_q = any(ch in norm for ch in "*?")
+                    if has_star_q:
                         if cid:
                             self._component_patterns.append((norm, cid))
                         continue
+                    has_bracket = "[" in norm
                     last_seg = norm.rsplit("/", 1)[-1]
                     seg_ext = posixpath.splitext(last_seg)[1].lower()
-                    if cid and (not seg_ext or seg_ext not in _KNOWN_FILE_EXTS):
+                    if cid and (has_bracket or not seg_ext or seg_ext not in _KNOWN_FILE_EXTS):
                         self._component_patterns.append((norm, cid))
                     self._component_sources.setdefault(norm, cid)
                     self._declared_by.setdefault(norm, set()).add(cid)
@@ -164,7 +166,9 @@ class _CodeOwnershipResolver:
                 if not norm:
                     continue
                 self._owned.append((norm, ent_id))
-                if any(ch in norm for ch in "*?["):
+                has_star_q = any(ch in norm for ch in "*?")
+                has_bracket = "[" in norm
+                if has_star_q or has_bracket:
                     prefix_parts = []
                     for part in norm.split("/"):
                         if any(ch in part for ch in "*?["):
@@ -172,10 +176,18 @@ class _CodeOwnershipResolver:
                         prefix_parts.append(part)
                     if prefix_parts:
                         self._scan_dirs.add("/".join(prefix_parts))
-                else:
+                if not has_star_q:
                     self._scan_dirs.add(norm)
                     if "." in norm.rsplit("/", 1)[-1]:
                         self._declared_by.setdefault(norm, set()).add(ent_id)
+                elif has_bracket:
+                    lit_parts = []
+                    for part in norm.split("/"):
+                        if any(ch in part for ch in "*?"):
+                            break
+                        lit_parts.append(part)
+                    if lit_parts:
+                        self._scan_dirs.add("/".join(lit_parts))
         self._packages: list[tuple[str, str]] = []
         for r in conn.execute(
             """
@@ -194,7 +206,9 @@ class _CodeOwnershipResolver:
                 norm = _normalize_rel_path(exp_pkg)
                 if not norm:
                     continue
-                if any(ch in norm for ch in "*?["):
+                has_star_q = any(ch in norm for ch in "*?")
+                has_bracket = "[" in norm
+                if has_star_q or has_bracket:
                     prefix_parts = []
                     for part in norm.split("/"):
                         if any(ch in part for ch in "*?["):
@@ -202,6 +216,15 @@ class _CodeOwnershipResolver:
                         prefix_parts.append(part)
                     if prefix_parts:
                         self._scan_dirs.add("/".join(prefix_parts))
+                if has_star_q:
+                    if has_bracket:
+                        lit_parts = []
+                        for part in norm.split("/"):
+                            if any(ch in part for ch in "*?"):
+                                break
+                            lit_parts.append(part)
+                        if lit_parts:
+                            self._scan_dirs.add("/".join(lit_parts))
                     continue
                 self._packages.append((norm, r["entity_id"]))
                 self._scan_dirs.add(norm)
@@ -345,7 +368,7 @@ def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
     if ent_row and ent_row["data_json"]:
         fm = parse_json_dict(ent_row["data_json"])
         if fm:
-            patterns = extract_entity_paths(fm)
+            patterns = [exp_pat for raw_pat in extract_entity_paths(fm) for exp_pat in expand_brace_globs(str(raw_pat))]
 
     cand_files = [
         r[0]

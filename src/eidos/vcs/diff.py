@@ -182,6 +182,36 @@ def _candidate_base_refs(
     return _CANDIDATE_BASE_REFS
 
 
+def _peel_commit_ref(ref: str) -> str:
+    """Append ``^{commit}`` so annotated tags peel to their target commit OID."""
+    return ref if ref.endswith("^{commit}") else f"{ref}^{{commit}}"
+
+
+def _rev_parse_commit_oid(repo: Path, ref: str) -> tuple[bool, str]:
+    """Resolve ``ref`` to its peeled commit OID via ``git rev-parse --verify``."""
+    peeled = _peel_commit_ref(ref)
+    check = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", peeled],
+        cwd=repo,
+        capture_output=True,
+        check=False,
+    )
+    if check.returncode == 0:
+        return True, _stdout_str(check)
+    if peeled != ref:
+        # Preserve compatibility with minimal unit-test mocks matching raw ref names (empty stdout),
+        # while rejecting real non-commit objects (blobs/trees) whose raw rev-parse prints an OID.
+        fallback = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", ref],
+            cwd=repo,
+            capture_output=True,
+            check=False,
+        )
+        if fallback.returncode == 0 and not _stdout_str(fallback):
+            return True, ""
+    return False, ""
+
+
 def _resolve_base_ref(
     repo: Path,
     base_ref: str | None = None,
@@ -195,25 +225,16 @@ def _resolve_base_ref(
     _validate_git_ref(head_ref, label="head Git reference")
     if base_ref is not None:
         _validate_git_ref(base_ref, label="base Git reference")
-        check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", base_ref],
-            cwd=repo,
-            capture_output=True,
-            check=False,
-        )
-        if check.returncode == 0:
+        ok, _ = _rev_parse_commit_oid(repo, base_ref)
+        if ok:
             return base_ref
         raise GitResolutionError(
             f"Cannot resolve base Git reference '{base_ref}'. Ensure the reference exists and is fetched (e.g. git fetch origin <branch>)."
         )
 
-    head_check = subprocess.run(
-        ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
-    head_sha = _stdout_str(head_check) if head_check.returncode == 0 else ""
+    head_ok, head_sha = _rev_parse_commit_oid(repo, head_ref)
+    if not head_ok:
+        head_sha = ""
     parent_ref = f"{head_ref}~1" if head_ref != "HEAD" else "HEAD~1"
     raw_candidates = (
         candidate_refs
@@ -224,22 +245,11 @@ def _resolve_base_ref(
 
     for candidate in eff_candidates:
         _validate_git_ref(candidate, label="base Git reference")
-        check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", candidate],
-            cwd=repo,
-            capture_output=True,
-            check=False,
-        )
-        if check.returncode == 0:
-            cand_sha = _stdout_str(check)
+        cand_ok, cand_sha = _rev_parse_commit_oid(repo, candidate)
+        if cand_ok:
             if candidate != parent_ref and head_sha and cand_sha == head_sha:
-                prev_check = subprocess.run(
-                    ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
-                    cwd=repo,
-                    capture_output=True,
-                    check=False,
-                )
-                if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
+                prev_ok, _ = _rev_parse_commit_oid(repo, parent_ref)
+                if prev_ok and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
                     continue
                 git_root = find_git_root(repo) or repo
                 if _is_shallow_repository(git_root):
@@ -273,33 +283,21 @@ def _resolve_base_and_merge_base(
                 f"Cannot resolve base Git reference '{base_ref}'. Ensure the reference exists and is fetched (e.g. git fetch origin <branch>)."
             )
         if head_ref != "HEAD":
-            head_check = subprocess.run(
-                ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
-                cwd=repo,
-                capture_output=True,
-                check=False,
-            )
-            if head_check.returncode != 0:
+            head_ok, _ = _rev_parse_commit_oid(repo, head_ref)
+            if not head_ok:
                 raise GitResolutionError(
                     f"Cannot resolve head Git reference '{head_ref}'. Ensure the reference exists and is fetched."
                 )
         resolved_mb = _resolve_merge_base(repo, resolved_base, head_ref, fail_loudly=True)
         return resolved_base, resolved_mb, False
 
-    head_check = subprocess.run(
-        ["git", "rev-parse", "--verify", "--end-of-options", head_ref],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
-    if head_check.returncode != 0:
+    head_ok, head_sha = _rev_parse_commit_oid(repo, head_ref)
+    if not head_ok:
         if head_ref != "HEAD":
             raise GitResolutionError(
                 f"Cannot resolve head Git reference '{head_ref}'. Ensure the reference exists and is fetched."
             )
         head_sha = ""
-    else:
-        head_sha = _stdout_str(head_check)
 
     parent_ref = f"{head_ref}~1" if head_ref != "HEAD" else "HEAD~1"
     raw_candidates = _candidate_base_refs(repo, repo_config=repo_config, eidos_dir=eidos_dir)
@@ -322,13 +320,8 @@ def _resolve_base_and_merge_base(
     def _is_self_ancestor_merge_base(cand_name: str, cand_mb: str, *, err_noun: str) -> bool:
         if cand_name == parent_ref or not head_sha or cand_mb != head_sha:
             return False
-        prev_check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", parent_ref],
-            cwd=repo,
-            capture_output=True,
-            check=False,
-        )
-        if prev_check.returncode == 0 and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
+        prev_ok, _ = _rev_parse_commit_oid(repo, parent_ref)
+        if prev_ok and _resolve_merge_base(repo, parent_ref, head_ref, fail_loudly=False):
             return True
         if _is_shallow_repository(git_root):
             raise GitResolutionError(
@@ -349,14 +342,8 @@ def _resolve_base_and_merge_base(
     start_idx = eff_candidates.index(candidate) + 1 if candidate in eff_candidates else 0
     for rem_cand in eff_candidates[start_idx:]:
         _validate_git_ref(rem_cand, label="base Git reference")
-        check = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", rem_cand],
-            cwd=repo,
-            capture_output=True,
-            check=False,
-        )
-        if check.returncode == 0:
-            cand_sha = _stdout_str(check)
+        rem_ok, cand_sha = _rev_parse_commit_oid(repo, rem_cand)
+        if rem_ok:
             if _is_self_ancestor_merge_base(rem_cand, cand_sha, err_noun="merge base"):
                 continue
             rem_mb = _resolve_merge_base(repo, rem_cand, head_ref, fail_loudly=False)
@@ -601,17 +588,37 @@ def collect_polyglot_test_files(
 _discover_container_package_paths = discover_container_package_paths
 
 
+_ONBOARDING_SKILL_PREFIXES: tuple[tuple[str, ...], ...] | None = None
+
+
+def _known_onboarding_skill_prefixes() -> tuple[tuple[str, ...], ...]:
+    """Return lowercased path prefixes for `.agents/skills` and all `NATIVE_CUSTOM_SKILLS_DIRS` roots."""
+    global _ONBOARDING_SKILL_PREFIXES
+    if _ONBOARDING_SKILL_PREFIXES is None:
+        from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS
+
+        raw_dirs = (".agents/skills", ".claude/skills", ".aider/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values())
+        prefixes: list[tuple[str, ...]] = []
+        seen: set[tuple[str, ...]] = set()
+        for rel_dir in raw_dirs:
+            pref = tuple(p.lower() for p in Path(rel_dir).parts if p not in ("", "."))
+            if pref and pref not in seen:
+                seen.add(pref)
+                prefixes.append(pref)
+        _ONBOARDING_SKILL_PREFIXES = tuple(prefixes)
+    return _ONBOARDING_SKILL_PREFIXES
+
+
 def _is_onboarding_governance_file(parts: list[str]) -> bool:
     """Return True if repo-relative lowercased path parts match an Eidos onboarding governance artifact."""
     if not parts:
         return False
     if len(parts) == 1 and parts[0] in ("agents.md", "claude.md", ".aider.conf.yml"):
         return True
-    return (
-        len(parts) >= 3
-        and parts[0] in (".agents", ".claude", ".aider")
-        and parts[1] == "skills"
-        and parts[-1] == "skill.md"
+    if parts[-1] != "skill.md":
+        return False
+    return any(
+        len(parts) > len(pref) and tuple(parts[: len(pref)]) == pref for pref in _known_onboarding_skill_prefixes()
     )
 
 

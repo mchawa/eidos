@@ -59,14 +59,14 @@ def normalize_http_route_path(raw_path: str) -> str:
         return ""
     if s.startswith(("http://", "https://")):
         s = re.sub(r"^https?://[^/?#]+", "", s) or "/"
-    s = re.split(r"[?#]", s, maxsplit=1)[0].strip()
-    if not s:
-        return ""
+    # Normalize route parameters before splitting on '?'/'#' so ASP.NET `{id?}` and Express `:id?/subpath` stay intact.
     s = re.sub(r"\$\{[^}]+\}", "{*}", s)
     s = re.sub(r"<[^>/]+>", "{*}", s)
     s = re.sub(r"\[\[\.\.\.[^\]]+\]\]|\[\.\.\.[^\]]+\]|\[[^\]]+\]", "{*}", s)
     s = re.sub(r"\{+[^}/]+\}+", "{*}", s)
-    if not s.startswith("/"):
+    s = re.sub(r"(?<=/)[:][A-Za-z_][A-Za-z0-9_]*(?:\([^/)]*\))?\?(?=/|\?|#|$)", "{*}", s)
+    s = re.split(r"[?#]", s, maxsplit=1)[0].strip()
+    if not s or not s.startswith("/"):
         return ""
     segs: list[str] = []
     for raw_seg in s.split("/"):
@@ -117,8 +117,70 @@ def _scan_triple_quoted_end(text: str, pos: int, quote3: str) -> int:
     return -1
 
 
+def _scan_single_quoted_end(text: str, pos: int, quote: str) -> int:
+    """Return index past closing ``quote`` starting at ``pos`` (honoring escapes and nested JS ``${...}``), or ``-1``."""
+    n = len(text)
+    if pos < 0 or pos >= n or text[pos] != quote:
+        return -1
+    i = pos + 1
+    if quote != "`":
+        while i < n:
+            ch = text[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                return i + 1
+            i += 1
+        return -1
+    in_tmpl = True
+    brace_stack: list[int] = []
+    inner_q: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_tmpl:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] == "{":
+                brace_stack.append(0)
+                in_tmpl = False
+                i += 2
+                continue
+            if ch == "`":
+                i += 1
+                if not brace_stack:
+                    return i
+                in_tmpl = False
+                continue
+            i += 1
+            continue
+        if inner_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == inner_q:
+                inner_q = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            inner_q = ch
+        elif ch == "`":
+            in_tmpl = True
+        elif ch == "{":
+            brace_stack[-1] += 1
+        elif ch == "}":
+            if brace_stack[-1] > 0:
+                brace_stack[-1] -= 1
+            else:
+                brace_stack.pop()
+                in_tmpl = True
+        i += 1
+    return -1
+
+
 def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
-    """Return (inner_text, is_template_or_fstring) if tok is a string literal, else (None, False)."""
+    """Return (inner_text, is_template_or_fstring) if tok is a single complete string literal, else (None, False)."""
     t = tok.strip()
     if not t:
         return None, False
@@ -173,9 +235,11 @@ def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
     if t.startswith(("f'", 'f"', "F'", 'F"', "$'", '$"')):
         is_tmpl = True
         t = t[1:]
-    elif t.startswith("`") and t.endswith("`") and len(t) >= 2:
-        return t[1:-1], True
-    if len(t) >= 2 and t[0] in ("'", '"') and t[-1] == t[0]:
+    elif t.startswith("`") and len(t) >= 2:
+        if _scan_single_quoted_end(t, 0, "`") == len(t):
+            return t[1:-1], True
+        return None, False
+    if len(t) >= 2 and t[0] in ("'", '"') and _scan_single_quoted_end(t, 0, t[0]) == len(t):
         return t[1:-1], is_tmpl
     return None, False
 
@@ -183,17 +247,53 @@ def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
 def _expand_template_text(text: str, consts: dict[str, str]) -> str:
     """Substitute known ${CONST} / {CONST} identifiers and normalize remaining interpolations to {*}."""
 
-    def _sub_js(m: re.Match[str]) -> str:
-        inner = m.group(1).strip()
-        return consts.get(inner, "{*}")
-
     def _sub_py(m: re.Match[str]) -> str:
         inner = m.group(1).strip().split("!", 1)[0].split(":", 1)[0].strip()
         if inner == "*":
             return "{*}"
         return consts.get(inner, "{*}")
 
-    res = re.sub(r"\$\{([^}]+)\}", _sub_js, text)
+    # Brace-balanced replacement for JS `${...}` so nested templates/objects inside `${...}` collapse cleanly.
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "$" and i + 1 < n and text[i + 1] == "{":
+            j = i + 2
+            depth = 1
+            in_q: str | None = None
+            esc = False
+            while j < n and depth > 0:
+                ch = text[j]
+                if esc:
+                    esc = False
+                elif in_q is not None:
+                    if ch == "\\":
+                        esc = True
+                    elif ch == in_q:
+                        in_q = None
+                elif ch in ("'", '"'):
+                    in_q = ch
+                elif ch == "`":
+                    end_t = _scan_single_quoted_end(text, j, "`")
+                    if end_t != -1:
+                        j = end_t
+                        continue
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if depth == 0:
+                inner = text[i + 2 : j].strip()
+                out.append(consts.get(inner, "{*}"))
+                i = j + 1
+                continue
+        out.append(text[i])
+        i += 1
+    res = "".join(out)
     return re.sub(r"\{+([^{}/]+)\}+", _sub_py, res)
 
 
@@ -203,21 +303,31 @@ def _eval_url_expr(
     helpers: dict[str, tuple[str, str]],
     base_prefix: str = "",
 ) -> str:
-    """deterministically evaluate a literal, template/f-string, concatenation, constant, or prefix helper call."""
+    """Deterministically evaluate a literal, template/f-string, concatenation, constant, or prefix helper call."""
     raw = (expr or "").strip()
     if not raw:
         return ""
-    m_call = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*\((.+)\)$", raw, re.DOTALL)
+    m_call = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", raw)
     if m_call and m_call.group(1) in helpers:
-        param_name, tmpl = helpers[m_call.group(1)]
-        arg_val = _eval_url_expr(m_call.group(2).split(",", 1)[0], consts, {}, "")
-        if not arg_val:
-            return ""
-        local_consts = {**consts, param_name: arg_val}
-        resolved = _expand_template_text(tmpl, local_consts)
-        return _join_http_paths(base_prefix, resolved) if base_prefix else normalize_http_route_path(resolved)
+        args_inner, close_idx = _extract_balanced_call_args(raw, m_call.end() - 1)
+        if close_idx == len(raw) - 1:
+            param_name, tmpl = helpers[m_call.group(1)]
+            call_args = _split_top_level_args(args_inner)
+            first_arg = call_args[0].strip() if call_args else ""
+            if not first_arg:
+                return ""
+            arg_val = _eval_url_expr(first_arg, consts, {}, "")
+            if not arg_val:
+                arg_lit, arg_is_t = _unquote_str_token(first_arg)
+                if arg_lit is not None:
+                    arg_val = _expand_template_text(arg_lit, consts) if arg_is_t else arg_lit
+                else:
+                    arg_val = "{*}"
+            local_consts = {**consts, param_name: arg_val}
+            resolved = _expand_template_text(tmpl, local_consts)
+            return _join_http_paths(base_prefix, resolved) if base_prefix else normalize_http_route_path(resolved)
 
-    if "+" in raw and not (raw.startswith(("`", "f'", 'f"', "F'", 'F"', '$"', "$'")) and raw.endswith(("`", "'", '"'))):
+    if "+" in raw:
         parts = _split_top_level_plus(raw)
         if len(parts) >= 2:
             acc: list[str] = []
@@ -245,6 +355,12 @@ def _eval_url_expr(
             return normalize_http_route_path(base_prefix) if base_prefix else ""
         if base_prefix and not expanded.startswith(("http://", "https://")):
             return _join_http_paths(base_prefix, expanded)
+        if is_t and expanded.startswith("{*}/"):
+            tail = expanded[3:]
+            tail_no_q = re.split(r"[?#]", tail, maxsplit=1)[0]
+            if any(seg and seg != "{*}" for seg in tail_no_q.split("/")):
+                return normalize_http_route_path(tail)
+            return ""
         if not expanded.startswith(("/", "http://", "https://")):
             return ""
         if expanded.strip("/") == "{*}" and "/" not in lit.replace("${", "").replace("{", ""):
@@ -390,6 +506,12 @@ def _split_top_level_args(arg_str: str, *, is_csharp: bool = False) -> list[str]
             cur.append(triple_q)
             i += 3
             continue
+        if ch == "`" and not is_csharp:
+            t_end = _scan_single_quoted_end(arg_str, i, "`")
+            if t_end != -1:
+                cur.append(arg_str[i:t_end])
+                i = t_end
+                continue
         if ch in ("'", '"', "`"):
             in_q = ch
             cur.append(ch)
@@ -456,6 +578,11 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bo
             triple_q = text[idx : idx + 3]
             idx += 3
             continue
+        if ch == "`" and not is_csharp:
+            t_end = _scan_single_quoted_end(text, idx, "`")
+            if t_end != -1:
+                idx = t_end
+                continue
         if ch in ("'", '"', "`"):
             # Do not treat Rust lifetime annotations (e.g. `'static`, `'a`) as opening a single-quoted string
             if ch == "'" and _looks_like_rust_lifetime_at(text, idx):
@@ -475,16 +602,20 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bo
 
 
 def _split_top_level_plus(expr: str) -> list[str]:
-    """Split an expression on ``+`` operators outside string literals and balanced delimiters."""
+    """Split an expression on ``+`` operators outside string literals (including nested templates) and balanced delimiters."""
     parts: list[str] = []
     cur: list[str] = []
     depth = 0
     in_q: str | None = None
     esc = False
-    for ch in expr:
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
         if esc:
             cur.append(ch)
             esc = False
+            i += 1
             continue
         if in_q is not None:
             cur.append(ch)
@@ -492,26 +623,38 @@ def _split_top_level_plus(expr: str) -> list[str]:
                 esc = True
             elif ch == in_q:
                 in_q = None
+            i += 1
             continue
+        if ch == "`":
+            t_end = _scan_single_quoted_end(expr, i, "`")
+            if t_end != -1:
+                cur.append(expr[i:t_end])
+                i = t_end
+                continue
         if ch in ("'", '"', "`"):
             in_q = ch
             cur.append(ch)
+            i += 1
             continue
         if ch in "([{":
             depth += 1
             cur.append(ch)
+            i += 1
             continue
         if ch in ")]}" and depth > 0:
             depth -= 1
             cur.append(ch)
+            i += 1
             continue
         if ch == "+" and depth == 0:
             part = "".join(cur).strip()
             if part:
                 parts.append(part)
             cur = []
+            i += 1
             continue
         cur.append(ch)
+        i += 1
     tail = "".join(cur).strip()
     if tail:
         parts.append(tail)

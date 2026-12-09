@@ -359,7 +359,7 @@ def remove_managed_block(
             if (not to_remove or t not in to_remove) and (keep_target is None or keep_target(t, d))
         }
         targets = dict(sorted(targets.items()))
-        if targets and content is not None:
+        if targets:
             hand_edited = block.sha is None or block.sha != content_hash(block.inner)
             if hand_edited and not force:
                 return BlockResult(
@@ -368,7 +368,12 @@ def remove_managed_block(
                     targets=dict(block.targets),
                     detail="block content was edited by hand; re-run 'eidos plugin install <target> --force' to overwrite",
                 )
-            inner = content if isinstance(content, str) else content(targets)
+            if content is None:
+                inner = block.inner
+            elif isinstance(content, str):
+                inner = content
+            else:
+                inner = content(targets)
             rendered = render_managed_block(name, inner.replace("\r\n", "\n"), targets).replace("\n", newline)
             if text[block.start : block.end] == rendered:
                 return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)

@@ -566,6 +566,8 @@ def find_untouched_consumers(
         if cached_idents is None:
             return True  # Fallback safely when unreadable or unsupported extension
         idents, idents_lower = cached_idents
+        if sym_tok and sym_tok != leaf.lower():
+            return sym_tok in idents_lower
         return leaf in idents or (bool(sym_tok) and sym_tok in idents_lower)
 
     def _match_symbol_in_file(
@@ -574,10 +576,8 @@ def find_untouched_consumers(
         """Check ``symbol_references`` first for exact call lines; fall back safely to non-comment tokens."""
         leaf_low = sym_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1].lower()
         file_refs = refs_by_file.get(src_file, {})
-        raw_lines = list(file_refs.get(leaf_low, ()))
-        if sym_tok and sym_tok != leaf_low:
-            raw_lines.extend(file_refs.get(sym_tok, ()))
-        ref_lines = sorted(set(raw_lines))
+        lookup_key = sym_tok if sym_tok else leaf_low
+        ref_lines = sorted(set(file_refs.get(lookup_key, ())))
         if ref_lines:
             return True, ref_lines
         if sym_tok not in src_tokens:

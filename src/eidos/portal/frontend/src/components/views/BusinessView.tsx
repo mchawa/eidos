@@ -52,17 +52,86 @@ type SelectedBusinessEntity =
   | { type: "persona"; item: SpecPersona }
   | { type: "invariant"; item: SpecInvariant };
 
-function resolveEntityByRef<T extends { path?: string }>(
+function normalizeSpecRefPath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(?:\.\.\/|\.\/)+/, "")
+    .replace(/^\/+/, "");
+}
+
+export function matchesEntityRef(
+  ref: string | undefined | null,
+  entity: { id: string; path?: string }
+): boolean {
+  const cleanedRef = (ref || "").trim();
+  if (!cleanedRef || !entity.id) return false;
+  if (cleanedRef === entity.id) return true;
+
+  if (entity.path) {
+    const cleanedPath = entity.path.trim();
+    if (cleanedRef === cleanedPath) return true;
+    const normRef = normalizeSpecRefPath(cleanedRef);
+    const normPath = normalizeSpecRefPath(cleanedPath);
+    if (
+      normRef &&
+      normPath &&
+      (normRef === normPath ||
+        normPath.endsWith(`/${normRef}`) ||
+        normRef.endsWith(`/${normPath}`))
+    ) {
+      return true;
+    }
+  }
+
+  const escaped = entity.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, "i").test(cleanedRef);
+}
+
+function resolveEntityByRef<T extends { id: string; path?: string }>(
   byId: Map<string, T>,
   ref: string
 ): T | undefined {
-  if (byId.has(ref)) return byId.get(ref);
-  for (const [id, item] of byId.entries()) {
-    if (ref.includes(id) || (item.path && ref.includes(item.path))) {
+  const cleanedRef = (ref || "").trim();
+  if (!cleanedRef) return undefined;
+  if (byId.has(cleanedRef)) return byId.get(cleanedRef);
+  const seen = new Set<T>();
+  for (const item of byId.values()) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    if (matchesEntityRef(cleanedRef, item)) {
       return item;
     }
   }
   return undefined;
+}
+
+function domainOwnsCapability(dom: SpecDomain, cap: SpecCapability): boolean {
+  return (
+    cap.domain === dom.id ||
+    (Boolean(dom.path) && cap.domain === dom.path) ||
+    Boolean(dom.capabilities?.includes(cap.id))
+  );
+}
+
+function domainMatchesQuery(dom: SpecDomain, q: string): boolean {
+  return (
+    (dom.id || "").toLowerCase().includes(q) ||
+    (dom.title || "").toLowerCase().includes(q) ||
+    (dom.mission || "").toLowerCase().includes(q) ||
+    (dom.classification || "").toLowerCase().includes(q) ||
+    Boolean(dom.boundaries?.responsibilities?.some((r) => (r || "").toLowerCase().includes(q)))
+  );
+}
+
+function capabilityMatchesQuery(cap: SpecCapability, q: string): boolean {
+  return (
+    (cap.id || "").toLowerCase().includes(q) ||
+    (cap.title || "").toLowerCase().includes(q) ||
+    (cap.summary || "").toLowerCase().includes(q) ||
+    (cap.status || "").toLowerCase().includes(q) ||
+    (cap.business?.jtbd || "").toLowerCase().includes(q)
+  );
 }
 
 export function BusinessView({
@@ -167,17 +236,27 @@ export function BusinessView({
     );
   }, [policies, query]);
 
-  const filteredDomains = React.useMemo(() => {
-    if (!query) return domains;
-    return domains.filter(
-      (d) =>
-        (d.id || "").toLowerCase().includes(query) ||
-        (d.title || "").toLowerCase().includes(query) ||
-        (d.mission || "").toLowerCase().includes(query) ||
-        (d.classification || "").toLowerCase().includes(query) ||
-        d.boundaries?.responsibilities?.some((r) => (r || "").toLowerCase().includes(query))
+  const filteredDomainEntries = React.useMemo(() => {
+    return domains.reduce<Array<{ domain: SpecDomain; capabilities: SpecCapability[] }>>(
+      (acc, dom) => {
+        const ownedCaps = capabilities.filter((c) => domainOwnsCapability(dom, c));
+        if (!query) {
+          acc.push({ domain: dom, capabilities: ownedCaps });
+          return acc;
+        }
+        if (domainMatchesQuery(dom, query)) {
+          acc.push({ domain: dom, capabilities: ownedCaps });
+          return acc;
+        }
+        const matchingCaps = ownedCaps.filter((c) => capabilityMatchesQuery(c, query));
+        if (matchingCaps.length > 0) {
+          acc.push({ domain: dom, capabilities: matchingCaps });
+        }
+        return acc;
+      },
+      []
     );
-  }, [domains, query]);
+  }, [domains, capabilities, query]);
 
   const filteredPersonas = React.useMemo(() => {
     if (!query) return personas;
@@ -324,16 +403,13 @@ export function BusinessView({
               <Briefcase className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
               <span>Product Domains &amp; Capabilities</span>
               <span className="text-xs font-normal text-muted-foreground">
-                ({filteredDomains.length})
+                ({filteredDomainEntries.length})
               </span>
             </h2>
           </div>
 
           <div className="divide-y divide-border/70 border-y border-border/70">
-            {filteredDomains.map((dom) => {
-              const domCaps = capabilities.filter(
-                (c) => c.domain === dom.id || dom.capabilities?.includes(c.id)
-              );
+            {filteredDomainEntries.map(({ domain: dom, capabilities: domCaps }) => {
 
               return (
                 <div key={dom.id} className="py-5 space-y-3">
@@ -446,9 +522,7 @@ export function BusinessView({
           <div className="divide-y divide-border/70 border-y border-border/70">
             {filteredPolicies.map((pol) => {
               const boundCapabilities = capabilities.filter((c) =>
-                c.business?.policies?.some(
-                  (pRef) => pRef === pol.id || (Boolean(pol.path) && pRef === pol.path) || pRef.includes(pol.id)
-                )
+                c.business?.policies?.some((pRef) => matchesEntityRef(pRef, pol))
               );
               const ruleCount = pol.invariants?.length || 0;
 
@@ -701,14 +775,8 @@ export function BusinessView({
                 )}
 
                 {(() => {
-                  const polPath = selectedEntity.item.path;
                   const boundCaps = capabilities.filter((c) =>
-                    c.business?.policies?.some(
-                      (pRef) =>
-                        pRef === selectedEntity.item.id ||
-                        (Boolean(polPath) && pRef === polPath) ||
-                        pRef.includes(selectedEntity.item.id)
-                    )
+                    c.business?.policies?.some((pRef) => matchesEntityRef(pRef, selectedEntity.item))
                   );
                   if (boundCaps.length === 0) return null;
                   return (
@@ -804,10 +872,8 @@ export function BusinessView({
                 )}
 
                 {(() => {
-                  const domCaps = capabilities.filter(
-                    (c) =>
-                      c.domain === selectedEntity.item.id ||
-                      selectedEntity.item.capabilities?.includes(c.id)
+                  const domCaps = capabilities.filter((c) =>
+                    domainOwnsCapability(selectedEntity.item, c)
                   );
                   if (domCaps.length === 0) return null;
                   return (

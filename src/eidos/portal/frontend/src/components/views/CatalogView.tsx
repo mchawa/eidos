@@ -172,6 +172,20 @@ function buildExpandedAllMap(branches: HierarchyBranch[]): Record<string, boolea
   return next;
 }
 
+function buildCollapsedAllMap(branches: HierarchyBranch[]): Record<string, boolean> {
+  const next: Record<string, boolean> = {};
+  SPEC_CATEGORIES.forEach((c) => {
+    next[c.id] = false;
+  });
+  branches.forEach((b) => {
+    next[b.id] = false;
+    b.subgroups.forEach((sg) => {
+      next[sg.id] = false;
+    });
+  });
+  return next;
+}
+
 function SpecValidityLabel({
   isValid,
   iconSizeClassName = "h-3 w-3",
@@ -717,11 +731,14 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
     [data.specs, activateSpecEntry]
   );
 
-  const toggleTreeGridRow = (nodeKey: string) => {
-    setExpandedNodes((prev) => ({
-      ...prev,
-      [nodeKey]: !prev[nodeKey],
-    }));
+  const toggleTreeGridRow = (nodeKey: string, defaultExpanded = false) => {
+    setExpandedNodes((prev) => {
+      const current = prev[nodeKey] ?? defaultExpanded;
+      return {
+        ...prev,
+        [nodeKey]: !current,
+      };
+    });
   };
 
   const expandAllTreeGrid = () => {
@@ -729,7 +746,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
   };
 
   const collapseAllTreeGrid = () => {
-    setExpandedNodes({});
+    setExpandedNodes(buildCollapsedAllMap(hierarchicalBranches));
   };
 
   const activeBreadcrumb = React.useMemo(() => {
@@ -936,7 +953,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                                     type="button"
                                     aria-label={`Toggle ${subgroup.name}`}
                                     aria-expanded={isSgExpanded}
-                                    onClick={() => toggleTreeGridRow(subgroup.id)}
+                                    onClick={() => toggleTreeGridRow(subgroup.id, true)}
                                     className="p-1 rounded text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
                                   >
                                     {isSgExpanded ? (
@@ -967,7 +984,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => toggleTreeGridRow(subgroup.id)}
+                                    onClick={() => toggleTreeGridRow(subgroup.id, true)}
                                     className="flex-1 text-left px-1.5 py-1 rounded-md text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground truncate cursor-pointer"
                                   >
                                     {subgroup.name} ({subgroup.specs.length})
@@ -1151,7 +1168,11 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                             <React.Fragment key={subgroup.id}>
                               {/* LEVEL 2: SubGroup / Parent Entity Row */}
                               <tr
-                                onClick={!subgroup.parentSpec && hasChildren ? () => toggleTreeGridRow(subgroup.id) : undefined}
+                                onClick={
+                                  !subgroup.parentSpec && hasChildren
+                                    ? () => toggleTreeGridRow(subgroup.id, true)
+                                    : undefined
+                                }
                                 className={cn(
                                   "hover:bg-muted/30 transition-colors border-t border-border/40 group",
                                   !subgroup.parentSpec && hasChildren && "cursor-pointer"
@@ -1162,9 +1183,11 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
                                     {hasChildren ? (
                                       <button
                                         type="button"
+                                        aria-label={`Toggle ${subgroup.name}`}
+                                        aria-expanded={isSgExpanded}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          toggleTreeGridRow(subgroup.id);
+                                          toggleTreeGridRow(subgroup.id, true);
                                         }}
                                         className="p-0.5 rounded text-muted-foreground hover:text-foreground cursor-pointer"
                                       >

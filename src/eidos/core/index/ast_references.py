@@ -15,6 +15,7 @@ from eidos.core.index.ast_preprocess import (
     MAX_REFS_PER_FILE,
     SymbolReference,
     _blank_cpp_export_macros,
+    _extract_c_declarator_name,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     is_valid_reference_name,
@@ -45,6 +46,39 @@ def enclosing_caller_symbol(node: Any, lang: str = "") -> str:
                     m = re.search(r"\*?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\)", recv.text())
                     if m:
                         cls_name = m.group(1)
+            elif lang == "cpp" and k == "function_definition" and not cls_name:
+                decl_name = _extract_c_declarator_name(anc)
+                if decl_name and "::" in decl_name:
+                    qual_prefix, leaf_fn = decl_name.rsplit("::", 1)
+                    if leaf_fn.strip():
+                        fn_name = leaf_fn.strip()
+                    qual_no_tpl = qual_prefix
+                    while True:
+                        stripped_tpl = re.sub(r"<[^<>]*>", "", qual_no_tpl)
+                        if stripped_tpl == qual_no_tpl:
+                            break
+                        qual_no_tpl = stripped_tpl
+                    qual_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", qual_no_tpl)
+                    if qual_tokens:
+                        cls_name = qual_tokens[-1]
+        elif not fn_name and k in ("arrow_function", "function_expression", "function", "generator_function"):
+            holder = anc.parent()
+            while holder is not None and holder.kind() in (
+                "parenthesized_expression",
+                "as_expression",
+                "satisfies_expression",
+            ):
+                holder = holder.parent()
+            if holder is not None and holder.kind() in (
+                "variable_declarator",
+                "public_field_definition",
+                "field_definition",
+            ):
+                name_node = holder.field("name")
+                if name_node is not None and name_node.kind() in ("identifier", "property_identifier"):
+                    fn_name = name_node.text().strip()
+            if not fn_name and k in ("function_expression", "function", "generator_function"):
+                fn_name = _extract_sg_node_name(anc, lang) or ""
         elif not cls_name and k in (
             "class_definition",
             "class_declaration",
@@ -279,13 +313,14 @@ def extract_sg_references_from_block(
             "swift": ("inheritance_specifier",),
             "ruby": ("superclass",),
         }
-        ident_kinds = ("type_identifier", "identifier", "constant")
+        ident_kinds = ("type_identifier", "identifier", "property_identifier", "constant")
         qual_parent_kinds = (
             "scoped_type_identifier",
             "scoped_identifier",
             "qualified_name",
             "nested_type_identifier",
             "member_expression",
+            "scope_resolution",
         )
         for hkind in inheritance_kinds_by_lang.get(sg_lang, ()):
             for hnode in _safe_find_all(root, hkind):

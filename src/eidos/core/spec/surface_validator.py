@@ -29,7 +29,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "3"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "4"
 
 
 def _safe_glob(base: Path, pattern: str) -> list[Path]:
@@ -483,6 +483,155 @@ class PublicSurfaceValidator:
             bases_by_class.setdefault(ext_m.group(1), set()).add(ext_m.group(2).rsplit(".", 1)[-1])
         return bases_by_class
 
+    @staticmethod
+    def _extract_polyglot_reexport_names(source: str, suffix: str) -> set[str]:
+        """Extract re-exported symbol names from TS/JS ``export { ... }`` / ``export * as ns`` / CJS barrels and Rust ``pub use``."""
+        reexports: set[str] = set()
+        if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
+            if "export" not in source:
+                return reexports
+            sg_lang = (
+                "tsx"
+                if suffix in (".tsx", ".jsx")
+                else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
+            )
+            with contextlib.suppress(RuntimeError, ValueError):
+                root = SgRoot(source, sg_lang).root()
+                for exp in root.find_all(kind="export_statement"):
+                    for ch in exp.children():
+                        ck = ch.kind()
+                        if ck == "export_clause":
+                            for spec in ch.find_all(kind="export_specifier"):
+                                target = spec.field("alias") or spec.field("name")
+                                if target is not None and target.kind() in (
+                                    "identifier",
+                                    "type_identifier",
+                                    "property_identifier",
+                                ):
+                                    ename = target.text().strip()
+                                    if ename and ename != "default":
+                                        reexports.add(ename)
+                        elif ck == "namespace_export":
+                            for id_node in ch.children():
+                                if id_node.kind() in ("identifier", "type_identifier"):
+                                    ename = id_node.text().strip()
+                                    if ename:
+                                        reexports.add(ename)
+                        elif ck in ("identifier", "type_identifier"):
+                            ename = ch.text().strip()
+                            if ename and ename != "default":
+                                reexports.add(ename)
+                if "exports" in source:
+                    for stmt in root.children():
+                        if stmt.kind() != "expression_statement":
+                            continue
+                        assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
+                        if assign is None:
+                            continue
+                        left = assign.field("left")
+                        right = assign.field("right")
+                        if left is None or right is None or left.kind() != "member_expression":
+                            continue
+                        left_text = left.text().strip()
+                        if left_text == "module.exports":
+                            rhs = right
+                            while rhs is not None and rhs.kind() == "parenthesized_expression":
+                                inner = [c for c in rhs.children() if c.kind() not in ("(", ")")]
+                                rhs = inner[0] if inner else None
+                            if rhs is None:
+                                continue
+                            if rhs.kind() == "identifier":
+                                rname = rhs.text().strip()
+                                if rname:
+                                    reexports.add(rname)
+                            elif rhs.kind() == "object":
+                                for prop in rhs.children():
+                                    pk = prop.kind()
+                                    if pk == "shorthand_property_identifier":
+                                        rname = prop.text().strip()
+                                        if rname:
+                                            reexports.add(rname)
+                                    elif pk == "pair":
+                                        key = prop.field("key")
+                                        if key is not None and key.kind() in ("property_identifier", "identifier"):
+                                            rname = key.text().strip()
+                                            if rname:
+                                                reexports.add(rname)
+                        else:
+                            obj = left.field("object")
+                            prop = left.field("property")
+                            if (
+                                obj is not None
+                                and prop is not None
+                                and obj.text().strip() in ("exports", "module.exports")
+                                and prop.kind() == "property_identifier"
+                            ):
+                                rname = prop.text().strip()
+                                if rname:
+                                    reexports.add(rname)
+            return reexports
+
+        if suffix == ".rs":
+            if "use" not in source:
+                return reexports
+            skip_rust = frozenset({"", "_", "*", "self", "super", "crate"})
+
+            def _collect_rust_use_node(node: Any, parent_leaf: str = "") -> None:
+                nk = node.kind()
+                if nk == "identifier":
+                    rname = node.text().strip()
+                    if rname not in skip_rust:
+                        reexports.add(rname)
+                elif nk == "scoped_identifier":
+                    n_node = node.field("name")
+                    if n_node is not None:
+                        rname = n_node.text().strip()
+                        if rname not in skip_rust:
+                            reexports.add(rname)
+                elif nk == "use_as_clause":
+                    a_node = node.field("alias")
+                    if a_node is not None:
+                        rname = a_node.text().strip()
+                        if rname not in skip_rust:
+                            reexports.add(rname)
+                elif nk == "scoped_use_list":
+                    path_node = node.field("path")
+                    next_leaf = ""
+                    if path_node is not None:
+                        if path_node.kind() == "scoped_identifier":
+                            path_name_node = path_node.field("name")
+                            next_leaf = path_name_node.text().strip() if path_name_node is not None else ""
+                        elif path_node.kind() == "identifier":
+                            next_leaf = path_node.text().strip()
+                    list_node = node.field("list")
+                    if list_node is not None:
+                        _collect_rust_use_node(list_node, next_leaf)
+                elif nk == "use_list":
+                    for ch in node.children():
+                        if ch.kind() == "self":
+                            if parent_leaf not in skip_rust:
+                                reexports.add(parent_leaf)
+                        elif ch.kind() in (
+                            "identifier",
+                            "scoped_identifier",
+                            "use_as_clause",
+                            "scoped_use_list",
+                            "use_list",
+                        ):
+                            _collect_rust_use_node(ch, parent_leaf)
+
+            with contextlib.suppress(RuntimeError, ValueError):
+                rs_root = SgRoot(source, "rust").root()
+                for udecl in rs_root.find_all(kind="use_declaration"):
+                    if not any(ch.kind() == "visibility_modifier" for ch in udecl.children()):
+                        continue
+                    arg = udecl.field("argument")
+                    if arg is not None:
+                        _collect_rust_use_node(arg)
+            return reexports
+
+        return reexports
+
     @classmethod
     def _extract_cached_public_surface_symbols(
         cls,
@@ -697,6 +846,10 @@ class PublicSurfaceValidator:
             for cn, bset in extracted_bases.items():
                 cmp_bases.setdefault(cn, set()).update(bset)
                 pub_bases.setdefault(cn, set()).update(bset)
+            reexported_names = cls._extract_polyglot_reexport_names(source, suffix)
+            if reexported_names:
+                cmp_syms.update(reexported_names)
+                pub_syms.update(reexported_names)
 
         while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
             oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))

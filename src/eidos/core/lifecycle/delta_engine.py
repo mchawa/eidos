@@ -553,6 +553,21 @@ def apply_delta(
     if doc.doc_type != "delta/mutation":
         return False, f"Document at '{file_path}' is not a SpecDelta (type: {doc.doc_type}).", None
 
+    if _is_archived_delta_path(eidos_dir, file_path):
+        return (
+            False,
+            f"Cannot apply archived SpecDelta '{doc.doc_id}' in '{file_path}'.",
+            file_path,
+        )
+
+    current_status = str(doc.frontmatter.get("status", "proposed")).lower().strip()
+    if current_status == "rejected":
+        return (
+            False,
+            f"Cannot apply rejected SpecDelta '{doc.doc_id}'. Re-open it with 'eidos delta status {doc.doc_id} proposed' first.",
+            file_path,
+        )
+
     raw_mutations = doc.frontmatter.get("mutations", [])
     if not isinstance(raw_mutations, list) or not raw_mutations:
         return (
@@ -571,7 +586,6 @@ def apply_delta(
                 file_path,
             )
 
-    current_status = str(doc.frontmatter.get("status", "proposed")).lower().strip()
     if current_status == "applied":
         return True, f"SpecDelta '{doc.doc_id}' is already marked as applied.", file_path
 

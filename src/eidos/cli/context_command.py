@@ -20,6 +20,8 @@ from eidos.cli._shared import (
 from eidos.core.index.context_globs import split_brace_aware_csv
 from eidos.core.index.graph_index import get_architectural_index
 
+_VALID_CONTEXT_TIERS: tuple[str, ...] = ("anchor", "guardrails", "deep")
+
 
 def resolve_cli_target_files_and_workspace(
     files: list[str] | None,
@@ -116,6 +118,13 @@ def context_cmd(
     ),
 ):
     """Extract a compact architectural subgraph slice (C4 components, contracts, capabilities, invariants, policies)."""
+    tier_norm = tier.strip().lower()
+    if tier_norm not in _VALID_CONTEXT_TIERS:
+        fail_cli(
+            f"Invalid --tier '{tier}'. Expected one of: anchor, guardrails, deep.",
+            json_output=json_output,
+        )
+
     effective_path = path
     if (uncommitted or base is not None) and not files and not is_explicit_cli_path(path):
         routed_dir, ws_dirs = route_git_diff_subproject(
@@ -132,7 +141,7 @@ def context_cmd(
             if json_output:
                 from eidos.core.index.context_models import TieredContextSlice
 
-                typer.echo(TieredContextSlice(tier=tier, query={"diff": diff_label}).to_json())
+                typer.echo(TieredContextSlice(tier=tier_norm, query={"diff": diff_label}).to_json())
             else:
                 typer.echo(f"No changed files detected ({diff_label}).")
             return
@@ -143,10 +152,16 @@ def context_cmd(
         json_output=json_output,
     )
     repo_cfg = load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
-    eff_tier = str(resolve_param_from_config("tier", tier, repo_cfg.context.default_tier))
+    eff_tier = str(resolve_param_from_config("tier", tier_norm, repo_cfg.context.default_tier)).strip().lower()
+    if eff_tier not in _VALID_CONTEXT_TIERS:
+        fail_cli(
+            f"Invalid --tier '{eff_tier}'. Expected one of: anchor, guardrails, deep.",
+            json_output=json_output,
+        )
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
 
+    resolved_eidos = eidos_dir.resolve()
     if uncommitted or base is not None:
         from eidos.core.index.context_models import TieredContextSlice
         from eidos.vcs.diff import GitResolutionError, get_git_diff_files
@@ -159,7 +174,7 @@ def context_cmd(
                 head_ref=head,
                 uncommitted=uncommitted,
                 repo_config=repo_cfg,
-                eidos_dir=eidos_dir,
+                eidos_dir=resolved_eidos,
             )
         except GitResolutionError as exc:
             fail_cli(str(exc), json_output=json_output)
@@ -174,7 +189,7 @@ def context_cmd(
             return
         normalized_files = combined or None
 
-    idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
+    idx = get_architectural_index(repo_root=repo_root, eidos_dir=resolved_eidos)
     slice_result = idx.get_tiered_context_slice(
         files=normalized_files,
         component=component,

@@ -167,6 +167,23 @@ def _escape_code_line(line: str) -> str:
     return line
 
 
+def _match_md_fence_open(stripped: str) -> tuple[str, int, str] | None:
+    """Return ``(fence_char, fence_len, raw_lang)`` when ``stripped`` opens a CommonMark fenced code block."""
+    m_fence = _MD_FENCE_RE.match(stripped)
+    if not m_fence:
+        return None
+    fence_token = m_fence.group(1)
+    fence_char = fence_token[0]
+    fence_len = len(fence_token)
+    rest = stripped[fence_len:]
+    # CommonMark §4.5: backtick fence info strings cannot contain backticks; also reject inline ~~~...~~~ spans.
+    if fence_char == "`" and "`" in rest:
+        return None
+    if fence_char == "~" and ("~" * fence_len) in rest:
+        return None
+    return fence_char, fence_len, m_fence.group(2)
+
+
 def sanitize_memory_asciidoc_body(raw_text: str) -> str:
     """Normalize agent-supplied Markdown or AsciiDoc prose into zero-warning AsciiDoc (INV-ASCIIDOC-ZERO-WARNING-HYGIENE)."""
     lines = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()
@@ -180,13 +197,11 @@ def sanitize_memory_asciidoc_body(raw_text: str) -> str:
         stripped = line.strip()
 
         # 1. Markdown fenced code blocks (``` or ~~~ with optional trailing info/metadata)
-        m_fence = _MD_FENCE_RE.match(stripped)
-        if m_fence:
+        fence_open = _match_md_fence_open(stripped)
+        if fence_open is not None:
             prev_list_depth = 0
-            fence_token = m_fence.group(1)
-            fence_char = fence_token[0]
-            fence_len = len(fence_token)
-            lang = _normalize_code_lang(m_fence.group(2))
+            fence_char, fence_len, raw_lang = fence_open
+            lang = _normalize_code_lang(raw_lang)
             close_re = re.compile(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$")
             buf: list[str] = []
             max_dash = 0
@@ -386,10 +401,9 @@ def _derive_memory_summary(title: str, guidance: str) -> str:
             continue
         if not stripped:
             continue
-        m_fence = _MD_FENCE_RE.match(stripped)
-        if m_fence:
-            in_fence_char = m_fence.group(1)[0]
-            in_fence_len = len(m_fence.group(1))
+        fence_open = _match_md_fence_open(stripped)
+        if fence_open is not None:
+            in_fence_char, in_fence_len, _raw_lang = fence_open
             continue
         if _DASH_RUN_RE.match(stripped) or stripped in ("====", "****", "____", "////", "....", "++++"):
             if any(lines[scan].strip() == stripped for scan in range(idx + 1, total)):

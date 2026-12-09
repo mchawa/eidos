@@ -868,18 +868,25 @@ def delta_archive_cmd(
     ),
 ):
     """Partition and slim older terminal SpecDeltas and Explorations into archive/ subdirectories."""
+    if keep_recent < 0:
+        fail_cli("keep_recent must be >= 0.", json_output=json_output)
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
     eff_keep_recent = int(resolve_param_from_config("keep_recent", keep_recent, repo_cfg.lifecycle.archive.keep_recent))
+    if eff_keep_recent < 0:
+        fail_cli("keep_recent must be >= 0.", json_output=json_output)
     eff_explorations = bool(
         resolve_param_from_config("explorations", explorations, repo_cfg.lifecycle.archive.include_explorations)
     )
-    res = archive_deltas(
-        eidos_dir=eidos_dir,
-        keep_recent=eff_keep_recent,
-        include_explorations=eff_explorations,
-        dry_run=dry_run,
-    )
+    try:
+        res = archive_deltas(
+            eidos_dir=eidos_dir,
+            keep_recent=eff_keep_recent,
+            include_explorations=eff_explorations,
+            dry_run=dry_run,
+        )
+    except ValueError as exc:
+        fail_cli(str(exc), json_output=json_output)
     if json_output:
         echo_json(res)
         return
@@ -895,6 +902,8 @@ def delta_archive_cmd(
         f"(keep_recent={res['keep_recent']}, saved {res['total_bytes_saved']} bytes)."
     )
     if d_rep["archived_ids"]:
-        console.print(f"  [cyan]Archived SpecDeltas:[/cyan] {', '.join(d_rep['archived_ids'])}")
+        console.print(f"  [cyan]Archived SpecDeltas:[/cyan] {escape(', '.join(str(i) for i in d_rep['archived_ids']))}")
     if e_rep["archived_ids"]:
-        console.print(f"  [cyan]Archived Explorations:[/cyan] {', '.join(e_rep['archived_ids'])}")
+        console.print(
+            f"  [cyan]Archived Explorations:[/cyan] {escape(', '.join(str(i) for i in e_rep['archived_ids']))}"
+        )
