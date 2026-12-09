@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { delimiter, resolve } from "node:path";
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -19,7 +20,32 @@ import { EntityLabelProvider, buildEntityLabelIndex } from "@/lib/presentation";
 import type { PortalData } from "@/types";
 
 const REPO_ROOT = resolve(__dirname, "../../../../..");
-const PYTHON_BIN = process.env.EIDOS_PYTHON || "python3";
+
+function runEidosPython(pyScript: string): string {
+  const candidates = [
+    process.env.EIDOS_PYTHON,
+    resolve(REPO_ROOT, ".venv/bin/python"),
+    resolve(REPO_ROOT, ".venv/Scripts/python.exe"),
+    "python3",
+  ].filter((c): c is string => Boolean(c) && (c === "python3" || existsSync(c)));
+
+  const srcPath = resolve(REPO_ROOT, "src");
+  const pythonPath = process.env.PYTHONPATH ? `${srcPath}${delimiter}${process.env.PYTHONPATH}` : srcPath;
+  let lastErr: unknown = null;
+  for (const py of candidates) {
+    try {
+      return execFileSync(py, ["-c", pyScript], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, PYTHONPATH: pythonPath },
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr ?? new Error("No Python interpreter with eidos installed found (set EIDOS_PYTHON).");
+}
 
 let mockC4Svg = `<svg viewBox="0 0 800 400">
   <g class="nodes">
@@ -375,11 +401,7 @@ describe("v0.41 Portal Frontend Regression Suite (Bugs 7.1 - 7.8)", () => {
       "print(json.dumps({'state': state_diag, 'seq': seq_diag, 'c4': c4_diag}))",
     ].join("\n");
 
-    const raw = execFileSync(PYTHON_BIN, ["-c", pyScript], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, PYTHONPATH: resolve(REPO_ROOT, "src") },
-      encoding: "utf-8",
-    });
+    const raw = runEidosPython(pyScript);
     const generated = JSON.parse(raw) as { state: string; seq: string; c4: string };
 
     mermaid.initialize({ startOnLoad: false, securityLevel: "strict", layout: "dagre" });
