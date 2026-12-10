@@ -622,8 +622,11 @@ def _find_delta_apply_commit(
                 parsed.append((cur_sha, s))
         return parsed
 
-    try:
-        log_res = subprocess.run(
+    entries_by_key: dict[tuple[str, str], None] = {}
+    candidate_paths: list[str] = [git_rel_path]
+    # 1. Discover any rename history (e.g., delta archived into archive/) via `--follow`.
+    with contextlib.suppress(OSError):
+        follow_res = subprocess.run(
             [
                 "git",
                 "-c",
@@ -642,28 +645,22 @@ def _find_delta_apply_commit(
             text=True,
             check=False,
         )
-        if log_res.returncode != 0:
-            return None
-    except OSError:
-        return None
+        if follow_res.returncode == 0:
+            for sha, path_at_sha in _parse_log_entries(follow_res.stdout):
+                entries_by_key[(sha, path_at_sha)] = None
+                if path_at_sha not in candidate_paths:
+                    candidate_paths.append(path_at_sha)
 
-    entries_by_key: dict[tuple[str, str], None] = {}
-    candidate_paths: list[str] = [git_rel_path]
-    for sha, path_at_sha in _parse_log_entries(log_res.stdout):
-        entries_by_key[(sha, path_at_sha)] = None
-        if path_at_sha not in candidate_paths:
-            candidate_paths.append(path_at_sha)
-
-    # `--name-only` without `-m` omits merge commits; inspect merge commits explicitly across discovered paths.
-    try:
-        merge_res = subprocess.run(
+    # 2. Walk full DAG across all merge parents and merge-commit edits so Git `--follow` merge pruning never misses a branch.
+    with contextlib.suppress(OSError):
+        full_res = subprocess.run(
             [
                 "git",
                 "-c",
                 "core.quotePath=false",
                 "log",
+                "--full-history",
                 "-m",
-                "--merges",
                 "--name-only",
                 "--format=COMMIT:%H",
                 "--end-of-options",
@@ -676,11 +673,9 @@ def _find_delta_apply_commit(
             text=True,
             check=False,
         )
-        if merge_res.returncode == 0:
-            for sha, path_at_sha in _parse_log_entries(merge_res.stdout):
+        if full_res.returncode == 0:
+            for sha, path_at_sha in _parse_log_entries(full_res.stdout):
                 entries_by_key[(sha, path_at_sha)] = None
-    except OSError:
-        pass
 
     entries = sorted(entries_by_key.keys(), key=lambda item: commit_order[item[0]])
     for sha, path_at_sha in entries:

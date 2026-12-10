@@ -281,6 +281,18 @@ def test_bug1_merge_commit_apply_supersession_and_diamond_merge_timestamp_invers
     _git("add", ".")
     _git("commit", "-m", "merge: resolve keeping B", ts=1700000300)
     m_diamond = _git("rev-parse", "HEAD")
+    assert len(_git("rev-list", "--parents", "-n", "1", m_diamond).split()) == 3
+    from eidos.vcs.snapshot import _find_delta_apply_commit, _resolve_range_commit_order
+
+    dm_head, dm_order = _resolve_range_commit_order(repo, c0, m_diamond)
+    assert _find_delta_apply_commit(repo, c0, dm_head, "eidos/deltas/dlt-2026-104-da-dddd.adoc", dm_order) == (
+        a1_sha,
+        "eidos/deltas/dlt-2026-104-da-dddd.adoc",
+    )
+    assert _find_delta_apply_commit(repo, c0, dm_head, "eidos/deltas/dlt-2026-105-db-eeee.adoc", dm_order) == (
+        b1_sha,
+        "eidos/deltas/dlt-2026-105-db-eeee.adoc",
+    )
     res_diamond = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=m_diamond)
     assert res_diamond.is_clean is True, res_diamond.validation_errors
 
