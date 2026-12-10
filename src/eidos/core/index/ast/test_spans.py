@@ -625,271 +625,157 @@ _TS_SUITE_MODS = _TS_ACTIVE_MODS | frozenset({"shuffle"})
 _TS_ALL_MODS = _TS_SUITE_MODS | _TS_SKIP_MODS
 
 
-def _build_js_regex_end_map(text: str) -> dict[int, int]:
-    """Map JS/TS regex literal start offsets to exclusive end offsets via ``SgRoot``."""
-    if "/" not in text:
-        return {}
+def _parse_ts_sg_root(content: str) -> Any | None:
+    """Parse JS/TS/TSX text via ``SgRoot``, preferring ``tsx`` and falling back to ``typescript`` on fewer errors."""
+    if not content:
+        return None
     try:
-        root = SgRoot(text, "tsx").root()
+        tsx_root = SgRoot(content, "tsx").root()
     except (RuntimeError, ValueError):
-        return {}
-    return {rx.range().start.index: rx.range().end.index for rx in root.find_all(kind="regex")}
-
-
-def _skip_js_template_literal(text: str, pos: int, regex_ends: dict[int, int] | None = None) -> int:
-    """Given ``text[pos] == '`'``, return index past matching closing backtick honoring nested ``${...}``."""
-    n = len(text)
-    if pos < 0 or pos >= n or text[pos] != "`":
-        return pos
-    i = pos + 1
-    in_tmpl = True
-    brace_stack: list[int] = []
-    while i < n:
-        ch = text[i]
-        if in_tmpl:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == "$" and i + 1 < n and text[i + 1] == "{":
-                brace_stack.append(0)
-                in_tmpl = False
-                i += 2
-                continue
-            if ch == "`":
-                i += 1
-                if not brace_stack:
-                    return i
-                in_tmpl = False
-                continue
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n:
-            nxt = text[i + 1]
-            if nxt == "/":
-                nl = text.find("\n", i + 2)
-                i = n if nl == -1 else nl + 1
-                continue
-            if nxt == "*":
-                end_blk = text.find("*/", i + 2)
-                i = n if end_blk == -1 else end_blk + 2
-                continue
-            rx_end = regex_ends.get(i, -1) if regex_ends is not None else -1
-            if rx_end != -1:
-                i = rx_end
-                continue
-        if ch in ("'", '"'):
-            q = ch
-            i += 1
-            while i < n and text[i] not in ("\r", "\n"):
-                if text[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if text[i] == q:
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "`":
-            in_tmpl = True
-            i += 1
-            continue
-        if ch == "{":
-            brace_stack[-1] += 1
-        elif ch == "}":
-            if brace_stack[-1] > 0:
-                brace_stack[-1] -= 1
-            else:
-                brace_stack.pop()
-                in_tmpl = True
-        i += 1
-    return n
-
-
-def _skip_js_balanced_parens(text: str, open_paren: int, regex_ends: dict[int, int] | None = None) -> int:
-    """Given ``text[open_paren] == '('``, return index past matching ``)`` honoring comments, strings, templates, and regexes."""
-    n = len(text)
-    if open_paren < 0 or open_paren >= n or text[open_paren] != "(":
-        return open_paren
-    depth = 0
-    i = open_paren
-    while i < n:
-        ch = text[i]
-        if ch == "/" and i + 1 < n:
-            nxt = text[i + 1]
-            if nxt == "/":
-                nl = text.find("\n", i + 2)
-                i = n if nl == -1 else nl + 1
-                continue
-            if nxt == "*":
-                end_blk = text.find("*/", i + 2)
-                i = n if end_blk == -1 else end_blk + 2
-                continue
-            rx_end = regex_ends.get(i, -1) if regex_ends is not None else -1
-            if rx_end != -1:
-                i = rx_end
-                continue
-        if ch in ("'", '"'):
-            q = ch
-            i += 1
-            while i < n and text[i] not in ("\r", "\n"):
-                if text[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if text[i] == q:
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "`":
-            i = _skip_js_template_literal(text, i, regex_ends)
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return n
-
-
-def _parse_js_str_lit(text: str, pos: int) -> tuple[str, int] | None:
-    """If ``text[pos]`` opens a JS string or template literal, return ``(inner_text, end_idx)``."""
-    n = len(text)
-    if pos < 0 or pos >= n:
         return None
-    ch = text[pos]
-    if ch in ("'", '"'):
-        i = pos + 1
-        while i < n and text[i] not in ("\r", "\n"):
-            if text[i] == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if text[i] == ch:
-                return text[pos + 1 : i], i + 1
-            i += 1
+    tsx_errs = tsx_root.find_all(kind="ERROR")
+    if not tsx_errs:
+        return tsx_root
+    try:
+        ts_root = SgRoot(content, "typescript").root()
+    except (RuntimeError, ValueError):
+        return tsx_root
+    return ts_root if len(ts_root.find_all(kind="ERROR")) < len(tsx_errs) else tsx_root
+
+
+def _extract_ts_member_chain(node: Any) -> list[str] | None:
+    """Extract dotted identifier segments from an AST ``identifier`` / ``member_expression`` node."""
+    parts: list[str] = []
+    cur = node
+    while cur is not None:
+        k = cur.kind()
+        if k == "identifier":
+            parts.append(cur.text())
+            parts.reverse()
+            return parts
+        if k == "member_expression":
+            prop = cur.field("property")
+            if prop is None or prop.kind() != "property_identifier":
+                return None
+            parts.append(prop.text())
+            cur = cur.field("object")
+            continue
         return None
-    if ch == "`":
-        end_idx = _skip_js_template_literal(text, pos)
-        if end_idx > pos + 1 and text[end_idx - 1] == "`":
-            return text[pos + 1 : end_idx - 1], end_idx
     return None
 
 
-def _parse_ts_test_call_head(text: str, pos: int) -> tuple[str, int] | None:
-    """Parse a JS/TS test or suite call head at ``pos`` up to its opening ``(``.
+def _unquote_ts_literal_node(node: Any | None) -> str | None:
+    """Return unquoted text if ``node`` is a JS/TS ``string`` or ``template_string`` literal."""
+    if node is None or node.kind() not in ("string", "template_string"):
+        return None
+    raw = node.text()
+    if len(raw) >= 2 and raw[0] in ("'", '"', "`") and raw[-1] == raw[0]:
+        return raw[1:-1]
+    return None
 
-    Returns ``(kind, open_paren_idx)`` with ``kind`` in ``('disabled', 'suite', 'active')``, or ``None``.
-    Handles Playwright ``test.describe(.skip/.todo/.fixme)``, chained modifiers, and nested-paren ``.each(...)``.
+
+def _classify_ts_call_node(call_node: Any) -> tuple[str, Any, Any | None, str | None, bool] | None:
+    """Classify a JS/TS ``call_expression`` AST node as ``disabled``, ``suite``, or ``active``.
+
+    Returns ``(kind, args_node, first_arg_node, title, has_args)`` or ``None`` for non-test calls.
+    Handles Playwright ``test.describe(.skip/.todo/.fixme)``, chained modifiers, ``Deno.test``
+    (including ``{ ignore: true }``), and parameterized ``.each(...)`` / ``.each<...>(...)`` / tagged ``.each`` calls.
     """
-    n = len(text)
-    if pos < 0 or pos >= n:
+    fn_node = call_node.field("function")
+    args_node = call_node.field("arguments")
+    if fn_node is None or args_node is None or args_node.kind() != "arguments":
         return None
-    if pos > 0 and (text[pos - 1].isalnum() or text[pos - 1] in "_$."):
-        return None
-    i = pos
-    while i < n and (text[i].isalnum() or text[i] in "_$"):
-        i += 1
-    head = text[pos:i]
+
+    if fn_node.kind() == "call_expression":
+        inner_fn = fn_node.field("function")
+        chain = _extract_ts_member_chain(inner_fn)
+        if not chain or len(chain) < 2 or chain[-1] != "each":
+            return None
+        segs = chain[:-1]
+    else:
+        chain = _extract_ts_member_chain(fn_node)
+        if not chain:
+            return None
+        segs = chain
+
+    head = segs[0]
     if head not in _TS_CALL_HEAD_NAMES:
         return None
-
-    segs = [head]
-    while i < n:
-        j = i
-        while j < n and text[j] in " \t\r\n":
-            j += 1
-        if j >= n or text[j] != ".":
-            i = j
-            break
-        j += 1
-        while j < n and text[j] in " \t\r\n":
-            j += 1
-        seg_start = j
-        while j < n and (text[j].isalnum() or text[j] in "_$"):
-            j += 1
-        seg = text[seg_start:j]
-        if not seg:
-            return None
-        if seg == "each":
-            while j < n and text[j] in " \t\r\n":
-                j += 1
-            if j < n and text[j] == "<":
-                # Skip optional TypeScript generic type arguments on .each<Case>([...])(...)
-                ang_d = 0
-                k = j
-                while k < n:
-                    ck = text[k]
-                    if ck in ("'", '"'):
-                        parsed_s = _parse_js_str_lit(text, k)
-                        if parsed_s is not None:
-                            k = parsed_s[1]
-                            continue
-                    elif ck == "`":
-                        k = _skip_js_template_literal(text, k)
-                        continue
-                    elif ck == "<":
-                        ang_d += 1
-                    elif ck == ">" and (k == j or text[k - 1] != "="):
-                        ang_d -= 1
-                        if ang_d == 0:
-                            j = k + 1
-                            break
-                    k += 1
-                else:
-                    return None
-                while j < n and text[j] in " \t\r\n":
-                    j += 1
-            if j >= n:
-                return None
-            if text[j] == "(":
-                each_end = _skip_js_balanced_parens(text, j)
-                if each_end <= j or text[each_end - 1] != ")":
-                    return None
-                i = each_end
-            elif text[j] == "`":
-                each_end = _skip_js_template_literal(text, j)
-                if each_end <= j + 1 or text[each_end - 1] != "`":
-                    return None
-                i = each_end
-            else:
-                return None
-            while i < n and text[i] in " \t\r\n":
-                i += 1
-            break
-        segs.append(seg)
-        i = j
-
-    if i >= n or text[i] != "(":
-        return None
-
     rem = segs[1:]
+
+    arg_children = [
+        ch
+        for ch in args_node.children()
+        if ch.kind() not in ("comment", "line_comment", "block_comment") and ch.text() not in ("(", ")", ",")
+    ]
+    has_args = bool(arg_children)
+    first_arg = arg_children[0] if has_args else None
+
+    kind: str | None = None
     if head == "Deno":
-        return ("active", i) if segs == ["Deno", "test"] else None
-    if head in ("xit", "xtest", "xdescribe", "xcontext"):
-        return ("disabled", i) if all(s in _TS_ALL_MODS for s in rem) else None
-    if head == "fdescribe":
+        if segs != ["Deno", "test"]:
+            return None
+        is_ignored = False
+        for ch in arg_children:
+            if ch.kind() == "object":
+                ign_val = _ts_object_pair_value(ch, "ignore")
+                if ign_val is not None and ign_val.text().strip() == "true":
+                    is_ignored = True
+                    break
+        kind = "disabled" if is_ignored else "active"
+    elif head in ("xit", "xtest", "xdescribe", "xcontext"):
+        kind = "disabled" if all(s in _TS_ALL_MODS for s in rem) else None
+    elif head == "fdescribe":
         if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
-            return ("disabled", i)
-        return ("suite", i) if all(s in _TS_SUITE_MODS for s in rem) else None
-    if head == "test" and rem and rem[0] == "describe":
+            kind = "disabled"
+        elif all(s in _TS_SUITE_MODS for s in rem):
+            kind = "suite"
+    elif head == "test" and rem and rem[0] == "describe":
         drem = rem[1:]
         if any(s in _TS_SKIP_MODS for s in drem) and all(s in _TS_ALL_MODS for s in drem):
-            return ("disabled", i)
-        return ("suite", i) if all(s in _TS_SUITE_MODS for s in drem) else None
-    if head == "describe":
+            kind = "disabled"
+        elif all(s in _TS_SUITE_MODS for s in drem):
+            kind = "suite"
+    elif head == "describe":
         if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
-            return ("disabled", i)
-        return ("suite", i) if all(s in _TS_SUITE_MODS for s in rem) else None
-    if head in ("context", "suite"):
+            kind = "disabled"
+        elif all(s in _TS_SUITE_MODS for s in rem):
+            kind = "suite"
+    elif head in ("context", "suite"):
         if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
-            return ("disabled", i)
+            kind = "disabled"
+    elif head in ("test", "it", "fit", "ftest"):
+        if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
+            kind = "disabled"
+        elif all(s in _TS_ACTIVE_MODS for s in rem):
+            kind = "active"
+
+    if kind is None:
         return None
-    if head in ("test", "it", "fit", "ftest"):
-        if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
-            return ("disabled", i)
-        return ("active", i) if all(s in _TS_ACTIVE_MODS for s in rem) else None
-    return None
+
+    title = _unquote_ts_literal_node(first_arg)
+    if title is None and head == "Deno" and first_arg is not None:
+        if first_arg.kind() == "object":
+            title = _unquote_ts_literal_node(_ts_object_pair_value(first_arg, "name"))
+            if (
+                title is None
+                and len(arg_children) >= 2
+                and arg_children[1].kind()
+                in (
+                    "function_expression",
+                    "function",
+                    "generator_function",
+                )
+            ):
+                fn_name_node = arg_children[1].field("name")
+                if fn_name_node is not None and fn_name_node.text().strip():
+                    title = fn_name_node.text().strip()
+        elif first_arg.kind() in ("function_expression", "function", "generator_function"):
+            fn_name_node = first_arg.field("name")
+            if fn_name_node is not None and fn_name_node.text().strip():
+                title = fn_name_node.text().strip()
+
+    return kind, args_node, first_arg, title, has_args
 
 
 def _rewind_ts_attached_comment_lines(text: str, line_start: int, min_pos: int) -> int:
@@ -916,163 +802,86 @@ def _rewind_ts_attached_comment_lines(text: str, line_start: int, min_pos: int) 
     return cur
 
 
-def _collect_ts_span_titles(span: str) -> set[str]:
-    """Collect string-literal test/suite titles inside a disabled JS/TS call span (comment/string/regex-aware)."""
-    titles: set[str] = set()
-    regex_ends = _build_js_regex_end_map(span)
-    n = len(span)
-    pos = 0
-    while pos < n:
-        ch = span[pos]
-        if ch == "/" and pos + 1 < n:
-            nxt = span[pos + 1]
-            if nxt == "/":
-                nl = span.find("\n", pos + 2)
-                pos = n if nl == -1 else nl + 1
-                continue
-            if nxt == "*":
-                end_blk = span.find("*/", pos + 2)
-                pos = n if end_blk == -1 else end_blk + 2
-                continue
-            rx_end = regex_ends.get(pos, -1)
-            if rx_end != -1:
-                pos = rx_end
-                continue
-        if ch in ("'", '"'):
-            parsed = _parse_js_str_lit(span, pos)
-            if parsed is not None:
-                pos = parsed[1]
-                continue
-        if ch == "`":
-            pos = _skip_js_template_literal(span, pos, regex_ends)
-            continue
-        if ch in ("t", "i", "d", "x", "f", "c", "s", "D"):
-            head = _parse_ts_test_call_head(span, pos)
-            if head is not None:
-                _, open_paren = head
-                arg_pos = open_paren + 1
-                while arg_pos < n and span[arg_pos] in " \t\r\n":
-                    arg_pos += 1
-                parsed = _parse_js_str_lit(span, arg_pos)
-                if parsed is not None:
-                    titles.add(parsed[0])
-                    pos = parsed[1]
-                    continue
-                pos = open_paren + 1
-                continue
-        pos += 1
-    return titles
-
-
 def scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
-    """Comment/string/regex-aware single-pass TS/JS test scanner returning ``(stripped_code, active_titles, all_titles)``."""
-    if not _TS_SCAN_HINT_RE.search(content):
+    """Tree-sitter ``SgRoot`` single-pass TS/JS test scanner returning ``(stripped_code, active_titles, all_titles)``."""
+    if not _TS_SCAN_HINT_RE.search(content) and not ("Deno.test" in content and "ignore" in content):
         return content, set(), set()
 
-    n = len(content)
-    regex_ends = _build_js_regex_end_map(content)
-    pos = 0
+    root = _parse_ts_sg_root(content)
+    if root is None:
+        return content, set(), set()
+
+    calls = sorted(
+        root.find_all(kind="call_expression"),
+        key=lambda c: (c.range().start.index, -c.range().end.index),
+    )
+
     last_emit = 0
+    disabled_until = -1
     chunks: list[str] = []
     saw_disabled_or_suite = False
     has_active_call = False
     active_titles: set[str] = set()
     all_titles: set[str] = set()
 
-    while pos < n:
-        ch = content[pos]
-        if ch == "/" and pos + 1 < n:
-            nxt = content[pos + 1]
-            if nxt == "/":
-                nl = content.find("\n", pos + 2)
-                pos = n if nl == -1 else nl + 1
-                continue
-            if nxt == "*":
-                end_blk = content.find("*/", pos + 2)
-                pos = n if end_blk == -1 else end_blk + 2
-                continue
-            rx_end = regex_ends.get(pos, -1)
-            if rx_end != -1:
-                pos = rx_end
-                continue
-        if ch in ("'", '"'):
-            q = ch
-            pos += 1
-            while pos < n and content[pos] not in ("\r", "\n"):
-                if content[pos] == "\\" and pos + 1 < n:
-                    pos += 2
-                    continue
-                if content[pos] == q:
-                    pos += 1
-                    break
-                pos += 1
+    for call_node in calls:
+        rng = call_node.range()
+        call_start = rng.start.index
+        call_end = rng.end.index
+        info = _classify_ts_call_node(call_node)
+        if info is None:
             continue
-        if ch == "`":
-            pos = _skip_js_template_literal(content, pos, regex_ends)
+        kind, args_node, first_arg, title, has_args = info
+
+        if call_start < disabled_until:
+            if title is not None:
+                all_titles.add(title)
             continue
 
-        if ch in ("t", "i", "d", "x", "f", "c", "s", "D"):
-            head = _parse_ts_test_call_head(content, pos)
-            if head is not None:
-                kind, open_paren = head
-                if kind == "disabled":
-                    saw_disabled_or_suite = True
-                    line_start = max(last_emit, content.rfind("\n", 0, pos) + 1)
-                    if not content[line_start:pos].strip():
-                        drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
-                    else:
-                        drop_start = pos
-                    end_idx = _skip_js_balanced_parens(content, open_paren, regex_ends)
-                    all_titles.update(_collect_ts_span_titles(content[pos:end_idx]))
-                    chunks.append(content[last_emit:drop_start])
-                    last_emit = end_idx
-                    pos = end_idx
-                    continue
+        if call_start < last_emit:
+            continue
 
-                if kind == "suite":
-                    saw_disabled_or_suite = True
-                    arg_pos = open_paren + 1
-                    while arg_pos < n and content[arg_pos] in " \t\r\n":
-                        arg_pos += 1
-                    parsed = _parse_js_str_lit(content, arg_pos)
-                    line_start = max(last_emit, content.rfind("\n", 0, pos) + 1)
-                    if not content[line_start:pos].strip():
-                        drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
-                        indent_ws = content[line_start:pos]
-                    else:
-                        drop_start = pos
-                        indent_ws = ""
-                    if parsed is not None:
-                        title, str_end = parsed
-                        all_titles.add(title)
-                        chunks.append(content[last_emit:drop_start])
-                        chunks.append(f'{indent_ws}{content[pos:arg_pos]}""')
-                        last_emit = str_end
-                        pos = str_end
-                    else:
-                        chunks.append(content[last_emit:drop_start])
-                        chunks.append(f"{indent_ws}{content[pos : open_paren + 1]}")
-                        last_emit = open_paren + 1
-                        pos = open_paren + 1
-                    continue
+        if kind == "disabled":
+            saw_disabled_or_suite = True
+            if title is not None:
+                all_titles.add(title)
+            line_start = max(last_emit, content.rfind("\n", 0, call_start) + 1)
+            if not content[line_start:call_start].strip():
+                drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
+            else:
+                drop_start = call_start
+            chunks.append(content[last_emit:drop_start])
+            last_emit = call_end
+            disabled_until = call_end
+            continue
 
-                if kind == "active":
-                    arg_pos = open_paren + 1
-                    while arg_pos < n and content[arg_pos] in " \t\r\n":
-                        arg_pos += 1
-                    if arg_pos < n and content[arg_pos] != ")":
-                        has_active_call = True
-                        parsed = _parse_js_str_lit(content, arg_pos)
-                        if parsed is not None:
-                            title, str_end = parsed
-                            active_titles.add(title)
-                            all_titles.add(title)
-                            pos = str_end
-                            continue
-                    pos = open_paren + 1
-                    continue
+        if kind == "suite":
+            saw_disabled_or_suite = True
+            line_start = max(last_emit, content.rfind("\n", 0, call_start) + 1)
+            if not content[line_start:call_start].strip():
+                drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
+                indent_ws = content[line_start:call_start]
+            else:
+                drop_start = call_start
+                indent_ws = ""
+            if title is not None and first_arg is not None and first_arg.kind() in ("string", "template_string"):
+                all_titles.add(title)
+                arg_rng = first_arg.range()
+                chunks.append(content[last_emit:drop_start])
+                chunks.append(f'{indent_ws}{content[call_start : arg_rng.start.index]}""')
+                last_emit = arg_rng.end.index
+            else:
+                open_end = args_node.range().start.index + 1
+                chunks.append(content[last_emit:drop_start])
+                chunks.append(f"{indent_ws}{content[call_start:open_end]}")
+                last_emit = open_end
+            continue
 
-        pos += 1
+        if kind == "active" and has_args:
+            has_active_call = True
+            if title is not None:
+                active_titles.add(title)
+                all_titles.add(title)
 
     if not saw_disabled_or_suite:
         return content, active_titles, set()

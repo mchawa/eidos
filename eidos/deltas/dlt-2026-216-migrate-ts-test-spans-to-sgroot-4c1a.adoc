@@ -1,0 +1,57 @@
+---
+type: delta/mutation
+id: DLT-2026-216-MIGRATE-TS-TEST-SPANS-TO-SGROOT-4C1A
+title: "Migrate TS/JS Test Call Scanner in ast/test_spans.py to Tree-Sitter SgRoot"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate the last hand-rolled JS/TS char-by-char lexer in src/eidos/core/index/ast/test_spans.py (~450 LOC across _build_js_regex_end_map, _skip_js_template_literal, _skip_js_balanced_parens, _parse_js_str_lit, _parse_ts_test_call_head, _collect_ts_span_titles, and scan_and_strip_ts_calls) by replacing it with Tree-sitter SgRoot call_expression AST queries (selecting tsx vs. typescript with minimal parse errors), preserving exact disabled/suite stripping and active/all title extraction semantics while guarding with Hypothesis property tests."
+mutations:
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Replace the manual TS/JS char-loop test-call scanner in src/eidos/core/index/ast/test_spans.py with SgRoot AST call_expression classification and span stripping, retiring _build_js_regex_end_map, _skip_js_template_literal, _skip_js_balanced_parens, _parse_js_str_lit, _parse_ts_test_call_head, and _collect_ts_span_titles, and record DEC-AST-TS-TEST-SPANS-SGROOT."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-AST-TS-TEST-SPANS-SGROOT"
+      body:
+        contains:
+          - "DEC-AST-TS-TEST-SPANS-SGROOT"
+          - "scan_and_strip_ts_calls"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH from 1.23.1 to 1.24.0 and bind INV-AST-TS-TEST-SPANS-SGROOT."
+    expect:
+      frontmatter:
+        version: "1.24.0"
+        technical.invariants.id:
+          - "INV-AST-TS-TEST-SPANS-SGROOT"
+      body:
+        contains:
+          - "INV-AST-TS-TEST-SPANS-SGROOT"
+  - operation: add
+    target: INV-AST-TS-TEST-SPANS-SGROOT
+    details: "Bind INV-AST-TS-TEST-SPANS-SGROOT on CAP-AST-CODE-GRAPH to tests/test_ast_ts_test_spans.py::test_inv_ast_ts_test_spans_sgroot."
+    expect:
+      frontmatter:
+        rule: "SgRoot"
+        test_binding: "tests/test_ast_ts_test_spans.py::test_inv_ast_ts_test_spans_sgroot"
+vcs:
+  branch: main
+  base_commit: 03ee453bb55a0c5c4adf5ffddc70571d4127ac39
+---
+= SpecDelta: Migrate TS/JS Test Call Scanner in `ast/test_spans.py` to Tree-Sitter `SgRoot`
+:toc: left
+
+== Problem Statement
+
+After `DLT-2026-214` migrated `ast/preprocess.py` into `SgRoot`-backed `ast/lexers.py`, `ast/signatures.py`, and `ast/visibility.py`, `src/eidos/core/index/ast/test_spans.py` (1,161 LOC) still retained ~450 LOC of manual JS/TS char-by-char string, template-literal, regex-offset, generic-angle-bracket, and balanced-parenthesis lexers (`_build_js_regex_end_map`, `_skip_js_template_literal`, `_skip_js_balanced_parens`, `_parse_js_str_lit`, `_parse_ts_test_call_head`, `_collect_ts_span_titles`, and `scan_and_strip_ts_calls`).
+
+== Proposed Changes (`DEC-AST-TS-TEST-SPANS-SGROOT`)
+
+* Replace the manual char-by-char scanner in `src/eidos/core/index/ast/test_spans.py` with Tree-sitter `SgRoot` AST queries over `call_expression` nodes:
+  - Parse once with `tsx` (falling back to `typescript` only when `tsx` produces `ERROR` nodes and `typescript` produces fewer `ERROR` nodes, handling both JSX/TSX and legacy TypeScript `<Type>expr` angle-bracket casts).
+  - Unwrap `.each(...)` / `.each<...>(...)` / `.each` tagged-template outer `call_expression` nodes and extract callee segments strictly from AST `identifier` / `property_identifier` chains (inherently immune to comments, newlines, strings, regexes, JSX tags, and template literals).
+  - Classify disabled (`test.skip`, `it.todo`, `test.fixme`, `xit`, `xtest`, `xdescribe`, `xcontext`, `describe.skip`, `test.describe.serial.skip`, `fdescribe.skip`, `context.skip`, `suite.skip`, and `Deno.test` with `ignore: true`), suite (`describe`, `fdescribe`, `test.describe` + suite modifiers), and active (`test`, `it`, `fit`, `ftest`, `Deno.test` + active modifiers) calls in document order, stripping disabled calls (with attached comment-line rewinding) and suite title literals while collecting nested disabled titles into `all_titles`.
+  - Delete all 6 retired manual char-scanner helpers (`_build_js_regex_end_map`, `_skip_js_template_literal`, `_skip_js_balanced_parens`, `_parse_js_str_lit`, `_parse_ts_test_call_head`, `_collect_ts_span_titles`).
+* Add `tests/test_ast_ts_test_spans.py::test_inv_ast_ts_test_spans_sgroot` covering Playwright/Vitest/Jest/Deno test call forms, JSX, `<Type>expr` TS casts, UTF-8 multibyte strings, comment/string/template/regex spoofing immunity, structural verification that retired char-scanners are absent, and Hypothesis property tests.
