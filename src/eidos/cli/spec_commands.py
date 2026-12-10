@@ -234,7 +234,15 @@ def validate(
                             f"Specifications directory '{proj_eidos}' traverses a symbolic link ('{proj_sym or raw_proj_ed}')."
                         ]
                     else:
-                        report = validator.validate_directory(display_proj_ed)
+                        from eidos.core.workspace.project import resolve_workspace_context
+
+                        proj_ws = resolve_workspace_context(
+                            eidos_dir=raw_proj_ed,
+                            repo_root=cfg_proj_root,
+                            repo_config=repo_cfg,
+                            compute_nested_prefixes=False,
+                        )
+                        report = validator.validate_directory(display_proj_ed, workspace=proj_ws)
                     rel_ed = format_rel_eidos_paths([proj_eidos], cwd_res)[0]
                     try:
                         proj_rel = repo_root.resolve().relative_to(cwd_res).as_posix()
@@ -339,8 +347,16 @@ def validate(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, repo_cfg.drift.fail_on_warnings)
     )
 
+    from eidos.core.workspace.project import resolve_workspace_context
+
+    val_ws = resolve_workspace_context(
+        eidos_dir=raw_eidos,
+        repo_root=config_repo_root,
+        repo_config=repo_cfg,
+        compute_nested_prefixes=False,
+    )
     validator = SpecValidator()
-    report = validator.validate_directory(display_eidos)
+    report = validator.validate_directory(display_eidos, workspace=val_ws)
 
     if json_output:
         echo_json(_build_validation_json_payload(report, cwd_res))

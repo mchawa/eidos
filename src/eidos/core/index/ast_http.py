@@ -1,8 +1,7 @@
-"""Static polyglot HTTP server endpoint and client request AST extractor (CMP-HTTP-TOPOLOGY-LINKER)."""
+"""Static polyglot HTTP server endpoint and client request Tree-sitter AST extractor (CMP-HTTP-TOPOLOGY-LINKER)."""
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 from typing import Any
@@ -11,46 +10,27 @@ from eidos.core.index.ast_http_expr import (
     _CS_HTTP_ATTR_RE as _CS_HTTP_ATTR_RE,
 )
 from eidos.core.index.ast_http_expr import (
-    _CS_METHOD_NAME_RE as _CS_METHOD_NAME_RE,
-)
-from eidos.core.index.ast_http_expr import (
     _HTTP_METHODS,
     _NEXT_APP_ROUTE_RE,
     HttpEndpointMeta,
     _collect_intra_file_url_env,
     _enclosing_parent_at_line,
     _eval_url_expr,
-    _extract_balanced_call_args,
-    _extract_class_preamble,
-    _extract_js_object_prop_value,
-    _extract_ts_http_method,
+    _eval_url_node,
+    _expand_template_text,
+    _extract_js_object_prop_node,
+    _extract_ts_http_method_from_node,
     _join_http_paths,
-    _split_top_level_args,
+    _parse_sg_root,
+    _unquote_str_token,
+    _unwrap_ts_expr_node,
     normalize_http_route_path,
 )
 from eidos.core.index.ast_http_expr import (
     _blank_comments_outside_strings as _blank_comments_outside_strings,
 )
 from eidos.core.index.ast_http_expr import (
-    _expand_template_text as _expand_template_text,
-)
-from eidos.core.index.ast_http_expr import (
-    _scan_triple_quoted_end as _scan_triple_quoted_end,
-)
-from eidos.core.index.ast_http_expr import (
     _skip_cs_verbatim_string as _skip_cs_verbatim_string,
-)
-from eidos.core.index.ast_http_expr import (
-    _unquote_str_token as _unquote_str_token,
-)
-from eidos.core.index.ast_http_frameworks import (
-    _CS_CLASS_DECL_RE as _CS_CLASS_DECL_RE,
-)
-from eidos.core.index.ast_http_frameworks import (
-    _FASTAPI_AUTH_DEP_HINT_RE as _FASTAPI_AUTH_DEP_HINT_RE,
-)
-from eidos.core.index.ast_http_frameworks import (
-    _collect_cs_attr_blocks as _collect_cs_attr_blocks,
 )
 from eidos.core.index.ast_http_frameworks import (
     _collect_cs_class_metadata as _collect_cs_class_metadata,
@@ -60,6 +40,11 @@ from eidos.core.index.ast_http_frameworks import (
     _enrich_nestjs_endpoint_auth,
     _enrich_spring_endpoint_auth,
     _extract_aspnet_core_endpoints,
+    _jvm_annotation_name_and_args_node,
+    _jvm_direct_annotations,
+    _ts_class_decorators,
+    _ts_class_method_decorator_groups,
+    _ts_decorator_call_info,
 )
 from eidos.core.index.ast_http_frameworks import (
     _extract_cs_base_names as _extract_cs_base_names,
@@ -68,16 +53,7 @@ from eidos.core.index.ast_http_frameworks import (
     _extract_fastapi_auth_deps as _extract_fastapi_auth_deps,
 )
 from eidos.core.index.ast_http_frameworks import (
-    _parse_cs_attr_block as _parse_cs_attr_block,
-)
-from eidos.core.index.ast_http_frameworks import (
     _parse_cs_authorize_args as _parse_cs_authorize_args,
-)
-from eidos.core.index.ast_http_frameworks import (
-    _parse_cs_fluent_chain_auth as _parse_cs_fluent_chain_auth,
-)
-from eidos.core.index.ast_http_frameworks import (
-    _parse_cs_template_arg as _parse_cs_template_arg,
 )
 from eidos.core.index.ast_http_frameworks import (
     _parse_nestjs_auth_decorators as _parse_nestjs_auth_decorators,
@@ -89,23 +65,25 @@ from eidos.core.index.ast_http_frameworks import (
     _resolve_cs_inherited_class_meta as _resolve_cs_inherited_class_meta,
 )
 from eidos.core.index.ast_http_frameworks import (
-    _scan_cs_attr_bracket as _scan_cs_attr_bracket,
-)
-from eidos.core.index.ast_http_frameworks import (
     collect_aspnet_core_controller_bases as collect_aspnet_core_controller_bases,
 )
 from eidos.core.index.ast_preprocess import (
     CodeSymbol,
     _extract_sfc_script_blocks,
-    _skip_js_regex_literal,
-    blank_comments_outside_strings,
 )
+
+# Re-exported for FACADE_EXPORT_CONTRACTS parity
+_eval_url_expr = _eval_url_expr
+_join_http_paths = _join_http_paths
 
 _TS_HTTP_ENDPOINT_HINT_RE = re.compile(
     r"@(?:Controller|Get|Post|Put|Patch|Delete|Options|Head)\b|\.(?:get|post|put|patch|delete|options|head)\s*[<(]"
 )
 _TS_HTTP_REQUEST_HINT_RE = re.compile(r"\b(?:fetch|EventSource|axios|ky|http|httpClient)\b")
-_NAMED_ARG_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", re.DOTALL)
+_GO_HANDLE_VERB_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(.+)$")
+_SPRING_MAPPING_VERB_RE = re.compile(r"^(Get|Post|Put|Patch|Delete)Mapping$")
+_SPRING_REQ_METHOD_RE = re.compile(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)")
+
 _TS_NON_ROUTER_RECEIVERS = frozenset(
     {
         "axios",
@@ -192,268 +170,169 @@ _GO_NON_ROUTER_RECEIVERS = frozenset(
         "resty",
     }
 )
+_PY_ROUTE_DECORATOR_VERBS = frozenset(
+    {"get", "post", "put", "patch", "delete", "options", "head", "route", "api_route"}
+)
+_TS_HTTP_VERBS_LOWER = frozenset({"get", "post", "put", "patch", "delete", "options", "head"})
+_GO_HTTP_VERBS = frozenset(
+    {
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS",
+        "Get",
+        "Post",
+        "Put",
+        "Patch",
+        "Delete",
+        "Head",
+        "Options",
+    }
+)
 
 
-def _blank_python_docstrings(text: str) -> str:
-    """Blank standalone Python docstring string-literal expressions while preserving exact line/column offsets."""
-    if not text or ('"' not in text and "'" not in text):
-        return text
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return text
-    lines = text.splitlines(keepends=True)
-    line_offsets: list[int] = [0]
-    for ln in lines:
-        line_offsets.append(line_offsets[-1] + len(ln))
-    spans: list[tuple[int, int]] = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-            and node.end_lineno is not None
-            and node.end_col_offset is not None
-        ):
-            s_ln = node.lineno - 1
-            e_ln = node.end_lineno - 1
-            if 0 <= s_ln < len(lines) and 0 <= e_ln < len(lines):
-                s_col = len(lines[s_ln].encode("utf-8")[: node.col_offset].decode("utf-8", errors="ignore"))
-                e_col = len(lines[e_ln].encode("utf-8")[: node.end_col_offset].decode("utf-8", errors="ignore"))
-                start_idx = line_offsets[s_ln] + s_col
-                end_idx = line_offsets[e_ln] + e_col
-                if start_idx < end_idx:
-                    spans.append((start_idx, end_idx))
-    if not spans:
-        return text
-    spans.sort()
-    chunks: list[str] = []
-    last = 0
-    for s_idx, e_idx in spans:
-        if s_idx < last:
-            continue
-        chunks.append(text[last:s_idx])
-        raw = text[s_idx:e_idx]
-        chunks.append("".join(ch if ch in ("\n", "\r") else " " for ch in raw))
-        last = e_idx
-    chunks.append(text[last:])
-    return "".join(chunks)
+def _has_closing_paren(args_node: Any | None) -> bool:
+    """Return True if an AST argument-list node ends with a real closing ``)`` token."""
+    return args_node is not None and args_node.text().rstrip().endswith(")")
 
 
-def _find_js_regex_start_on_line(text: str, slash_idx: int) -> int:
-    """If ``text[slash_idx] == '/'`` is the closing slash of a JS regex literal on its line, return opening ``/`` index, else ``-1``."""
-    line_start = text.rfind("\n", 0, slash_idx) + 1
-    i = line_start
-    in_q: str | None = None
-    while i < slash_idx:
-        ch = text[i]
-        if in_q is not None:
-            if ch == "\\" and i + 1 <= slash_idx:
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            in_q = ch
-            i += 1
-            continue
-        if ch == "/":
-            rx_end = _skip_js_regex_literal(text, i)
-            if rx_end != -1:
-                close_slash = rx_end - 1
-                while close_slash > i and text[close_slash].isalpha():
-                    close_slash -= 1
-                if close_slash == slash_idx:
-                    return i
-                i = rx_end
-                continue
-        i += 1
-    if in_q is not None:
-        # Fallback when line starts mid-multiline-template literal (e.g. `don't ${x.replace(/"/g, "")}`):
-        # probe candidate opening '/' positions backward on the line.
-        for cand in range(slash_idx - 1, line_start - 1, -1):
-            if text[cand] == "/":
-                rx_end = _skip_js_regex_literal(text, cand)
-                if rx_end != -1:
-                    close_slash = rx_end - 1
-                    while close_slash > cand and text[close_slash].isalpha():
-                        close_slash -= 1
-                    if close_slash == slash_idx:
-                        return cand
-    return -1
-
-
-def _skip_parens_backward(text: str, close_paren_idx: int) -> int:
-    """Return index of matching ``(`` scanning backward from ``text[close_paren_idx] == ')'``, or ``-1``."""
-    depth = 0
-    in_q: str | None = None
-    i = close_paren_idx
-    while i >= 0:
-        ch = text[i]
-        if in_q is not None:
-            if ch == in_q:
-                bs = 0
-                k = i - 1
-                while k >= 0 and text[k] == "\\":
-                    bs += 1
-                    k -= 1
-                if bs % 2 == 0:
-                    in_q = None
-            i -= 1
-            continue
-        if ch == "/":
-            rx_start = _find_js_regex_start_on_line(text, i)
-            if rx_start != -1:
-                i = rx_start - 1
-                continue
-        if ch in ("'", '"', "`"):
-            in_q = ch
-            i -= 1
-            continue
-        if ch == ")":
-            depth += 1
-        elif ch == "(":
-            depth -= 1
-            if depth == 0:
-                return i
-        i -= 1
-    return -1
-
-
-def _skip_angles_backward(text: str, close_angle_idx: int) -> int:
-    """Return index of matching ``<`` scanning backward from ``text[close_angle_idx] == '>'``, or ``-1``."""
-    depth = 0
-    in_q: str | None = None
-    i = close_angle_idx
-    while i >= 0:
-        ch = text[i]
-        if in_q is not None:
-            if ch == in_q:
-                bs = 0
-                k = i - 1
-                while k >= 0 and text[k] == "\\":
-                    bs += 1
-                    k -= 1
-                if bs % 2 == 0:
-                    in_q = None
-            i -= 1
-            continue
-        if ch in ("'", '"', "`"):
-            in_q = ch
-            i -= 1
-            continue
-        if ch == ">":
-            if i > 0 and text[i - 1] == "=":
-                i -= 2
-                continue
-            depth += 1
-        elif ch == "<":
-            depth -= 1
-            if depth == 0:
-                return i
-        i -= 1
-    return -1
-
-
-def _skip_ts_generic_args(text: str, pos: int) -> int:
-    """If ``text[pos] == '<'``, advance past balanced TS generic type arguments and trailing whitespace, else return ``pos`` (or ``-1`` if unclosed)."""
-    n = len(text)
-    if pos >= n or text[pos] != "<":
-        return pos
-    g_depth = 0
-    in_q: str | None = None
-    esc = False
-    while pos < n:
-        ch = text[pos]
-        if esc:
-            esc = False
-        elif in_q is not None:
-            if ch == "\\":
-                esc = True
-            elif ch == in_q:
-                in_q = None
-        elif ch in ("'", '"', "`"):
-            in_q = ch
-        elif ch == "<":
-            g_depth += 1
-        elif ch == ">" and (pos == 0 or text[pos - 1] != "="):
-            g_depth -= 1
-            if g_depth == 0:
-                pos += 1
-                while pos < n and text[pos].isspace():
-                    pos += 1
-                return pos
-        pos += 1
-    return -1
-
-
-def _resolve_ts_chain_receiver(cleaned: str, dot_pos: int) -> tuple[str, str] | None:
-    """Resolve ``(full_receiver, leaf_receiver)`` before ``cleaned[dot_pos] == '.'`` (supporting multiline, generics, ``this.router``, and arbitrarily long chains)."""
-    j = dot_pos - 1
-    while j >= 0:
-        while j >= 0 and cleaned[j] in " \t\r\n":
-            j -= 1
-        if j < 0:
-            return None
-        if cleaned[j] == ")":
-            open_p = _skip_parens_backward(cleaned, j)
-            if open_p < 0:
-                return None
-            k = open_p - 1
-            while k >= 0 and cleaned[k] in " \t\r\n":
-                k -= 1
-            if k >= 0 and cleaned[k] == ">":
-                open_a = _skip_angles_backward(cleaned, k)
-                if open_a < 0:
-                    return None
-                k = open_a - 1
-                while k >= 0 and cleaned[k] in " \t\r\n":
-                    k -= 1
-            if k < 0 or not (cleaned[k].isalnum() or cleaned[k] in "_$"):
-                return None
-            ident_end = k + 1
-            while k >= 0 and (cleaned[k].isalnum() or cleaned[k] in "_$"):
-                k -= 1
-            callee = cleaned[k + 1 : ident_end]
-            p = k
-            while p >= 0 and cleaned[p] in " \t\r\n":
-                p -= 1
-            if p >= 0 and cleaned[p] == ".":
-                next_j = p - 1
-                if next_j >= j:
-                    return None
-                j = next_j
-                continue
-            return callee, callee
-        if cleaned[j].isalnum() or cleaned[j] in "_$":
+def _resolve_ts_ast_receiver(obj_node: Any | None) -> tuple[str, str] | None:
+    """Resolve ``(full_receiver, leaf_receiver)`` from a TS/JS ``member_expression`` object AST node."""
+    cur = obj_node
+    while cur is not None:
+        k = cur.kind()
+        if k in ("identifier", "this"):
+            txt = cur.text().strip()
+            return (txt, txt) if txt else None
+        if k == "member_expression":
             segs: list[str] = []
-            cur = j
-            while cur >= 0:
-                end_i = cur + 1
-                while cur >= 0 and (cleaned[cur].isalnum() or cleaned[cur] in "_$"):
-                    cur -= 1
-                seg = cleaned[cur + 1 : end_i]
-                if not seg:
-                    break
-                segs.append(seg)
-                p = cur
-                while p >= 0 and cleaned[p] in " \t\r\n":
-                    p -= 1
-                if p >= 0 and cleaned[p] == ".":
-                    cur = p - 1
-                    while cur >= 0 and cleaned[cur] in " \t\r\n":
-                        cur -= 1
-                    if cur >= 0 and (cleaned[cur].isalnum() or cleaned[cur] in "_$"):
-                        continue
-                break
-            if not segs:
+            node = cur
+            while node is not None and node.kind() == "member_expression":
+                prop = node.field("property")
+                if prop is None or prop.kind() not in ("property_identifier", "identifier"):
+                    return None
+                segs.append(prop.text().strip())
+                node = node.field("object")
+            if node is None:
                 return None
-            segs.reverse()
-            return ".".join(segs), segs[-1]
+            if node.kind() in ("identifier", "this"):
+                segs.append(node.text().strip())
+                segs.reverse()
+                return ".".join(segs), segs[-1]
+            if node.kind() == "call_expression":
+                cur = node
+                continue
+            return None
+        if k == "call_expression":
+            fn = cur.field("function")
+            if fn is None:
+                return None
+            if fn.kind() == "identifier":
+                name = fn.text().strip()
+                return (name, name) if name else None
+            if fn.kind() == "member_expression":
+                cur = fn.field("object")
+                continue
+            return None
         return None
     return None
+
+
+def _collect_all_ts_string_consts(sg_root: Any, url_consts: dict[str, str]) -> dict[str, str]:
+    """Collect all intra-file TS/JS string/template constants (expanding interpolations against URL constants)."""
+    all_consts: dict[str, str] = dict(url_consts)
+    for decl in sg_root.find_all(kind="variable_declarator"):
+        n_node = decl.field("name")
+        v_node = decl.field("value")
+        if (
+            n_node is not None
+            and v_node is not None
+            and n_node.kind() == "identifier"
+            and v_node.kind() in ("string", "template_string")
+        ):
+            lit, is_t = _unquote_str_token(v_node.text().strip())
+            if lit is not None:
+                all_consts[n_node.text().strip()] = _expand_template_text(lit, url_consts) if is_t else lit
+    return all_consts
+
+
+def _extract_py_call_pos_and_kw(args_node: Any) -> tuple[list[Any], dict[str, Any]]:
+    """Split a Python ``argument_list`` AST node into ``(positional_nodes, keyword_dict)``."""
+    pos_args: list[Any] = []
+    kw_args: dict[str, Any] = {}
+    for c in args_node.children():
+        if not c.is_named():
+            continue
+        if c.kind() == "keyword_argument":
+            k_n = c.field("name")
+            v_n = c.field("value")
+            if k_n is not None and v_n is not None:
+                kw_args[k_n.text().strip()] = v_n
+        else:
+            pos_args.append(c)
+    return pos_args, kw_args
+
+
+def _extract_spring_mapping_path_from_node(
+    args_node: Any | None,
+    consts: dict[str, str],
+    *,
+    is_kotlin: bool,
+) -> str:
+    """Extract the first route path string from a Java/Kotlin ``@*Mapping`` annotation argument AST node."""
+    if args_node is None:
+        return ""
+
+    def _unpack_val(v_node: Any) -> str:
+        cur = v_node
+        if cur.kind() in ("element_value_array_initializer", "collection_literal"):
+            named = [c for c in cur.children() if c.is_named()]
+            if not named:
+                return ""
+            cur = named[0]
+        if cur.kind() == "string_literal":
+            lit, is_t = _unquote_str_token(cur.text())
+            if lit is not None:
+                return _expand_template_text(lit, consts) if is_t else lit
+        return ""
+
+    if is_kotlin:
+        for arg in args_node.children():
+            if arg.kind() != "value_argument":
+                continue
+            named = [c for c in arg.children() if c.is_named()]
+            has_eq = any(not c.is_named() and c.text() == "=" for c in arg.children())
+            if has_eq and len(named) >= 2:
+                kname = named[0].text().strip()
+                if kname not in ("value", "path"):
+                    continue
+                val = _unpack_val(named[-1])
+                if val:
+                    return val
+            elif named:
+                val = _unpack_val(named[-1])
+                if val:
+                    return val
+        return ""
+
+    for child in args_node.children():
+        if not child.is_named():
+            continue
+        if child.kind() == "element_value_pair":
+            k_n = child.field("key")
+            v_n = child.field("value")
+            if k_n is not None and v_n is not None and k_n.text().strip() in ("value", "path"):
+                val = _unpack_val(v_n)
+                if val:
+                    return val
+        elif child.kind() in ("string_literal", "element_value_array_initializer"):
+            val = _unpack_val(child)
+            if val:
+                return val
+    return ""
 
 
 def _extract_polyglot_http_endpoints(
@@ -507,24 +386,7 @@ def _extract_polyglot_http_endpoints(
             ".cts",
         ) and not _TS_HTTP_ENDPOINT_HINT_RE.search(content):
             return []
-        if (
-            suffix == ".go"
-            and "HandleFunc" not in content
-            and ".GET(" not in content
-            and ".POST(" not in content
-            and ".PUT(" not in content
-            and ".PATCH(" not in content
-            and ".DELETE(" not in content
-            and ".HEAD(" not in content
-            and ".OPTIONS(" not in content
-            and ".Get(" not in content
-            and ".Post(" not in content
-            and ".Put(" not in content
-            and ".Patch(" not in content
-            and ".Delete(" not in content
-            and ".Head(" not in content
-            and ".Options(" not in content
-        ):
+        if suffix == ".go" and "HandleFunc" not in content and not any(f".{v}(" in content for v in _GO_HTTP_VERBS):
             return []
         if suffix == ".rs" and ".route(" not in content and "#[" not in content:
             return []
@@ -533,20 +395,19 @@ def _extract_polyglot_http_endpoints(
         if suffix in (".cs", ".csx") and "Http" not in content and ".Map" not in content:
             return []
 
-    cleaned = blank_comments_outside_strings(content, suffix)
-    if suffix == ".py":
-        cleaned = _blank_python_docstrings(cleaned)
-    consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
+    sg_root = _parse_sg_root(content, suffix)
+    if sg_root is None:
+        return []
+
+    consts, helpers, clients = _collect_intra_file_url_env(content, suffix, root=sg_root)
     struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
     results: list[CodeSymbol] = []
     seen: set[tuple[str, int]] = set()
 
-    def _emit(method: str, norm_path: str, raw_sig: str, offset: int, end_offset: int | None = None) -> None:
+    def _emit_lines(method: str, norm_path: str, raw_sig: str, line_start: int, line_end: int) -> None:
         verb = method.upper().strip()
         if verb not in _HTTP_METHODS or not norm_path:
             return
-        line_start = cleaned.count("\n", 0, offset) + 1
-        line_end = cleaned.count("\n", 0, end_offset) + 1 if end_offset is not None else line_start
         sym_name = f"{verb} {norm_path}"
         if (sym_name, line_start) in seen:
             return
@@ -563,6 +424,10 @@ def _extract_polyglot_http_endpoints(
             )
         )
 
+    def _emit_node(method: str, norm_path: str, raw_sig: str, ast_node: Any) -> None:
+        rng = ast_node.range()
+        _emit_lines(method, norm_path, raw_sig, rng.start.line + 1, rng.end.line + 1)
+
     # 1. Next.js App Router: app/**/route.{ts,tsx,js,jsx,mjs}
     m_next = _NEXT_APP_ROUTE_RE.search(rel_posix)
     if m_next:
@@ -572,190 +437,251 @@ def _extract_polyglot_http_endpoints(
             if seg and not (seg.startswith("(") and seg.endswith(")")) and not seg.startswith("@")
         ]
         next_path = normalize_http_route_path("/" + "/".join(raw_segs))
-        for m_exp in re.finditer(
-            r"\bexport\s+(?:async\s+)?(?:function|const|let)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b",
-            cleaned,
-        ):
-            _emit(m_exp.group(1), next_path, f"/{'/'.join(raw_segs)}", m_exp.start(), m_exp.end())
+        raw_sig = f"/{'/'.join(raw_segs)}"
+        for exp in sg_root.find_all(kind="export_statement"):
+            for child in exp.children():
+                ck = child.kind()
+                if ck == "function_declaration":
+                    n_node = child.field("name")
+                    if n_node is not None and n_node.text().strip() in _HTTP_METHODS:
+                        _emit_node(n_node.text().strip(), next_path, raw_sig, exp)
+                elif ck in ("lexical_declaration", "variable_declaration"):
+                    for decl in child.find_all(kind="variable_declarator"):
+                        n_node = decl.field("name")
+                        if n_node is not None and n_node.text().strip() in _HTTP_METHODS:
+                            _emit_node(n_node.text().strip(), next_path, raw_sig, exp)
         return results
 
     # 2. Python: FastAPI / APIRouter, Flask / Blueprint, Starlette Route
     if suffix == ".py":
         router_prefixes: dict[str, str] = {}
-        for m_r in re.finditer(
-            r"([A-Za-z_][A-Za-z0-9_.]*)(?:\s*:\s*[^=\n]+)?\s*=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?:APIRouter|Blueprint)\s*\(",
-            cleaned,
-        ):
-            args_txt, _ = _extract_balanced_call_args(cleaned, m_r.end() - 1)
-            m_pref = re.search(r"(?:url_)?prefix\s*=\s*(\"[^\"]+\"|'[^']+')", args_txt)
-            r_key = m_r.group(1)
-            pref_val = m_pref.group(1).strip("\"'") if m_pref else ""
-            router_prefixes[r_key] = pref_val
+        for assign in sg_root.find_all(kind="assignment"):
+            left = assign.field("left")
+            right = assign.field("right")
+            if left is None or right is None or right.kind() != "call":
+                continue
+            fn = right.field("function")
+            args_n = right.field("arguments")
+            if fn is None or args_n is None:
+                continue
+            if fn.text().rsplit(".", 1)[-1].strip() not in ("APIRouter", "Blueprint"):
+                continue
+            _, kw_args = _extract_py_call_pos_and_kw(args_n)
+            pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
+            pref_lit = _unquote_str_token(pref_n.text())[0] if pref_n is not None else ""
+            r_key = re.sub(r"\s+", "", left.text())
+            router_prefixes[r_key] = pref_lit or ""
             if "." in r_key:
-                router_prefixes.setdefault(r_key.rsplit(".", 1)[-1], pref_val)
-        for m_inc in re.finditer(r"\.(?:include_router|register_blueprint)\s*\(", cleaned):
-            args_txt, _ = _extract_balanced_call_args(cleaned, m_inc.end() - 1)
-            args = _split_top_level_args(args_txt)
-            if args:
-                rname = args[0].strip()
-                m_pref = re.search(r"(?:url_)?prefix\s*=\s*(\"[^\"]+\"|'[^']+')", args_txt)
-                if m_pref and rname in router_prefixes:
-                    inc_p = m_pref.group(1).strip("\"'").rstrip("/")
+                router_prefixes.setdefault(r_key.rsplit(".", 1)[-1], pref_lit or "")
+
+        for call in sg_root.find_all(kind="call"):
+            fn = call.field("function")
+            args_n = call.field("arguments")
+            if fn is None or fn.kind() != "attribute" or args_n is None:
+                continue
+            attr_n = fn.field("attribute")
+            if attr_n is None or attr_n.text().strip() not in ("include_router", "register_blueprint"):
+                continue
+            pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+            r_node = kw_args.get("router") or (pos_args[0] if pos_args else None)
+            pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
+            if r_node is not None and pref_n is not None:
+                rname = re.sub(r"\s+", "", r_node.text())
+                inc_lit, _ = _unquote_str_token(pref_n.text())
+                if inc_lit and rname in router_prefixes:
+                    inc_p = inc_lit.rstrip("/")
                     sub_p = router_prefixes[rname].lstrip("/")
                     router_prefixes[rname] = f"{inc_p}/{sub_p}".rstrip("/") if sub_p else inc_p
 
-        def _resolve_py_route_path(call_args: list[str], prefix: str) -> tuple[str, str]:
-            path_expr = ""
-            for arg in call_args:
-                m_kw = re.match(r"^path\s*=\s*(.+)$", arg.strip(), re.DOTALL)
-                if m_kw:
-                    path_expr = m_kw.group(1).strip()
-                    break
-            if not path_expr and call_args and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=", call_args[0].strip()):
-                path_expr = call_args[0].strip()
-            if not path_expr:
+        def _resolve_py_route_path(pos_args: list[Any], kw_args: dict[str, Any], prefix: str) -> tuple[str, str]:
+            path_node = kw_args.get("path") or (pos_args[0] if pos_args else None)
+            if path_node is None:
                 return "", ""
-            lit, is_t = _unquote_str_token(path_expr)
+            raw_txt = path_node.text().strip()
+            lit, is_t = _unquote_str_token(raw_txt)
             if lit is not None and not is_t:
                 return _join_http_paths(prefix, lit), lit
-            resolved = _eval_url_expr(path_expr, consts, {}, base_prefix=prefix)
-            return resolved, path_expr
+            resolved = _eval_url_node(path_node, consts, {}, base_prefix=prefix)
+            return resolved, raw_txt
 
-        def _extract_py_methods(args_text: str) -> list[str]:
-            m_methods = re.search(r"methods\s*=\s*[\[\(\{]([^\]\)\}]+)[\]\)\}]", args_text)
-            verbs = re.findall(r"[\"']([A-Za-z]+)[\"']", m_methods.group(1)) if m_methods else []
+        def _extract_py_methods(kw_args: dict[str, Any]) -> list[str]:
+            meth_node = kw_args.get("methods")
+            if meth_node is None:
+                return ["GET"]
+            verbs: list[str] = []
+            for str_n in meth_node.find_all(kind="string"):
+                lit, _ = _unquote_str_token(str_n.text())
+                if lit and lit.strip().isalpha():
+                    verbs.append(lit.strip())
             return verbs or ["GET"]
 
-        for m_dec in re.finditer(
-            r"@([A-Za-z_][A-Za-z0-9_.]*)\.(get|post|put|patch|delete|options|head|route|api_route)\s*\(",
-            cleaned,
-        ):
-            obj, verb_or_route = m_dec.group(1), m_dec.group(2).lower()
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_dec.end() - 1)
-            args = _split_top_level_args(args_txt)
-            if not args:
+        seen_dec_calls: set[tuple[int, int]] = set()
+        for dec in sg_root.find_all(kind="decorator"):
+            call_n = next((c for c in dec.children() if c.kind() == "call"), None)
+            if call_n is None:
                 continue
+            fn = call_n.field("function")
+            args_n = call_n.field("arguments")
+            if fn is None or fn.kind() != "attribute" or args_n is None or not _has_closing_paren(args_n):
+                continue
+            obj_n = fn.field("object")
+            attr_n = fn.field("attribute")
+            if obj_n is None or attr_n is None:
+                continue
+            verb_or_route = attr_n.text().strip().lower()
+            if verb_or_route not in _PY_ROUTE_DECORATOR_VERBS:
+                continue
+            seen_dec_calls.add((call_n.range().start.index, call_n.range().end.index))
+            obj = re.sub(r"\s+", "", obj_n.text())
+            pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
             prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
-            full_path, raw_p = _resolve_py_route_path(args, prefix)
+            full_path, raw_p = _resolve_py_route_path(pos_args, kw_args, prefix)
             if not full_path:
                 continue
             if verb_or_route in ("route", "api_route"):
-                for v in _extract_py_methods(args_txt):
-                    _emit(v, full_path, raw_p, m_dec.start(), close_idx)
+                for v in _extract_py_methods(kw_args):
+                    _emit_node(v, full_path, raw_p, dec)
             else:
-                _emit(verb_or_route, full_path, raw_p, m_dec.start(), close_idx)
+                _emit_node(verb_or_route, full_path, raw_p, dec)
 
-        for m_add in re.finditer(
-            r"(?<![.\w])([A-Za-z_][A-Za-z0-9_.]*)\.(?:add_api_route|add_route)\s*\(",
-            cleaned,
-        ):
-            obj = m_add.group(1)
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_add.end() - 1)
-            args = _split_top_level_args(args_txt)
-            if not args:
+        for call in sg_root.find_all(kind="call"):
+            if (call.range().start.index, call.range().end.index) in seen_dec_calls:
                 continue
-            prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
-            full_path, raw_p = _resolve_py_route_path(args, prefix)
-            if not full_path:
+            fn = call.field("function")
+            args_n = call.field("arguments")
+            if fn is None or args_n is None or not _has_closing_paren(args_n):
                 continue
-            for v in _extract_py_methods(args_txt):
-                _emit(v, full_path, raw_p, m_add.start(), close_idx)
-
-        for m_st in re.finditer(r"\bRoute\s*\(", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_st.end() - 1)
-            args = _split_top_level_args(args_txt)
-            if len(args) >= 2:
-                norm_p, raw_p = _resolve_py_route_path(args, "")
-                if norm_p:
-                    for v in _extract_py_methods(args_txt):
-                        _emit(v, norm_p, raw_p, m_st.start(), close_idx)
+            if fn.kind() == "attribute":
+                obj_n = fn.field("object")
+                attr_n = fn.field("attribute")
+                if obj_n is None or attr_n is None:
+                    continue
+                aname = attr_n.text().strip()
+                if aname in ("add_api_route", "add_route"):
+                    obj = re.sub(r"\s+", "", obj_n.text())
+                    pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+                    prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
+                    full_path, raw_p = _resolve_py_route_path(pos_args, kw_args, prefix)
+                    if full_path:
+                        for v in _extract_py_methods(kw_args):
+                            _emit_node(v, full_path, raw_p, call)
+                    continue
+            short_fn = fn.text().rsplit(".", 1)[-1].strip()
+            if short_fn == "Route":
+                pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+                if len(pos_args) + len(kw_args) >= 2:
+                    norm_p, raw_p = _resolve_py_route_path(pos_args, kw_args, "")
+                    if norm_p:
+                        for v in _extract_py_methods(kw_args):
+                            _emit_node(v, norm_p, raw_p, call)
         return results
 
     # 3. TS/JS: NestJS Controllers + Express / Fastify / Hono / Koa
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
+        all_ts_consts = _collect_all_ts_string_consts(sg_root, consts)
 
-        def _resolve_nest_str_expr(raw_expr: str) -> str:
-            expr = raw_expr.strip()
-            if not expr:
+        def _resolve_nest_node(expr_node: Any) -> str:
+            cur = _unwrap_ts_expr_node(expr_node)
+            if cur is None:
                 return ""
-            lit, is_t = _unquote_str_token(expr)
+            if cur.kind() == "array":
+                items = [c for c in cur.children() if c.is_named()]
+                if not items:
+                    return ""
+                cur = _unwrap_ts_expr_node(items[0])
+                if cur is None:
+                    return ""
+            raw_t = cur.text().strip()
+            lit, is_t = _unquote_str_token(raw_t)
             if lit is not None:
-                return _expand_template_text(lit, consts) if is_t else lit
-            if expr in consts:
-                return consts[expr]
-            if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", expr):
-                m_loc = re.search(
-                    rf"\b(?:const|let|var)\s+{re.escape(expr)}\s*(?::[^=\n]+)?=\s*(`[^`]*`|\"[^\n\"]*\"|'[^\n']*')",
-                    cleaned,
-                )
-                if m_loc:
-                    loc_lit, loc_is_t = _unquote_str_token(m_loc.group(1))
-                    if loc_lit is not None:
-                        return _expand_template_text(loc_lit, consts) if loc_is_t else loc_lit
-            return _eval_url_expr(expr, consts, helpers, "")
+                return _expand_template_text(lit, all_ts_consts) if is_t else lit
+            if raw_t in all_ts_consts:
+                return all_ts_consts[raw_t]
+            return _eval_url_node(cur, all_ts_consts, helpers, "")
 
-        ts_class_syms = [s for s in struct_syms if s.kind == "class"]
-        class_prefixes: dict[str, str] = {}
-        for cls_sym in ts_class_syms:
-            window = _extract_class_preamble(cleaned, cls_sym, ts_class_syms, is_ts=True)
-            m_ctrl = re.search(r"@Controller\s*\(", window)
-            if m_ctrl is not None:
-                raw_arg, _ = _extract_balanced_call_args(window, m_ctrl.end() - 1, is_js=True)
-                raw_arg = raw_arg.strip()
-                lit: str | None = None
-                if not raw_arg:
-                    lit = ""
-                elif raw_arg.startswith("{"):
-                    path_expr = _extract_js_object_prop_value(raw_arg, "path")
-                    if path_expr:
-                        if path_expr.startswith("[") and path_expr.endswith("]"):
-                            arr_items = _split_top_level_args(path_expr[1:-1], is_js=True)
-                            path_expr = arr_items[0].strip() if arr_items else ""
-                        if path_expr:
-                            lit = _resolve_nest_str_expr(path_expr)
-                else:
-                    if raw_arg.startswith("[") and raw_arg.endswith("]"):
-                        arr_items = _split_top_level_args(raw_arg[1:-1], is_js=True)
-                        raw_arg = arr_items[0].strip() if arr_items else ""
-                    lit = _resolve_nest_str_expr(raw_arg)
-                class_prefixes[cls_sym.name] = lit or ""
+        ts_cls_kinds = (
+            ("class_declaration",)
+            if suffix in (".js", ".mjs", ".cjs")
+            else ("class_declaration", "abstract_class_declaration")
+        )
+        for ck in ts_cls_kinds:
+            for cls_node in sg_root.find_all(kind=ck):
+                cdecs = _ts_class_decorators(cls_node)
+                ctrl_prefix: str | None = None
+                for dec in cdecs:
+                    dname, dargs = _ts_decorator_call_info(dec)
+                    if dname != "Controller" or dargs is None:
+                        continue
+                    if not dargs:
+                        ctrl_prefix = ""
+                    else:
+                        first_a = _unwrap_ts_expr_node(dargs[0])
+                        if first_a is not None and first_a.kind() == "object":
+                            p_val = _extract_js_object_prop_node(first_a, "path")
+                            ctrl_prefix = _resolve_nest_node(p_val) if p_val is not None else ""
+                        else:
+                            ctrl_prefix = _resolve_nest_node(dargs[0])
+                    break
+                if ctrl_prefix is None:
+                    continue
+                for _mnode, mdecs in _ts_class_method_decorator_groups(cls_node):
+                    for dec in mdecs:
+                        dname, dargs = _ts_decorator_call_info(dec)
+                        if dargs is None or dname.upper() not in _HTTP_METHODS:
+                            continue
+                        sub_path = _resolve_nest_node(dargs[0]) if dargs else ""
+                        full_p = _join_http_paths(ctrl_prefix, sub_path)
+                        _emit_node(dname, full_p, sub_path or "/", dec)
 
-        for m_nest in re.finditer(r"@(Get|Post|Put|Patch|Delete|Options|Head)\s*\(", cleaned):
-            raw_sub_inner, close_idx = _extract_balanced_call_args(cleaned, m_nest.end() - 1, is_js=True)
-            if close_idx == -1:
-                continue
-            line_no = cleaned.count("\n", 0, m_nest.start()) + 1
-            parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
-            if parent_cls and parent_cls in class_prefixes:
-                raw_sub = raw_sub_inner.strip()
-                if raw_sub.startswith("[") and raw_sub.endswith("]"):
-                    arr_items = _split_top_level_args(raw_sub[1:-1], is_js=True)
-                    raw_sub = arr_items[0].strip() if arr_items else ""
-                sub_path = _resolve_nest_str_expr(raw_sub) if raw_sub else ""
-                full_p = _join_http_paths(class_prefixes[parent_cls], sub_path)
-                _emit(m_nest.group(1), full_p, sub_path or "/", m_nest.start(), close_idx)
-
+        # Router mounts (Hono .basePath & Express/Hono app.use/app.route)
         router_mounts: dict[str, str] = {}
-        for m_hono in re.finditer(
-            r"(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*new\s+Hono[^\n;]*?\.basePath\s*\(\s*(\"[^\"]+\"|'[^']+')\s*\)",
-            cleaned,
-        ):
-            router_mounts[m_hono.group(1)] = m_hono.group(2).strip("\"'")
-        for m_use in re.finditer(
-            r"\b[A-Za-z_$][A-Za-z0-9_$]*\.(?:use|route)\s*\(\s*(\"[^\"]+\"|'[^']+')\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)",
-            cleaned,
-        ):
-            router_mounts[m_use.group(2)] = m_use.group(1).strip("\"'")
-
-        for m_ex in re.finditer(
-            r"\.(get|post|put|patch|delete|options|head)\s*(?=[<(])",
-            cleaned,
-        ):
-            verb = m_ex.group(1)
-            pos = _skip_ts_generic_args(cleaned, m_ex.end())
-            if pos < 0 or pos >= len(cleaned) or cleaned[pos] != "(":
+        for decl in sg_root.find_all(kind="variable_declarator"):
+            n_node = decl.field("name")
+            v_node = decl.field("value")
+            if n_node is None or v_node is None or n_node.kind() != "identifier" or v_node.kind() != "call_expression":
                 continue
-            recv = _resolve_ts_chain_receiver(cleaned, m_ex.start())
+            fn = v_node.field("function")
+            args_n = v_node.field("arguments")
+            if fn is None or fn.kind() != "member_expression" or args_n is None:
+                continue
+            prop = fn.field("property")
+            if prop is None or prop.text().strip() != "basePath":
+                continue
+            if "Hono" not in fn.field("object").text():
+                continue
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if arg_nodes:
+                lit, _ = _unquote_str_token(arg_nodes[0].text())
+                if lit:
+                    router_mounts[n_node.text().strip()] = lit
+
+        for call in sg_root.find_all(kind="call_expression"):
+            fn = call.field("function")
+            args_n = call.field("arguments")
+            if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
+                continue
+            prop = fn.field("property")
+            if prop is None:
+                continue
+            pname = prop.text().strip()
+            if pname in ("use", "route"):
+                arg_nodes = [c for c in args_n.children() if c.is_named()]
+                if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
+                    lit, _ = _unquote_str_token(arg_nodes[0].text())
+                    if lit:
+                        router_mounts[arg_nodes[1].text().strip()] = lit
+                continue
+            if pname not in _TS_HTTP_VERBS_LOWER:
+                continue
+            if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
+                continue
+            call_start = call.range().start.index
+            if call_start > 0 and content[:call_start].rstrip().endswith("."):
+                continue
+            type_args = call.field("type_arguments")
+            if type_args is not None and type_args.find(kind="ERROR") is not None:
+                continue
+            recv = _resolve_ts_ast_receiver(fn.field("object"))
             if recv is None:
                 continue
             full_obj, leaf_obj = recv
@@ -766,141 +692,197 @@ def _extract_polyglot_http_endpoints(
                 or leaf_obj in _TS_NON_ROUTER_RECEIVERS
             ):
                 continue
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, pos, is_js=True)
-            args = _split_top_level_args(args_txt, is_js=True)
-            if len(args) < 2 or args[-1].lstrip().startswith("{"):
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if len(arg_nodes) < 2:
+                continue
+            last_arg = _unwrap_ts_expr_node(arg_nodes[-1])
+            if last_arg is not None and last_arg.kind() == "object":
                 continue
             mount_pref = router_mounts.get(full_obj) or router_mounts.get(leaf_obj, "")
-            raw_p = _eval_url_expr(args[0], consts, helpers, mount_pref)
+            raw_p = _eval_url_node(arg_nodes[0], consts, helpers, mount_pref)
             if raw_p:
-                lit, _ = _unquote_str_token(args[0])
-                _emit(verb, raw_p, lit or args[0].strip(), m_ex.start(), close_idx)
+                lit, _ = _unquote_str_token(arg_nodes[0].text())
+                _emit_node(pname, raw_p, lit or arg_nodes[0].text().strip(), call)
         return results
 
     # 4. Go: net/http HandleFunc, Gin, Echo, Chi
     if suffix == ".go":
         go_groups: dict[str, str] = {}
-        for m_grp in re.finditer(
-            r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*([A-Za-z_][A-Za-z0-9_]*)\.Group\s*\(\s*\"([^\"]+)\"",
-            cleaned,
-        ):
-            parent_p = go_groups.get(m_grp.group(2), "")
-            go_groups[m_grp.group(1)] = _join_http_paths(parent_p, m_grp.group(3))
-        for m_hf in re.finditer(r"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)?HandleFunc\s*\(\s*\"([^\"]+)\"", cleaned):
-            pat = m_hf.group(1).strip()
-            m_verb = re.match(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(.+)$", pat)
-            verb, route_p = (m_verb.group(1), m_verb.group(2)) if m_verb else ("GET", pat)
-            _emit(verb, normalize_http_route_path(route_p), pat, m_hf.start(), m_hf.end())
-        for m_ge in re.finditer(
-            r"\b([A-Za-z_][A-Za-z0-9_]*)\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Get|Post|Put|Patch|Delete|Head|Options)\s*\(",
-            cleaned,
-        ):
-            obj, verb = m_ge.group(1), m_ge.group(2)
+        for assign_kind in ("short_var_declaration", "assignment_statement", "var_spec"):
+            for stmt in sg_root.find_all(kind=assign_kind):
+                left = stmt.field("left") or stmt.field("name")
+                right = stmt.field("right") or stmt.field("value")
+                if left is None or right is None:
+                    continue
+                lhs_ident = left.find(kind="identifier") if left.kind() != "identifier" else left
+                call_n = right.find(kind="call_expression") if right.kind() != "call_expression" else right
+                if lhs_ident is None or call_n is None:
+                    continue
+                fn = call_n.field("function")
+                args_n = call_n.field("arguments")
+                if fn is None or fn.kind() != "selector_expression" or args_n is None:
+                    continue
+                fld = fn.field("field")
+                opnd = fn.field("operand")
+                if fld is None or opnd is None or fld.text().strip() != "Group":
+                    continue
+                arg_nodes = [c for c in args_n.children() if c.is_named()]
+                if arg_nodes:
+                    lit, _ = _unquote_str_token(arg_nodes[0].text())
+                    if lit:
+                        parent_p = go_groups.get(opnd.text().strip(), "")
+                        go_groups[lhs_ident.text().strip()] = _join_http_paths(parent_p, lit)
+
+        for call in sg_root.find_all(kind="call_expression"):
+            fn = call.field("function")
+            args_n = call.field("arguments")
+            if fn is None or args_n is None or not _has_closing_paren(args_n):
+                continue
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if not arg_nodes:
+                continue
+            if (fn.kind() == "identifier" and fn.text().strip() == "HandleFunc") or (
+                fn.kind() == "selector_expression"
+                and fn.field("field") is not None
+                and fn.field("field").text().strip() == "HandleFunc"
+            ):
+                pat, _ = _unquote_str_token(arg_nodes[0].text())
+                if pat:
+                    pat = pat.strip()
+                    m_verb = _GO_HANDLE_VERB_RE.match(pat)
+                    verb, route_p = (m_verb.group(1), m_verb.group(2)) if m_verb else ("GET", pat)
+                    _emit_node(verb, normalize_http_route_path(route_p), pat, call)
+                continue
+            if fn.kind() != "selector_expression":
+                continue
+            opnd = fn.field("operand")
+            fld = fn.field("field")
+            if opnd is None or fld is None:
+                continue
+            verb = fld.text().strip()
+            if verb not in _GO_HTTP_VERBS:
+                continue
+            obj = opnd.text().strip()
             if obj not in go_groups and obj in _GO_NON_ROUTER_RECEIVERS:
                 continue
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_ge.end() - 1)
-            if close_idx == -1:
+            if len(arg_nodes) < 2:
                 continue
-            args = _split_top_level_args(args_txt)
-            if len(args) < 2:
-                continue
-            raw_p, _ = _unquote_str_token(args[0])
-            if raw_p is None:
-                continue
-            if raw_p.startswith(("http://", "https://")):
+            raw_p, _ = _unquote_str_token(arg_nodes[0].text())
+            if raw_p is None or raw_p.startswith(("http://", "https://")):
                 continue
             if not raw_p.startswith("/") and obj not in go_groups:
                 continue
-            # Reject client calls whose second argument is a string literal (e.g. contentType in http.Post)
-            if _unquote_str_token(args[1])[0] is not None:
+            if _unquote_str_token(arg_nodes[1].text())[0] is not None:
                 continue
-            _emit(verb, _join_http_paths(go_groups.get(obj, ""), raw_p), raw_p, m_ge.start(), close_idx)
+            _emit_node(verb, _join_http_paths(go_groups.get(obj, ""), raw_p), raw_p, call)
         return results
 
     # 5. Rust: axum Router::route & actix-web attributes
     if suffix == ".rs":
-        for m_act in re.finditer(
-            r"#\[\s*(?:actix_web\s*::\s*)?(get|post|put|patch|delete|head|options)\s*\(\s*\"([^\"]+)\"",
-            cleaned,
-        ):
-            _emit(m_act.group(1), normalize_http_route_path(m_act.group(2)), m_act.group(2), m_act.start(), m_act.end())
-        for m_rt in re.finditer(r"\.route\s*\(", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_rt.end() - 1)
-            args = _split_top_level_args(args_txt)
-            if len(args) >= 2:
-                raw_p, _ = _unquote_str_token(args[0])
+        for attr_item in sg_root.find_all(kind="attribute_item"):
+            attr = next((c for c in attr_item.children() if c.kind() == "attribute"), None)
+            if attr is None:
+                continue
+            name_node = next(
+                (c for c in attr.children() if c.kind() in ("identifier", "scoped_identifier")),
+                None,
+            )
+            tt = next((c for c in attr.children() if c.kind() == "token_tree"), None)
+            if name_node is None or tt is None:
+                continue
+            short = name_node.text().rsplit("::", 1)[-1].strip().lower()
+            if short not in _TS_HTTP_VERBS_LOWER:
+                continue
+            str_lit = tt.find(kind="string_literal")
+            if str_lit is not None:
+                raw_p, _ = _unquote_str_token(str_lit.text())
                 if raw_p:
-                    verbs = re.findall(
-                        r"\b(?:axum::routing::|routing::)?(get|post|put|patch|delete|head|options)\s*\(",
-                        args[1],
-                    )
-                    for v in verbs or ["GET"]:
-                        _emit(v, normalize_http_route_path(raw_p), raw_p, m_rt.start(), close_idx)
+                    _emit_node(short, normalize_http_route_path(raw_p), raw_p, attr_item)
+
+        for call in sg_root.find_all(kind="call_expression"):
+            fn = call.field("function")
+            args_n = call.field("arguments")
+            if fn is None or fn.kind() != "field_expression" or args_n is None or not _has_closing_paren(args_n):
+                continue
+            fld = fn.field("field")
+            if fld is None or fld.text().strip() != "route":
+                continue
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if len(arg_nodes) < 2:
+                continue
+            raw_p, _ = _unquote_str_token(arg_nodes[0].text())
+            if not raw_p:
+                continue
+            verbs: list[str] = []
+            for sub_call in [arg_nodes[1], *arg_nodes[1].find_all(kind="call_expression")]:
+                if sub_call.kind() != "call_expression":
+                    continue
+                sfn = sub_call.field("function")
+                if sfn is None:
+                    continue
+                if sfn.kind() == "field_expression":
+                    sfld = sfn.field("field")
+                    v = sfld.text().strip().lower() if sfld is not None else ""
+                else:
+                    v = sfn.text().rsplit("::", 1)[-1].strip().lower()
+                if v in _TS_HTTP_VERBS_LOWER:
+                    verbs.append(v)
+            for v in list(dict.fromkeys(verbs)) or ["GET"]:
+                _emit_node(v, normalize_http_route_path(raw_p), raw_p, call)
         return results
 
     # 6. Java / Kotlin: Spring @RequestMapping + @GetMapping/@PostMapping/...
     if suffix in (".java", ".kt", ".kts"):
+        is_kotlin = suffix in (".kt", ".kts")
+        cls_kinds = (
+            ("class_declaration",)
+            if is_kotlin
+            else ("class_declaration", "record_declaration", "interface_declaration")
+        )
+        meth_kind = "function_declaration" if is_kotlin else "method_declaration"
 
-        def _extract_spring_mapping_path(args_s: str) -> str:
-            for arg in _split_top_level_args(args_s):
-                item = arg.strip()
-                if not item:
-                    continue
-                m_named = _NAMED_ARG_RE.match(item)
-                if m_named:
-                    if m_named.group(1) not in ("value", "path"):
-                        continue
-                    item = m_named.group(2).strip()
-                if len(item) >= 2 and ((item[0] == "{" and item[-1] == "}") or (item[0] == "[" and item[-1] == "]")):
-                    inner_items = _split_top_level_args(item[1:-1])
-                    item = inner_items[0].strip() if inner_items else ""
-                lit, is_t = _unquote_str_token(item)
-                if lit is not None:
-                    return _expand_template_text(lit, consts) if is_t else lit
-            return ""
-
-        java_class_syms = [s for s in struct_syms if s.kind == "class"]
         cls_prefixes: dict[str, str] = {}
-        for cls_sym in java_class_syms:
-            win = _extract_class_preamble(cleaned, cls_sym, java_class_syms, is_ts=False)
-            m_rm = re.search(r"@RequestMapping\s*\(", win)
-            if m_rm:
-                rm_args, _ = _extract_balanced_call_args(win, m_rm.end() - 1)
-                cls_prefixes[cls_sym.name] = _extract_spring_mapping_path(rm_args)
+        for ck in cls_kinds:
+            for cls_node in sg_root.find_all(kind=ck):
+                name_n = cls_node.field("name") or next(
+                    (
+                        c
+                        for c in cls_node.children()
+                        if c.kind() in ("type_identifier", "identifier", "simple_identifier")
+                    ),
+                    None,
+                )
+                if name_n is None:
+                    continue
+                cname = name_n.text().strip()
+                for ann in _jvm_direct_annotations(cls_node):
+                    short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
+                    if short == "RequestMapping" and args_n is not None:
+                        cls_prefixes[cname] = _extract_spring_mapping_path_from_node(
+                            args_n, consts, is_kotlin=is_kotlin
+                        )
 
-        for m_sp in re.finditer(r"@(Get|Post|Put|Patch|Delete)Mapping\b", cleaned):
-            line_no = cleaned.count("\n", 0, m_sp.start()) + 1
-            parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
-            m_open = re.match(r"\s*\(", cleaned[m_sp.end() :])
-            if m_open:
-                args_s, end_idx = _extract_balanced_call_args(cleaned, m_sp.end() + m_open.end() - 1)
-                if end_idx == -1:
-                    end_idx = m_sp.end()
-            else:
-                args_s, end_idx = "", m_sp.end()
-            sub_p = _extract_spring_mapping_path(args_s)
-            full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-            _emit(m_sp.group(1), full_p, sub_p or "/", m_sp.start(), end_idx)
-
-        for m_rm in re.finditer(r"@RequestMapping\s*\(", cleaned):
-            args_s, end_idx = _extract_balanced_call_args(cleaned, m_rm.end() - 1)
-            if end_idx == -1:
-                continue
-            methods = list(
-                dict.fromkeys(re.findall(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)", args_s))
-            )
-            if not methods:
-                continue
-            line_no = cleaned.count("\n", 0, m_rm.start()) + 1
-            parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
-            sub_p = _extract_spring_mapping_path(args_s)
-            full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-            for meth in methods:
-                _emit(meth, full_p, sub_p or "/", m_rm.start(), end_idx)
+        for mnode in sg_root.find_all(kind=meth_kind):
+            parent_cls = _enclosing_parent_at_line(struct_syms, mnode.range().start.line + 1)
+            for ann in _jvm_direct_annotations(mnode):
+                short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
+                m_sp = _SPRING_MAPPING_VERB_RE.match(short)
+                if m_sp is not None:
+                    sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                    full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
+                    _emit_node(m_sp.group(1), full_p, sub_p or "/", ann)
+                elif short == "RequestMapping" and args_n is not None:
+                    methods = list(dict.fromkeys(_SPRING_REQ_METHOD_RE.findall(args_n.text())))
+                    if not methods:
+                        continue
+                    sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                    full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
+                    for meth in methods:
+                        _emit_node(meth, full_p, sub_p or "/", ann)
         return results
 
     # 7. C# ASP.NET Core: [Route] + [HttpGet]/[HttpPost] + Minimal APIs MapGet/MapPost
-    for ep in _extract_aspnet_core_endpoints(cleaned, struct_syms):
+    for ep in _extract_aspnet_core_endpoints(content, struct_syms, root=sg_root):
         if (f"{ep.method} {ep.path}", ep.line_start) in seen:
             continue
         seen.add((f"{ep.method} {ep.path}", ep.line_start))
@@ -933,9 +915,8 @@ def extract_http_endpoints_with_metadata(
     if suffix in (".cs", ".csx"):
         if "Http" not in content and ".Map" not in content:
             return []
-        cleaned = blank_comments_outside_strings(content, suffix)
         struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
-        return _extract_aspnet_core_endpoints(cleaned, struct_syms, base_controllers=base_controllers)
+        return _extract_aspnet_core_endpoints(content, struct_syms, base_controllers=base_controllers)
 
     struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
     syms = _extract_polyglot_http_endpoints(indexer, p, content, _symbols=struct_syms)
@@ -956,15 +937,12 @@ def extract_http_endpoints_with_metadata(
         )
     if not out:
         return out
-    cleaned = blank_comments_outside_strings(content, suffix)
-    if suffix == ".py":
-        cleaned = _blank_python_docstrings(cleaned)
     if suffix in (".java", ".kt", ".kts"):
-        return _enrich_spring_endpoint_auth(cleaned, struct_syms, out)
+        return _enrich_spring_endpoint_auth(content, struct_syms, out, suffix=suffix)
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
-        return _enrich_nestjs_endpoint_auth(cleaned, struct_syms, out)
+        return _enrich_nestjs_endpoint_auth(content, struct_syms, out, suffix=suffix)
     if suffix == ".py":
-        return _enrich_fastapi_endpoint_auth(cleaned, out)
+        return _enrich_fastapi_endpoint_auth(content, out)
     return out
 
 
@@ -992,29 +970,24 @@ def _extract_polyglot_http_requests(
     seen: set[tuple[str, int]] = set()
 
     for block_text, line_offset in blocks:
-        cleaned = blank_comments_outside_strings(
-            block_text,
-            suffix,
-            rust_lifetimes=False,
-        )
-        if suffix == ".py":
-            cleaned = _blank_python_docstrings(cleaned)
-        consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
+        sg_root = _parse_sg_root(block_text, suffix)
+        if sg_root is None:
+            continue
+        consts, helpers, clients = _collect_intra_file_url_env(block_text, suffix, root=sg_root)
 
         def _emit_req(
             method: str,
             norm_path: str,
             raw_sig: str,
-            offset: int,
-            end_offset: int | None = None,
+            ast_node: Any,
             _line_offset: int = line_offset,
-            _cleaned: str = cleaned,
         ) -> None:
             verb = method.upper().strip()
             if verb not in _HTTP_METHODS or not norm_path:
                 return
-            line_start = _line_offset + _cleaned.count("\n", 0, offset) + 1
-            line_end = _line_offset + _cleaned.count("\n", 0, end_offset) + 1 if end_offset is not None else line_start
+            rng = ast_node.range()
+            line_start = _line_offset + rng.start.line + 1
+            line_end = _line_offset + rng.end.line + 1
             sym_name = f"{verb} {norm_path}"
             if (sym_name, line_start) in seen:
                 return
@@ -1032,90 +1005,46 @@ def _extract_polyglot_http_requests(
             )
 
         if suffix == ".py":
-            if not re.search(r"\b(?:requests|httpx)\b", cleaned):
-                continue
             client_names = {"requests": "", "httpx": "", **clients}
-            for m_py in re.finditer(
-                r"\b([A-Za-z_][A-Za-z0-9_]*)\.(get|post|put|patch|delete|head|options|request)\s*\(",
-                cleaned,
-            ):
-                obj, verb_or_req = m_py.group(1), m_py.group(2).lower()
-                if obj not in client_names:
+            for call in sg_root.find_all(kind="call"):
+                fn = call.field("function")
+                args_n = call.field("arguments")
+                if fn is None or fn.kind() != "attribute" or args_n is None or not _has_closing_paren(args_n):
                     continue
-                args_txt, close_idx = _extract_balanced_call_args(cleaned, m_py.end() - 1)
-                args = _split_top_level_args(args_txt)
-                if not args:
+                obj_n = fn.field("object")
+                attr_n = fn.field("attribute")
+                if obj_n is None or attr_n is None:
                     continue
-                pos_args: list[str] = []
-                kw_args: dict[str, str] = {}
-                for arg in args:
-                    m_kw = _NAMED_ARG_RE.match(arg.strip())
-                    if m_kw:
-                        kw_args[m_kw.group(1)] = m_kw.group(2).strip()
-                    else:
-                        pos_args.append(arg.strip())
+                obj = obj_n.text().strip()
+                verb_or_req = attr_n.text().strip().lower()
+                if obj not in client_names or verb_or_req not in (*_TS_HTTP_VERBS_LOWER, "request"):
+                    continue
+                pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
                 if verb_or_req == "request":
-                    meth_arg = kw_args.get("method") or (pos_args[0] if pos_args else "")
+                    meth_node = kw_args.get("method") or (pos_args[0] if pos_args else None)
                     if "url" in kw_args:
-                        url_arg = kw_args["url"]
+                        url_node = kw_args["url"]
                     elif "method" in kw_args:
-                        url_arg = pos_args[0] if pos_args else ""
+                        url_node = pos_args[0] if pos_args else None
                     else:
-                        url_arg = pos_args[1] if len(pos_args) >= 2 else ""
-                    if not meth_arg or not url_arg:
+                        url_node = pos_args[1] if len(pos_args) >= 2 else None
+                    if meth_node is None or url_node is None:
                         continue
-                    v_lit, _ = _unquote_str_token(meth_arg)
+                    v_lit, _ = _unquote_str_token(meth_node.text())
                     if not v_lit:
                         continue
                     verb = v_lit
                 else:
                     verb = verb_or_req
-                    url_arg = kw_args.get("url") or (pos_args[0] if pos_args else "")
-                    if not url_arg:
+                    url_node = kw_args.get("url") or (pos_args[0] if pos_args else None)
+                    if url_node is None:
                         continue
-                norm_p = _eval_url_expr(url_arg, consts, helpers, client_names[obj])
+                norm_p = _eval_url_node(url_node, consts, helpers, client_names[obj])
                 if norm_p:
-                    _emit_req(verb, norm_p, url_arg, m_py.start(), close_idx)
+                    _emit_req(verb, norm_p, url_node.text(), call)
             continue
 
         # TS / JS / Vue / Svelte
-        for m_f in re.finditer(r"(?<![.\w$])(?:(?:window|globalThis)\.)?fetch\s*\(", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_f.end() - 1, is_js=True)
-            args = _split_top_level_args(args_txt, is_js=True)
-            if not args:
-                continue
-            verb = "GET"
-            if len(args) >= 2:
-                raw_meth = _extract_js_object_prop_value(args[1], "method")
-                if raw_meth:
-                    verb = _extract_ts_http_method(raw_meth) or verb
-            norm_p = _eval_url_expr(args[0], consts, helpers, "")
-            if norm_p:
-                _emit_req(verb, norm_p, args[0], m_f.start(), close_idx)
-
-        for m_es in re.finditer(r"\bnew\s+(?:(?:window|globalThis)\.)?EventSource\s*\(", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_es.end() - 1, is_js=True)
-            args = _split_top_level_args(args_txt, is_js=True)
-            if args:
-                norm_p = _eval_url_expr(args[0], consts, helpers, "")
-                if norm_p:
-                    _emit_req("GET", norm_p, args[0], m_es.start(), close_idx)
-
-        for m_ax_cfg in re.finditer(r"(?<![.\w$])axios\s*\(\s*\{", cleaned):
-            open_paren = cleaned.find("(", m_ax_cfg.start())
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, open_paren, is_js=True)
-            raw_url = _extract_js_object_prop_value(args_txt, "url")
-            if raw_url:
-                raw_meth = _extract_js_object_prop_value(args_txt, "method")
-                verb = "GET"
-                if raw_meth:
-                    verb = _extract_ts_http_method(raw_meth) or verb
-                raw_base = _extract_js_object_prop_value(args_txt, "baseURL")
-                base_pref = _eval_url_expr(raw_base, consts, helpers, "") if raw_base else ""
-                norm_p = _eval_url_expr(raw_url, consts, helpers, base_pref)
-                if norm_p:
-                    _emit_req(verb, norm_p, raw_url, m_ax_cfg.start(), close_idx)
-
         ts_clients = {
             "axios": "",
             "ky": "",
@@ -1125,22 +1054,78 @@ def _extract_polyglot_http_requests(
             "httpClient": "",
             **clients,
         }
-        for m_cl in re.finditer(
-            r"((?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)\.(get|post|put|patch|delete|head|options)\s*(?=[<(])",
-            cleaned,
-        ):
-            obj, verb = m_cl.group(1), m_cl.group(2)
-            if obj not in ts_clients:
+
+        for new_expr in sg_root.find_all(kind="new_expression"):
+            ctor = new_expr.field("constructor")
+            args_n = new_expr.field("arguments")
+            if ctor is None or args_n is None or not _has_closing_paren(args_n):
                 continue
-            pos = _skip_ts_generic_args(cleaned, m_cl.end())
-            if pos < 0 or pos >= len(cleaned) or cleaned[pos] != "(":
+            ctor_txt = re.sub(r"\s+", "", ctor.text())
+            if ctor_txt not in ("EventSource", "window.EventSource", "globalThis.EventSource"):
                 continue
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, pos, is_js=True)
-            args = _split_top_level_args(args_txt, is_js=True)
-            if not args:
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if arg_nodes:
+                norm_p = _eval_url_node(arg_nodes[0], consts, helpers, "")
+                if norm_p:
+                    _emit_req("GET", norm_p, arg_nodes[0].text(), new_expr)
+
+        for call in sg_root.find_all(kind="call_expression"):
+            fn = call.field("function")
+            args_n = call.field("arguments")
+            if fn is None or args_n is None or not _has_closing_paren(args_n):
                 continue
-            norm_p = _eval_url_expr(args[0], consts, helpers, ts_clients[obj])
-            if norm_p:
-                _emit_req(verb, norm_p, args[0], m_cl.start(), close_idx)
+            if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
+                continue
+            call_start = call.range().start.index
+            if call_start > 0 and content[:call_start].rstrip().endswith("."):
+                continue
+            type_args = call.field("type_arguments")
+            if type_args is not None and type_args.find(kind="ERROR") is not None:
+                continue
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if not arg_nodes:
+                continue
+
+            fn_compact = re.sub(r"\s+", "", fn.text())
+            if fn_compact in ("fetch", "window.fetch", "globalThis.fetch"):
+                verb = "GET"
+                if len(arg_nodes) >= 2:
+                    meth_val = _extract_js_object_prop_node(arg_nodes[1], "method")
+                    if meth_val is not None:
+                        verb = _extract_ts_http_method_from_node(meth_val) or verb
+                norm_p = _eval_url_node(arg_nodes[0], consts, helpers, "")
+                if norm_p:
+                    _emit_req(verb, norm_p, arg_nodes[0].text(), call)
+                continue
+
+            if fn_compact == "axios":
+                cfg_obj = _unwrap_ts_expr_node(arg_nodes[0])
+                if cfg_obj is not None and cfg_obj.kind() == "object":
+                    url_val = _extract_js_object_prop_node(cfg_obj, "url")
+                    if url_val is not None:
+                        meth_val = _extract_js_object_prop_node(cfg_obj, "method")
+                        verb = _extract_ts_http_method_from_node(meth_val) if meth_val is not None else "GET"
+                        verb = verb or "GET"
+                        base_val = _extract_js_object_prop_node(cfg_obj, "baseURL")
+                        base_pref = _eval_url_node(base_val, consts, helpers, "") if base_val is not None else ""
+                        norm_p = _eval_url_node(url_val, consts, helpers, base_pref)
+                        if norm_p:
+                            _emit_req(verb, norm_p, url_val.text(), call)
+                continue
+
+            if fn.kind() == "member_expression":
+                obj_n = fn.field("object")
+                prop_n = fn.field("property")
+                if obj_n is None or prop_n is None:
+                    continue
+                verb = prop_n.text().strip()
+                if verb not in _TS_HTTP_VERBS_LOWER:
+                    continue
+                obj_compact = re.sub(r"\s+", "", obj_n.text())
+                if obj_compact not in ts_clients:
+                    continue
+                norm_p = _eval_url_node(arg_nodes[0], consts, helpers, ts_clients[obj_compact])
+                if norm_p:
+                    _emit_req(verb, norm_p, arg_nodes[0].text(), call)
 
     return results

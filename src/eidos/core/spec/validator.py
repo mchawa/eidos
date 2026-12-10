@@ -58,13 +58,14 @@ from eidos.core.workspace.config import (
     CONFIG_FILENAME,
     DriftChecksConfig,
     EidosConfig,
-    _find_symlink_parent_for_config,
     load_repo_config_with_errors,
     validate_config_file,
 )
 from eidos.core.workspace.project import (
+    WorkspaceContext,
     _has_symlink_loop,
     _safe_resolve_or_none,
+    find_symlink_ancestor,
     resolve_spec_and_repo_roots,
 )
 
@@ -252,6 +253,7 @@ class SpecValidator:
         *,
         check_import_boundaries: bool = True,
         repo_config: EidosConfig | None = None,
+        workspace: WorkspaceContext | None = None,
     ) -> ValidationReport:
         """Scan a directory for .adoc files, parse, and validate each against its schema."""
         report = ValidationReport()
@@ -262,14 +264,23 @@ class SpecValidator:
         )
         self.schema_hash = effective_schema_hash
 
-        resolved_root = _safe_resolve_or_none(root_dir) or root_dir
-        spec_root, repo_root = resolve_spec_and_repo_roots(root_dir)
+        if workspace is not None:
+            resolved_root = workspace.resolved_eidos_dir
+            spec_root = workspace.resolved_eidos_dir
+            resolved_repo_root = workspace.resolved_repo_root
+            raw_spec_root = workspace.raw_eidos_dir
+            raw_repo_root = workspace.raw_repo_root
+        else:
+            resolved_root = _safe_resolve_or_none(root_dir) or root_dir
+            spec_root, resolved_repo_root = resolve_spec_and_repo_roots(root_dir)
+            raw_spec_root, raw_repo_root = self._resolve_raw_config_roots(root_dir, spec_root, resolved_repo_root)
         eidos_cache_root = spec_root
-        resolved_repo_root = repo_root
         db_path = eidos_cache_root / ".cache" / "index.db"
 
-        raw_spec_root, raw_repo_root = self._resolve_raw_config_roots(root_dir, spec_root, resolved_repo_root)
-        if repo_config is None:
+        if workspace is not None and repo_config is None:
+            cfg = workspace.repo_config
+            config_errors = list(workspace.config_errors)
+        elif repo_config is None:
             cfg, config_errors = load_repo_config_with_errors(eidos_dir=raw_spec_root, repo_root=raw_repo_root)
         else:
             cfg = repo_config
@@ -300,12 +311,12 @@ class SpecValidator:
         else:
             # Fail closed on symlinked/looping specifications directories even under zero-config (no eidos.yaml),
             # while still allowing valid symlinked mount parents above repo_root and symlinked git repo roots.
-            spec_sym_parent = _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=raw_repo_root)
+            spec_sym_parent = find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=raw_repo_root)
             if spec_sym_parent is None and raw_spec_root != raw_repo_root:
                 with contextlib.suppress(OSError):
                     if raw_spec_root.is_symlink() or _has_symlink_loop(raw_spec_root):
                         spec_sym_parent = raw_spec_root
-            if spec_sym_parent is not None:
+            if spec_sym_parent is not None or (workspace is not None and workspace.is_symlink_or_escape):
                 try:
                     spec_err_key = (
                         Path(os.path.normpath(str(raw_spec_root)))
@@ -321,11 +332,15 @@ class SpecValidator:
                 if not spec_err_key or spec_err_key == ".":
                     spec_err_key = raw_spec_root.name or "eidos"
                 spec_err_msg = (
-                    f"Specifications directory '{raw_spec_root}' traverses a symbolic link loop."
-                    if _has_symlink_loop(raw_spec_root)
+                    workspace.containment_error
+                    if (workspace is not None and workspace.containment_error)
                     else (
-                        f"Specifications directory '{raw_spec_root}' traverses symbolic link '{spec_sym_parent}'; "
-                        "specifications must reside inside a real directory inside the repository."
+                        f"Specifications directory '{raw_spec_root}' traverses a symbolic link loop."
+                        if _has_symlink_loop(raw_spec_root)
+                        else (
+                            f"Specifications directory '{raw_spec_root}' traverses symbolic link '{spec_sym_parent}'; "
+                            "specifications must reside inside a real directory inside the repository."
+                        )
                     )
                 )
                 spec_bucket = report.schema_errors.setdefault(spec_err_key, [])
@@ -1188,8 +1203,7 @@ class SpecValidator:
                 enclosing_git = _find_enclosing_git_root(cand_repo)
                 if (
                     enclosing_git is not None
-                    and _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=enclosing_git)
-                    is not None
+                    and find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=enclosing_git) is not None
                 ):
                     return raw_spec_root, enclosing_git
             return raw_spec_root, cand_repo
@@ -1199,17 +1213,16 @@ class SpecValidator:
         enclosing_git = _find_enclosing_git_root(raw_spec_root)
         if (
             enclosing_git is not None
-            and _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=enclosing_git) is not None
+            and find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=enclosing_git) is not None
         ):
             return raw_spec_root, enclosing_git
         if (
             fallback_cand_repo is not None
-            and _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=fallback_cand_repo)
-            is not None
+            and find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=fallback_cand_repo) is not None
         ):
             return raw_spec_root, fallback_cand_repo
 
-        sym_parent = _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=None)
+        sym_parent = find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=None)
         if sym_parent is not None:
             return raw_spec_root, sym_parent.parent
 

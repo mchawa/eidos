@@ -19,21 +19,14 @@ from eidos.core.index.ast_preprocess import (
     _C_CONTROL_KEYWORDS,
     AST_LANGUAGE_MAP,
     _blank_cpp_export_macros,
-    _evaluate_boundary_export,
-    _evaluate_symbol_visibility,
     _extract_c_declarator_name,
     _extract_header_signature,
     _extract_interface_member_summary,
     _extract_python_docstring,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
-    _extract_ts_exported_names,
     _is_nested_callable_node,
-    _is_rust_test_or_private_mod_item,
-    _is_ts_enclosing_object_exported,
     _strip_nested_angle_brackets,
-    _ts_variable_binding_names,
-    _unwrap_js_parens,
 )
 from eidos.core.index.ast_preprocess import (
     INV_OR_POL_TOKEN_RE as INV_OR_POL_TOKEN_RE,
@@ -58,12 +51,6 @@ from eidos.core.index.ast_preprocess import (
 )
 from eidos.core.index.ast_preprocess import (
     _extract_python_dunder_all_from_source as _extract_python_dunder_all_from_source,
-)
-from eidos.core.index.ast_preprocess import (
-    _is_component_surface_symbol as _is_component_surface_symbol,
-)
-from eidos.core.index.ast_preprocess import (
-    _is_public_symbol as _is_public_symbol,
 )
 from eidos.core.index.ast_preprocess import (
     _strip_commented_out_code_blocks as _strip_commented_out_code_blocks,
@@ -108,6 +95,21 @@ from eidos.core.index.ast_test_spans import (
 )
 from eidos.core.index.ast_test_spans import (
     scan_and_strip_ts_calls as scan_and_strip_ts_calls,
+)
+from eidos.core.index.ast_visibility import (
+    _evaluate_boundary_export,
+    _evaluate_symbol_visibility,
+    _extract_ts_exported_names,
+    _is_rust_test_or_private_mod_item,
+    _is_ts_enclosing_object_exported,
+    _ts_variable_binding_names,
+    _unwrap_js_parens,
+)
+from eidos.core.index.ast_visibility import (
+    _is_component_surface_symbol as _is_component_surface_symbol,
+)
+from eidos.core.index.ast_visibility import (
+    _is_public_symbol as _is_public_symbol,
 )
 
 

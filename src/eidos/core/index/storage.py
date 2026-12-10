@@ -570,7 +570,7 @@ def _unlink_cache_files(db_path: Path) -> None:
 
 
 _TEST_BINDING_CACHE_VERSION = "4"
-_CODE_SYMBOL_CACHE_VERSION = "4"
+_CODE_SYMBOL_CACHE_VERSION = "5"
 
 
 def _has_compatible_spec_embeddings_schema(conn: sqlite3.Connection) -> bool:

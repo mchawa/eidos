@@ -170,14 +170,34 @@ def _evaluate_project_drift(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, eval_cfg.drift.fail_on_warnings)
     )
 
-    result = detect_drift(
-        repo_root=repo_root,
-        base_ref=base,
-        head_ref=head,
+    from eidos.core.workspace.project import resolve_workspace_context
+
+    ws = resolve_workspace_context(
         eidos_dir=raw_eidos if has_eidos_symlink_issue else display_eidos,
-        uncommitted=uncommitted,
-        strict=cli_strict,
+        repo_root=repo_root,
+        head_ref=head,
+        base_ref=base,
+        compute_nested_prefixes=False,
     )
+    if detect_drift is _DEFAULT_DETECT_DRIFT:
+        result = detect_drift(
+            repo_root=repo_root,
+            base_ref=base,
+            head_ref=head,
+            eidos_dir=raw_eidos if has_eidos_symlink_issue else display_eidos,
+            uncommitted=uncommitted,
+            strict=cli_strict,
+            workspace=ws,
+        )
+    else:
+        result = detect_drift(
+            repo_root=repo_root,
+            base_ref=base,
+            head_ref=head,
+            eidos_dir=raw_eidos if has_eidos_symlink_issue else display_eidos,
+            uncommitted=uncommitted,
+            strict=cli_strict,
+        )
 
     if has_eidos_symlink_issue:
         sym_msg = (

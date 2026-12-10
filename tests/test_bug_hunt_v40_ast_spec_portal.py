@@ -10,9 +10,8 @@ from pathlib import Path
 from eidos.core.index.ast_diff import classify_design_changes, has_structural_changes
 from eidos.core.index.ast_http import extract_http_endpoints_with_metadata
 from eidos.core.index.ast_http_expr import (
-    _extract_balanced_brace_body,
+    _eval_url_expr,
     _extract_js_object_prop_value,
-    _split_top_level_plus,
 )
 from eidos.core.index.ast_indexer import AstGrepIndexer
 from eidos.core.index.ast_preprocess import (
@@ -355,11 +354,9 @@ def test_bug_4_8_ts_abstract_enum_vue_props_rust_raw_ts_regex_axios_and_refs() -
     assert any("/api/v1/users" in name for name in ax_reqs), ax_reqs
     assert any("/api/v1/items" in name for name in ax_reqs), ax_reqs
     assert any("/api/v1/users/{*}" in name for name in ax_reqs), ax_reqs
-    assert _split_top_level_plus('("a\\" + b") + c') == ['("a\\" + b")', "c"]
-    assert _extract_balanced_brace_body("nope", 0) == ("", -1)
-    assert _extract_balanced_brace_body('{ a: "x\\"}" }', 0)[0].strip() == 'a: "x\\"}"'
-    assert _extract_balanced_brace_body("{ unclosed", 0)[1] == 10
+    assert _eval_url_expr('("/api/a\\" + b") + "/c"', {}, {}) == '/api/a\\" + b/c'
     assert _extract_js_object_prop_value("{ a: 1 }", "missing") == ""
+    assert _extract_js_object_prop_value('{ a: "x\\"}" }', "a") == '"x\\"}"'
     assert _extract_js_object_prop_value('{ url: fn("a\\",b"), extra: 1 }', "url") == 'fn("a\\",b")'
 
     # 6. Go generic receiver, Rust impl type, and ast_references nested generics / interface inheritance

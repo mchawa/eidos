@@ -57,8 +57,7 @@ from eidos.core.spec.schema_contract_parity import (
     verify_avro_contract,
 )
 from eidos.core.spec.source_contract_parity import (
-    _CS_HUB_METHOD_RE,
-    _CS_SIGNALR_CLASS_RE,
+    _extract_signalr_hub_methods_ast,
     _strip_c_comments,
     extract_mcp_symbols_from_text,
     verify_code_interface_contract,
@@ -113,20 +112,19 @@ def _git_init_and_commit(repo: Path, msg: str = "init") -> str:
 
 def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     """Verify INV-SPEC-VALIDATION-AND-PARITY-HARDENING across C1, H21, H17, H18, H19a, H20, M29, M30, and L9b."""
-    # 1. C1: SignalR stacked C# attributes execute in linear time without exponential backtracking
+    # 1. C1: SignalR stacked C# attributes execute in linear time via Tree-sitter without backtracking
     stacked_attrs = "".join(f'    [CustomAttribute("arg-{i}")]\n' for i in range(30))
     non_matching_cs = f"{stacked_attrs}    private void InternalHelper()\n    {{\n    }}\n"
     t0 = time.perf_counter()
-    assert list(_CS_SIGNALR_CLASS_RE.finditer(non_matching_cs)) == []
-    assert list(_CS_HUB_METHOD_RE.finditer(non_matching_cs)) == []
+    assert _extract_signalr_hub_methods_ast(non_matching_cs) == []
     assert (time.perf_counter() - t0) < 0.2
 
     matching_hub_cs = (
         f"{stacked_attrs}    [Authorize]\n    public partial class BillingHub : Hub<IBillingClient>\n    {{\n"
         f"{stacked_attrs}        public async Task SendReceipt(string id) {{ }}\n    }}\n"
     )
-    cls_matches = list(_CS_SIGNALR_CLASS_RE.finditer(matching_hub_cs))
-    assert len(cls_matches) == 1 and cls_matches[0].group(2) == "BillingHub"
+    hub_methods = _extract_signalr_hub_methods_ast(matching_hub_cs)
+    assert len(hub_methods) == 1 and hub_methods[0][0] == "SendReceipt" and hub_methods[0][1][0] == "authorize"
 
     # 2. H21: String-preserving C/Protobuf/C#/TS/Rust comment stripping
     tricky_src = (
@@ -151,7 +149,12 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     assert "block\ncomment" not in stripped_src
     assert stripped_src.count("\n") == tricky_src.count("\n")
     assert strip_c_comments("public/*inline*/class OrderHub : Hub {}") == "public class OrderHub : Hub {}"
-    assert len(list(_CS_SIGNALR_CLASS_RE.finditer(strip_c_comments("public/*inline*/class OrderHub : Hub {}")))) == 1
+    assert (
+        _extract_signalr_hub_methods_ast(
+            "public/*inline*/class OrderHub : Hub { public Task Ping() => Task.CompletedTask; }"
+        )[0][0]
+        == "Ping"
+    )
 
     # Rust lifetimes + '\'' char literal + unclosed block comment newline preservation
     rust_src = (

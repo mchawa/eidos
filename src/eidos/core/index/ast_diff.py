@@ -16,14 +16,16 @@ from eidos.core.index.ast_preprocess import (
     _extract_python_dunder_all_from_source,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
+    _strip_leading_decorators_from_signature,
+)
+from eidos.core.index.ast_visibility import (
     _extract_ts_exported_names,
     _is_boundary_export_symbol,
     _is_public_symbol,
     _is_rust_plain_pub_visibility_node,
     _is_rust_test_or_private_mod_item,
-    _strip_leading_decorators_from_signature,
 )
-from eidos.core.index.ast_preprocess import (
+from eidos.core.index.ast_visibility import (
     _is_component_surface_symbol as _is_component_surface_symbol,
 )
 

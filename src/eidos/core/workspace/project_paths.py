@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fnmatch
 import os
-import re
-import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -17,9 +14,46 @@ from eidos.core.workspace.config import (
     DEFAULT_CONFIG,
     EidosConfig,
     expand_brace_globs,
-    has_brace_glob,
     load_repo_config_with_errors,
-    parse_first_brace_group,
+)
+from eidos.core.workspace.config import (
+    has_brace_glob as has_brace_glob,
+)
+from eidos.core.workspace.config import (
+    parse_first_brace_group as parse_first_brace_group,
+)
+from eidos.core.workspace.project_globs import (
+    _MATCH_BRACE_EXPANSION_LIMIT as _MATCH_BRACE_EXPANSION_LIMIT,
+)
+from eidos.core.workspace.project_globs import (
+    _escape_regex_char_class_body as _escape_regex_char_class_body,
+)
+from eidos.core.workspace.project_globs import (
+    _glob_fragment_to_regex as _glob_fragment_to_regex,
+)
+from eidos.core.workspace.project_globs import (
+    _glob_to_anchored_regex as _glob_to_anchored_regex,
+)
+from eidos.core.workspace.project_globs import (
+    _glob_with_py312_recursive_star as _glob_with_py312_recursive_star,
+)
+from eidos.core.workspace.project_globs import (
+    _is_glob_segment_or_pattern as _is_glob_segment_or_pattern,
+)
+from eidos.core.workspace.project_globs import (
+    _normalize_rel_path as _normalize_rel_path,
+)
+from eidos.core.workspace.project_globs import (
+    _parse_first_brace_group as _parse_first_brace_group,
+)
+from eidos.core.workspace.project_globs import (
+    match_path_pattern as match_path_pattern,
+)
+from eidos.core.workspace.project_globs import (
+    matches_owned_paths as matches_owned_paths,
+)
+from eidos.core.workspace.project_globs import (
+    normalize_rel_path as normalize_rel_path,
 )
 
 STANDARD_EXCLUDED_DIRS = {
@@ -134,7 +168,6 @@ _POLYGLOT_TEST_CODE_EXTS = frozenset(
 )
 
 _PLACEHOLDER_PATHS = frozenset({"N/A", "TBD", "NONE"})
-_parse_first_brace_group = parse_first_brace_group
 
 
 def is_dotnet_bin_dir(dir_path: Path) -> bool:
@@ -206,22 +239,6 @@ def _safe_rel_parts(path: Path, resolved_root: Path) -> tuple[str, ...] | None:
     if resolved is None or not resolved.is_relative_to(resolved_root):
         return None
     return resolved.relative_to(resolved_root).parts
-
-
-def _glob_with_py312_recursive_star(base_dir: Path, pat: str) -> list[Path]:
-    """Expand ``pat`` under ``base_dir``, appending ``/*`` on trailing ``/**`` for Python < 3.13."""
-    pats = [pat]
-    if sys.version_info < (3, 13):
-        if pat == "**":
-            pats.append("**/*")
-        elif pat.endswith("/**"):
-            pats.append(f"{pat}/*")
-    seen: dict[Path, None] = {}
-    for gp in pats:
-        with contextlib.suppress(OSError, RuntimeError, ValueError, NotImplementedError):
-            for cand in base_dir.glob(gp):
-                seen[cand] = None
-    return sorted(seen)
 
 
 def _match_exclude_pattern(norm_path: str, pattern: str) -> bool:
@@ -680,243 +697,3 @@ def extract_entity_paths(entity_data: dict[str, Any]) -> list[str]:
         _append_path_values(patterns, entity_data.get(key))
 
     return patterns
-
-
-def normalize_rel_path(
-    raw: str,
-    *,
-    strip_leading_slash: bool = True,
-    strip_trailing_slash: bool = True,
-) -> str:
-    """Normalize a relative POSIX path or pattern without stripping leading dots from dotfiles."""
-    s = raw.strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    if strip_leading_slash:
-        s = s.lstrip("/")
-    if strip_trailing_slash:
-        s = s.rstrip("/")
-    return s
-
-
-def _normalize_rel_path(raw: str) -> str:
-    """Normalize a relative path or pattern preserving trailing directory slashes for glob matching."""
-    return normalize_rel_path(raw, strip_leading_slash=True, strip_trailing_slash=False)
-
-
-def _is_glob_segment_or_pattern(pat: str) -> bool:
-    return any(ch in pat for ch in ("*", "?", "[")) or has_brace_glob(pat)
-
-
-def _escape_regex_char_class_body(cls_body: str) -> str:
-    """Escape nested '[' and set-operator pairs inside '[...]' to prevent Python 3.14 FutureWarnings."""
-    escaped = re.sub(r"(?<!\\)\[", r"\\[", cls_body)
-    for pair in ("&&", "~~", "||", "--"):
-        escaped = escaped.replace(pair, "\\" + pair)
-    return escaped
-
-
-def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) -> str:
-    """Convert a POSIX path glob fragment (supporting **, *, ?, [...], and {a,b}) into an unanchored regex."""
-    i = 0
-    n = len(glob_pat)
-    out: list[str] = []
-    while i < n:
-        if glob_pat[i : i + 4] == "/**/":
-            out.append("(?:/|/.+/)")
-            i += 4
-        elif glob_pat[i : i + 3] == "**/" and (i == 0 or glob_pat[i - 1] == "/"):
-            out.append("(?:.+/)?")
-            i += 3
-        elif glob_pat[i : i + 3] == "/**" and i + 3 == n:
-            out.append("(?:/.*)?")
-            i += 3
-        elif glob_pat[i : i + 2] == "**":
-            out.append(".*")
-            i += 2
-        elif glob_pat[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif glob_pat[i] == "?":
-            out.append("[^/]")
-            i += 1
-        elif glob_pat[i] == "{":
-            brace = _parse_first_brace_group(glob_pat, i)
-            if brace is not None and brace[0] == i:
-                _, close_idx, options = brace
-                alt_regexes = [_glob_fragment_to_regex(opt, literal_brackets=literal_brackets) for opt in options]
-                out.append(f"(?:{'|'.join(alt_regexes)})")
-                i = close_idx + 1
-            else:
-                out.append(re.escape("{"))
-                i += 1
-        elif glob_pat[i] == "[" and not literal_brackets:
-            j = i + 1
-            if j < n and glob_pat[j] in ("!", "^"):
-                j += 1
-            if j < n and glob_pat[j] == "]":
-                j += 1
-            while j < n and glob_pat[j] != "]":
-                j += 1
-            if j < n:
-                cls_body = glob_pat[i + 1 : j]
-                if cls_body.startswith(("!", "^")):
-                    rest = cls_body[1:]
-                    if "/" in rest:
-                        cls_body = "^" + _escape_regex_char_class_body(rest)
-                    elif rest == "-":
-                        cls_body = r"^/\-"
-                    elif rest.startswith(("]", "-")):
-                        first_ch = rest[0]
-                        rem = _escape_regex_char_class_body(rest[1:])
-                        cls_body = (
-                            ("^" + first_ch + rem[:-1] + r"/\-")
-                            if rem.endswith("-") and not rem.endswith(r"\-")
-                            else ("^" + first_ch + rem + "/")
-                        )
-                    else:
-                        cls_body = "^/" + _escape_regex_char_class_body(rest)
-                else:
-                    cls_body = _escape_regex_char_class_body(cls_body)
-                out.append(f"[{cls_body}]")
-                i = j + 1
-            else:
-                out.append(re.escape("["))
-                i += 1
-        else:
-            out.append(re.escape(glob_pat[i]))
-            i += 1
-    return "".join(out)
-
-
-def _glob_to_anchored_regex(glob_pat: str, *, literal_brackets: bool = False) -> str:
-    """Convert a POSIX path glob pattern into a full-path anchored regex where '*' does not cross '/'."""
-    return f"^{_glob_fragment_to_regex(glob_pat, literal_brackets=literal_brackets)}$"
-
-
-_MATCH_BRACE_EXPANSION_LIMIT = 256
-
-
-def match_path_pattern(rel_file: str, pattern: str) -> int:
-    """Return specificity score (>0) if rel_file matches pattern, or 0 if no match.
-
-    Higher scores indicate more specific ownership matches:
-    - Exact file path match: 2000 + len(pattern)
-    - Directory prefix or glob with leading directory prefix: 500 + len(leading_dir_prefix) + len(tail_literals)
-    - Wildcard-only or root-level glob match (e.g. '**/*.css', '*.py'): 100 + len(tail_literals)
-    """
-    norm_file = _normalize_rel_path(rel_file)
-    norm_pat = _normalize_rel_path(pattern)
-    if not norm_file or not norm_pat:
-        return 0
-
-    # 0. Expand brace globs ('{a,b}') into individual branches so directory prefixes
-    #    (e.g. 'src/{auth,billing}') match descendants and specificity scores are never
-    #    inflated by non-matching sibling alternatives.
-    if has_brace_glob(norm_pat):
-        expanded = expand_brace_globs(norm_pat, max_expansions=_MATCH_BRACE_EXPANSION_LIMIT + 1)
-        if expanded and len(expanded) <= _MATCH_BRACE_EXPANSION_LIMIT:
-            best = 0
-            for branch in expanded:
-                if branch == norm_pat or has_brace_glob(branch):
-                    continue
-                score = match_path_pattern(norm_file, branch)
-                if score > best:
-                    best = score
-            return best
-
-    # 1. Exact literal path or directory prefix (including Next.js/SvelteKit [id] route segments)
-    if not any(ch in norm_pat for ch in "*?") and not has_brace_glob(norm_pat):
-        if norm_file == norm_pat:
-            return 2000 + len(norm_pat)
-        prefix = norm_pat.rstrip("/")
-        if prefix and (norm_file == prefix or norm_file.startswith(prefix + "/")):
-            return 500 + len(prefix)
-        if "[" not in norm_pat:
-            return 0
-
-    # 2. Literal 'dir/**' recursive directory prefix before character-class globbing
-    if norm_pat.endswith("/**") and not any(ch in norm_pat[:-3] for ch in "*?") and not has_brace_glob(norm_pat[:-3]):
-        base_dir = norm_pat[:-3].rstrip("/")
-        if base_dir and (norm_file == base_dir or norm_file.startswith(base_dir + "/")):
-            return (500 if "/" in norm_pat else 100) + len(base_dir)
-        if "[" not in base_dir:
-            return 0
-
-    # 3. Glob pattern matching: compute literal directory prefix before the first wildcard segment
-    parts = [p for p in norm_pat.split("/") if p]
-
-    def _score_glob_segments(literal_brackets: bool) -> int:
-        leading_parts: list[str] = []
-        for idx, seg in enumerate(parts):
-            is_glob = (
-                (any(ch in seg for ch in ("*", "?")) or has_brace_glob(seg))
-                if literal_brackets
-                else _is_glob_segment_or_pattern(seg)
-            )
-            if is_glob:
-                break
-            if idx < len(parts) - 1:
-                leading_parts.append(seg)
-        leading_dir_prefix = "/".join(leading_parts)
-        has_leading_dir = bool(leading_dir_prefix) and "/" in norm_pat
-        tail_segments = parts[len(leading_parts) :]
-        if literal_brackets:
-            meta_chars = "*?{},/" if has_brace_glob(norm_pat) else "*?/"
-        else:
-            meta_chars = "*?[]{},/" if has_brace_glob(norm_pat) else "*?[]/"
-        tail_literals = "".join(ch for seg in tail_segments for ch in seg if ch not in meta_chars)
-        if has_leading_dir:
-            return 500 + len(leading_dir_prefix) + len(tail_literals)
-        return 100 + len(tail_literals)
-
-    regex_str = _glob_to_anchored_regex(norm_pat)
-    try:
-        matched = bool(re.match(regex_str, norm_file))
-    except re.error:
-        matched = fnmatch.fnmatchcase(norm_file, norm_pat)
-
-    if matched:
-        return _score_glob_segments(literal_brackets=False)
-
-    if has_brace_glob(norm_pat) and not any(ch in norm_pat for ch in "*?"):
-        dir_prefix_pat = f"{norm_pat.rstrip('/')}/**"
-        if dir_prefix_pat != "/**":
-            dir_regex_str = _glob_to_anchored_regex(dir_prefix_pat)
-            try:
-                dir_matched = bool(re.match(dir_regex_str, norm_file))
-            except re.error:
-                dir_matched = False
-            if dir_matched:
-                return _score_glob_segments(literal_brackets=False)
-
-    if "[" in norm_pat and "[" in norm_file:
-        lit_regex_str = _glob_to_anchored_regex(norm_pat, literal_brackets=True)
-        try:
-            lit_matched = bool(re.match(lit_regex_str, norm_file))
-        except re.error:
-            lit_matched = False
-        if lit_matched:
-            return _score_glob_segments(literal_brackets=True)
-        if has_brace_glob(norm_pat) and not any(ch in norm_pat for ch in "*?"):
-            dir_prefix_pat = f"{norm_pat.rstrip('/')}/**"
-            if dir_prefix_pat != "/**":
-                lit_dir_regex = _glob_to_anchored_regex(dir_prefix_pat, literal_brackets=True)
-                try:
-                    lit_dir_matched = bool(re.match(lit_dir_regex, norm_file))
-                except re.error:
-                    lit_dir_matched = False
-                if lit_dir_matched:
-                    return _score_glob_segments(literal_brackets=True)
-
-    return 0
-
-
-def matches_owned_paths(rel_file: str, patterns: list[str]) -> tuple[bool, int]:
-    """Check if rel_file matches any pattern in patterns; returns (matched, best_specificity_score)."""
-    best = 0
-    for pat in patterns:
-        score = match_path_pattern(rel_file, pat)
-        if score > best:
-            best = score
-    return (best > 0), best

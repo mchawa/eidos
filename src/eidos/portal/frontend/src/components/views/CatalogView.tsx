@@ -27,7 +27,12 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { SpecReader } from "@/components/ui/SpecReader";
-import { requestSpecNavigation, resolveSpecTarget } from "@/lib/specNav";
+import {
+  requestSpecNavigation,
+  resolveRelativeSpecPath,
+  resolveSpecTarget,
+  specPathSegmentsMatchResolved,
+} from "@/lib/specNav";
 import {
   extractHeadingSearchText,
   formatDisplayTitle,
@@ -165,55 +170,39 @@ function normalizePosixPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "").trim();
 }
 
-function resolveRelativeSpecPath(sourcePath: string, relRef: string): string | null {
-  const normSource = sourcePath.replace(/\\/g, "/").trim();
-  const normRef = relRef.replace(/\\/g, "/").trim();
-  if (!normSource || !normRef) return null;
-  const rawDirSegs: string[] = [];
-  for (const seg of normSource.split("/").slice(0, -1)) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (rawDirSegs.length > 0) rawDirSegs.pop();
-    } else {
-      rawDirSegs.push(seg);
-    }
-  }
-  const eidosIdx = normSource.startsWith("/")
-    ? rawDirSegs.map((s) => s.toLowerCase()).lastIndexOf("eidos")
-    : rawDirSegs[0]?.toLowerCase() === "eidos"
-    ? 0
-    : -1;
-  const baseSegs = eidosIdx >= 0 ? rawDirSegs.slice(eidosIdx) : rawDirSegs;
-  const minDepth = eidosIdx >= 0 ? 1 : 0;
-  const out = [...baseSegs];
-  for (const seg of normRef.split("/")) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (out.length <= minDepth) return null;
-      out.pop();
-    } else {
-      out.push(seg);
-    }
-  }
-  return out.length > minDepth ? out.join("/") : null;
+function splitPathSegments(p: string): string[] {
+  return normalizePosixPath(p)
+    .split("/")
+    .filter((s) => Boolean(s) && s !== ".");
 }
 
-function stripLeadingEidosPrefix(p: string): string {
-  return p.startsWith("eidos/") ? p.slice(6) : p;
+function sourcePathHasEidosRoot(sourcePath: string): boolean {
+  const norm = sourcePath.replace(/\\/g, "/").trim();
+  const segs = splitPathSegments(norm);
+  if (norm.startsWith("/")) {
+    return segs.some((s) => s.toLowerCase() === "eidos");
+  }
+  return segs[0]?.toLowerCase() === "eidos";
 }
 
-function matchesResolvedSpecPath(targetLow: string, resolvedLow: string): boolean {
-  if (!targetLow || !resolvedLow) return false;
-  return (
-    targetLow === resolvedLow ||
-    stripLeadingEidosPrefix(targetLow) === stripLeadingEidosPrefix(resolvedLow) ||
-    (targetLow.startsWith("eidos/") && resolvedLow.endsWith(`/${targetLow}`))
-  );
+function matchesCanonicalResolvedPath(
+  candidatePath: string,
+  resolved: string,
+  sourceHasEidos: boolean
+): boolean {
+  const candSegs = splitPathSegments(candidatePath);
+  const resSegs = splitPathSegments(resolved);
+  if (specPathSegmentsMatchResolved(candSegs, resSegs, sourceHasEidos, true)) {
+    return true;
+  }
+  const candLow = candSegs.join("/").toLowerCase();
+  const resLow = resSegs.join("/").toLowerCase();
+  return Boolean(candLow && resLow && candLow.startsWith("eidos/") && resLow.endsWith(`/${candLow}`));
 }
 
 /**
  * Resolve a raw frontmatter reference (canonical ID, repo-relative path, or relative `.adoc` path)
- * against a list of candidate specs using relative path resolution and segment-boundary suffix matching.
+ * against a list of candidate specs using canonical specNav relative path resolution and segment-boundary suffix matching.
  */
 export function findMatchingSpecs<T extends Pick<SpecItem, "id" | "path">>(
   rawRef: unknown,
@@ -233,13 +222,10 @@ export function findMatchingSpecs<T extends Pick<SpecItem, "id" | "path">>(
 
   const isExplicitRelative = cleanRef.startsWith("./") || cleanRef.startsWith("../");
   if (isExplicitRelative && sourcePath) {
-    const resolved = resolveRelativeSpecPath(sourcePath, cleanRef);
+    const resolved = resolveRelativeSpecPath(cleanRef, sourcePath);
     if (!resolved) return [];
-    const resolvedLow = resolved.toLowerCase();
-    return candidates.filter((c) => {
-      const targetLow = normalizePosixPath(c.path || "").toLowerCase();
-      return matchesResolvedSpecPath(targetLow, resolvedLow);
-    });
+    const hasEidos = sourcePathHasEidosRoot(sourcePath);
+    return candidates.filter((c) => matchesCanonicalResolvedPath(c.path || "", resolved, hasEidos));
   }
 
   const normRef = normalizePosixPath(cleanRef).toLowerCase();
@@ -249,13 +235,12 @@ export function findMatchingSpecs<T extends Pick<SpecItem, "id" | "path">>(
   if (exactPath.length > 0) return exactPath;
 
   if (sourcePath && !cleanRef.startsWith("/")) {
-    const resolved = resolveRelativeSpecPath(sourcePath, cleanRef);
+    const resolved = resolveRelativeSpecPath(cleanRef, sourcePath);
     if (resolved) {
-      const resolvedLow = resolved.toLowerCase();
-      const relMatches = candidates.filter((c) => {
-        const targetLow = normalizePosixPath(c.path || "").toLowerCase();
-        return matchesResolvedSpecPath(targetLow, resolvedLow);
-      });
+      const hasEidos = sourcePathHasEidosRoot(sourcePath);
+      const relMatches = candidates.filter((c) =>
+        matchesCanonicalResolvedPath(c.path || "", resolved, hasEidos)
+      );
       if (relMatches.length > 0) return relMatches;
     }
   }

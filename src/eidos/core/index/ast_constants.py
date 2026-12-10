@@ -7,11 +7,13 @@ from typing import Any
 
 from eidos.core.index.ast_preprocess import (
     CodeSymbol,
+    _extract_sg_node_name,
+    classify_python_module_constant_or_type,
+)
+from eidos.core.index.ast_visibility import (
     _evaluate_boundary_export,
     _evaluate_symbol_visibility,
-    _extract_sg_node_name,
     _is_rust_test_or_private_mod_item,
-    classify_python_module_constant_or_type,
 )
 
 

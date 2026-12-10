@@ -843,12 +843,21 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
         "class OrdersController {\n"
         '    @GetMapping(value = "/api/orders", params = [""""""])\n'
         "    fun listOrders() {}\n"
-        '    @GetMapping(params = ["""Say \\""" , ) // hi"""], path = "/api/escaped")\n'
+        '    @GetMapping(params = ["""Say "" , ) // hi"""], path = "/api/escaped")\n'
         "    fun getEscaped() {}\n"
         "}\n"
     )
     kt_eps = [ep.name for ep in indexer.extract_http_endpoints(Path("OrdersController.kt"), kt_http_src)]
     assert kt_eps == ["GET /api/orders", "GET /api/escaped"]
+
+    java_tb_src = (
+        "public class OrdersController {\n"
+        '    @GetMapping(params = {"""\nSay \\""" , ) // hi"""}, path = "/api/java-escaped")\n'
+        "    public void getEscaped() {}\n"
+        "}\n"
+    )
+    java_tb_eps = [ep.name for ep in indexer.extract_http_endpoints(Path("OrdersController.java"), java_tb_src)]
+    assert java_tb_eps == ["GET /api/java-escaped"]
 
     assert _unquote_str_token('f"""/api/{VER}/orders"""') == ("/api/{VER}/orders", True)
     assert _unquote_str_token('F"""/api/{VER}/orders"""') == ("/api/{VER}/orders", True)

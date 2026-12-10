@@ -4,7 +4,7 @@ id: CAP-LIVING-SPEC-ENGINE
 title: "Living Baseline Specification Engine"
 domain: DOM-SPEC-ENGINE
 status: active
-version: "1.26.0"
+version: "1.27.0"
 
 business:
   personas:
@@ -162,6 +162,12 @@ technical:
     - id: INV-CORE-SHARED-PRIMITIVES-DEDUP
       rule: "SpecParser, DomainModels, RepoConfig, ProjectResolver, SpecValidator, PublicSurfaceValidator, and ContractParityValidator must share single canonical implementations of root system.adoc detection (including memory/ and nested design/systems/*/system.adoc exclusions), brace-glob parsing/expansion, cycle-safe local #/$defs schema reference resolution, fence-aware AsciiDoc comment/section scanning, ENTITY_ID_PREFIXES-derived prose prefix recognition (including MEM), single-H2-safe contract interface section splitting, test-pruned rest_http directory scanning, and headerless-table-safe auth contradiction verification."
       test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_core_shared_primitives_dedup"
+    - id: INV-WORKSPACE-CONTEXT-BOUNDARY
+      rule: "WorkspaceContext (constructed via resolve_workspace_context in src/eidos/core/workspace/workspace_context.py with zero eidos.vcs.* imports) and canonical validate_contained_path must serve as the single fail-closed choke point for symlink containment, monorepo nested_prefixes isolation, eidos.yaml config validation, and explicit head_ref/base_ref scoping across CMP-PROJECT-RESOLVER, CMP-SPEC-VALIDATOR, and CMP-DRIFT-DETECTOR."
+      test_binding: "tests/test_workspace_context_invariants.py::test_inv_workspace_context_single_choke_point"
+    - id: INV-CANONICAL-CROSS-CUTTING-PRIMITIVES
+      rule: "Cross-cutting backend primitives for literal-route/brace/char-class glob matching (project_globs.py), symlink-safe path containment (workspace_context.py), and polyglot Rust/TS visibility and module scoping (ast_visibility.py) must reside in single canonical modules with exact identity re-exports on legacy facades and pass Hypothesis property-based invariant suites."
+      test_binding: "tests/test_property_invariants.py::test_inv_canonical_cross_cutting_primitives_and_properties"
 ---
 = Capability: Living Baseline Specification Engine
 :toc: left
@@ -184,4 +190,5 @@ Through an embedded SQLite Knowledge Graph (`eidos/.cache/index.db`), Eidos brid
 * **Zero-Drift Incremental Sync**: Single-pass recursive `os.scandir` mtime and SHA-256 dirty checking (`check_index_dirty`) with pre-filtered `top_code_dirs` boundary checks and nested child sub-project exclusion (`discover_nested_subproject_roots`) that keeps the SQLite graph continuously synchronized with the working tree in under 2ms.
 * **Sub-Millisecond Catalog Resolution**: Powering `eidos spec list`, `eidos spec show`, and CLI inspection commands with instant relational queries rather than linear disk scans.
 * **Recursive Blast-Radius & Search**: SQLite recursive Common Table Expressions (CTEs) traversing k-hop impact boundaries and FTS5 full-text search over titles, descriptions, and keywords.
+* **Validated `WorkspaceContext` Choke Point & Canonical Cross-Cutting Primitives (`INV-WORKSPACE-CONTEXT-BOUNDARY`, `INV-CANONICAL-CROSS-CUTTING-PRIMITIVES`)**: Centralizes fail-closed symlink/containment checks (`validate_contained_path`), monorepo `nested_prefixes` isolation, `eidos.yaml` config loading, and explicit `head_ref`/`base_ref` scoping in immutable `WorkspaceContext` (`workspace_context.py`, threaded into `SpecValidator.validate_directory` and `detect_drift`), consolidates canonical glob/literal-route matching (`project_globs.py`) and polyglot Rust/TS visibility (`ast_visibility.py`) into single-source modules with exact facade re-export identity, and guards algebraic invariants with dev-only Hypothesis property tests (`tests/test_property_invariants.py`).
 * **OCI Dev Container Feature Distribution (`ghcr.io/mchawa/eidos/eidos`, `INV-DEVCONTAINER-FEATURE-CONFORMANCE`)**: Declarative Dev Container Feature provisioning `eidos-ai` (and optional `[semantic]` extras) system-wide via `uv` across containerized development environments (VS Code Dev Containers, GitHub Codespaces, DevPod).

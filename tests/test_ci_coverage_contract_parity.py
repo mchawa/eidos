@@ -16,12 +16,9 @@ from eidos.core.spec.source_contract_parity import (
     _advance_balanced_angle_brackets,
     _extract_brace_body,
     _extract_paren_body,
-    _has_open_paren_after_generics,
     _scan_rust_balanced_delim,
     _skip_cs_verbatim_string,
     _skip_py_balanced_parens,
-    _strip_cs_or_jvm_member_metadata,
-    _strip_paren_contents_and_expr_bodies,
     verify_code_interface_contract,
     verify_mcp_contract,
     verify_polyglot_cli_contract,
@@ -704,14 +701,10 @@ def stop():
 def test_code_interface_polyglot_generics_annotations_raw_strings_and_edge_cases(tmp_path: Path) -> None:
     """Verify code_interface parity across TS, C#, Java, Kotlin edge syntax and scanner boundaries."""
     # Direct boundary checks for defensive helper branches
-    assert _strip_cs_or_jvm_member_metadata("fn ping()", "rust") == "fn ping()"
     assert _skip_cs_verbatim_string('@"unterminated', 0) == len('@"unterminated')
     assert _extract_brace_body("no brace here", 0) == ""
     assert _extract_brace_body("{ unclosed brace", 0) == ""
     assert _advance_balanced_angle_brackets("plain", 0) == -1
-    assert _has_open_paren_after_generics("abc", 10) is False
-    assert _has_open_paren_after_generics("abc", 0) is False
-    assert _strip_paren_contents_and_expr_bodies('void f() = "unterminated', "java") == "void f() "
 
     # Empty directory guard
     empty_dir = tmp_path / "empty_iface"
@@ -787,12 +780,11 @@ interface BillingStore {
 | `ApiClient` | `ApiClient.request`
 | `ApiClient` | `ApiClient.render`
 | `ApiClient` | `ApiClient.quoteNote`
-| `LongHeader` | —
+| `LongHeader` | `LongHeader.skippedDueToLongHeader`
 | `TrailingAlias` | —
 | `IOrderService` | `IOrderService.GetOrder`
 | `PaymentGateway` | `PaymentGateway.charge`
 | `BillingStore` | `BillingStore.first`
-| `BillingStore` | `BillingStore.buildLabel`
 |===
 """
     doc = _make_contract_doc(tmp_path, "CTR-POLY-IFACE", "code_interface", str(src_dir), body_ok)

@@ -1,0 +1,688 @@
+"""Validated WorkspaceContext construction and canonical symlink-safe containment (CMP-PROJECT-RESOLVER)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from eidos.core.spec.parser import is_root_system_spec_file
+from eidos.core.workspace.config import (
+    _ambient_stop_ancestors,
+    _find_symlink_parent_for_config,
+    _is_root_mount_exemption,
+)
+from eidos.core.workspace.project_git import (
+    _has_eidos_markers,
+    _is_inside_plugin_or_assets,
+    discover_nested_subproject_prefixes,
+    find_git_root,
+)
+from eidos.core.workspace.project_paths import (
+    _REPO_MARKERS,
+    _SPEC_SUBDIRS,
+    _has_symlink_loop,
+    _safe_is_dir,
+    _safe_is_file,
+    _safe_resolve_or_none,
+)
+
+if TYPE_CHECKING:
+    from eidos.core.workspace.config import EidosConfig
+
+
+def find_symlink_ancestor(raw_path: Path, *, repo_root: Path | None = None) -> Path | None:
+    """Return the first symlinked ancestor directory of ``raw_path`` under ``repo_root`` (or ambient/git bounds).
+
+    Checks both the uncollapsed lexical path (after absolutizing relative paths against ``Path.cwd()``)
+    and the ``os.path.normpath``-collapsed path so ``sub/symlink/../target`` traversals cannot bypass detection.
+    """
+    return _find_symlink_parent_for_config(raw_path, repo_root=repo_root)
+
+
+def validate_contained_path(
+    path: Path,
+    *,
+    root: Path | None = None,
+    stop_at: Path | None = None,
+    require_contained: bool = True,
+    error_cls: type[Exception] = ValueError,
+) -> Path:
+    """Validate that ``path`` has no symlinks (uncollapsed or normalized) and stays contained within ``root``.
+
+    Raises ``error_cls`` on any symlink target, symlink ancestor inside ``root``/``stop_at``, symlink loop,
+    or containment escape when ``root`` is supplied and ``require_contained=True``.
+    """
+    raw_p = Path(path)
+    uncollapsed = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
+    norm_path = Path(os.path.normpath(str(uncollapsed)))
+
+    for cand in (raw_p, uncollapsed, norm_path):
+        is_sym = False
+        with contextlib.suppress(OSError):
+            is_sym = cand.is_symlink()
+        if is_sym:
+            raise error_cls(f"Destination path '{path}' is a symlink; refusing to operate through symlink.")
+
+    if _has_symlink_loop(uncollapsed):
+        raise error_cls(f"Destination path '{path}' contains a symlink loop; refusing to operate through symlink.")
+
+    stop_raw: set[Path] = set()
+    stop_resolved: set[Path] = set()
+    for bound, label in ((root, "root"), (stop_at, "boundary")):
+        if bound is not None:
+            raw_b = Path(bound)
+            anchored_b = raw_b if raw_b.is_absolute() else (Path.cwd() / raw_b)
+            norm_b = Path(os.path.normpath(str(anchored_b)))
+            for b_cand in (raw_b, anchored_b, norm_b):
+                b_sym = False
+                with contextlib.suppress(OSError):
+                    b_sym = b_cand.is_symlink()
+                if b_sym:
+                    raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
+            if _has_symlink_loop(anchored_b):
+                raise error_cls(
+                    f"Destination {label} '{bound}' contains a symlink loop; refusing to operate through symlink."
+                )
+            stop_raw.add(raw_b)
+            stop_raw.add(anchored_b)
+            stop_raw.add(norm_b)
+            res_b = _safe_resolve_or_none(anchored_b)
+            if res_b is not None:
+                stop_resolved.add(res_b)
+
+    at_boundary = False
+    if stop_raw or stop_resolved:
+        if raw_p in stop_raw or uncollapsed in stop_raw or norm_path in stop_raw:
+            at_boundary = True
+        else:
+            res_p = _safe_resolve_or_none(uncollapsed)
+            if res_p is not None and res_p in stop_resolved:
+                at_boundary = True
+
+    if not at_boundary:
+        # 1. Check uncollapsed lexical segments when path contains '..' so sub/symlink/../file cannot hide a symlink.
+        if ".." in uncollapsed.parts:
+            bound_ancestors: set[Path] = set()
+            for b_path in stop_raw:
+                bound_ancestors.update(b_path.parents)
+            anchor = uncollapsed.anchor
+            cur = Path(anchor) if anchor else Path(".")
+            start_idx = 1 if anchor else 0
+            # Start checking strictly below the deepest explicit boundary (if any) to respect benign mount parents.
+            bound_prefix_idx = start_idx - 1
+            if stop_raw or stop_resolved:
+                scan_cur = cur
+                for idx in range(start_idx, len(uncollapsed.parts)):
+                    part = uncollapsed.parts[idx]
+                    if part == "..":
+                        break
+                    if part in ("", "."):
+                        continue
+                    scan_cur = scan_cur / part
+                    if scan_cur in stop_raw or (_safe_resolve_or_none(scan_cur) in stop_resolved):
+                        bound_prefix_idx = idx
+                        cur = scan_cur
+            for idx in range(bound_prefix_idx + 1, len(uncollapsed.parts)):
+                part = uncollapsed.parts[idx]
+                if part in ("", "."):
+                    continue
+                if part == "..":
+                    cur = cur.parent
+                    continue
+                cur = cur / part
+                if cur in bound_ancestors or cur in stop_raw:
+                    continue
+                if not stop_raw and not stop_resolved and _is_root_mount_exemption(cur):
+                    continue
+                is_sym = False
+                with contextlib.suppress(OSError):
+                    is_sym = cur.is_symlink()
+                if is_sym:
+                    raise error_cls(
+                        f"Parent directory '{cur}' of '{path}' is a symlink; refusing to operate through symlink."
+                    )
+
+        # 2. Walk normalized parents up to explicit stop bounds (or OS root-mount exemptions).
+        for parent in norm_path.parents:
+            if not stop_raw and not stop_resolved and _is_root_mount_exemption(parent):
+                break
+            is_sym = False
+            with contextlib.suppress(OSError):
+                is_sym = parent.is_symlink()
+            if is_sym:
+                raise error_cls(
+                    f"Parent directory '{parent}' of '{path}' is a symlink; refusing to operate through symlink."
+                )
+            if stop_raw or stop_resolved:
+                if parent in stop_raw:
+                    break
+                res_parent = _safe_resolve_or_none(parent)
+                if res_parent is not None and res_parent in stop_resolved:
+                    break
+
+    resolved_path = _safe_resolve_or_none(uncollapsed)
+    if root is not None and require_contained:
+        raw_root = Path(root)
+        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
+        resolved_root = _safe_resolve_or_none(anchored_root)
+        if resolved_path is None or resolved_root is None:
+            raise error_cls(f"Path '{path}' could not be resolved safely within root '{root}'.")
+        if resolved_path != resolved_root and not resolved_path.is_relative_to(resolved_root):
+            raise error_cls(f"Path '{path}' escapes repository root '{root}'.")
+
+    return resolved_path if resolved_path is not None else norm_path
+
+
+def check_not_symlink(
+    path: Path,
+    *,
+    root: Path | None = None,
+    stop_at: Path | None = None,
+    error_cls: type[Exception] = ValueError,
+) -> None:
+    """Raise ``error_cls`` if ``path``, ``root``, ``stop_at``, or any ancestor up to ``root``/``stop_at`` is a symlink."""
+    validate_contained_path(path, root=root, stop_at=stop_at, require_contained=False, error_cls=error_cls)
+
+
+def _is_repo_named_eidos_path(path: Path) -> bool:
+    """Return True when ``path`` is named ``eidos`` but is a repository root rather than a spec directory."""
+    if path.name != "eidos":
+        return False
+    if _has_eidos_markers(path):
+        return False
+    return _safe_is_dir(path / "eidos") or (path / ".git").exists()
+
+
+def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | None:
+    """Return a non-symlink repo root below a benign mount-parent symlink, or None if the symlink is in-repo/target."""
+    uncollapsed = raw_eidos if raw_eidos.is_absolute() else (Path.cwd() / raw_eidos)
+    if _has_symlink_loop(uncollapsed) or ".." in uncollapsed.parts:
+        return None
+    norm_eidos = Path(os.path.normpath(str(uncollapsed)))
+    with contextlib.suppress(OSError):
+        if norm_eidos.is_symlink():
+            return None
+    if sym_parent == norm_eidos or sym_parent == norm_eidos.parent:
+        return None
+    try:
+        rel_parts = norm_eidos.relative_to(sym_parent).parts
+    except ValueError:
+        return None
+    if len(rel_parts) < 2:
+        return None
+    cur = sym_parent
+    for part in rel_parts:
+        cur = cur / part
+        with contextlib.suppress(OSError):
+            if cur.is_symlink():
+                return None
+    stop_ancestors = _ambient_stop_ancestors()
+    for anc in sym_parent.parents:
+        if (anc / ".git").exists() or _has_eidos_markers(anc / "eidos"):
+            return None
+        if anc in stop_ancestors or _is_root_mount_exemption(anc):
+            break
+    if norm_eidos.name in ("eidos", ".spec", "specs", "spec") and not _is_repo_named_eidos_path(norm_eidos):
+        return norm_eidos.parent
+    for anc in norm_eidos.parents:
+        if anc == sym_parent or not anc.is_relative_to(sym_parent):
+            break
+        if (
+            anc.name in ("eidos", ".spec", "specs", "spec")
+            and anc.parent != sym_parent
+            and not _is_repo_named_eidos_path(anc)
+        ):
+            return anc.parent
+    if norm_eidos.parent != sym_parent:
+        return norm_eidos.parent
+    return None
+
+
+def find_repo_root(start_dir: Path | None = None) -> Path:
+    """Find the nearest owning project/sub-project root containing eidos/ living specifications, or the enclosing .git root."""
+    raw_cwd = start_dir or Path.cwd()
+    cwd = _safe_resolve_or_none(raw_cwd) or Path(
+        os.path.normpath(str(raw_cwd if raw_cwd.is_absolute() else (Path.cwd() / raw_cwd)))
+    )
+    if cwd.is_file():
+        cwd = cwd.parent
+
+    for parent in (cwd, *cwd.parents):
+        if parent.name == "eidos" and _has_eidos_markers(parent) and not _is_inside_plugin_or_assets(parent):
+            return parent.parent
+        eidos_cand = parent / "eidos"
+        if eidos_cand.is_dir() and not _is_inside_plugin_or_assets(eidos_cand) and _has_eidos_markers(eidos_cand):
+            return parent
+        if (parent / ".git").exists():
+            return parent
+
+    if (
+        not _has_symlink_loop(cwd)
+        and not _is_inside_plugin_or_assets(cwd)
+        and (cwd.name == "eidos" or _has_eidos_markers(cwd))
+    ):
+        return cwd.parent
+
+    git_root = None if _has_symlink_loop(cwd) else find_git_root(cwd)
+    if git_root is not None:
+        return git_root
+
+    return cwd
+
+
+def resolve_spec_and_repo_roots(
+    root_dir: Path | None = None,
+    doc_path: Path | None = None,
+) -> tuple[Path, Path]:
+    """Resolve (spec_root, repo_root) for standard ('eidos/', '.spec/'), custom ('specs/'), or subdirectory paths."""
+    from eidos.core.workspace.config import CONFIG_FILENAME
+
+    if root_dir is None and doc_path is None:
+        repo = find_repo_root(None)
+        return (_safe_resolve_or_none(repo / "eidos") or (repo / "eidos")), repo
+
+    raw_base = root_dir if root_dir is not None else (doc_path.parent if doc_path is not None else Path.cwd())
+    base = _safe_resolve_or_none(raw_base)
+    if base is None:
+        raw_base_abs = Path(os.path.normpath(str(raw_base if raw_base.is_absolute() else (Path.cwd() / raw_base))))
+        return raw_base_abs, (
+            raw_base_abs.parent if raw_base_abs.name in ("eidos", ".spec", "specs", "spec") else raw_base_abs
+        )
+    if _is_inside_plugin_or_assets(base):
+        repo = find_repo_root(base)
+        return (_safe_resolve_or_none(repo / "eidos") or (repo / "eidos")), repo
+
+    for child_name in ("eidos", ".spec", "specs"):
+        child = base / child_name
+        if child.is_dir() and (
+            _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
+        ):
+            return (_safe_resolve_or_none(child) or child), base
+
+    is_named_repo_root = (base / ".git").exists() or (base / "eidos").is_dir()
+    if (
+        base.name in ("eidos", ".spec", "specs", "spec")
+        and not is_named_repo_root
+        and not any(p.name in ("eidos", ".spec", "specs", "spec") for p in base.parents)
+    ):
+        return base, base.parent
+
+    def _is_spec_root(cand: Path) -> bool:
+        if _is_inside_plugin_or_assets(cand):
+            return False
+        if any(
+            (cand / sub_name).is_dir()
+            and (
+                _has_eidos_markers(cand / sub_name)
+                or (sub_name == ".spec" and _safe_is_file(cand / sub_name / CONFIG_FILENAME))
+            )
+            for sub_name in ("eidos", ".spec")
+        ):
+            return False
+        if cand.name == ".spec":
+            return True
+        if cand.name == "eidos":
+            return _has_eidos_markers(cand)
+        if (cand / "system.adoc").is_file() and is_root_system_spec_file(cand / "system.adoc"):
+            return True
+        if (cand / "architecture").is_dir():
+            arch = cand / "architecture"
+            if (
+                any((arch / sub).is_dir() for sub in ("containers", "components", "contracts"))
+                or any(arch.glob("*.adoc"))
+                or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS - {"architecture"})
+            ):
+                return True
+        return bool(cand.name in ("specs", "spec") and any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS))
+
+    def _repo_root_for_spec_root(spec_cand: Path) -> Path:
+        if (spec_cand / ".git").exists():
+            return spec_cand
+        if spec_cand.name in ("eidos", ".spec", "specs", "spec") and not (spec_cand / "eidos").is_dir():
+            return spec_cand.parent
+        if (spec_cand / "src").is_dir() or any((spec_cand / m).exists() for m in _REPO_MARKERS):
+            return spec_cand
+        if spec_cand.parent.name.startswith("pytest-"):
+            return spec_cand
+        return spec_cand.parent
+
+    search_roots = [base]
+    if doc_path is not None:
+        res_doc = _safe_resolve_or_none(doc_path)
+        res_doc_parent = res_doc.parent if res_doc is not None else _safe_resolve_or_none(doc_path.parent)
+        if res_doc_parent is not None and res_doc_parent != base:
+            search_roots.append(res_doc_parent)
+
+    for start in search_roots:
+        for depth, cand in enumerate((start, *start.parents)):
+            if depth > 8:
+                break
+            if cand != start:
+                try:
+                    rel_first = start.relative_to(cand).parts[0]
+                except ValueError:
+                    break
+                if rel_first in _SPEC_SUBDIRS and _is_spec_root(cand):
+                    return cand, _repo_root_for_spec_root(cand)
+                eidos_child = cand / "eidos"
+                if (
+                    "eidos" not in start.name.lower()
+                    and "spec" not in start.name.lower()
+                    and rel_first not in _SPEC_SUBDIRS
+                    and eidos_child.is_dir()
+                    and not _is_inside_plugin_or_assets(eidos_child)
+                    and _has_eidos_markers(eidos_child)
+                    and (
+                        find_git_root(cand) is not None
+                        or rel_first in ("src", "lib", "app", "tests", "test", "pkg", "cmd", "internal")
+                    )
+                ):
+                    return (_safe_resolve_or_none(eidos_child) or eidos_child), cand
+            elif _is_spec_root(cand):
+                return cand, _repo_root_for_spec_root(cand)
+            if (cand / ".git").exists():
+                break
+
+    if base.name in ("eidos", ".spec", "specs", "spec") and not is_named_repo_root:
+        return base, base.parent
+    if is_named_repo_root:
+        eidos_dir = base / "eidos"
+        return ((_safe_resolve_or_none(eidos_dir) or eidos_dir) if eidos_dir.is_dir() else base), base
+
+    for depth, cand in enumerate((base.parent, *base.parents)):
+        if depth > 5:
+            break
+        if any((cand / m).exists() for m in _REPO_MARKERS):
+            try:
+                rel_parts = base.relative_to(cand).parts
+            except ValueError:
+                break
+            if rel_parts and rel_parts[0] not in ("src", "tests", "services", "packages"):
+                spec_root = _safe_resolve_or_none(cand / rel_parts[0]) or (cand / rel_parts[0])
+                return spec_root, cand
+            break
+
+    if (base.parent / "src").is_dir() or (base.parent / ".git").exists():
+        return base, base.parent
+    return base, base
+
+
+def _compute_eidos_rel_prefix(raw_eidos: Path, resolved_eidos: Path, raw_root: Path, resolved_root: Path) -> str:
+    """Compute the normalized repo-relative POSIX directory prefix for ``eidos_dir`` (or ``''`` if equal to root)."""
+    norm_raw_root = Path(os.path.normpath(str(raw_root)))
+    norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
+    for cand_eidos, cand_root in ((raw_eidos, raw_root), (norm_raw_eidos, norm_raw_root), (raw_eidos, resolved_root)):
+        if cand_eidos == cand_root:
+            return ""
+        try:
+            rel_cand = cand_eidos.relative_to(cand_root)
+            if rel_cand.parts and ".." not in rel_cand.parts:
+                return str(rel_cand).replace("\\", "/").strip("/")
+        except ValueError:
+            continue
+    if resolved_eidos == resolved_root:
+        return ""
+    try:
+        return str(resolved_eidos.relative_to(resolved_root)).replace("\\", "/").strip("/") or "eidos"
+    except ValueError:
+        return resolved_eidos.name or "eidos"
+
+
+@dataclass(frozen=True)
+class WorkspaceContext:
+    """Immutable validated workspace boundary constructed once at CLI/API entrypoints (DEC-WORKSPACE-VALIDATED-CONTEXT)."""
+
+    raw_eidos_dir: Path
+    resolved_eidos_dir: Path
+    raw_repo_root: Path
+    resolved_repo_root: Path
+    git_root: Path | None
+    eidos_rel_prefix: str
+    repo_config: EidosConfig
+    config_errors: tuple[str, ...] = ()
+    nested_prefixes: tuple[str, ...] = ()
+    head_ref: str = "HEAD"
+    base_ref: str | None = None
+    is_symlink_or_escape: bool = False
+    containment_error: str | None = None
+
+    def validate_path(
+        self,
+        target: Path,
+        *,
+        require_contained: bool = True,
+        error_cls: type[Exception] = ValueError,
+    ) -> Path:
+        """Validate ``target`` against this workspace's non-dereferenced ``raw_repo_root`` containment boundary."""
+        return validate_contained_path(
+            target,
+            root=self.raw_repo_root,
+            require_contained=require_contained,
+            error_cls=error_cls,
+        )
+
+
+def resolve_workspace_context(
+    *,
+    start_dir: Path | None = None,
+    eidos_dir: Path | None = None,
+    repo_root: Path | None = None,
+    head_ref: str = "HEAD",
+    base_ref: str | None = None,
+    repo_config: EidosConfig | None = None,
+    compute_nested_prefixes: bool = True,
+) -> WorkspaceContext:
+    """Construct a validated ``WorkspaceContext`` preserving unresolved paths for fail-closed symlink/containment checks."""
+    from eidos.core.workspace.config import (
+        CONFIG_FILENAME,
+        load_repo_config_with_errors,
+        validate_config_file,
+    )
+
+    is_symlink_or_escape = False
+    containment_error: str | None = None
+
+    if repo_root is not None:
+        raw_root = Path(repo_root)
+        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
+        resolved_root = _safe_resolve_or_none(anchored_root) or Path(os.path.normpath(str(anchored_root)))
+        if eidos_dir is not None:
+            ed_path = Path(eidos_dir)
+            raw_eidos = ed_path if ed_path.is_absolute() else (anchored_root / ed_path)
+        else:
+            raw_eidos = anchored_root / "eidos"
+        config_root = anchored_root
+        sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+        norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
+        is_direct_sym = False
+        with contextlib.suppress(OSError):
+            is_direct_sym = raw_eidos.is_symlink() or norm_raw_eidos.is_symlink()
+        if is_direct_sym:
+            resolved_eidos = norm_raw_eidos
+            is_symlink_or_escape = True
+            containment_error = (
+                f"Specifications directory '{raw_eidos}' is a symbolic link; "
+                "specifications must reside in a real directory inside the repository."
+            )
+        elif sym_parent is not None:
+            resolved_eidos = norm_raw_eidos
+            is_symlink_or_escape = True
+            containment_error = (
+                f"Parent directory '{sym_parent}' of '{raw_eidos}' is a symbolic link; "
+                "specifications must reside in a real directory inside the repository."
+            )
+        elif _has_symlink_loop(raw_eidos):
+            resolved_eidos = norm_raw_eidos
+            is_symlink_or_escape = True
+            containment_error = (
+                f"Specifications directory '{raw_eidos}' contains a symlink loop; "
+                "specifications must reside in a real directory inside the repository."
+            )
+        else:
+            resolved_eidos = _safe_resolve_or_none(raw_eidos) or norm_raw_eidos
+            if resolved_eidos != resolved_root and not resolved_eidos.is_relative_to(resolved_root):
+                is_symlink_or_escape = True
+                containment_error = (
+                    f"Specifications directory '{raw_eidos}' resolves outside repository root '{resolved_root}'."
+                )
+    elif eidos_dir is not None:
+        raw_ed = Path(eidos_dir)
+        anchored_ed = raw_ed if raw_ed.is_absolute() else (Path.cwd() / raw_ed)
+        sym_parent = find_symlink_ancestor(anchored_ed / CONFIG_FILENAME, repo_root=None)
+        ambient_root = _infer_ambient_mount_repo_root(anchored_ed, sym_parent) if sym_parent is not None else None
+        if ambient_root is None and sym_parent is not None and not _has_symlink_loop(anchored_ed):
+            norm_anc = Path(os.path.normpath(str(anchored_ed)))
+            if not norm_anc.is_symlink() and sym_parent != norm_anc and ".." not in anchored_ed.parts:
+                for child_name in ("eidos", ".spec", "specs"):
+                    cand_child = anchored_ed / child_name
+                    if (
+                        _safe_is_dir(cand_child)
+                        and (
+                            _has_eidos_markers(cand_child)
+                            or (child_name == ".spec" and _safe_is_file(cand_child / CONFIG_FILENAME))
+                        )
+                        and _infer_ambient_mount_repo_root(cand_child, sym_parent) is not None
+                    ):
+                        ambient_root = norm_anc
+                        break
+        if (sym_parent is not None and ambient_root is None) or _has_symlink_loop(anchored_ed):
+            raw_eidos = anchored_ed
+            parent_above = sym_parent.parent if sym_parent is not None else anchored_ed.parent
+            norm_anchored = Path(os.path.normpath(str(anchored_ed)))
+            if (
+                sym_parent is not None
+                and sym_parent == norm_anchored
+                and sym_parent.name in ("eidos", ".spec", "specs", "spec")
+            ):
+                resolved_root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+            elif _safe_is_dir(parent_above):
+                resolved_root = find_repo_root(parent_above)
+            else:
+                resolved_root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+            config_root = parent_above
+            resolved_eidos = norm_anchored
+            is_symlink_or_escape = True
+            if _has_symlink_loop(anchored_ed):
+                containment_error = (
+                    f"Specifications directory '{raw_eidos}' contains a symlink loop; "
+                    "specifications must reside in a real directory inside the repository."
+                )
+            elif sym_parent == norm_anchored:
+                containment_error = (
+                    f"Specifications directory '{raw_eidos}' is a symbolic link; "
+                    "specifications must reside in a real directory inside the repository."
+                )
+            else:
+                containment_error = (
+                    f"Parent directory '{sym_parent}' of '{raw_eidos}' is a symbolic link; "
+                    "specifications must reside in a real directory inside the repository."
+                )
+        else:
+            matched_child: Path | None = None
+            if _safe_is_dir(anchored_ed) and not _is_inside_plugin_or_assets(anchored_ed):
+                for child_name in ("eidos", ".spec", "specs"):
+                    child = anchored_ed / child_name
+                    if _safe_is_dir(child) and (
+                        _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
+                    ):
+                        matched_child = child
+                        break
+            if matched_child is not None:
+                raw_eidos = matched_child
+                config_root = anchored_ed
+                resolved_root = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
+                child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+                if child_sym is not None or _has_symlink_loop(raw_eidos):
+                    resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
+                    is_symlink_or_escape = True
+                    containment_error = (
+                        f"Specifications directory '{raw_eidos}' traverses a symbolic link; "
+                        "specifications must reside in a real directory inside the repository."
+                    )
+                else:
+                    resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
+            else:
+                ed = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
+                spec_root, resolved_root = resolve_spec_and_repo_roots(ed)
+                resolved_eidos = spec_root if spec_root.exists() else ed
+                if _safe_resolve_or_none(anchored_ed) == resolved_eidos:
+                    raw_eidos = anchored_ed
+                    if ambient_root is not None and _safe_resolve_or_none(ambient_root) == resolved_root:
+                        config_root = ambient_root
+                    else:
+                        config_root = (
+                            anchored_ed.parent
+                            if _safe_resolve_or_none(anchored_ed.parent) == resolved_root
+                            else resolved_root
+                        )
+                else:
+                    raw_eidos = resolved_eidos
+                    for child_name in ("eidos", ".spec", "specs"):
+                        child = resolved_root / child_name
+                        if _safe_resolve_or_none(child) == resolved_eidos:
+                            raw_eidos = child
+                            break
+                    config_root = resolved_root
+                child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+                if child_sym is not None or _has_symlink_loop(raw_eidos):
+                    resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
+                    is_symlink_or_escape = True
+                    containment_error = (
+                        f"Specifications directory '{raw_eidos}' traverses a symbolic link; "
+                        "specifications must reside in a real directory inside the repository."
+                    )
+    else:
+        resolved_root = find_repo_root(start_dir)
+        raw_eidos = resolved_root / "eidos"
+        config_root = resolved_root
+        sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+        if sym_parent is not None or _has_symlink_loop(raw_eidos):
+            resolved_eidos = raw_eidos
+            is_symlink_or_escape = True
+            containment_error = (
+                f"Specifications directory '{raw_eidos}' traverses a symbolic link; "
+                "specifications must reside in a real directory inside the repository."
+            )
+        else:
+            resolved_eidos = _safe_resolve_or_none(raw_eidos) or raw_eidos
+
+    if repo_config is None:
+        cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_root)
+    else:
+        cfg = repo_config
+        cfg_cand = raw_eidos / CONFIG_FILENAME
+        cfg_errors = (
+            validate_config_file(cfg_cand, repo_root=config_root)
+            if (cfg_cand.exists() or cfg_cand.is_symlink() or _has_symlink_loop(cfg_cand))
+            else []
+        )
+
+    git_root = None if _has_symlink_loop(resolved_root) else find_git_root(resolved_root)
+    eidos_rel_prefix = _compute_eidos_rel_prefix(raw_eidos, resolved_eidos, config_root, resolved_root)
+    nested_prefixes: tuple[str, ...] = ()
+    if compute_nested_prefixes and not is_symlink_or_escape and _safe_is_dir(resolved_root):
+        nested_prefixes = tuple(
+            discover_nested_subproject_prefixes(
+                resolved_root,
+                repo_config=cfg,
+            )
+        )
+
+    return WorkspaceContext(
+        raw_eidos_dir=raw_eidos,
+        resolved_eidos_dir=resolved_eidos,
+        raw_repo_root=config_root,
+        resolved_repo_root=resolved_root,
+        git_root=git_root,
+        eidos_rel_prefix=eidos_rel_prefix,
+        repo_config=cfg,
+        config_errors=tuple(cfg_errors),
+        nested_prefixes=nested_prefixes,
+        head_ref=head_ref,
+        base_ref=base_ref,
+        is_symlink_or_escape=is_symlink_or_escape,
+        containment_error=containment_error,
+    )

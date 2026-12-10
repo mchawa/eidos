@@ -1,0 +1,233 @@
+---
+type: delta/mutation
+id: DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E
+title: "Harden Architecture with WorkspaceContext, Tree-Sitter Extractors, Canonical Primitives, and Property Tests"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate the four recurring sources of architectural fragility surfaced across v40-v44 bug hunts: (1) symlink containment, monorepo nested_prefixes isolation, and explicit Git ref scoping enforced by convention at 15+ call sites instead of by construction via a single validated WorkspaceContext; (2) brittle regex and character-scanning heuristics over Turing-complete languages in HTTP endpoint/auth and contract-parity extractors despite ast-grep-py (Tree-sitter) already being bundled; (3) duplicated cross-cutting primitives for symlink checks, path/glob/literal-route matching, Rust/TS visibility, and portal relative spec resolution across backend and frontend; and (4) point-in-time regression tests without property-based fuzzing over the containment, glob, visibility, and spec-resolution invariants."
+mutations:
+  - operation: modify
+    target: CMP-PROJECT-RESOLVER
+    details: "Add src/eidos/core/workspace/workspace_context.py (WorkspaceContext, resolve_workspace_context, validate_contained_path) and src/eidos/core/workspace/project_globs.py (canonical brace, char-class negation, and literal bracketed-route glob primitives, keeping project_paths.py and all decomposed modules strictly < 1,200 LOC under INV-DECOMPOSED-CORE-PIPELINE-FACADES) to source_path, re-export all public symbols from project.py (and glob helpers from project_paths.py), and record DEC-WORKSPACE-VALIDATED-CONTEXT."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/workspace/workspace_context.py"
+          - "src/eidos/core/workspace/project_globs.py"
+        decisions.id:
+          - "DEC-WORKSPACE-VALIDATED-CONTEXT"
+      body:
+        contains:
+          - "WorkspaceContext"
+          - "resolve_workspace_context"
+          - "validate_contained_path"
+          - "project_globs.py"
+          - "DEC-WORKSPACE-VALIDATED-CONTEXT"
+  - operation: modify
+    target: CMP-SPEC-VALIDATOR
+    details: "Accept optional workspace: WorkspaceContext | None = None in SpecValidator.validate_directory and delegate eidos.yaml and .adoc reference containment to WorkspaceContext / validate_contained_path."
+    expect:
+      body:
+        contains:
+          - "WorkspaceContext"
+          - "validate_contained_path"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Accept optional workspace: WorkspaceContext | None = None in detect_drift so uncommitted and commit-range drift evaluation share validated roots, symlink fail-closed checks, monorepo nested_prefixes, and explicit head_ref/base_ref without ad-hoc re-resolution."
+    expect:
+      body:
+        contains:
+          - "WorkspaceContext"
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Extract canonical polyglot visibility and module-scoping analyzer (~577 LOC) into src/eidos/core/index/ast_visibility.py (classify_rust_visibility, is_rust_test_or_private_mod_item, extract_ts_exported_bindings, and symbol/boundary visibility evaluators) re-exported from ast_preprocess.py for backwards compatibility and shared by CMP-AST-DIFF-CLASSIFIER and CMP-ARCHITECTURE-BOUNDARY-VALIDATOR (reducing ast_preprocess.py from ~2,759 LOC to ~2,180 LOC while keeping ast_visibility.py strictly < 1,200 LOC)."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/ast_visibility.py"
+      body:
+        contains:
+          - "ast_visibility.py"
+          - "classify_rust_visibility"
+          - "is_rust_test_or_private_mod_item"
+  - operation: modify
+    target: CMP-HTTP-TOPOLOGY-LINKER
+    details: "Migrate polyglot HTTP route/request extraction (ast_http.py), ASP.NET Core/Spring/NestJS/FastAPI endpoint and auth extractors (ast_http_frameworks.py), and TS/JS HTTP client factory extraction (ast_http_expr.py) from regex/character-scanning heuristics to ast-grep-py SgRoot Tree-sitter AST queries while keeping all three modules strictly < 1,200 LOC (INV-DECOMPOSED-CORE-PIPELINE-FACADES), and record DEC-AST-TREESITTER-EXTRACTOR-MIGRATION."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-AST-TREESITTER-EXTRACTOR-MIGRATION"
+      body:
+        contains:
+          - "DEC-AST-TREESITTER-EXTRACTOR-MIGRATION"
+          - "ast_http.py"
+          - "SgRoot"
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Migrate polyglot code_interface (TypeScript, JavaScript, Go, Rust, Java, Kotlin, C#) and SignalR websocket hub extraction in source_contract_parity.py from regex/text-stripping heuristics to direct ast-grep-py SgRoot Tree-sitter AST queries (leaving tRPC, MCP, JSON-RPC, polyglot CLI, and <1,200-LOC decomposition to follow-up SpecDelta DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC)."
+    expect:
+      body:
+        contains:
+          - "SgRoot"
+          - "source_contract_parity.py"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Delegate literal-route, char-class negation, and brace-glob handling in context_globs.py and context_memories.py to CMP-PROJECT-RESOLVER's canonical glob primitive in project_globs.py."
+    expect:
+      body:
+        contains:
+          - "project_globs.py"
+          - "CMP-PROJECT-RESOLVER"
+  - operation: modify
+    target: CMP-PORTAL-ASSETS
+    details: "Eliminate the private duplicate resolveRelativeSpecPath/matchesResolvedSpecPath in CatalogView.tsx, unify all portal relative .adoc path resolution onto specNav.ts's canonical resolveRelativeSpecPath and specPathSegmentsMatchResolved helpers (already consumed by presentation.ts and BusinessView.tsx), and guard them with fast-check property tests in src/eidos/portal/frontend/tests/property-spec-nav.test.ts (devDependencies only; <= 5 MiB air-gapped bundle)."
+    expect:
+      body:
+        contains:
+          - "resolveRelativeSpecPath"
+          - "CatalogView.tsx"
+          - "fast-check"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE from 1.26.0 to 1.27.0 and bind INV-WORKSPACE-CONTEXT-BOUNDARY and INV-CANONICAL-CROSS-CUTTING-PRIMITIVES."
+    expect:
+      frontmatter:
+        version: "1.27.0"
+        technical.invariants.id:
+          - "INV-WORKSPACE-CONTEXT-BOUNDARY"
+          - "INV-CANONICAL-CROSS-CUTTING-PRIMITIVES"
+      body:
+        contains:
+          - "INV-WORKSPACE-CONTEXT-BOUNDARY"
+          - "INV-CANONICAL-CROSS-CUTTING-PRIMITIVES"
+  - operation: add
+    target: INV-WORKSPACE-CONTEXT-BOUNDARY
+    details: "Bind INV-WORKSPACE-CONTEXT-BOUNDARY on CAP-LIVING-SPEC-ENGINE to tests/test_workspace_context_invariants.py::test_inv_workspace_context_single_choke_point."
+    expect:
+      frontmatter:
+        rule: "WorkspaceContext"
+        test_binding: "tests/test_workspace_context_invariants.py::test_inv_workspace_context_single_choke_point"
+  - operation: add
+    target: INV-CANONICAL-CROSS-CUTTING-PRIMITIVES
+    details: "Bind INV-CANONICAL-CROSS-CUTTING-PRIMITIVES on CAP-LIVING-SPEC-ENGINE to tests/test_property_invariants.py::test_inv_canonical_cross_cutting_primitives_and_properties."
+    expect:
+      frontmatter:
+        rule: "project_globs.py"
+        test_binding: "tests/test_property_invariants.py::test_inv_canonical_cross_cutting_primitives_and_properties"
+  - operation: modify
+    target: CAP-LIVING-WEB-PORTAL
+    details: "Bump CAP-LIVING-WEB-PORTAL from 1.9.0 to 1.10.0 and bind INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION."
+    expect:
+      frontmatter:
+        version: "1.10.0"
+        technical.invariants.id:
+          - "INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION"
+      body:
+        contains:
+          - "INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION"
+  - operation: add
+    target: INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION
+    details: "Bind INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION on CAP-LIVING-WEB-PORTAL to tests/test_portal_spec_nav_invariants.py::test_inv_portal_canonical_spec_path_resolution."
+    expect:
+      frontmatter:
+        rule: "resolveRelativeSpecPath"
+        test_binding: "tests/test_portal_spec_nav_invariants.py::test_inv_portal_canonical_spec_path_resolution"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH from 1.21.0 to 1.22.0 and bind INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS."
+    expect:
+      frontmatter:
+        version: "1.22.0"
+        technical.invariants.id:
+          - "INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS"
+      body:
+        contains:
+          - "INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS"
+  - operation: add
+    target: INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS
+    details: "Bind INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS on CAP-AST-CODE-GRAPH to tests/test_treesitter_extractors_parity.py::test_inv_treesitter_http_and_contract_extractors."
+    expect:
+      frontmatter:
+        rule: "SgRoot"
+        test_binding: "tests/test_treesitter_extractors_parity.py::test_inv_treesitter_http_and_contract_extractors"
+vcs:
+  branch: main
+  base_commit: 1d70bff375be8c47a431e0b2f5c3d730d707c81c
+---
+= SpecDelta: Harden Architecture with WorkspaceContext, Tree-Sitter Extractors, Canonical Primitives, and Property Tests
+:toc: left
+
+== Problem Statement
+
+Five consecutive bug-hunt and hardening cycles (`v40`–`v44`) resolved over 200 concrete functional bugs across Eidos, yet also exposed **four structural fragility multipliers** that repeatedly caused single bug fixes to uncover sibling defects or regressions:
+
+1. **Trust & isolation invariants enforced by convention instead of by construction**: Symlink containment (`check_not_symlink`, 6 files), monorepo `nested_prefixes` isolation (`discover_nested_subproject_prefixes`, 11 files), and root resolution (`resolve_spec_and_repo_roots`, 13 files) are re-invoked across CLI, validator, index, lifecycle, plugin, portal, and VCS call sites using raw `Path`/`str` values. Any caller calling `.resolve()` too early or relying on ambient `CWD`/`HEAD` silently defeated downstream protections.
+2. **Regex and character-by-character text scanners over Turing-complete languages**: Despite `ast-grep-py` (Tree-sitter) already being a core dependency with verified grammar support for Python, TypeScript, TSX, JavaScript, Go, Rust, Java, Kotlin, and C#, `ast_http.py` (39 regexes), `ast_http_frameworks.py` (36 regexes), `ast_http_expr.py` (28 regexes), and `source_contract_parity.py` (68 regexes) currently have **zero** `SgRoot` usage and rely on layered regexes and manual quote/brace/angle-bracket loops. Fixing one language heuristic repeatedly collided with another (e.g., Rust lifetime heuristics corrupting Python/TS strings, decorator scans matching `@Public()` inside string literals, C# `where` constraints polluting base classes).
+3. **Duplicated cross-cutting primitives**: Symlink-safe containment, glob/literal-route matching (`project_paths.py` vs. `context_globs.py`, `MEM-PRESERVE-LITERAL-BRACKETED-ROUTE-79D7`), Rust/TS visibility rules (embedded across `ast_preprocess.py` and consumed by `ast_diff.py` and `surface_validator.py`), and portal relative `.adoc` path resolution (`specNav.ts` vs. a reversed-argument private duplicate in `CatalogView.tsx`) evolved as parallel copies—causing fixes in one module to drift from sibling consumers.
+4. **Point-example regression suites without property-based invariant fuzzing**: Hundreds of targeted regression tests guard known examples, while core algebraic invariants (path normalization, glob vs. literal-bracket equivalence, symlink non-escape, parser crash-freedom/comment-immunity, and relative spec resolution) lack automated shrinking property tests.
+
+== Proposed Specification Changes
+
+=== 1. Property-Based Characterization & Invariant Harness (`CAP-LIVING-SPEC-ENGINE`, `CAP-LIVING-WEB-PORTAL`, `CMP-PORTAL-ASSETS`)
+* Introduce property-based testing **before** refactoring so characterization properties guard behavior across every subsequent phase:
+  - Add `hypothesis>=6.100.0` strictly to PEP 735 `[dependency-groups] dev` in `pyproject.toml` (`MEM-KEEP-HATCHLING-BUILD-BACKEND-AND-PEP-FC11`, zero runtime dependency).
+  - Add `fast-check` strictly to `devDependencies` in `src/eidos/portal/frontend/package.json` (`CNT-EIDOS-PORTAL`; dev-only, zero runtime bundle impact, preserving `INV-PORTAL-AIR-GAPPED-BUNDLE` `<= 5 MiB`).
+* Bind four concrete invariants (with concise, stable verification expectations) while maintaining `> 90.0%` per-file statement coverage (`POL-STATEMENT-TEST-COVERAGE`, `INV-POL-STATEMENT-TEST-COVERAGE`):
+  - `INV-WORKSPACE-CONTEXT-BOUNDARY` on `CAP-LIVING-SPEC-ENGINE` (`1.27.0`)
+  - `INV-CANONICAL-CROSS-CUTTING-PRIMITIVES` on `CAP-LIVING-SPEC-ENGINE` (`1.27.0`, Python backend primitives + Hypothesis property tests)
+  - `INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION` on `CAP-LIVING-WEB-PORTAL` (`1.10.0`, single-source `specNav.ts` resolution + `CatalogView.tsx` deduplication + `fast-check` dev-only property suite + `<= 5 MiB` bundle verification)
+  - `INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS` on `CAP-AST-CODE-GRAPH` (`1.22.0`)
+
+=== 2. Validated `WorkspaceContext` Single Choke Point (`CMP-PROJECT-RESOLVER`, `CMP-SPEC-VALIDATOR`, `CMP-DRIFT-DETECTOR`)
+* Introduce immutable `WorkspaceContext`, `resolve_workspace_context(...)`, and canonical `validate_contained_path(...)` in `src/eidos/core/workspace/workspace_context.py` (added to `CMP-PROJECT-RESOLVER` `source_path` inside `CNT-EIDOS-CORE`, strictly free of `eidos.vcs.*` imports so `CNT-EIDOS-INDEX` remains acyclic per `DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY`, kept `< 1,200` LOC, and re-exported from `project.py` under `INV-DECOMPOSED-CORE-PIPELINE-FACADES`).
+* Construct `WorkspaceContext` once at CLI and public API entrypoints, encapsulating:
+  - `raw_eidos_dir` (unresolved) + `resolved_eidos_dir`, `raw_repo_root` + `resolved_repo_root`, and `git_root`;
+  - fail-closed symlink/containment status (enforced even when `eidos.yaml` is absent, with dual uncollapsed + `os.path.normpath` ancestor checks, `anc.is_absolute()` root exemptions, and trusted `$HOME`/`$TMPDIR`/`cwd` `stop_ancestors` ordering per `MEM-ABSOLUTIZE-RELATIVE-PATHS-BEFORE-OS-6641`);
+  - validated `repo_config` and `config_errors`;
+  - precomputed monorepo `nested_prefixes` (`discover_nested_subproject_prefixes`);
+  - explicit `head_ref` and `base_ref` (eliminating implicit ambient `HEAD` / `CWD` drift).
+* **Public-signature boundary rule**: Only `CMP-PROJECT-RESOLVER`, `CMP-SPEC-VALIDATOR` (`SpecValidator.validate_directory`), and `CMP-DRIFT-DETECTOR` (`detect_drift`) add new public `workspace: WorkspaceContext | None = None` parameters (100% backwards-compatible defaults). All other internal callers preserve existing public function signatures unchanged—invoking `resolve_workspace_context` / `validate_contained_path` inside function bodies or private `_`-prefixed helpers so `ast_diff.py` classifies them cleanly as body-only delegation without unintended structural drift on unrelated `CMP-*` specs.
+* Record `DEC-WORKSPACE-VALIDATED-CONTEXT` on `CMP-PROJECT-RESOLVER` with rejected alternatives.
+
+=== 3. Single Canonical Cross-Cutting Primitives (`CMP-PROJECT-RESOLVER`, `CMP-AST-SYMBOL-INDEXER`, `CMP-TIERED-CONTEXT-COMPRESSOR`, `CMP-PORTAL-ASSETS`)
+* **Symlink-Safe Path Containment**: Expose canonical `validate_contained_path(...)` in `src/eidos/core/workspace/workspace_context.py` (re-exported from `project.py`) and delegate internal checks across config, lifecycle, plugin, validator, index, portal, and VCS modules.
+* **Path, Glob & Literal-Route Matching (`project_globs.py`)**: Extract brace-glob expansion, `[^...]`/`[!...]` negation normalization, and Next.js/SvelteKit literal `[segment]` route preservation (`MEM-PRESERVE-LITERAL-BRACKETED-ROUTE-79D7`) into a dedicated submodule `src/eidos/core/workspace/project_globs.py` under `CMP-PROJECT-RESOLVER` (added to `source_path`, registered in `DECOMPOSED_GROUPS["CMP-PROJECT-RESOLVER"]`, with every non-`_` public def re-exported with exact `f_val is s_val` identity on `project.py` and delegated from `project_paths.py`). Keeping glob logic in `project_globs.py` ensures `project_paths.py` (currently 922 LOC) and `project_globs.py` both remain comfortably below the `1,200` LOC cap (`INV-DECOMPOSED-CORE-PIPELINE-FACADES`), while `CMP-TIERED-CONTEXT-COMPRESSOR` (`context_globs.py`, `context_memories.py`) delegates directly to `project_globs.py` (preserving existing private delegation symbols imported by `tests/test_ci_coverage_workspace_vcs.py` and `tests/test_bug_hunt_*_index_context.py`, or migrating dead helpers cleanly).
+* **Polyglot Visibility & Module Scoping (`ast_visibility.py`)**: Extract ~577 LOC of Rust visibility/module-scoping (`classify_rust_visibility`, `is_rust_test_or_private_mod_item`), TS exported-binding extraction (`extract_ts_exported_bindings`), and symbol/boundary visibility evaluators from `ast_preprocess.py` (2,759 LOC → ~2,180 LOC) into `src/eidos/core/index/ast_visibility.py` (`< 1,200` LOC) under `CMP-AST-SYMBOL-INDEXER`, re-exporting all moved symbols with exact `f_val is s_val` identity from `ast_preprocess.py` (verified directly in `tests/test_property_invariants.py`, without re-exporting onto `ast_indexer.py`) and delegating from `ast_indexer.py`, `ast_constants.py`, `ast_diff.py`, and `surface_validator.py`. Splitting `ast_preprocess.py`'s remaining comment-blanking and Python AST/header parsing below 1,200 LOC and registering `ast_preprocess` in `test_pipeline_facade_parity.py` is explicitly tracked in follow-up SpecDelta `DLT-2026-214-DECOMPOSE-AST-PREPROCESS-INTO-1F05`.
+* **Portal Source-Relative Spec Resolution (`specNav.ts` / `CatalogView.tsx`)**: Remove the private reversed-argument `resolveRelativeSpecPath(sourcePath, relRef)` and `matchesResolvedSpecPath` duplicates from `src/eidos/portal/frontend/src/components/views/CatalogView.tsx`, unifying `CatalogView.tsx`, `presentation.ts`, `BusinessView.tsx`, and entity drawers onto the single canonical `resolveRelativeSpecPath` and `specPathSegmentsMatchResolved` exports in `src/eidos/portal/frontend/src/lib/specNav.ts` (mirroring `CMP-GRAPH-STORAGE`'s ambiguity-safe `build_spec_path_resolver`).
+
+=== 4. Tree-Sitter AST Migration for HTTP & Contract-Parity Extractors (`CMP-HTTP-TOPOLOGY-LINKER`, `CMP-CONTRACT-PARITY-VALIDATOR`)
+* Migrate **all three** HTTP extractor modules under `CMP-HTTP-TOPOLOGY-LINKER` from regex/character scanners (`0` `SgRoot`, `103` total `re.*` calls) to `ast-grep-py` (`SgRoot`) Tree-sitter AST queries while preserving `MAX_DECOMPOSED_LOC = 1200` on every module (`INV-DECOMPOSED-CORE-PIPELINE-FACADES`) and zero LLM runtime dependency (`POL-ZERO-AI-CALL-DEPENDENCY`):
+  - `src/eidos/core/index/ast_http.py` (polyglot route/request extraction across Python, TS/JS, Go, etc.);
+  - `src/eidos/core/index/ast_http_frameworks.py` (ASP.NET Core controllers/Minimal APIs, Spring, NestJS, FastAPI endpoint & auth enrichment);
+  - `src/eidos/core/index/ast_http_expr.py` (TS/JS `axios.create`/`ky.extend` factories & call-argument extraction).
+* Migrate `code_interface` (TS/JS, Go, Rust, Java, Kotlin, C#) and SignalR `websocket` hub extraction in `src/eidos/core/spec/source_contract_parity.py` (currently 2,067 LOC) to direct `ast-grep-py` (`SgRoot`) Tree-sitter queries inside `CNT-EIDOS-CORE` (zero unnecessary `CMP-AST-SYMBOL-INDEXER` coupling). **Explicit non-goals in this delta**: `verify_trpc_contract`, `verify_mcp_contract`, `extract_json_rpc_methods_from_text`, and `verify_polyglot_cli_contract` (Rust `clap`) in `source_contract_parity.py`, as well as splitting `source_contract_parity.py` below 1,200 LOC, remain unchanged and deferred to follow-up SpecDelta `DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC`.
+* **Legacy private-helper test migration**: When regex/character-scanner helpers are retired in `ast_http.py`, `ast_http_expr.py`, `ast_http_frameworks.py`, and `source_contract_parity.py` (e.g., `_CS_HUB_METHOD_RE`, `_CS_SIGNALR_CLASS_RE`, `_advance_balanced_angle_brackets`, `_has_open_paren_after_generics`, `_strip_cs_or_jvm_member_metadata`, `_strip_paren_contents_and_expr_bodies`, `_blank_python_docstrings`, `_resolve_ts_chain_receiver`, `_extract_class_preamble`), migrate their direct unit tests in `tests/test_ci_coverage_ast_http.py`, `tests/test_ci_coverage_contract_parity.py`, `tests/test_bug_hunt_v40..44_*.py`, and `tests/test_bug_hunt_wave1_spec_lifecycle.py` to public/behavioral API assertions rather than keeping dead regex code alive (preserving `FACADE_EXPORT_CONTRACTS` and live shared helpers such as `_extract_brace_body`).
+* Eliminates string-literal/comment decorator spoofing, multiline generic/attribute fragility, C# primary-constructor/`where`-clause misparsing, and cross-language scanner bleed (`MEM-GATE-RUST-LIFETIME-SINGLE-QUOTE-38E7`).
+* Record `DEC-AST-TREESITTER-EXTRACTOR-MIGRATION` on `CMP-HTTP-TOPOLOGY-LINKER` and bump `_CODE_SYMBOL_CACHE_VERSION` / `PUBLIC_SURFACE_EXTRACTOR_VERSION` as needed.
+
+== Implementation Plan
+
+*Single-delta rollout discipline*: All four proposals live in this unified `DLT-2026-212` SpecDelta (`status: approved` across phases; closed via `eidos delta verify` + `eidos delta apply` + `eidos delta audit --strict` only once Phase 4 finishes). Every phase lands green on `main` (`pytest --cov=src/eidos`, `pnpm test`, `eidos validate`, `eidos drift`, `>90.0%` per-file statement coverage). If Phase 4 (Tree-sitter migration) ever needs independent scheduling, its mutations can be cleanly carved into a successor delta without reverting Phases 1–3.
+
+1. **Phase 1 — Property-Based Characterization Harness (`pyproject.toml`, `package.json`, baseline suites)**:
+   * Add `hypothesis>=6.100.0` to PEP 735 `[dependency-groups] dev` in `pyproject.toml` (unmapped config; zero runtime dep) and `fast-check` to `devDependencies` in `src/eidos/portal/frontend/package.json` (`CNT-EIDOS-PORTAL`; dev-only, zero runtime bundle impact).
+   * Create baseline characterization property tests in `tests/test_property_invariants.py` (randomized paths, symlinks, brace/char-class globs, literal bracketed routes, Rust/TS visibility, and `build_spec_path_resolver`) and `src/eidos/portal/frontend/tests/property-spec-nav.test.ts` (`fast-check` properties over `resolveRelativeSpecPath`, `specPathSegmentsMatchResolved`, `resolveSpecTarget`, and `resolveEntityTitle`) *before* refactoring any production modules.
+
+2. **Phase 2 — Validated `WorkspaceContext` & Canonical Containment (`CMP-PROJECT-RESOLVER`, `CMP-SPEC-VALIDATOR`, `CMP-DRIFT-DETECTOR`)**:
+   * Create `src/eidos/core/workspace/workspace_context.py` (`WorkspaceContext`, `resolve_workspace_context`, `validate_contained_path`, `< 1,200` LOC, zero `eidos.vcs.*` imports), re-export every non-`_` public def with exact `f_val is s_val` identity from `src/eidos/core/workspace/project.py`, update `CMP-PROJECT-RESOLVER` (`source_path` + `DEC-WORKSPACE-VALIDATED-CONTEXT`), and register `workspace_context.py` in `DECOMPOSED_GROUPS["CMP-PROJECT-RESOLVER"]` in `tests/test_pipeline_facade_parity.py`.
+   * Add optional `workspace: WorkspaceContext | None = None` strictly to `SpecValidator.validate_directory` (`src/eidos/core/spec/validator.py`, `CMP-SPEC-VALIDATOR`) and `detect_drift` (`src/eidos/vcs/drift.py`, `CMP-DRIFT-DETECTOR`).
+   * Delegate internal containment, root resolution, and `nested_prefixes` lookups inside function bodies or private `_` helpers (preserving public signatures so `ast_diff.py` stays strictly body-only) across: `src/eidos/core/workspace/config.py`, `src/eidos/core/lifecycle/memory_format.py`, `src/eidos/core/lifecycle/archiver.py`, `src/eidos/core/lifecycle/catalog.py`, `src/eidos/core/lifecycle/delta_engine.py`, `src/eidos/core/lifecycle/delta_verifier.py`, `src/eidos/core/lifecycle/changelog.py`, `src/eidos/core/spec/boundary_validator.py`, `src/eidos/core/spec/design_validation.py`, `src/eidos/plugin/installer.py`, `src/eidos/plugin/managed_block.py`, `src/eidos/plugin/skills_lock.py`, `src/eidos/portal/generator.py`, `src/eidos/core/index/graph_index.py`, `src/eidos/core/index/sync.py`, `src/eidos/core/index/sync_dirty.py`, `src/eidos/core/index/spec_edges.py`, `src/eidos/core/index/cochange.py`, `src/eidos/core/index/traversal.py`, `src/eidos/core/index/eval_harness.py`, `src/eidos/core/index/affected_tests.py`, `src/eidos/vcs/diff.py`, `src/eidos/vcs/invariants.py`, `src/eidos/cli/_shared.py`, `src/eidos/cli/doctor_commands.py`, `src/eidos/cli/drift_commands.py`, `src/eidos/cli/spec_commands.py`, `src/eidos/cli/portal_commands.py`, and `src/eidos/cli/plugin_commands.py`.
+   * Add `tests/test_workspace_context_invariants.py::test_inv_workspace_context_single_choke_point` (bound to `INV-WORKSPACE-CONTEXT-BOUNDARY`).
+
+3. **Phase 3 — Canonical Cross-Cutting Primitives (`CMP-PROJECT-RESOLVER`, `CMP-AST-SYMBOL-INDEXER`, `CMP-TIERED-CONTEXT-COMPRESSOR`, `CMP-PORTAL-ASSETS`, `CAP-LIVING-SPEC-ENGINE`, `CAP-LIVING-WEB-PORTAL`)**:
+   * Create `src/eidos/core/workspace/project_globs.py` (`< 1,200` LOC; added to `CMP-PROJECT-RESOLVER` `source_path` and `DECOMPOSED_GROUPS["CMP-PROJECT-RESOLVER"]`, with all non-`_` public defs re-exported with exact identity on `project.py` and delegated from `project_paths.py`) and delegate literal-route, char-class negation, and brace-glob handling from `src/eidos/core/index/context_globs.py` and `src/eidos/core/index/context_memories.py` (update `CMP-TIERED-CONTEXT-COMPRESSOR`, preserving live private delegates or migrating dead test imports in `tests/test_ci_coverage_workspace_vcs.py` and `tests/test_bug_hunt_*_index_context.py`).
+   * Extract `src/eidos/core/index/ast_visibility.py` (~577 LOC, `< 1,200` LOC; added to `CMP-AST-SYMBOL-INDEXER` `source_path`, re-exported with exact identity from `ast_preprocess.py`, with full `ast_preprocess.py` `< 1,200` LOC decomposition tracked in `DLT-2026-214-DECOMPOSE-AST-PREPROCESS-INTO-1F05`) and delegate Rust/TS visibility checks from `src/eidos/core/index/ast_indexer.py`, `src/eidos/core/index/ast_constants.py`, `src/eidos/core/index/ast_diff.py`, and `src/eidos/core/spec/surface_validator.py` (body-only delegation on unchanged facades).
+   * Remove private `resolveRelativeSpecPath` and `matchesResolvedSpecPath` from `src/eidos/portal/frontend/src/components/views/CatalogView.tsx`, route all portal relative `.adoc` path resolution through `src/eidos/portal/frontend/src/lib/specNav.ts` (update `CMP-PORTAL-ASSETS`), and rebuild `assets/portal/bundle.html.gz` via `pnpm run build:assets` (verified via `build_assets.py --check`, `<= 5 MiB`).
+   * Expand Phase 1 property tests onto the canonical primitives, add `tests/test_portal_spec_nav_invariants.py::test_inv_portal_canonical_spec_path_resolution` (bound to `INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION`), and update `CAP-LIVING-SPEC-ENGINE` (`1.27.0`, binding `INV-WORKSPACE-CONTEXT-BOUNDARY` and `INV-CANONICAL-CROSS-CUTTING-PRIMITIVES`) and `CAP-LIVING-WEB-PORTAL` (`1.10.0`, binding `INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION`).
+
+4. **Phase 4 — Tree-Sitter AST Migration & Final Verification Gate (`CMP-HTTP-TOPOLOGY-LINKER`, `CMP-CONTRACT-PARITY-VALIDATOR`, `CAP-AST-CODE-GRAPH`)**:
+   * Migrate `src/eidos/core/index/ast_http.py`, `src/eidos/core/index/ast_http_frameworks.py`, and `src/eidos/core/index/ast_http_expr.py` from regex/character scanners to `SgRoot` Tree-sitter AST queries while keeping every module strictly `< 1,200` LOC and preserving `FACADE_EXPORT_CONTRACTS` / `FACADE_PRIMARY_SURFACE` (update `CMP-HTTP-TOPOLOGY-LINKER` + `DEC-AST-TREESITTER-EXTRACTOR-MIGRATION`), migrating direct unit tests of retired private regex helpers in `tests/test_ci_coverage_ast_http.py` and `tests/test_bug_hunt_v40..44_ast_http.py` to public/behavioral API tests.
+   * Migrate `code_interface` (TS/JS, Go, Rust, Java, Kotlin, C#) and SignalR `websocket` hub extraction in `src/eidos/core/spec/source_contract_parity.py` to direct `SgRoot` Tree-sitter queries (update `CMP-CONTRACT-PARITY-VALIDATOR`; tRPC, MCP, JSON-RPC, polyglot CLI, and `< 1,200` LOC decomposition are deferred to `DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC`), migrating direct unit tests of retired private `code_interface`/SignalR regex helpers in `tests/test_ci_coverage_contract_parity.py`, `tests/test_bug_hunt_v41..44_spec_parity.py`, and `tests/test_bug_hunt_wave1_spec_lifecycle.py` to behavioral parity tests.
+   * Bump `_CODE_SYMBOL_CACHE_VERSION` in `src/eidos/core/index/storage.py` (body-only) and `PUBLIC_SURFACE_EXTRACTOR_VERSION` in `src/eidos/core/spec/surface_validator.py` (body-only) as required by extractor changes.
+   * Add `tests/test_treesitter_extractors_parity.py::test_inv_treesitter_http_and_contract_extractors` (bound to `INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS`), update `CAP-AST-CODE-GRAPH` (`1.22.0`), and verify the complete delta via `pytest --cov=src/eidos`, `pnpm test`, `pnpm exec tsc --noEmit`, `ruff`, `ty`, `eidos validate --json`, `eidos delta verify`, `eidos delta apply`, `eidos delta audit --strict`, and `eidos drift --uncommitted --json`.

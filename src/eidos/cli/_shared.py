@@ -147,15 +147,16 @@ def _resolve_cli_config_roots(
     fallback_start: Path | None = None,
 ) -> tuple[Path, Path, Path, Path]:
     """Return ``(raw_eidos, config_repo_root, display_eidos, repo_root)`` preserving symlinks for config checks."""
-    from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
+    from eidos.core.workspace.config import CONFIG_FILENAME
     from eidos.core.workspace.project import (
         _has_symlink_loop,
         _infer_ambient_mount_repo_root,
         _safe_resolve_or_none,
+        find_symlink_ancestor,
     )
 
     raw_eidos = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
-    sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=None)
+    sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=None)
     ambient_root = _infer_ambient_mount_repo_root(raw_eidos, sym_parent) if sym_parent is not None else None
     repo_root = resolve_cli_repo_root(raw_eidos, fallback_start=fallback_start)
     if ambient_root is not None:

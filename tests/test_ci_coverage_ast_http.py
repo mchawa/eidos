@@ -5,19 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from eidos.core.index.ast_http import (
-    _blank_python_docstrings,
     _extract_polyglot_http_endpoints,
     _extract_polyglot_http_requests,
-    _resolve_ts_chain_receiver,
     collect_aspnet_core_controller_bases,
     extract_http_endpoints_with_metadata,
 )
-from eidos.core.index.ast_http_expr import HttpEndpointMeta
 from eidos.core.index.ast_http_frameworks import (
-    _decorator_block_for_endpoint,
     _extract_cs_base_names,
-    _extract_fastapi_endpoint_snippet,
-    _parse_cs_fluent_chain_auth,
     _parse_nestjs_auth_decorators,
     _parse_spring_auth_annotations,
 )
@@ -29,12 +23,12 @@ from eidos.core.index.ast_indexer import AstGrepIndexer
 
 
 def test_python_docstrings_and_route_edge_cases() -> None:
-    """Docstring blanking handles quote-free/syntax-broken files, and route extraction skips incomplete/invalid routes."""
-    assert _blank_python_docstrings("") == ""
-    no_quotes = "def ping(x):\n    return x + 1\n"
-    assert _blank_python_docstrings(no_quotes) == no_quotes
-
+    """Tree-sitter Python extractor ignores docstring examples and syntax-broken fragments safely."""
     idx = AstGrepIndexer()
+
+    # Docstring-embedded decorator examples must never emit bogus HTTP endpoints.
+    doc_py = 'def ping(x):\n    """Example: @app.get("/docstring/fake")"""\n    return x + 1\n'
+    assert _extract_polyglot_http_endpoints(idx, Path("doc.py"), doc_py) == []
 
     # Syntax-broken WIP FastAPI file still extracts valid decorators without crashing.
     broken_py = '@app.get("/wip/health")\ndef check_health(:\n    pass\n'
@@ -148,9 +142,6 @@ def test_ts_router_chains_generics_regex_and_mounts() -> None:
     ]
     for snippet in malformed_snippets:
         assert _extract_polyglot_http_endpoints(idx, Path("bad.ts"), snippet) == []
-
-    assert _resolve_ts_chain_receiver("   .get()", 3) is None
-    assert _resolve_ts_chain_receiver(".foo().get()", 6) is None
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +257,7 @@ def test_go_and_spring_endpoint_edge_cases() -> None:
         "POST /api/orders/created",
     } <= java_eps
 
-    # Unclosed Spring mappings in a separate broken file are handled gracefully.
+    # Unclosed Spring mappings in a separate broken file fail closed without emitting bogus routes.
     broken_java = (
         "@RestController\n"
         "public class BrokenController {\n"
@@ -279,7 +270,7 @@ def test_go_and_spring_endpoint_edge_cases() -> None:
     broken_java_eps = {
         s.name for s in _extract_polyglot_http_endpoints(idx, Path("BrokenController.java"), broken_java)
     }
-    assert broken_java_eps == {"POST /"}
+    assert broken_java_eps == set()
 
     kt_src = (
         "@RestController\n"
@@ -472,8 +463,6 @@ def test_aspnet_core_minimal_api_fluent_chains_and_templates() -> None:
         "var emptyGroup = app.MapGroup();\n"
         'orders.MapGet("/list", ListOrders).Produces<Order> (200).RequireAuthorization("ReadOrders");\n'
         'app.MapGet("/meta", GetMeta).Metadata;\n'
-        'app.MapGet("/unclosed-gen", GetGen).Produces<Order;\n'
-        'app.MapGet("/unclosed-paren", GetParen).RequireAuthorization("Admin"\n'
         'app.MapGet("/dot-edge", GetDot)..;\n'
         "app.MapGet();\n"
         'app.MapGet("http://?invalid", EmptyHandler);\n'
@@ -485,13 +474,17 @@ def test_aspnet_core_minimal_api_fluent_chains_and_templates() -> None:
     assert by_path[("GET", "/api/v1/orders/list")].auth_mode == "authorize"
     assert by_path[("GET", "/api/v1/orders/list")].auth_policies == ("OrdersPolicy", "ReadOrders")
     assert by_path[("GET", "/meta")].auth_mode == "unannotated"
-    assert by_path[("GET", "/unclosed-gen")].auth_mode == "unannotated"
-    assert by_path[("GET", "/unclosed-paren")].auth_mode == "unannotated"
     assert by_path[("GET", "/dot-edge")].auth_mode == "unannotated"
     assert ("GET", "") not in by_path
 
-    # Direct check for non-identifier after dot in fluent chain.
-    assert _parse_cs_fluent_chain_auth(".123;", 0) == (None, [])
+    # Isolated malformed fluent chains (unclosed generic / unclosed paren / non-identifier dot) stay safely unannotated.
+    for broken_cs, expected_path in (
+        ('app.MapGet("/unclosed-gen", GetGen).Produces<Order;\n', "/unclosed-gen"),
+        ('app.MapGet("/unclosed-paren", GetParen).RequireAuthorization("Admin"\n', "/unclosed-paren"),
+        ('app.MapGet("/bad-chain", Handler).123;\n', "/bad-chain"),
+    ):
+        broken_eps = extract_http_endpoints_with_metadata(idx, Path("BrokenChain.cs"), broken_cs)
+        assert [(ep.method, ep.path, ep.auth_mode) for ep in broken_eps] == [("GET", expected_path, "unannotated")]
 
 
 # ---------------------------------------------------------------------------
@@ -566,9 +559,4 @@ def test_fastapi_stacked_decorators_return_annotations_and_router_auth() -> None
     eof_src = '@app.get("/eof")\n   '
     eof_metas = extract_http_endpoints_with_metadata(idx, Path("eof.py"), eof_src)
     assert [(m.method, m.path, m.auth_mode) for m in eof_metas] == [("GET", "/eof", "unannotated")]
-
-    # Empty line_offsets and ungrouped decorator block fallbacks.
-    dummy_ep = HttpEndpointMeta(method="GET", path="/x", raw_signature="/x", line_start=1, line_end=1)
-    assert _extract_fastapi_endpoint_snippet("", [0], dummy_ep) == ""
-    assert _decorator_block_for_endpoint("", [0], [], dummy_ep) == ""
-    assert _decorator_block_for_endpoint("app.get('/x')\n", [0, 14], [], dummy_ep) == "app.get('/x')\n"
+    assert extract_http_endpoints_with_metadata(idx, Path("empty.py"), "") == []

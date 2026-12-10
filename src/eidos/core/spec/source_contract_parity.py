@@ -7,7 +7,8 @@ import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from eidos.core.index.ast_http import _parse_cs_authorize_args
+from ast_grep_py import SgRoot
+
 from eidos.core.spec.cli_contract_parity import (
     verify_cli_contract_commands,
     verify_cli_contract_commands_multi,
@@ -48,11 +49,6 @@ _WS_LIFECYCLE_EVENTS = frozenset(
     }
 )
 
-_TS_IFACE_RE = re.compile(r"\bexport\s+(?:declare\s+)?(?:interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)")
-_CS_IFACE_RE = re.compile(r"\bpublic\s+(?:partial\s+)?interface\s+([A-Za-z_][A-Za-z0-9_]*)")
-_GO_IFACE_RE = re.compile(r"\btype\s+([A-Z][A-Za-z0-9_]*)(?:\s*\[(?:[^\[\]]|\[[^\[\]]*\])+\])?\s+interface\s*\{")
-_RS_TRAIT_RE = re.compile(r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*)")
-_JVM_IFACE_RE = re.compile(r"\b(?:public\s+)?interface\s+([A-Za-z_][A-Za-z0-9_]*)")
 _METHOD_STOPWORDS = frozenset(
     {"if", "for", "while", "switch", "catch", "return", "new", "typeof", "sizeof", "constructor"}
 )
@@ -67,16 +63,10 @@ _TRPC_ROUTER_HINT_RE = re.compile(
 _TRPC_PROC_CALL_HINT_RE = re.compile(r"\.(?:query|mutation|subscription)\s*\(")
 _BUILTIN_CLI_FLAGS = frozenset({"--help", "-h", "--version", "-V"})
 
-_CS_SIGNALR_CLASS_RE = re.compile(
-    r"((?:\[[^\]]+\]\s*)*)\bpublic\s+(?:(?:sealed|partial)\s+)*class\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\([^)]*\))?\s*:\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?Hub(?:<[^>]+>)?\b"
-)
-_CS_TYPE_DECL_KW_RE = re.compile(r"\b(?:record|class|struct|interface|enum|delegate)\b")
-_CS_HUB_METHOD_RE = re.compile(
-    r"((?:\[[^\]]+\]\s*)*)\bpublic\s+"
-    r"(?!(?:(?:sealed|partial|readonly|abstract|static|ref|new|unsafe|file)\s+)*(?:record|class|struct|interface|enum|delegate)\b)"
-    r"(?:async\s+)?(?:virtual\s+|override\s+)?[A-Za-z0-9_<>,?\[\].\s]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("
-)
 _CS_SIGNALR_LIFECYCLE = frozenset({"OnConnectedAsync", "OnDisconnectedAsync", "Dispose"})
+_CS_PREPROC_ATTR_KINDS = frozenset(
+    {"preproc_if_in_attribute_list", "preproc_elif_in_attribute_list", "preproc_else_in_attribute_list"}
+)
 _NEST_SUB_MSG_RE = re.compile(r"@SubscribeMessage\s*\(\s*[\"']([^\"']+)[\"']\s*\)")
 _SOCKET_IO_EVENT_RE = re.compile(r"\b(?:socket|io|ws|client|server)\.(?:on|emit)\s*\(\s*[\"']([^\"']+)[\"']")
 
@@ -104,48 +94,6 @@ def _strip_c_comments(
         is_raw_triple=is_raw_triple,
         allow_multi_quote_raw=allow_multi_quote_raw,
     )
-
-
-def _strip_cs_or_jvm_member_metadata(chunk: str, lang: str) -> str:
-    """Strip C# ``[...]`` attributes or Java/Kotlin ``@Annotation(...)`` metadata before method scanning."""
-    if lang == "cs":
-        out: list[str] = []
-        depth = 0
-        for ch in chunk:
-            if ch == "[":
-                depth += 1
-            elif ch == "]" and depth > 0:
-                depth -= 1
-            elif depth == 0:
-                out.append(ch)
-        return "".join(out)
-    if lang in ("jvm", "java", "kotlin"):
-        out_jvm: list[str] = []
-        i = 0
-        n = len(chunk)
-        while i < n:
-            if chunk[i] == "@":
-                m_ann = re.match(r"^@[A-Za-z_][A-Za-z0-9_.]*", chunk[i:])
-                if m_ann:
-                    i += m_ann.end()
-                    while i < n and chunk[i] in " \t":
-                        i += 1
-                    if i < n and chunk[i] == "(":
-                        pdepth = 0
-                        while i < n:
-                            if chunk[i] == "(":
-                                pdepth += 1
-                            elif chunk[i] == ")":
-                                pdepth -= 1
-                                if pdepth == 0:
-                                    i += 1
-                                    break
-                            i += 1
-                    continue
-            out_jvm.append(chunk[i])
-            i += 1
-        return "".join(out_jvm)
-    return chunk
 
 
 def _skip_cs_verbatim_string(text: str, idx: int) -> int:
@@ -324,187 +272,6 @@ def _advance_balanced_angle_brackets(text: str, open_idx: int) -> int:
     return -1
 
 
-def _has_open_paren_after_generics(text: str, delim_idx: int) -> bool:
-    """Return True if ``text[delim_idx]`` is ``(`` or a balanced ``<...>`` followed by optional whitespace and ``(``."""
-    n = len(text)
-    if delim_idx >= n:
-        return False
-    if text[delim_idx] == "(":
-        return True
-    if text[delim_idx] != "<":
-        return False
-    after_ang = _advance_balanced_angle_brackets(text, delim_idx)
-    if after_ang == -1:
-        return False
-    while after_ang < n and text[after_ang] in " \t\r\n":
-        after_ang += 1
-    return after_ang < n and text[after_ang] == "("
-
-
-_DECL_BOUNDARY_RE = re.compile(
-    r"\n\s*(?:export\b|function\b|class\b|interface\b|type\b|const\b|let\b|var\b|public\b|private\b|protected\b|internal\b|fun\b|val\b)"
-)
-_KOTLIN_DECL_MODIFIERS = frozenset(
-    {
-        "public",
-        "private",
-        "protected",
-        "internal",
-        "expect",
-        "actual",
-        "final",
-        "open",
-        "abstract",
-        "sealed",
-        "const",
-        "external",
-        "override",
-        "lateinit",
-        "tailrec",
-        "vararg",
-        "suspend",
-        "inner",
-        "inline",
-        "value",
-        "infix",
-        "operator",
-    }
-)
-
-
-_JVM_IFACE_MODIFIERS = frozenset(
-    {
-        "public",
-        "private",
-        "protected",
-        "internal",
-        "static",
-        "abstract",
-        "sealed",
-        "non-sealed",
-        "strictfp",
-        "fun",
-        "expect",
-        "actual",
-        "external",
-    }
-)
-_KOTLIN_MEMBER_START_RE = re.compile(
-    r"^(?:"
-    r"(?:(?:public|private|protected|internal|expect|actual|final|open|abstract|sealed|const|"
-    r"external|override|lateinit|tailrec|vararg|suspend|inner|inline|value|infix|operator|"
-    r"enum|data|annotation)\s+)*"
-    r"(?:(?:fun|val|var|typealias|interface|class|companion)\b|object\s+[A-Za-z_])"
-    r")"
-)
-_KOTLIN_EXPR_CONT_AFTER_SEMI_RE = re.compile(r"^(?:\?\.|\?:|\.|!!|::|&&|\|\||===|!==|==|!=|<=|>=|[+\-*/%<>])|^else\b")
-
-
-def _is_non_public_jvm_interface(text: str, match_start: int, lang: str) -> bool:
-    """Return True if a Java/Kotlin ``interface`` match is ``private``/``internal``/``protected`` or ``@interface``."""
-    before = text[:match_start].rstrip()
-    if before.endswith("@"):
-        return True
-    prev_bound = max(text.rfind(";", 0, match_start), text.rfind("{", 0, match_start), text.rfind("}", 0, match_start))
-    prefix = _strip_cs_or_jvm_member_metadata(text[prev_bound + 1 : match_start], lang)
-    tokens = re.findall(r"non-sealed|[A-Za-z_][A-Za-z0-9_]*|[^\sA-Za-z0-9_]", prefix)
-    for tok in reversed(tokens):
-        if tok in ("private", "internal", "protected"):
-            return True
-        if tok not in _JVM_IFACE_MODIFIERS:
-            break
-    return False
-
-
-def _strip_balanced_angle_brackets(text: str) -> str:
-    """Remove balanced ``<...>`` generic parameter/argument lists from ``text``."""
-    if "<" not in text:
-        return text
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] == "<":
-            after = _advance_balanced_angle_brackets(text, i)
-            if after != -1:
-                i = after
-                continue
-        out.append(text[i])
-        i += 1
-    return "".join(out)
-
-
-def _find_interface_open_brace(text: str, search_start: int) -> int:
-    """Find the opening ``{`` of an interface/type body starting at ``search_start``, skipping balanced ``<...>`` generics."""
-    n = len(text)
-    i = search_start
-    scanned_outside = 0
-    while i < n and scanned_outside < 120:
-        ch = text[i]
-        if ch == "{":
-            return i
-        if ch == ";":
-            return -1
-        if ch == "<":
-            after = _advance_balanced_angle_brackets(text, i)
-            if after != -1:
-                i = after
-                continue
-        i += 1
-        scanned_outside += 1
-    return -1
-
-
-def _is_private_interface_method(cleaned_chunk: str, match_start: int, lang: str) -> bool:
-    """Return True if the Java/C#/Kotlin interface method at ``match_start`` is declared ``private``."""
-    if lang == "kotlin":
-        prev_sep = max(cleaned_chunk.rfind(";", 0, match_start), cleaned_chunk.rfind(")", 0, match_start))
-        segment = cleaned_chunk[prev_sep + 1 : match_start]
-        fun_matches = list(re.finditer(r"\bfun\b", segment))
-        if not fun_matches:
-            return False
-        before_fun = segment[: fun_matches[-1].start()]
-        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|[^\sA-Za-z0-9_]", before_fun)
-        for tok in reversed(tokens):
-            if tok == "private":
-                return True
-            if tok not in _KOTLIN_DECL_MODIFIERS:
-                break
-        return False
-
-    prev_sep = cleaned_chunk.rfind(";", 0, match_start)
-    decl_prefix = cleaned_chunk[prev_sep + 1 : match_start]
-    if lang == "cs":
-        return bool(re.search(r"(?<!@)\b(?:private|internal|protected)\b", decl_prefix))
-    return bool(re.search(r"\bprivate\b", decl_prefix))
-
-
-def _extract_interface_methods(body_chunk: str, lang: str) -> list[str]:
-    methods: list[str] = []
-    if lang == "rust":
-        for m in re.finditer(r"\b(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[<(]", body_chunk):
-            methods.append(m.group(1))
-    elif lang == "go":
-        for m in re.finditer(r"^\s*([A-Z][A-Za-z0-9_]*)\s*\(", body_chunk, re.MULTILINE):
-            methods.append(m.group(1))
-    elif lang == "ts":
-        for m in re.finditer(r"^\s*(?:readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\??\s*([<(])", body_chunk, re.MULTILINE):
-            if m.group(1) not in _METHOD_STOPWORDS and _has_open_paren_after_generics(body_chunk, m.end() - 1):
-                methods.append(m.group(1))
-    else:
-        cleaned_chunk = _strip_member_metadata_and_bodies(body_chunk, lang)
-        for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*([<(])", cleaned_chunk):
-            cand = m.group(1)
-            if (
-                cand not in _METHOD_STOPWORDS
-                and not cand.startswith("_")
-                and _has_open_paren_after_generics(cleaned_chunk, m.end() - 1)
-                and not _is_private_interface_method(cleaned_chunk, m.start(), lang)
-            ):
-                methods.append(cand)
-    return methods
-
-
 def _strip_brace_blocks(
     chunk: str,
     *,
@@ -565,157 +332,6 @@ def _strip_brace_blocks(
             out.append(ch)
         i += 1
     return "".join(out)
-
-
-def _strip_paren_contents_and_expr_bodies(chunk: str, lang: str) -> str:
-    """Collapse balanced ``(...)`` parameter lists to ``()`` and strip C# ``=> ...;`` / JVM ``= ...`` bodies."""
-    out: list[str] = []
-    n = len(chunk)
-    i = 0
-
-    def _consume_string(pos: int) -> int:
-        if lang == "cs":
-            cs_end = _skip_cs_verbatim_string(chunk, pos)
-            if cs_end != -1:
-                return cs_end
-        if chunk[pos] == '"':
-            tq_end = _match_triple_or_raw_quote_end(
-                chunk,
-                pos,
-                is_raw_triple=lang in ("cs", "kotlin"),
-                allow_multi_quote_raw=(lang == "cs"),
-            )
-            if tq_end != -1:
-                return tq_end
-        q = chunk[pos]
-        if q not in ('"', "'"):
-            return -1
-        pos += 1
-        while pos < n:
-            c = chunk[pos]
-            if c == "\\" and pos + 1 < n:
-                pos += 2
-            elif c == q:
-                return pos + 1
-            else:
-                pos += 1
-        return n
-
-    while i < n:
-        str_end = _consume_string(i)
-        if str_end != -1:
-            out.append(chunk[i:str_end])
-            i = str_end
-            continue
-
-        ch = chunk[i]
-        if ch == "(":
-            p_depth = 1
-            i += 1
-            while i < n and p_depth > 0:
-                s_end = _consume_string(i)
-                if s_end != -1:
-                    i = s_end
-                    continue
-                if chunk[i] == "(":
-                    p_depth += 1
-                elif chunk[i] == ")":
-                    p_depth -= 1
-                i += 1
-            out.append("()")
-            continue
-
-        if lang == "cs" and ch == "=" and i + 1 < n and chunk[i + 1] == ">":
-            i += 2
-            p_depth = 0
-            while i < n:
-                s_end = _consume_string(i)
-                if s_end != -1:
-                    i = s_end
-                    continue
-                c = chunk[i]
-                if c == "(":
-                    p_depth += 1
-                elif c == ")" and p_depth > 0:
-                    p_depth -= 1
-                elif c == ";" and p_depth == 0:
-                    out.append(";")
-                    i += 1
-                    break
-                i += 1
-            continue
-
-        if (
-            lang in ("jvm", "java", "kotlin")
-            and ch == "="
-            and (i == 0 or chunk[i - 1] not in ("=", "!", "<", ">"))
-            and (i + 1 >= n or chunk[i + 1] not in ("=", ">"))
-        ):
-            i += 1
-            p_depth = 0
-            b_depth = 0
-            saw_token = False
-            while i < n:
-                s_end = _consume_string(i)
-                if s_end != -1:
-                    saw_token = True
-                    i = s_end
-                    continue
-                c = chunk[i]
-                if c == "(":
-                    p_depth += 1
-                    saw_token = True
-                elif c == ")" and p_depth > 0:
-                    p_depth -= 1
-                elif c == "[":
-                    b_depth += 1
-                    saw_token = True
-                elif c == "]" and b_depth > 0:
-                    b_depth -= 1
-                elif c == ";" and p_depth == 0 and b_depth == 0:
-                    if lang == "kotlin":
-                        peek = i + 1
-                        while peek < n and chunk[peek] in " \t\r\n":
-                            peek += 1
-                        if peek < n and _KOTLIN_EXPR_CONT_AFTER_SEMI_RE.match(chunk[peek:]):
-                            i += 1
-                            continue
-                    out.append(";")
-                    i += 1
-                    break
-                elif c in ("\n", "\r") and p_depth == 0 and b_depth == 0 and saw_token:
-                    if lang == "kotlin":
-                        peek = i + 1
-                        while peek < n and chunk[peek] in " \t\r\n":
-                            peek += 1
-                        if peek >= n or _KOTLIN_MEMBER_START_RE.match(chunk[peek:]):
-                            out.append(";")
-                            out.append(c)
-                            i += 1
-                            break
-                    else:
-                        out.append(c)
-                        i += 1
-                        break
-                elif not c.isspace():
-                    saw_token = True
-                i += 1
-            continue
-
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_member_metadata_and_bodies(body_chunk: str, lang: str) -> str:
-    return _strip_paren_contents_and_expr_bodies(
-        _strip_brace_blocks(
-            _strip_cs_or_jvm_member_metadata(body_chunk, lang),
-            is_raw_triple=lang in ("cs", "kotlin"),
-            allow_multi_quote_raw=(lang == "cs"),
-        ),
-        lang,
-    )
 
 
 _TRPC_MERGE_ROUTERS_RE = re.compile(
@@ -1029,8 +645,265 @@ def _extract_trpc_procedures_from_chunk(chunk: str) -> list[str]:
     return [leaf for leaf, _dotted in _extract_trpc_procedures_with_paths(chunk)]
 
 
+def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
+    """Replace empty C# 3-quote raw strings (``\"\"\"\"\"\"``) with same-length ``\"\"    `` so tree-sitter-c-sharp does not treat them as unclosed 6-quote openers."""
+    if '""""""' not in raw_text:
+        return raw_text
+    out: list[str] = []
+    i = 0
+    n = len(raw_text)
+    while i < n:
+        if raw_text[i] == '"' and raw_text.startswith('""""""', i) and (i == 0 or raw_text[i - 1] != '"'):
+            end = _match_triple_or_raw_quote_end(raw_text, i, is_raw_triple=True, allow_multi_quote_raw=True)
+            if end == i + 6:
+                out.append('""    ')
+                i = end
+                continue
+            if end > i + 6:
+                out.append(raw_text[i:end])
+                i = end
+                continue
+        out.append(raw_text[i])
+        i += 1
+    return "".join(out)
+
+
+def _sg_parse_root(raw_text: str, lang: str):
+    """Parse ``raw_text`` directly with ``ast_grep_py.SgRoot``."""
+    if not raw_text:
+        return None
+    parse_text = _normalize_cs_empty_raw_strings(raw_text) if lang == "csharp" else raw_text
+    try:
+        return SgRoot(parse_text, lang).root()
+    except (RuntimeError, ValueError):
+        return None
+
+
+def _extract_ts_methods_from_body(body_node) -> list[str]:
+    """Extract method names from a TS ``interface_body`` or ``object_type`` AST node."""
+    methods: list[str] = []
+    if body_node is None:
+        return methods
+    for child in body_node.children():
+        if child.kind() != "method_signature":
+            continue
+        if child.find(kind="ERROR") is not None:
+            continue
+        tp = child.field("type_parameters")
+        if tp is not None and not tp.text().rstrip().endswith(">"):
+            continue
+        name_n = child.field("name")
+        if name_n is not None:
+            mname = name_n.text().strip()
+            if mname and mname not in _METHOD_STOPWORDS:
+                methods.append(mname)
+    return methods
+
+
+def _extract_code_interface_symbols_ast(path: Path, raw_text: str) -> list[tuple[str, list[str]]]:
+    """Extract ``[(interface_or_trait_name, [method_names...]), ...]`` via direct ``SgRoot`` Tree-sitter AST queries."""
+    low = path.name.lower()
+    entries: list[tuple[str, list[str]]] = []
+
+    if low.endswith((".ts", ".tsx", ".d.ts", ".mts", ".cts")):
+        sg_lang = "tsx" if low.endswith(".tsx") else "typescript"
+        root = _sg_parse_root(raw_text, sg_lang)
+        if root is None:
+            return entries
+        for exp in root.find_all(kind="export_statement"):
+            decls: list = []
+            for ch in exp.children():
+                ck = ch.kind()
+                if ck in ("interface_declaration", "type_alias_declaration"):
+                    decls.append(ch)
+                elif ck == "ambient_declaration":
+                    decls.extend(
+                        sub
+                        for sub in ch.children()
+                        if sub.kind() in ("interface_declaration", "type_alias_declaration")
+                    )
+            for decl in decls:
+                name_n = decl.field("name")
+                if name_n is None:
+                    continue
+                iname = name_n.text().strip()
+                if not iname:
+                    continue
+                if decl.kind() == "interface_declaration":
+                    entries.append((iname, _extract_ts_methods_from_body(decl.field("body"))))
+                else:
+                    val_n = decl.field("value")
+                    methods = (
+                        _extract_ts_methods_from_body(val_n)
+                        if val_n is not None and val_n.kind() == "object_type"
+                        else []
+                    )
+                    entries.append((iname, methods))
+        return entries
+
+    if low.endswith(".cs"):
+        root = _sg_parse_root(raw_text, "csharp")
+        if root is None:
+            return entries
+        for decl in root.find_all(kind="interface_declaration"):
+            mods = {c.text().strip() for c in decl.children() if c.kind() == "modifier"}
+            if "public" not in mods:
+                continue
+            name_n = decl.field("name") or next((c for c in decl.children() if c.kind() == "identifier"), None)
+            if name_n is None:
+                continue
+            iname = name_n.text().strip()
+            body = next((c for c in decl.children() if c.kind() == "declaration_list"), None)
+            methods: list[str] = []
+            if body is not None:
+                for ch in body.children():
+                    if ch.kind() != "method_declaration":
+                        continue
+                    m_mods = {c.text().strip() for c in ch.children() if c.kind() == "modifier"}
+                    if m_mods & {"private", "internal", "protected"}:
+                        continue
+                    mn = ch.field("name")
+                    if mn is not None:
+                        mname = mn.text().strip()
+                        if mname and not mname.startswith("_") and mname not in _METHOD_STOPWORDS:
+                            methods.append(mname)
+            entries.append((iname, methods))
+        return entries
+
+    if low.endswith(".go"):
+        root = _sg_parse_root(raw_text, "go")
+        if root is None:
+            return entries
+        for spec in root.find_all(kind="type_spec"):
+            name_n = spec.field("name")
+            type_n = spec.field("type")
+            if name_n is None or type_n is None or type_n.kind() != "interface_type":
+                continue
+            iname = name_n.text().strip()
+            if not iname or not iname[0].isupper():
+                continue
+            methods = []
+            for ch in type_n.children():
+                if ch.kind() != "method_elem":
+                    continue
+                mn = ch.field("name")
+                if mn is not None:
+                    mname = mn.text().strip()
+                    if mname and mname[0].isupper():
+                        methods.append(mname)
+            entries.append((iname, methods))
+        return entries
+
+    if low.endswith(".rs"):
+        root = _sg_parse_root(raw_text, "rust")
+        if root is None:
+            return entries
+        for decl in root.find_all(kind="trait_item"):
+            vis = next((c for c in decl.children() if c.kind() == "visibility_modifier"), None)
+            if vis is None or vis.text().strip() != "pub":
+                continue
+            name_n = decl.field("name")
+            if name_n is None:
+                continue
+            iname = name_n.text().strip()
+            body = decl.field("body")
+            methods = []
+            if body is not None:
+                for ch in body.children():
+                    if ch.kind() in ("function_signature_item", "function_item"):
+                        mn = ch.field("name")
+                        if mn is not None and mn.text().strip():
+                            methods.append(mn.text().strip())
+            entries.append((iname, methods))
+        return entries
+
+    if low.endswith((".kt", ".kts")):
+        root = _sg_parse_root(raw_text, "kotlin")
+        if root is None:
+            return entries
+        for decl in root.find_all(kind="class_declaration"):
+            if not any(not c.is_named() and c.text() == "interface" for c in decl.children()):
+                continue
+            mods_n = next((c for c in decl.children() if c.kind() == "modifiers"), None)
+            if mods_n is not None and any(
+                v.text().strip() in ("private", "internal", "protected")
+                for v in mods_n.find_all(kind="visibility_modifier")
+            ):
+                continue
+            name_n = next((c for c in decl.children() if c.kind() in ("type_identifier", "simple_identifier")), None)
+            if name_n is None:
+                continue
+            iname = name_n.text().strip()
+            body = next((c for c in decl.children() if c.kind() == "class_body"), None)
+            methods = []
+            if body is not None:
+                fn_nodes = []
+                for ch in body.children():
+                    if ch.kind() == "function_declaration":
+                        fn_nodes.append(ch)
+                    elif ch.kind() == "ERROR":
+                        direct_fns = [sub for sub in ch.children() if sub.kind() == "function_declaration"]
+                        if direct_fns:
+                            fn_nodes.extend(direct_fns)
+                        else:
+                            # Recover Kotlin declarations trailing a multiline binary expression continuation
+                            err_lines = ch.text().splitlines()
+                            for ln_idx, ln_txt in enumerate(err_lines):
+                                if "fun " not in ln_txt:
+                                    continue
+                                tail_src = "interface _K {\n" + "\n".join(err_lines[ln_idx:]) + "\n}\n"
+                                sub_root = _sg_parse_root(tail_src, "kotlin")
+                                if sub_root is not None:
+                                    fn_nodes.extend(sub_root.find_all(kind="function_declaration"))
+                                    break
+                for fn in fn_nodes:
+                    f_mods = next((c for c in fn.children() if c.kind() == "modifiers"), None)
+                    if f_mods is not None and any(
+                        v.text().strip() == "private" for v in f_mods.find_all(kind="visibility_modifier")
+                    ):
+                        continue
+                    mn = next((c for c in fn.children() if c.kind() == "simple_identifier"), None)
+                    if mn is not None:
+                        mname = mn.text().strip()
+                        if mname and not mname.startswith("_") and mname not in _METHOD_STOPWORDS:
+                            methods.append(mname)
+            entries.append((iname, methods))
+        return entries
+
+    # Java
+    root = _sg_parse_root(raw_text, "java")
+    if root is None:
+        return entries
+    for decl in root.find_all(kind="interface_declaration"):
+        mods_n = next((c for c in decl.children() if c.kind() == "modifiers"), None)
+        if mods_n is not None and any(
+            not c.is_named() and c.text() in ("private", "protected") for c in mods_n.children()
+        ):
+            continue
+        name_n = decl.field("name")
+        if name_n is None:
+            continue
+        iname = name_n.text().strip()
+        body = decl.field("body")
+        methods = []
+        if body is not None:
+            for ch in body.children():
+                if ch.kind() != "method_declaration":
+                    continue
+                m_mods = next((c for c in ch.children() if c.kind() == "modifiers"), None)
+                if m_mods is not None and any(not c.is_named() and c.text() == "private" for c in m_mods.children()):
+                    continue
+                mn = ch.field("name")
+                if mn is not None:
+                    mname = mn.text().strip()
+                    if mname and not mname.startswith("_") and mname not in _METHOD_STOPWORDS:
+                        methods.append(mname)
+        entries.append((iname, methods))
+    return entries
+
+
 def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Path], report: ValidationReport) -> None:
-    """Verify bidirectional parity for polyglot code_interface contracts (TS, C#, Go, Rust, Java/Kotlin)."""
+    """Verify bidirectional parity for polyglot code_interface contracts (TS, C#, Go, Rust, Java/Kotlin) via ``SgRoot``."""
     source_files = collect_protocol_source_files(spec_file, _CODE_IFACE_EXTS)
     if not source_files:
         return
@@ -1039,72 +912,19 @@ def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Pat
     allowed_symbols: set[str] = set()
     iface_method_pairs: list[tuple[str, str]] = []
     for path in source_files:
-        low = path.name.lower()
-        is_cs = low.endswith(".cs")
-        is_kotlin = low.endswith((".kt", ".kts"))
-        is_rust = low.endswith(".rs")
-        is_go = low.endswith(".go")
         try:
-            text = _strip_c_comments(
-                path.read_text(encoding="utf-8", errors="replace"),
-                is_rust=is_rust,
-                is_go=is_go,
-                is_raw_triple=(is_cs or is_kotlin),
-                allow_multi_quote_raw=is_cs,
-            )
+            raw_text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if low.endswith((".ts", ".tsx", ".d.ts", ".mts", ".cts")):
-            pattern, lang = _TS_IFACE_RE, "ts"
-        elif is_cs:
-            pattern, lang = _CS_IFACE_RE, "cs"
-        elif is_go:
-            pattern, lang = _GO_IFACE_RE, "go"
-        elif is_rust:
-            pattern, lang = _RS_TRAIT_RE, "rust"
-        elif is_kotlin:
-            pattern, lang = _JVM_IFACE_RE, "kotlin"
-        else:
-            pattern, lang = _JVM_IFACE_RE, "java"
-
-        for m in pattern.finditer(text):
-            if lang in ("java", "kotlin") and _is_non_public_jvm_interface(text, m.start(), lang):
-                continue
-            iface_name = m.group(1)
+        for iface_name, extracted_methods in _extract_code_interface_symbols_ast(path, raw_text):
             defined_symbols.append(iface_name)
             allowed_symbols.add(iface_name)
-            search_start = m.end() - 1 if m.end() > 0 and text[m.end() - 1] == "{" else m.end()
-            brace_pos = _find_interface_open_brace(text, search_start)
-            if brace_pos != -1:
-                between = text[search_start:brace_pos]
-                between_no_generics = _strip_balanced_angle_brackets(between)
-                if len(between_no_generics) >= 120:
-                    continue
-                if ";" in between_no_generics:
-                    continue
-                if _DECL_BOUNDARY_RE.search(between_no_generics):
-                    continue
-                if (
-                    lang == "ts"
-                    and "=" in between_no_generics
-                    and not re.fullmatch(r"[^=\n]*=\s*", between_no_generics)
-                ):
-                    continue
-                brace_body = _extract_brace_body(
-                    text,
-                    brace_pos,
-                    is_rust=is_rust,
-                    is_go=is_go,
-                    is_raw_triple=(is_cs or is_kotlin),
-                    allow_multi_quote_raw=is_cs,
-                )
-                extracted_methods = _extract_interface_methods(brace_body, lang)
-                defined_symbols.extend(extracted_methods)
-                for meth in extracted_methods:
-                    allowed_symbols.add(meth)
-                    allowed_symbols.add(f"{iface_name}.{meth}")
-                    allowed_symbols.add(f"{iface_name}::{meth}")
-                    iface_method_pairs.append((iface_name, meth))
+            defined_symbols.extend(extracted_methods)
+            for meth in extracted_methods:
+                allowed_symbols.add(meth)
+                allowed_symbols.add(f"{iface_name}.{meth}")
+                allowed_symbols.add(f"{iface_name}::{meth}")
+                iface_method_pairs.append((iface_name, meth))
 
     defined_symbols = list(dict.fromkeys(defined_symbols))
     if not defined_symbols:
@@ -1248,21 +1068,164 @@ def verify_trpc_contract(doc: SpecDocument, spec_file: Path | list[Path], report
     )
 
 
-def _extract_cs_attr_auth(attr_block: str) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
-    if re.search(r"\[\s*AllowAnonymous\s*\]", attr_block):
-        return ("allow_anonymous", (), ())
-    auth_matches = list(re.finditer(r"\[\s*Authorize(?:\s*\(([^)]*)\))?\s*\]", attr_block))
-    if not auth_matches:
-        return (None, (), ())
+def _unquote_cs_literal(raw: str) -> str | None:
+    """Unquote a C# string literal token (regular, verbatim ``@"..."``, or raw ``\"\"\"...\"\"\"``)."""
+    t = raw.strip()
+    if not t:
+        return None
+    if t.startswith('@"') and t.endswith('"') and len(t) >= 3:
+        return t[2:-1].replace('""', '"')
+    if t.startswith('"') and t.endswith('"') and len(t) >= 2:
+        q = 0
+        while q < len(t) and t[q] == '"':
+            q += 1
+        if q >= 3 and t.endswith('"' * q) and len(t) >= 2 * q:
+            return t[q:-q].strip("\r\n").strip()
+        return t[1:-1]
+    return None
+
+
+def _cs_base_type_leaf_name(type_node) -> str:
+    """Return the trailing simple type identifier from a C# ``base_list`` entry node."""
+    cur = type_node
+    while cur is not None:
+        k = cur.kind()
+        if k == "identifier":
+            return cur.text().strip()
+        if k == "generic_name":
+            ident = next((c for c in cur.children() if c.kind() == "identifier"), None)
+            return ident.text().strip() if ident is not None else ""
+        if k in ("qualified_name", "alias_qualified_name"):
+            name_n = cur.field("name")
+            if name_n is not None:
+                cur = name_n
+                continue
+            named = [c for c in cur.children() if c.is_named()]
+            if named:
+                cur = named[-1]
+                continue
+        if k == "primary_constructor_base_type":
+            t_n = cur.field("type")
+            if t_n is not None:
+                cur = t_n
+                continue
+            named = [c for c in cur.children() if c.is_named()]
+            if named:
+                cur = named[0]
+                continue
+        break
+    return ""
+
+
+def _extract_cs_decl_auth_ast(decl_node) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
+    """Extract ``(auth_mode, policies, roles)`` from direct C# ``attribute_list`` AST children of ``decl_node``."""
+    attrs = []
+
+    def _walk(node) -> None:
+        for ch in node.children():
+            k = ch.kind()
+            if k == "attribute_list":
+                attrs.extend(sub for sub in ch.children() if sub.kind() == "attribute")
+            elif k in _CS_PREPROC_ATTR_KINDS:
+                _walk(ch)
+
+    _walk(decl_node)
+    has_anon = False
+    has_auth = False
     policies: list[str] = []
     roles: list[str] = []
-    for am in auth_matches:
-        args = (am.group(1) or "").strip()
-        if args:
-            p_list, r_list = _parse_cs_authorize_args(args)
-            policies.extend(p_list)
-            roles.extend(r_list)
-    return ("authorize", tuple(dict.fromkeys(policies)), tuple(dict.fromkeys(roles)))
+    for attr in attrs:
+        name_n = attr.field("name") or next(
+            (c for c in attr.children() if c.kind() in ("identifier", "qualified_name", "alias_qualified_name")), None
+        )
+        short = name_n.text().rsplit(".", 1)[-1].rsplit("::", 1)[-1].strip() if name_n is not None else ""
+        if short in ("AllowAnonymous", "AllowAnonymousAttribute"):
+            has_anon = True
+        elif short in ("Authorize", "AuthorizeAttribute"):
+            has_auth = True
+            arg_list = next((c for c in attr.children() if c.kind() == "attribute_argument_list"), None)
+            if arg_list is None:
+                continue
+            for arg in arg_list.children():
+                if arg.kind() != "attribute_argument":
+                    continue
+                named = [c for c in arg.children() if c.is_named()]
+                has_eq = any(not c.is_named() and c.text() in ("=", ":") for c in arg.children())
+                if has_eq and len(named) >= 2:
+                    kname = named[0].text().strip()
+                    lit = _unquote_cs_literal(named[-1].text())
+                    if lit is None:
+                        continue
+                    if kname == "Policy" and lit.strip():
+                        policies.append(lit.strip())
+                    elif kname == "Roles":
+                        roles.extend(r.strip() for r in lit.split(",") if r.strip())
+                elif named:
+                    lit = _unquote_cs_literal(named[-1].text())
+                    if lit and lit.strip():
+                        policies.append(lit.strip())
+    if has_anon:
+        return ("allow_anonymous", (), ())
+    if has_auth:
+        return ("authorize", tuple(dict.fromkeys(policies)), tuple(dict.fromkeys(roles)))
+    return (None, (), ())
+
+
+def _extract_signalr_hub_methods_ast(
+    raw_text: str,
+) -> list[tuple[str, tuple[str, tuple[str, ...], tuple[str, ...]]]]:
+    """Extract SignalR ``Hub`` public method names and effective auth metadata via ``SgRoot`` in linear time."""
+    root = _sg_parse_root(raw_text, "csharp")
+    if root is None:
+        return []
+    out: list[tuple[str, tuple[str, tuple[str, ...], tuple[str, ...]]]] = []
+    for cls in root.find_all(kind="class_declaration"):
+        mods = {c.text().strip() for c in cls.children() if c.kind() == "modifier"}
+        if "public" not in mods or (mods & {"abstract", "static"}):
+            continue
+        base_list = next((c for c in cls.children() if c.kind() == "base_list"), None)
+        if base_list is None:
+            continue
+        if not any(
+            _cs_base_type_leaf_name(c) == "Hub"
+            for c in base_list.children()
+            if c.is_named() and c.kind() != "argument_list"
+        ):
+            continue
+        cls_auth = _extract_cs_decl_auth_ast(cls)
+        body = next((c for c in cls.children() if c.kind() == "declaration_list"), None)
+        if body is None:
+            continue
+        for ch in body.children():
+            if ch.kind() != "method_declaration":
+                continue
+            m_mods = {c.text().strip() for c in ch.children() if c.kind() == "modifier"}
+            if "public" not in m_mods:
+                continue
+            mn = ch.field("name")
+            if mn is None:
+                continue
+            mname = mn.text().strip()
+            if not mname or mname in _CS_SIGNALR_LIFECYCLE or mname in _METHOD_STOPWORDS:
+                continue
+            m_auth = _extract_cs_decl_auth_ast(ch)
+            if m_auth[0] == "allow_anonymous":
+                effective = m_auth
+            elif m_auth[0] == "authorize" and cls_auth[0] == "authorize":
+                effective = (
+                    "authorize",
+                    tuple(dict.fromkeys([*cls_auth[1], *m_auth[1]])),
+                    tuple(dict.fromkeys([*cls_auth[2], *m_auth[2]])),
+                )
+            elif m_auth[0] is not None:
+                effective = m_auth
+            else:
+                effective = cls_auth
+            eff_tuple = (
+                (effective[0], effective[1], effective[2]) if effective[0] is not None else ("unannotated", (), ())
+            )
+            out.append((mname, eff_tuple))
+    return out
 
 
 def find_auth_contradictions(
@@ -1309,47 +1272,17 @@ def verify_websocket_contract(
             raw_text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if suffix == ".py":
-            from eidos.core.index.ast_preprocess import blank_comments_outside_strings
-
-            text = blank_comments_outside_strings(raw_text, suffix)
-        else:
-            is_cs = suffix == ".cs"
-            text = _strip_c_comments(raw_text, is_raw_triple=is_cs, allow_multi_quote_raw=is_cs)
         if suffix == ".cs":
-            for m_cls in _CS_SIGNALR_CLASS_RE.finditer(text):
-                cls_auth = _extract_cs_attr_auth(m_cls.group(1) or "")
-                brace_pos = text.find("{", m_cls.end())
-                if brace_pos == -1:
-                    continue
-                cls_body = _extract_brace_body(text, brace_pos, is_raw_triple=True, allow_multi_quote_raw=True)
-                hub_top_body = _strip_brace_blocks(cls_body, is_raw_triple=True, allow_multi_quote_raw=True)
-                for m_meth in _CS_HUB_METHOD_RE.finditer(hub_top_body):
-                    mname = m_meth.group(2)
-                    if mname in _CS_SIGNALR_LIFECYCLE or mname in _METHOD_STOPWORDS:
-                        continue
-                    ret_segment = hub_top_body[m_meth.end(1) : m_meth.start(2)]
-                    if _CS_TYPE_DECL_KW_RE.search(ret_segment):
-                        continue
-                    defined_events.append(mname)
-                    m_auth = _extract_cs_attr_auth(m_meth.group(1) or "")
-                    if m_auth[0] == "allow_anonymous":
-                        effective = m_auth
-                    elif m_auth[0] == "authorize" and cls_auth[0] == "authorize":
-                        effective = (
-                            "authorize",
-                            tuple(dict.fromkeys([*cls_auth[1], *m_auth[1]])),
-                            tuple(dict.fromkeys([*cls_auth[2], *m_auth[2]])),
-                        )
-                    elif m_auth[0] is not None:
-                        effective = m_auth
-                    else:
-                        effective = cls_auth
-                    if effective[0] is not None:
-                        hub_method_auth[mname] = (effective[0], effective[1], effective[2])
-                    else:
-                        hub_method_auth[mname] = ("unannotated", (), ())
+            for mname, eff_auth in _extract_signalr_hub_methods_ast(raw_text):
+                defined_events.append(mname)
+                hub_method_auth[mname] = eff_auth
         else:
+            if suffix == ".py":
+                from eidos.core.index.ast_preprocess import blank_comments_outside_strings
+
+                text = blank_comments_outside_strings(raw_text, suffix)
+            else:
+                text = _strip_c_comments(raw_text)
             for m_ns in _NEST_SUB_MSG_RE.finditer(text):
                 defined_events.append(m_ns.group(1).strip())
             for m_io in _SOCKET_IO_EVENT_RE.finditer(text):

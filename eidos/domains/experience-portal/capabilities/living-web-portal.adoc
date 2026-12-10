@@ -4,7 +4,7 @@ id: CAP-LIVING-WEB-PORTAL
 title: "Interactive Living Web Portal & Visual Documentation Engine"
 domain: DOM-EXPERIENCE-PORTAL
 status: active
-version: "1.9.0"
+version: "1.10.0"
 
 business:
   personas:
@@ -99,6 +99,9 @@ technical:
     - id: INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION
       rule: "PortalGenerator, PortalServer, and the compiled Portal SPA bundle (bundle.html.gz) must share build_validation_summary across static and live server endpoints, extract FLOW-* [mermaid]/[source,mermaid] blocks via extract_mermaid_blocks (ignoring //// block comments and honoring .Title/.... fences) and AsciiDoc H2 summaries outside fenced blocks, recognize ARCH-* and MEM-* prefixes in Mermaid humanization, guard SVG getBBox() calls against exceptions across both MermaidDiagram and ArchitectureView, suppress duplicate leading H1 titles inside all entity drawers (including ArchitectureView), and resolve relative ../ and .html cross-references uniformly in CatalogView via resolveSpecTarget."
       test_binding: "tests/test_dedup_wave4_portal.py::test_inv_portal_unified_stage_drawer_and_selection"
+    - id: INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION
+      rule: "All Living Web Portal views (including CatalogView.tsx, BusinessView.tsx, and presentation.ts) must resolve source-relative .adoc paths exclusively through specNav.ts's single canonical resolveRelativeSpecPath and specPathSegmentsMatchResolved helpers with zero duplicate private implementations, guarded by dev-only fast-check property tests while keeping assets/portal/bundle.html.gz <= 5 MiB uncompressed."
+      test_binding: "tests/test_portal_spec_nav_invariants.py::test_inv_portal_canonical_spec_path_resolution"
 ---
 = Capability: Interactive Living Web Portal & Visual Documentation Engine
 :toc: left
@@ -120,4 +123,5 @@ Technical specifications and architecture models are often trapped in raw text f
 * **Interactive C4 Governance Risk Heatmap & Human-First Presentation (`INV-PORTAL-C4-HOTSPOT-HEATMAP`, `INV-PORTAL-HUMAN-READABLE-UI`)**: Provides an optional `#c4HeatmapToggle` C4 Risk Heatmap overlay (hidden at Level 1, aggregating `max(component.risk_score)` on Level 2 containers and shading Level 3 components orthogonally via CSS classes safe across `restoreC4SvgStyles`) alongside human-readable advisory hotspot and shadow-boundary summaries in `HomeView` and `ArchitectureView`, while rendering human-readable titles, humanized statuses/types/states, plain-language copy, and clean Mermaid diagram labels across every view without leaking raw entity IDs or file paths.
 * **CLI JSON Purity, Portal Server Socket/IPv6 Safety & SPA Navigation Resilience (`INV-PORTAL-AND-CLI-RESILIENCE-HARDENING`)**: Ensures ANSI-free `--json` CLI output via `echo_json` under `FORCE_COLOR=1`, graceful `sqlite3.Error` handling in `eidos doctor`, non-delta rejection in `eidos delta status`, canonical `-p` subdirectory/custom spec-root resolution across `eidos portal serve` and `eidos portal build`, non-spinning monotonic-deadline client-byte draining in `GET /api/events` alongside `AF_INET6` IPv6 (`--host ::1`) and `%00` HTTP 400 safety, null-safe `PortalGenerator` payloads, semicolon-chained Mermaid `click` sanitization and custom C4 tier escaping, and resilient SPA routing/filtering compiled into `assets/portal/bundle.html.gz`.
 * **Unified Portal Extraction, Selection Routing, Diagram Stage, Fullscreen Dialog & Drawer Primitives (`INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION`)**: Shares `build_validation_summary` across `PortalGenerator` and `PortalServer`, delegates `FLOW-*` `[mermaid]`/`[source,mermaid]` extraction to `extract_mermaid_blocks` (ignoring `////` block comments and honoring `.Title` / `....` fences) and H2 summaries to `CMP-SPEC-PARSER`, recognizes `ARCH-*` and `MEM-*` prefixes in Mermaid humanization, centralizes SPA single-selection routing (`App.tsx`), `try/catch`-guarded `getBBox()` pan/zoom stage (`mermaidStage.ts`), native `FullscreenDialog`, and `SpecDrawerParts` (suppressing duplicate leading H1 titles across all entity drawers including `ArchitectureView`), and resolves relative `../` and `.html` cross-references uniformly in `CatalogView` via `resolveSpecTarget`.
+* **Canonical Portal Relative Spec Path Resolution (`INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION`)**: Unifies source-relative `.adoc` cross-reference resolution across `CatalogView.tsx`, `BusinessView.tsx`, `presentation.ts`, and drawers onto `specNav.ts`'s `resolveRelativeSpecPath` and `specPathSegmentsMatchResolved` exports (eliminating `CatalogView.tsx`'s duplicate resolver), verified via dev-only `fast-check` property tests (`property-spec-nav.test.ts`) with zero runtime bundle bloat (`<= 5 MiB` uncompressed).
 

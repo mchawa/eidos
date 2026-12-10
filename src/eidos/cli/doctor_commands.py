@@ -404,7 +404,15 @@ def doctor_cmd(
     warning_count = 0
     schema_error_paths: tuple[str, ...] | None = None
     if safe_specs_exist:
-        val_report = SpecValidator().validate_directory(eidos_dir)
+        from eidos.core.workspace.project import resolve_workspace_context
+
+        doc_ws = resolve_workspace_context(
+            eidos_dir=raw_eidos,
+            repo_root=config_repo_root,
+            repo_config=repo_cfg,
+            compute_nested_prefixes=False,
+        )
+        val_report = SpecValidator().validate_directory(eidos_dir, workspace=doc_ws)
         specs_valid = val_report.is_clean
         total_specs = val_report.total_docs
         valid_specs = val_report.valid_docs

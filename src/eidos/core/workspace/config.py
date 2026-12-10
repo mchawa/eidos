@@ -564,24 +564,47 @@ def _safe_resolve_path(path: Path) -> Path | None:
     return None
 
 
+def _ambient_stop_ancestors() -> set[Path]:
+    """Return trusted ambient mount-root boundaries (``$TMPDIR``, ``cwd``, ``$PWD``, ``$HOME``) in raw, normalized, and resolved forms."""
+    stops: set[Path] = set()
+    cwd_p = Path.cwd()
+    cwd_res = _safe_resolve_path(cwd_p)
+    host_bases: list[Path] = [Path(tempfile.gettempdir()), cwd_p]
+    with contextlib.suppress(OSError, RuntimeError):
+        host_bases.append(Path.home())
+    for base in host_bases:
+        stops.add(base)
+        stops.add(Path(os.path.normpath(str(base))))
+        resolved_base = _safe_resolve_path(base)
+        if resolved_base is not None:
+            stops.add(resolved_base)
+    pwd_env = os.environ.get("PWD")
+    if pwd_env and cwd_res is not None:
+        pwd_p = Path(pwd_env)
+        if _safe_resolve_path(pwd_p) == cwd_res:
+            stops.add(pwd_p)
+            stops.add(Path(os.path.normpath(str(pwd_p))))
+    return stops
+
+
+def _is_root_mount_exemption(anc: Path) -> bool:
+    """Return True only for absolute top-level OS mount symlinks (``/tmp``, ``/var``, ``/etc``)."""
+    return anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
+
+
 def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = None) -> Path | None:
-    """Return the first symlinked ancestor directory of ``raw_path`` under ``repo_root`` (or cwd/temp/home/.git bounds)."""
+    """Return the first symlinked ancestor directory of ``raw_path`` under ``repo_root`` (or ambient/git bounds).
+
+    Checks both the uncollapsed lexical path (after absolutizing relative paths against ``Path.cwd()``)
+    and the ``os.path.normpath``-collapsed path so ``sub/symlink/../target`` traversals cannot bypass detection.
+    """
     raw_p = Path(raw_path)
     uncollapsed = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
     raw_abs = Path(os.path.normpath(str(uncollapsed)))
-
-    stop_ancestors: set[Path] = set()
-    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
-        stop_ancestors.add(base)
-        stop_ancestors.add(Path(os.path.normpath(str(base))))
-        resolved_base = _safe_resolve_path(base)
-        if resolved_base is not None:
-            stop_ancestors.add(resolved_base)
+    stop_ancestors = _ambient_stop_ancestors()
 
     def _is_ambient_stop(anc: Path) -> bool:
-        if anc in stop_ancestors:
-            return True
-        return anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
+        return anc in stop_ancestors or _is_root_mount_exemption(anc)
 
     def _walk_uncollapsed_from(start_dir: Path, rel_dir_parts: tuple[str, ...]) -> Path | None:
         cur = start_dir
@@ -662,8 +685,9 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
         with contextlib.suppress(OSError):
             if anc.is_symlink():
                 return anc
-        if (anc / ".git").exists():
-            break
+        with contextlib.suppress(OSError):
+            if (anc / ".git").exists():
+                break
     return None
 
 

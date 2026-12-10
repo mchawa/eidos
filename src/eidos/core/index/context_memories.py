@@ -13,15 +13,7 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.context_globs import (
-    _GLOB_EXCLUDED_DIRS,
-    _escape_literal_bracket_segments,
-    _glob_with_literal_brackets,
-    _has_glob_magic,
-    _has_wildcard_glob,
-    _is_char_class_bracket_segment,
-    expand_brace_globs,
-)
+from eidos.core.index.context_globs import _GLOB_EXCLUDED_DIRS
 from eidos.core.index.fts_query import execute_fts_query
 from eidos.core.index.storage import (
     _resolve_conn_db_path,
@@ -35,10 +27,26 @@ from eidos.core.workspace.config import EidosConfig, load_repo_config_with_error
 from eidos.core.workspace.project import (
     _safe_rel_parts,
     _safe_resolve_or_none,
+    expand_brace_globs,
     is_safe_git_ref,
     match_path_pattern,
     normalize_rel_path,
     read_git_head_sha,
+)
+from eidos.core.workspace.project_globs import (
+    escape_literal_bracket_segments as _escape_literal_bracket_segments,
+)
+from eidos.core.workspace.project_globs import (
+    glob_with_literal_brackets as _glob_with_literal_brackets,
+)
+from eidos.core.workspace.project_globs import (
+    has_glob_magic as _has_glob_magic,
+)
+from eidos.core.workspace.project_globs import (
+    has_wildcard_glob as _has_wildcard_glob,
+)
+from eidos.core.workspace.project_globs import (
+    is_char_class_bracket_segment as _is_char_class_bracket_segment,
 )
 
 DEFAULT_MEMORY_COMMIT_DRIFT_THRESHOLD = 20

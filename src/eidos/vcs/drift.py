@@ -26,15 +26,16 @@ from eidos.core.spec.validator import SpecValidator, ValidationReport
 from eidos.core.workspace.config import (
     CONFIG_FILENAME,
     EidosConfig,
-    _find_symlink_parent_for_config,
     load_repo_config_with_errors,
 )
 from eidos.core.workspace.project import (
+    WorkspaceContext,
     _has_symlink_loop,
     _safe_resolve_or_none,
     discover_container_package_paths,
     expand_brace_globs,
     find_git_root,
+    find_symlink_ancestor,
     is_generated_or_vendored,
     match_path_pattern,
 )
@@ -344,6 +345,7 @@ def detect_drift(
     strict: bool | None = None,
     *,
     repo_config: EidosConfig | None = None,
+    workspace: WorkspaceContext | None = None,
 ) -> DriftCheckResult:
     """Run drift detection: evaluate spec-code synchronization, schema validation, and invariant check."""
     import eidos.core.index.graph_index as gi
@@ -351,37 +353,51 @@ def detect_drift(
     from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, verify_delta_mutations
     from eidos.core.workspace.project import normalize_rel_path
 
-    root = repo_root.resolve()
-    raw_root = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
-    if eidos_dir is None:
-        raw_eidos = raw_root / "eidos"
-    elif not eidos_dir.is_absolute():
-        raw_eidos = raw_root / eidos_dir
+    if workspace is not None:
+        root = workspace.resolved_repo_root
+        raw_root = workspace.raw_repo_root
+        raw_eidos = workspace.raw_eidos_dir
+        target_eidos = workspace.resolved_eidos_dir
+        eidos_rel_prefix = workspace.eidos_rel_prefix
+        git_root: Path | None = workspace.git_root
+        if base_ref is None and workspace.base_ref is not None:
+            base_ref = workspace.base_ref
+        if head_ref == "HEAD" and workspace.head_ref:
+            head_ref = workspace.head_ref
     else:
-        raw_eidos = eidos_dir
-    target_eidos = _safe_resolve_or_none(raw_eidos) or raw_eidos
+        root = repo_root.resolve()
+        raw_root = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
+        if eidos_dir is None:
+            raw_eidos = raw_root / "eidos"
+        elif not eidos_dir.is_absolute():
+            raw_eidos = raw_root / eidos_dir
+        else:
+            raw_eidos = eidos_dir
+        target_eidos = _safe_resolve_or_none(raw_eidos) or raw_eidos
 
-    eidos_rel_prefix = ""
-    norm_raw_root = Path(os.path.normpath(str(raw_root)))
-    norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
-    for cand_eidos, cand_root in ((raw_eidos, raw_root), (norm_raw_eidos, norm_raw_root), (raw_eidos, root)):
-        try:
-            rel_cand = cand_eidos.relative_to(cand_root)
-            if rel_cand.parts and ".." not in rel_cand.parts:
-                eidos_rel_prefix = str(rel_cand).replace("\\", "/").strip("/")
-                break
-        except ValueError:
-            continue
-    if not eidos_rel_prefix:
-        try:
-            eidos_rel_prefix = str(target_eidos.relative_to(root)).replace("\\", "/").strip("/") or "eidos"
-        except ValueError:
-            eidos_rel_prefix = target_eidos.name or "eidos"
+        eidos_rel_prefix = ""
+        norm_raw_root = Path(os.path.normpath(str(raw_root)))
+        norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
+        for cand_eidos, cand_root in ((raw_eidos, raw_root), (norm_raw_eidos, norm_raw_root), (raw_eidos, root)):
+            try:
+                rel_cand = cand_eidos.relative_to(cand_root)
+                if rel_cand.parts and ".." not in rel_cand.parts:
+                    eidos_rel_prefix = str(rel_cand).replace("\\", "/").strip("/")
+                    break
+            except ValueError:
+                continue
+        if not eidos_rel_prefix:
+            try:
+                eidos_rel_prefix = str(target_eidos.relative_to(root)).replace("\\", "/").strip("/") or "eidos"
+            except ValueError:
+                eidos_rel_prefix = target_eidos.name or "eidos"
+        git_root = find_git_root(root)
     system_spec_paths = get_system_level_spec_paths(eidos_rel_prefix)
 
-    git_root: Path | None = find_git_root(root)
     if repo_config is not None:
         pre_config = repo_config
+    elif workspace is not None and (uncommitted or git_root is None):
+        pre_config = workspace.repo_config
     elif uncommitted or git_root is None:
         pre_config, _ = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=raw_root)
     else:
@@ -429,6 +445,9 @@ def detect_drift(
     eval_config_errors: list[str] = []
     if repo_config is not None:
         eval_config = repo_config
+    elif workspace is not None and snap_root is None:
+        eval_config = workspace.repo_config
+        eval_config_errors = list(workspace.config_errors)
     else:
         eval_config, eval_config_errors = load_repo_config_with_errors(
             eidos_dir=eval_config_eidos,
@@ -438,39 +457,47 @@ def detect_drift(
     # Fail closed on symlinked or escaping eidos_dir in both commit-range snapshots and zero-config uncommitted runs.
     eidos_symlink_or_escape = False
     eidos_dir_error = ""
-    norm_eval_config_eidos = Path(
-        os.path.normpath(
-            str(eval_config_eidos if eval_config_eidos.is_absolute() else (Path.cwd() / eval_config_eidos))
-        )
-    )
-    is_eidos_sym = False
-    with contextlib.suppress(OSError):
-        is_eidos_sym = eval_config_eidos.is_symlink() or norm_eval_config_eidos.is_symlink()
-    sym_parent = _find_symlink_parent_for_config(eval_config_eidos / CONFIG_FILENAME, repo_root=eval_config_root)
-    if is_eidos_sym:
+    if workspace is not None and snap_root is None and workspace.is_symlink_or_escape:
         eidos_symlink_or_escape = True
-        eidos_dir_error = (
-            f"Specifications directory '{eval_config_eidos}' is a symbolic link; "
-            "specifications must reside in a real directory inside the repository."
+        eidos_dir_error = workspace.containment_error or (
+            f"Specifications directory '{eval_config_eidos}' traverses a symbolic link or escapes repository root."
         )
-    elif sym_parent is not None:
-        eidos_symlink_or_escape = True
-        eidos_dir_error = (
-            f"Parent directory '{sym_parent}' of '{eval_config_eidos}' is a symbolic link; "
-            "specifications must reside in a real directory inside the repository."
-        )
-    elif _has_symlink_loop(eval_config_eidos):
-        eidos_symlink_or_escape = True
-        eidos_dir_error = f"Specifications directory '{eval_config_eidos}' traverses a symbolic link loop."
     else:
-        eval_root_res = _safe_resolve_or_none(eval_config_root)
-        eval_eidos_res = _safe_resolve_or_none(eval_config_eidos)
-        if eval_root_res is not None and (eval_eidos_res is None or not eval_eidos_res.is_relative_to(eval_root_res)):
+        norm_eval_config_eidos = Path(
+            os.path.normpath(
+                str(eval_config_eidos if eval_config_eidos.is_absolute() else (Path.cwd() / eval_config_eidos))
+            )
+        )
+        is_eidos_sym = False
+        with contextlib.suppress(OSError):
+            is_eidos_sym = eval_config_eidos.is_symlink() or norm_eval_config_eidos.is_symlink()
+        sym_parent = find_symlink_ancestor(eval_config_eidos / CONFIG_FILENAME, repo_root=eval_config_root)
+        if is_eidos_sym:
             eidos_symlink_or_escape = True
             eidos_dir_error = (
-                f"Specifications directory '{eval_config_eidos}' resolves outside repository root '{eval_root_res}'; "
+                f"Specifications directory '{eval_config_eidos}' is a symbolic link; "
                 "specifications must reside in a real directory inside the repository."
             )
+        elif sym_parent is not None:
+            eidos_symlink_or_escape = True
+            eidos_dir_error = (
+                f"Parent directory '{sym_parent}' of '{eval_config_eidos}' is a symbolic link; "
+                "specifications must reside in a real directory inside the repository."
+            )
+        elif _has_symlink_loop(eval_config_eidos):
+            eidos_symlink_or_escape = True
+            eidos_dir_error = f"Specifications directory '{eval_config_eidos}' traverses a symbolic link loop."
+        else:
+            eval_root_res = _safe_resolve_or_none(eval_config_root)
+            eval_eidos_res = _safe_resolve_or_none(eval_config_eidos)
+            if eval_root_res is not None and (
+                eval_eidos_res is None or not eval_eidos_res.is_relative_to(eval_root_res)
+            ):
+                eidos_symlink_or_escape = True
+                eidos_dir_error = (
+                    f"Specifications directory '{eval_config_eidos}' resolves outside repository root '{eval_root_res}'; "
+                    "specifications must reside in a real directory inside the repository."
+                )
 
     if eidos_symlink_or_escape:
         if not any(
@@ -988,11 +1015,27 @@ def detect_drift(
         if eidos_symlink_or_escape:
             validation_report = ValidationReport()
         else:
+            eval_ws = WorkspaceContext(
+                raw_eidos_dir=eval_config_eidos,
+                resolved_eidos_dir=eval_eidos,
+                raw_repo_root=eval_config_root,
+                resolved_repo_root=eval_root,
+                git_root=git_root,
+                eidos_rel_prefix=eidos_rel_prefix,
+                repo_config=eval_config,
+                config_errors=tuple(eval_config_errors),
+                nested_prefixes=workspace.nested_prefixes if (workspace is not None and snap_root is None) else (),
+                head_ref=head_ref,
+                base_ref=resolved_base_ref or base_ref,
+                is_symlink_or_escape=eidos_symlink_or_escape,
+                containment_error=eidos_dir_error or None,
+            )
             validator = SpecValidator()
             validation_report = validator.validate_directory(
                 eval_eidos,
                 check_import_boundaries=False,
                 repo_config=eval_config if (repo_config is None and eval_config_errors) else repo_config,
+                workspace=eval_ws,
             )
             _remap_validation_report(validation_report, snap_root)
         if eval_config_errors:

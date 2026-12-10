@@ -23,8 +23,8 @@ from eidos.core.spec.schema_contract_parity import (
     verify_sql_ddl_contract,
 )
 from eidos.core.spec.source_contract_parity import (
-    _CS_HUB_METHOD_RE,
     _extract_brace_body,
+    _extract_signalr_hub_methods_ast,
     _extract_trpc_procedures_with_paths,
     _strip_brace_blocks,
     verify_code_interface_contract,
@@ -869,11 +869,16 @@ def test_bug_29_csharp_signalr_hub_ignores_nested_record_and_dto_declarations(tm
         "}\n",
     )
 
-    # Direct regex must not match type declarations
-    assert list(_CS_HUB_METHOD_RE.finditer("public record ChatMessage(string User, string Text);")) == []
-    assert list(_CS_HUB_METHOD_RE.finditer("public sealed record struct Ping(int Id);")) == []
-    assert list(_CS_HUB_METHOD_RE.finditer("public class NestedDto(string Name);")) == []
-    assert list(_CS_HUB_METHOD_RE.finditer("public delegate void HubCallback(string msg);")) == []
+    # Tree-sitter SignalR extractor must never misclassify nested type declarations as hub methods
+    nested_types_hub = (
+        "public class TypesOnlyHub : Hub {\n"
+        "    public record ChatMessage(string User, string Text);\n"
+        "    public sealed record struct Ping(int Id);\n"
+        "    public class NestedDto(string Name);\n"
+        "    public delegate void HubCallback(string msg);\n"
+        "}\n"
+    )
+    assert _extract_signalr_hub_methods_ast(nested_types_hub) == []
 
     # Documenting only real hub methods passes cleanly
     doc_ok = _make_contract_doc(

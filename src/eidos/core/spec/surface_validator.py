@@ -19,7 +19,8 @@ from eidos.core.index.ast_diff import (
     _is_public_symbol,
 )
 from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.ast_preprocess import _is_rust_test_or_private_mod_item, _parse_python_ast
+from eidos.core.index.ast_preprocess import _parse_python_ast
+from eidos.core.index.ast_visibility import _is_rust_test_or_private_mod_item
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
 from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
 from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks

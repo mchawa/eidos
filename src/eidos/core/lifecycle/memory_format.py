@@ -73,100 +73,26 @@ def _memory_dirs(eidos_dir: Path) -> tuple[Path, Path]:
 
 def _check_memory_write_dirs_not_symlink(eidos_dir: Path) -> None:
     """Reject symlinked ``eidos_dir`` (or symlinked ancestors) and ``eidos/memory`` before write/mkdir operations."""
-    import contextlib
-    import tempfile
+    from eidos.core.workspace.project import find_symlink_ancestor, validate_contained_path
 
     raw_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
     norm_abs = Path(os.path.normpath(str(raw_abs)))
     if eidos_dir.is_symlink() or raw_abs.is_symlink() or norm_abs.is_symlink():
         raise ValueError(f"Specifications directory '{eidos_dir}' cannot be a symbolic link.")
 
-    stop_ancestors: set[Path] = set()
-    cwd_res = _safe_resolve_or_none(Path.cwd())
-    host_bases: list[Path] = [Path(tempfile.gettempdir()), Path.cwd()]
-    with contextlib.suppress(OSError, RuntimeError):
-        host_bases.append(Path.home())
-    for base in host_bases:
-        stop_ancestors.add(base)
-        stop_ancestors.add(Path(os.path.normpath(str(base))))
-        resolved_base = _safe_resolve_or_none(base)
-        if resolved_base is not None:
-            stop_ancestors.add(resolved_base)
-    pwd_env = os.environ.get("PWD")
-    if pwd_env and cwd_res is not None:
-        pwd_p = Path(pwd_env)
-        if _safe_resolve_or_none(pwd_p) == cwd_res:
-            stop_ancestors.add(pwd_p)
-            stop_ancestors.add(Path(os.path.normpath(str(pwd_p))))
-
-    def _is_stop_ancestor(anc: Path) -> bool:
-        if anc in stop_ancestors or anc.absolute() in stop_ancestors:
-            return True
-        return anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
-
-    def _check_parents(target_path: Path) -> None:
-        for anc in target_path.parents:
-            if _is_stop_ancestor(anc):
-                break
-            if anc.is_symlink():
-                raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
-            if (anc / ".git").exists():
-                break
-
-    # Validate both uncollapsed raw_abs (catching sym_dir/../real_eidos) and collapsed norm_abs
-    # (catching nonexist/../sym_dir/eidos and nonexist/../eidos).
-    _check_parents(raw_abs)
-    if norm_abs != raw_abs:
-        _check_parents(norm_abs)
-
-    # Also walk uncollapsed lexical segments below the deepest host/.git stop ancestor to catch
-    # chained traversals such as nonexist/../sym_dir/../real_eidos before mkdir creates nonexist/.
-    raw_parts = raw_abs.parts
-    if raw_parts:
-        anchor = raw_abs.anchor
-        cur = Path(anchor) if anchor else Path(".")
-        start_idx = 1 if anchor else 0
-        deepest_stop_idx = start_idx - 1
-        deepest_stop_path = cur
-        found_git_stop = False
-        for idx in range(start_idx, len(raw_parts)):
-            part = raw_parts[idx]
-            if part == "..":
-                break
-            if part in ("", "."):
-                continue
-            cur = cur / part
-            is_sym = False
-            with contextlib.suppress(OSError):
-                is_sym = cur.is_symlink()
-            if _is_stop_ancestor(cur):
-                deepest_stop_idx = idx
-                deepest_stop_path = cur
-                found_git_stop = False
-            elif not is_sym and not found_git_stop and norm_abs.is_relative_to(cur) and (cur / ".git").exists():
-                deepest_stop_idx = idx
-                deepest_stop_path = cur
-                found_git_stop = True
-
-        walk_cur = deepest_stop_path
-        for part in raw_parts[deepest_stop_idx + 1 :]:
-            if part in ("", "."):
-                continue
-            if part == "..":
-                walk_cur = walk_cur.parent
-                continue
-            walk_cur = walk_cur / part
-            if _is_stop_ancestor(walk_cur):
-                continue
-            if walk_cur.is_symlink():
-                raise ValueError(f"Parent directory '{walk_cur}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
+    # Check symlink ancestors across both uncollapsed raw_abs and collapsed norm_abs via canonical find_symlink_ancestor.
+    sym_anc = find_symlink_ancestor(raw_abs / "memory")
+    if sym_anc is None and norm_abs != raw_abs:
+        sym_anc = find_symlink_ancestor(norm_abs / "memory")
+    if sym_anc is not None:
+        raise ValueError(f"Parent directory '{sym_anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
 
     if _safe_resolve_or_none(eidos_dir) is None or _safe_resolve_or_none(norm_abs) is None:
         raise ValueError(f"Specifications directory '{eidos_dir}' cannot be resolved safely.")
     for root_cand in dict.fromkeys((eidos_dir, raw_abs, norm_abs)):
         mem_dir, arch_dir = _memory_dirs(root_cand)
-        check_not_symlink(mem_dir, root=root_cand, error_cls=ValueError)
-        check_not_symlink(arch_dir, root=root_cand, error_cls=ValueError)
+        validate_contained_path(mem_dir, root=root_cand, require_contained=False, error_cls=ValueError)
+        validate_contained_path(arch_dir, root=root_cand, require_contained=False, error_cls=ValueError)
 
 
 def _validate_iso_date(raw: str, field_name: str) -> str:

@@ -13,14 +13,13 @@ from eidos.core.index.ast_http import (
     _extract_polyglot_http_requests,
     extract_http_endpoints_with_metadata,
 )
-from eidos.core.index.ast_http_expr import _extract_class_preamble, _extract_ts_http_method
+from eidos.core.index.ast_http_expr import _extract_ts_http_method
 from eidos.core.index.ast_indexer import AstGrepIndexer
 from eidos.core.index.ast_preprocess import (
     _blank_cpp_export_macros,
     _extract_header_signature,
     _extract_ts_exported_names,
     _is_inline_type_brace,
-    blank_comments_outside_strings,
 )
 from eidos.core.index.ast_references import extract_callee_leaf, extract_polyglot_references
 
@@ -377,19 +376,7 @@ def test_bug_19_nestjs_preamble_with_generic_inline_object_decorators() -> None:
 
     assert ("GET", "/v1/public/health") in by_route
     assert by_route[("GET", "/v1/public/health")].auth_mode == "unannotated"
-
-    # Direct preamble verification confirms full decorator retention without cross-class bleed
-    cleaned = blank_comments_outside_strings(src, ".ts")
-    cls_syms = [s for s in idx.extract_symbols(Path("orders.controller.ts"), src) if s.kind == "class"]
-    by_name = {s.name: s for s in cls_syms}
-    orders_pre = _extract_class_preamble(cleaned, by_name["OrdersController"], cls_syms, is_ts=True)
-    assert '@Controller("v1/orders")' in orders_pre
-    assert "@UseGuards(JwtGuard)" in orders_pre
-    assert "@ApiSchema<" in orders_pre
-    public_pre = _extract_class_preamble(cleaned, by_name["PublicController"], cls_syms, is_ts=True)
-    assert '@Controller("v1/public")' in public_pre
-    assert "BillingGuard" not in public_pre
-    assert "isSmall" not in public_pre
+    assert by_route[("GET", "/v1/public/health")].auth_policies == ()
 
 
 # ---------------------------------------------------------------------------
