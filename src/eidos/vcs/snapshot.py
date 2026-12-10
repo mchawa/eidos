@@ -11,6 +11,8 @@ import sqlite3
 import subprocess
 import tarfile
 import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -523,6 +525,107 @@ def _remap_validation_report(report: ValidationReport, snap_root: Path | None) -
     report.schema_errors = remapped_errors
     report.broken_references = [_remap_snapshot_str(ref, snap_root) for ref in report.broken_references]
     report.warnings = [_remap_snapshot_str(warn, snap_root) for warn in report.warnings]
+
+
+def _remap_boundary_records(records: list[dict[str, Any]], remap_fn: Callable[[str], str]) -> list[dict[str, Any]]:
+    """Normalize snapshot paths inside boundary_violations and ratchet_shrink_candidates records."""
+    remapped: list[dict[str, Any]] = []
+    for rec in records:
+        item = dict(rec)
+        if isinstance(item.get("spec_path"), str):
+            item["spec_path"] = remap_fn(item["spec_path"])
+        if isinstance(item.get("evidence"), list):
+            item["evidence"] = [remap_fn(str(ev)) for ev in item["evidence"]]
+        remapped.append(item)
+    return remapped
+
+
+@dataclass(frozen=True)
+class DriftEvalContext:
+    """Immutable evaluation context binding isolated commit-snapshot or working-tree roots for drift stages."""
+
+    repo_root: Path
+    raw_repo_root: Path
+    eidos_dir: Path
+    raw_eidos_dir: Path
+    eval_root: Path
+    eval_eidos: Path
+    eval_config_root: Path
+    eval_config_eidos: Path
+    snap_root: Path | None
+    git_root: Path | None
+    git_sub_prefix: str
+    eidos_rel_prefix: str
+    system_spec_paths: tuple[str, str]
+    base_ref: str | None
+    resolved_base_ref: str | None
+    resolved_merge_base: str | None
+    head_ref: str
+    effective_uncommitted: bool
+    effective_strict: bool
+    eval_config: Any
+    eval_config_errors: tuple[str, ...]
+    repo_config_override: Any
+    workspace: Any
+    eidos_symlink_or_escape: bool
+    eidos_dir_error: str
+    idx: Any = None
+    _fetch_versions_fn: Callable[[str], tuple[str | None, str | None]] | None = None
+
+    @property
+    def is_snapshot(self) -> bool:
+        """True when evaluating an isolated materialized Git commit snapshot."""
+        return self.snap_root is not None
+
+    @property
+    def snap_git_root(self) -> Path | None:
+        """Git repository root to pass to read-only helpers when evaluating a snapshot, else None."""
+        return self.repo_root if self.snap_root is not None else None
+
+    @property
+    def snap_source_ref(self) -> str | None:
+        """Git ref to pass to read-only helpers when evaluating a snapshot, else None."""
+        return self.head_ref if self.snap_root is not None else None
+
+    def remap_path(self, text: str) -> str:
+        """Replace temporary snapshot directory prefixes in ``text`` with clean repo-relative paths."""
+        return _remap_snapshot_str(text, self.snap_root)
+
+    def remap_validation_report(self, report: ValidationReport) -> None:
+        """Normalize snapshot paths inside a ``ValidationReport`` in place."""
+        _remap_validation_report(report, self.snap_root)
+
+    def remap_boundary_records(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Normalize snapshot paths inside boundary violation and ratchet shrink records."""
+        return _remap_boundary_records(records, self.remap_path)
+
+    def fetch_versions(self, rel_path: str) -> tuple[str | None, str | None]:
+        """Fetch ``(old_content, new_content)`` for ``rel_path`` through the bound version cache."""
+        if self._fetch_versions_fn is None:
+            raise RuntimeError("DriftEvalContext has no version fetcher bound")
+        return self._fetch_versions_fn(rel_path)
+
+    def build_eval_workspace(self) -> Any:
+        """Construct the ``WorkspaceContext`` scoped to ``eval_root`` / ``eval_eidos`` for validation."""
+        from eidos.core.workspace.project import WorkspaceContext
+
+        return WorkspaceContext(
+            raw_eidos_dir=self.eval_config_eidos,
+            resolved_eidos_dir=self.eval_eidos,
+            raw_repo_root=self.eval_config_root,
+            resolved_repo_root=self.eval_root,
+            git_root=self.git_root,
+            eidos_rel_prefix=self.eidos_rel_prefix,
+            repo_config=self.eval_config,
+            config_errors=self.eval_config_errors,
+            nested_prefixes=(
+                self.workspace.nested_prefixes if (self.workspace is not None and self.snap_root is None) else ()
+            ),
+            head_ref=self.head_ref,
+            base_ref=self.resolved_base_ref or self.base_ref,
+            is_symlink_or_escape=self.eidos_symlink_or_escape,
+            containment_error=self.eidos_dir_error or None,
+        )
 
 
 def _has_eidos_onboarding(eval_root: Path) -> bool:

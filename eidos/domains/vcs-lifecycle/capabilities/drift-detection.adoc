@@ -4,7 +4,7 @@ id: CAP-DRIFT-DETECTION
 title: "Git-Native Spec-to-Code Drift Detection"
 domain: DOM-VCS-LIFECYCLE
 status: active
-version: "1.21.0"
+version: "1.22.0"
 
 business:
   personas:
@@ -78,6 +78,9 @@ technical:
     - id: INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP
       rule: "CNT-EIDOS-VCS diff, invariant traceability, and drift engines must discover polyglot test files via ProjectResolver (pruning .NET bin/ outputs and normalizing POSIX paths across Git and non-Git trees), prioritize child CMP-* ownership ahead of parent CNT-* globs for unindexed files in map_code_to_components, pass container package_paths during affected-test classification, and batch >400 changed-file symbol lookups via iter_sqlite_chunks."
       test_binding: "tests/test_dedup_wave2_index_vcs.py::test_inv_vcs_unified_test_discovery_and_ownership"
+    - id: INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES
+      rule: "Backend orchestrator pipelines across CMP-TIERED-CONTEXT-COMPRESSOR (context/resolve.py, expand.py, rank.py), CMP-INCREMENTAL-SYNC-ENGINE (sync/write_phases.py), CMP-DRIFT-DETECTOR (immutable DriftEvalContext in snapshot.py plus drift_stages.py and structural.py), and CMP-CONTRACT-PARITY-VALIDATOR (contracts/cli_lazy.py, cli_python.py, cli.py) must enforce strictly < 1,200 LOC per module, acyclic facade-to-stage imports, exact identity facade re-exports, and DriftEvalContext isolation between working-tree and materialized --head snapshot evaluation without path leakage."
+      test_binding: "tests/test_orchestrator_decomposition.py::test_inv_orchestrator_typed_pipeline_stages"
 ---
 = Capability: Git-Native Spec-to-Code Drift Detection
 :toc: left
@@ -101,4 +104,5 @@ By leveraging the SQLite Knowledge Graph (`eidos/.cache/index.db`), drift detect
 * **Untouched Sibling Consumer Discovery (`INV-DRIFT-UNTOUCHED-CONSUMERS`, `DEC-VCS-UNTOUCHED-CONSUMERS-ADVISORY`)**: Surfaces deterministic, severity-sorted non-blocking `untouched_consumers` identifying governed source files outside the diff that import and reference changed, removed, or body-modified symbols (including 1-hop re-export barrels and deleted targets) across JSON and Rich terminal outputs.
 * **Diff-Affected Team Operational Memories (`INV-DRIFT-AFFECTED-MEMORIES-ADVISORY`)**: Deterministically matches diff-changed non-memory files and `touched_components` against active non-archived `agent/memory` entries isolated to `eval_root` on `--base`/`--head` runs (`find_affected_memories`), surfacing freshness-annotated `affected_memories` in JSON and Rich terminal outputs strictly outside blocking drift verdicts and `--fail-on-warnings`.
 * **Diff-Scoped Affected Test Selection & Unified VCS Test/Ownership Resolution (`INV-DRIFT-AFFECTED-TESTS`, `INV-VCS-UNIFIED-TEST-DISCOVERY-AND-OWNERSHIP`, `DEC-INDEX-AFFECTED-TEST-SELECTION-BOUNDARY`)**: Surfacing strictly non-blocking advisory `affected_tests` in `eidos drift` (Rich, `--json`, `generate_remediation_prompt`, and `monorepo_projects` aggregation, passing container `package_paths` into `is_polyglot_test_file`) alongside `eidos index affected-tests` across four deterministic provenance tiers (`direct_invariant`, `ast_test_consumer`, `downstream_invariant`, `git_cochange_sibling_tests`) without ever invoking user test runners, while unifying polyglot test discovery via `discover_polyglot_test_files`, prioritizing child `CMP-*` ownership ahead of parent `CNT-*` globs in `map_code_to_components`, and batching `>400` file token/reference lookups via `iter_sqlite_chunks`.
+* **Typed Pipeline Stages & Immutable `DriftEvalContext` Isolation (`INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES`, `DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES`)**: Unifying dual working-tree and `--head` snapshot evaluation state under immutable `DriftEvalContext` (`snapshot.py`) and five typed stages (`drift_stages.py`) while keeping every decomposed orchestrator facade and stage module strictly `< 1,200` LOC and acyclic.
 * **Direct Mode Frictionless Co-evolution**: Enabling developers and autonomous agents to write code first and instantly reconcile specifications in the same commit.

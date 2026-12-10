@@ -6,16 +6,26 @@ container: CNT-EIDOS-VCS
 status: active
 source_path:
   - src/eidos/vcs/drift.py
+  - src/eidos/vcs/drift_stages.py
   - src/eidos/vcs/snapshot.py
   - src/eidos/vcs/structural.py
   - src/eidos/vcs/consumers.py
   - src/eidos/vcs/report.py
+decisions:
+  - id: DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES
+    title: "Unify Dual Working-Tree and Snapshot Evaluation Under Immutable DriftEvalContext and Typed drift_stages.py"
+    decision: "Encapsulate all working-tree vs. --head snapshot evaluation state (repo_root, eval_root, eval_eidos, snap_root, freshly synced ArchitecturalIndex, eval_config, remap_path, remap_validation_report, remap_boundary_records, fetch_versions, and build_eval_workspace) inside an immutable frozen DriftEvalContext dataclass in src/eidos/vcs/snapshot.py, and extract the five sequential stages of detect_drift into src/eidos/vcs/drift_stages.py so drift.py, drift_stages.py, snapshot.py, and structural.py all stay strictly < 1,200 LOC and acyclic."
+    rationale: "Eliminates manual eval_root vs. repo_root plumbing across 1,242 lines of detect_drift, prevents working-tree leakage on commit-range runs and snapshot-path leakage into diagnostics, and isolates each drift evaluation phase behind typed frozen stage results."
+    rejected_alternatives:
+      - option: "Keep threading raw eval_root, eval_eidos, snap_root, and closure helpers across a monolithic detect_drift function"
+        reason_rejected: "Historically caused subtle working-tree vs. snapshot confusion bugs and made drift_stages impossible to verify in isolation."
+    graduated_from: DLT-2026-217-DECOMPOSE-BACKEND-ORCHESTRATORS-AND-DRIFT-9E4B
 ---
 = Component: DriftDetector
 :toc: left
 
 == Responsibility
-Orchestrates specification-to-code and design drift detection across Git commit ranges and uncommitted working trees (`detect_drift`), isolates `--head` commit-tree snapshots and onboarding governance checks (`snapshot.py`), evaluates 1-hop structural and sibling-relocation coverage (`structural.py`), resolves non-blocking advisory untouched sibling consumers across polyglot reverse imports and re-export barrels (`consumers.py`), delegates Git diff plumbing to `CMP-GIT-DIFF-INSPECTOR` and invariant verification to `CMP-INVARIANT-TRACEABILITY-VERIFIER`, and generates actionable remediation suggestions and agent prompts (`report.py`).
+Orchestrates specification-to-code and design drift detection across Git commit ranges and uncommitted working trees (`detect_drift`) over an immutable `DriftEvalContext` (`DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES`), isolates `--head` commit-tree snapshots, path remapping, and onboarding governance checks (`snapshot.py`), executes five typed drift pipeline stages (`drift_stages.py`), evaluates 1-hop structural and sibling-relocation coverage (`structural.py`), resolves non-blocking advisory untouched sibling consumers across polyglot reverse imports and re-export barrels (`consumers.py`), delegates Git diff plumbing to `CMP-GIT-DIFF-INSPECTOR` and invariant verification to `CMP-INVARIANT-TRACEABILITY-VERIFIER`, and generates actionable remediation suggestions and agent prompts (`report.py`).
 
 == Key Responsibilities & Collaborators
 * **Isolated `--head` Commit-Tree Snapshot, `eidos/eidos.yaml` Isolation & Onboarding Integrity (`snapshot.py`, `DEC-VCS-UNIFIED-TEST-BINDING-SEMANTICS`, `INV-DRIFT-SHALLOW-AND-COMMIT-TREE-FIDELITY`, `INV-VCS-DRIFT-AND-WORKSPACE-HARDENING`)**: Materializes `--head` Git commit trees into isolated `eval_root` temporary snapshots via temporary `GIT_INDEX_FILE` (`git read-tree` + `git checkout-index` with safe symlink sanitization) without dropping `export-ignore` paths (`tests/`, `eidos/`) or mutating `export-subst` blobs (`_materialize_head_snapshot`, copying `index.db` via WAL-safe SQLite online `backup` and resetting `indexed_files.mtime = -1.0`), loads optional `<eidos_dir>/eidos.yaml` strictly from `--head` via `git show` prior to `base_ref` resolution (`_load_head_commit_config`, matching exact NUL-delimited symlink paths in `_head_tree_has_symlink`) and from `eval_eidos / "eidos.yaml"` inside the materialized `eval_root` tree so working-tree edits never alter commit-range verdicts, forwards the real Git repository root and `head_ref` to `classify_changed_files` so `.gitattributes` `linguist-generated` / `linguist-vendored` attributes remain active on snapshots, remaps snapshot diagnostics (including `warnings`) to repo-relative paths (`_remap_validation_report`), and validates modified onboarding artifacts (`AGENTS.md`, `CLAUDE.md`, `.aider.conf.yml`, `SKILL.md`, keyed off root `skills-lock.json` and installed `eidos/SKILL.md`) via `_validate_onboarding_governance`.
@@ -26,7 +36,7 @@ Orchestrates specification-to-code and design drift detection across Git commit 
 
 == Public Surface
 * `detect_drift(repo_root: Path, base_ref: str | None = None, head_ref: str = "HEAD", eidos_dir: Path | None = None, uncommitted: bool = False, strict: bool | None = None, *, repo_config: EidosConfig | None = None, workspace: WorkspaceContext | None = None) -> DriftCheckResult`
-* `DriftCheckResult`
+* `DriftCheckResult`, `DriftEvalContext`
 * `find_affected_memories(...) -> list[dict[str, Any]]`
 * `find_untouched_consumers(...) -> list[dict[str, Any]]`
 * `generate_remediation_prompt(result: DriftCheckResult) -> str`, `build_drift_remediation(...) -> list[str]`

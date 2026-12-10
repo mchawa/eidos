@@ -18,7 +18,28 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "CMP-INCREMENTAL-SYNC-ENGINE",
         "eidos.core.index.sync",
-        ("eidos.core.index.sync.dirty",),
+        (
+            "eidos.core.index.sync.dirty",
+            "eidos.core.index.sync.write_phases",
+        ),
+    ),
+    (
+        "CMP-TIERED-CONTEXT-COMPRESSOR",
+        "eidos.core.index.context",
+        (
+            "eidos.core.index.context.resolve",
+            "eidos.core.index.context.expand",
+            "eidos.core.index.context.rank",
+        ),
+    ),
+    (
+        "CMP-DRIFT-DETECTOR",
+        "eidos.vcs.drift",
+        (
+            "eidos.vcs.drift_stages",
+            "eidos.vcs.snapshot",
+            "eidos.vcs.structural",
+        ),
     ),
     (
         "CMP-MEMORY-ENGINE",
@@ -80,6 +101,14 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "eidos.core.spec.contracts.source_cli",
         ),
     ),
+    (
+        "CMP-CONTRACT-PARITY-VALIDATOR",
+        "eidos.core.spec.contracts.cli",
+        (
+            "eidos.core.spec.contracts.cli_lazy",
+            "eidos.core.spec.contracts.cli_python",
+        ),
+    ),
 )
 
 DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -97,6 +126,59 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_discover_sibling_test_dirs",
             "_compute_php_composer_manifests_sha256",
             "_check_php_composer_dirty",
+        ),
+        "eidos.core.index.sync.write_phases": (
+            "_SyncWriteContext",
+            "_prune_deleted_entries",
+            "_collect_and_evict_spec_updates",
+            "_upsert_parsed_specs_and_invariants",
+            "_index_code_and_test_updates",
+            "_rebuild_graphs_and_fts_projection",
+            "_discover_and_sync_test_files",
+            "_finalize_sync_metadata_and_cochange",
+        ),
+    },
+    "eidos.core.index.context": {
+        "eidos.core.index.context.resolve": (
+            "_SliceBuildState",
+            "_resolve_file_seeds",
+            "_resolve_component_seeds",
+            "_resolve_task_seeds",
+            "_expand_direct_invariant_owners_and_parents",
+            "_resolve_task_symbol_and_path_components",
+            "_resolve_task_symbol_path_and_ref_hits",
+        ),
+        "eidos.core.index.context.expand": (
+            "_expand_1hop_dependencies",
+            "_expand_contracts_and_capabilities",
+            "_expand_invariants_and_policies",
+            "_attach_component_decisions_and_design",
+        ),
+        "eidos.core.index.context.rank": (
+            "_sort_primary_entities",
+            "_rank_and_order_invariants",
+            "_assemble_and_rank_context_slice",
+        ),
+    },
+    "eidos.vcs.drift": {
+        "eidos.vcs.drift_stages": (
+            "_classify_structural_and_design_code_files",
+            "_collect_active_delta_targets",
+            "_evaluate_spec_code_coverage",
+            "_run_validation_applied_deltas_and_onboarding",
+            "_run_invariant_traceability",
+        ),
+        "eidos.vcs.snapshot": (
+            "DriftEvalContext",
+            "_materialize_head_snapshot",
+            "_load_head_commit_config",
+            "_remap_snapshot_str",
+            "_has_eidos_onboarding",
+        ),
+        "eidos.vcs.structural": (
+            "SYSTEM_LEVEL_SPEC_PATHS",
+            "get_system_level_spec_paths",
+            "_path_in",
         ),
     },
     "eidos.core.lifecycle.memory": {
@@ -253,6 +335,21 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_extract_rust_clap_arg_flags",
         ),
     },
+    "eidos.core.spec.contracts.cli": {
+        "eidos.core.spec.contracts.cli_lazy": (
+            "_collect_lazy_cli_group_context",
+            "_extract_lazy_cli_registry_entries",
+            "_is_typer_registrar_function",
+            "_extract_dotted_module_attr",
+            "_extract_add_command_explicit_name",
+            "_extract_click_sibling_details",
+            "_extract_click_sibling_model",
+        ),
+        "eidos.core.spec.contracts.cli_python": (
+            "_PythonCliExtractor",
+            "_extract_python_cli_model",
+        ),
+    },
     "eidos.core.index.ast.preprocess": {
         "eidos.core.index.ast.lexers": (
             "blank_comments_outside_strings",
@@ -310,6 +407,25 @@ WRAPPED_FACADE_HOOKS: dict[tuple[str, str], str] = {
 # Primary facade-owned public callables/classes that must remain available directly on each facade module.
 FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
     "eidos.core.index.sync": ("sync_index", "check_index_dirty"),
+    "eidos.core.index.context": (
+        "build_tiered_context_slice",
+        "get_context_slice",
+        "ArchitecturalContextSlice",
+        "TieredContextSlice",
+        "split_brace_aware_csv",
+    ),
+    "eidos.vcs.drift": (
+        "detect_drift",
+        "DriftCheckResult",
+        "DriftEvalContext",
+        "find_affected_memories",
+        "generate_remediation_prompt",
+    ),
+    "eidos.core.spec.contracts.cli": (
+        "verify_cli_contract_commands",
+        "verify_cli_contract_commands_multi",
+        "_extract_python_cli_model",
+    ),
     "eidos.core.lifecycle.memory": (
         "add_memory",
         "update_memory",

@@ -6,6 +6,9 @@ container: CNT-EIDOS-INDEX
 status: active
 source_path:
   - src/eidos/core/index/context/__init__.py
+  - src/eidos/core/index/context/resolve.py
+  - src/eidos/core/index/context/expand.py
+  - src/eidos/core/index/context/rank.py
   - src/eidos/core/index/context/globs.py
   - src/eidos/core/index/context/models.py
   - src/eidos/core/index/context/memories.py
@@ -56,12 +59,20 @@ decisions:
     title: "ICF-Gated AST Symbol-Reference Caller Boosting in Task Context Slicing"
     decision: "In _resolve_task_symbol_path_and_ref_hits, expand unambiguous defined task symbols (1..2 defining components) to distinct non-test CMP-* callers in symbol_references only when caller fanout is within 1..4 (ICF cap), scoring callers (+2, provenance='ast_reference') strictly below definitions (+3) and placing all AST hits after explicit entity IDs and FTS rank #1."
     rationale: "Recovers cross-container callers of task-mentioned symbols without letting ubiquitous utility helpers (fanout > 4) or test files pollute tight tier budgets."
+  - id: DEC-CONTEXT-TYPED-PIPELINE-STAGES
+    title: "Decompose build_tiered_context_slice into Acyclic Typed Pipeline Stage Modules (<1,200 LOC)"
+    decision: "Split build_tiered_context_slice across three acyclic stage modules under src/eidos/core/index/context/ sharing an explicit _SliceBuildState dataclass: context/resolve.py (file/glob, component, and task seed resolution plus parent container interleaving), context/expand.py (1-hop dependency, contract, capability, policy, invariant, decision, and design pointer expansion), and context/rank.py (AST test-coupling invariant ranking, memory and headroom co-change attachment, and token budget assembly), while keeping context/__init__.py as a thin coordinator facade (< 400 LOC) with exact identity re-exports."
+    rationale: "Eliminates the 1,476-line single-function orchestrator and implicit nested closure state while keeping every module strictly below 1,200 LOC and preserving 100% import and monkeypatch compatibility."
+    rejected_alternatives:
+      - option: "Retain build_tiered_context_slice as one monolithic 1,476 LOC function inside context/__init__.py"
+        reason_rejected: "Coupled 45+ local variables across seed resolution, graph expansion, invariant ranking, and budget enforcement, making isolated testing and bug fixes error-prone."
+    graduated_from: DLT-2026-217-DECOMPOSE-BACKEND-ORCHESTRATORS-AND-DRIFT-9E4B
 ---
 = Component: TieredContextCompressor
 :toc: left
 
 == Responsibility
-Extracts rank-ordered, token-budgeted architectural subgraph slices (`ArchitecturalContextSlice`) across `anchor` (`<=300` tokens), `guardrails` (`<=1000` tokens), and `deep` (`<=2500` tokens) tiers in both Markdown and `orjson` JSON formats for AI coding agents.
+Extracts rank-ordered, token-budgeted architectural subgraph slices (`ArchitecturalContextSlice`) across `anchor` (`<=300` tokens), `guardrails` (`<=1000` tokens), and `deep` (`<=2500` tokens) tiers in both Markdown and `orjson` JSON formats for AI coding agents via a typed three-stage pipeline (`context/resolve.py` -> `context/expand.py` -> `context/rank.py`, coordinated by thin facade `context/__init__.py`, `DEC-CONTEXT-TYPED-PIPELINE-STAGES`).
 
 == Key Responsibilities & Collaborators
 * **Multi-Entry & Brace-Glob Context Resolution (`context/globs.py`, `DEC-CONTEXT-GLOB-AND-GUARDRAIL-RETENTION`, `INV-CANONICAL-CROSS-CUTTING-PRIMITIVES`)**: Resolves context queries by file path, comma-separated file list, or quoted glob pattern (`--file`, delegating literal-route bracket preservation, char-class negation normalization, brace-aware CSV splitting, and `{a,b}` brace-glob expansion to `CMP-PROJECT-RESOLVER`'s canonical `project_globs.py` primitives alongside `STANDARD_EXCLUDED_DIRS` across existing workspace files and planned paths under existing directories or segment-aware `match_path_pattern` `symbol_mappings` prefixes while guarding `_walk_dirs` against symlink cycles and workspace root escapes), entity ID (`--component`, matching exact IDs before `escape_sql_like` `LIKE` fallback and returning an honest empty slice on whitespace-only values), or natural-language task (`--task`), using SQLite `json_each` set bindings to scale past SQLite variable limits, and resolving candidate invariant `test_binding` imports via `build_reverse_test_import_map` (including C#/Java/Kotlin multi-segment namespaces, `repo_config`-aware PHP Composer lookup, and same-package Go `*_test.go` pairing).

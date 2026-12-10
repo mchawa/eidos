@@ -1,4 +1,4 @@
-"""Structural AST diff evaluation, symbol maps, and spec coverage analysis (CMP-DRIFT-DETECTOR).
+"""Structural AST diff evaluation, symbol maps, and spec coverage analysis.
 
 Compares AST symbol additions, pairs moved files by content, inspects substantive
 specification diffs, and evaluates 1-hop and design subgraph coverage.
@@ -24,32 +24,22 @@ from eidos.vcs.diff import _get_file_versions
 
 _logger = logging.getLogger(__name__)
 
-SYSTEM_LEVEL_SPEC_PATHS = (
-    "eidos/system.adoc",
-    "eidos/architecture/system-architecture.adoc",
-)
+SYSTEM_LEVEL_SPEC_PATHS = ("eidos/system.adoc", "eidos/architecture/system-architecture.adoc")
 
 
 def get_system_level_spec_paths(eidos_rel_prefix: str = "eidos") -> tuple[str, str]:
     """Return the system-level specification paths for a given eidos directory relative prefix."""
     prefix = eidos_rel_prefix.strip().replace("\\", "/").strip("/") or "eidos"
-    return (
-        f"{prefix}/system.adoc",
-        f"{prefix}/architecture/system-architecture.adoc",
-    )
+    return (f"{prefix}/system.adoc", f"{prefix}/architecture/system-architecture.adoc")
 
 
-def _is_system_level_spec(
-    spec_path: str,
-    system_spec_paths: tuple[str, ...] = SYSTEM_LEVEL_SPEC_PATHS,
-) -> bool:
+def _is_system_level_spec(spec_path: str, system_spec_paths: tuple[str, ...] = SYSTEM_LEVEL_SPEC_PATHS) -> bool:
     """True when spec_path matches one of the system-level specification paths on a path boundary."""
     s_norm = spec_path.replace("\\", "/").lower().strip("/")
-    for sys_p in (*SYSTEM_LEVEL_SPEC_PATHS, *system_spec_paths):
-        sp = sys_p.replace("\\", "/").lower().strip("/")
-        if s_norm == sp or s_norm.endswith("/" + sp):
-            return True
-    return False
+    return any(
+        s_norm == (sp := sys_p.replace("\\", "/").lower().strip("/")) or s_norm.endswith("/" + sp)
+        for sys_p in (*SYSTEM_LEVEL_SPEC_PATHS, *system_spec_paths)
+    )
 
 
 _ADOC_LINE_COMMENT_RE = re.compile(r"^\s*//(?!/)")
@@ -407,6 +397,13 @@ def _filter_sibling_relocated_symbols(
         except (sqlite3.Error, OSError) as exc:
             _logger.debug("Skipping child component lookup due to SQLite error: %s", exc)
     present_in_siblings: set[str] = set()
+    sibling_imported: set[str] = set()
+    has_smap = smap is not None and smap.supports(cf)
+    old_defs = {
+        _strip_overload_suffix(str(k[2] if len(k) >= 3 else k[-1])) for k in (smap.get(cf, 0) if has_smap else ())
+    }
+    old_boundary = smap.get_boundary(cf, 0) if (has_smap and hasattr(smap, "get_boundary")) else {}
+    import_only_removed = {s for s in removed_symbol_names if ("export", "", s) in old_boundary and s not in old_defs}
     for other_cf, other_cid, _ in all_comp_mappings:
         if other_cid not in valid_owner_ids or other_cf.replace("\\", "/") == cf_norm:
             continue
@@ -424,19 +421,37 @@ def _filter_sibling_relocated_symbols(
                     present_in_siblings.add(base)
                     if parent:
                         present_in_siblings.add(f"{parent}.{base}")
+        if import_only_removed and hasattr(smap, "versions_of") and (other_new := smap.versions_of(other_cf)[1]):
+            from eidos.core.index.ast.indexer import get_ast_indexer
 
-    remaining = [s for s in removed_symbol_names if s not in present_in_siblings]
+            for imp_raw in get_ast_indexer().extract_imports(Path(other_cf), other_new):
+                leaf = str(imp_raw).strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1].rsplit("/", 1)[-1]
+                if leaf:
+                    sibling_imported.add(leaf)
+
+    def _remaining_after_filter(candidates: list[str]) -> list[str]:
+        return [
+            s
+            for s in candidates
+            if s not in present_in_siblings and not (s in import_only_removed and s in sibling_imported)
+        ]
+
+    remaining = _remaining_after_filter(removed_symbol_names)
     if remaining and conn is not None and valid_owner_ids:
         try:
             rows = conn.execute(
                 """
-                SELECT DISTINCT symbol, parent_symbol FROM code_symbols
+                SELECT DISTINCT kind, symbol, parent_symbol FROM code_symbols
                 WHERE entity_id IN (SELECT value FROM json_each(?)) AND file_path != ? AND is_test = 0
-                  AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request');
+                  AND kind NOT IN ('namespace', 'http_endpoint', 'http_request');
                 """,
                 (orjson.dumps(sorted(valid_owner_ids)).decode("utf-8"), cf_norm),
             ).fetchall()
             for r in rows:
+                if r["kind"] == "import":
+                    if leaf := str(r["symbol"] or "").strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1].rsplit("/", 1)[-1]:
+                        sibling_imported.add(leaf)
+                    continue
                 sym = _strip_overload_suffix(str(r["symbol"] or ""))
                 parent = str(r["parent_symbol"] or "")
                 if sym:
@@ -445,7 +460,7 @@ def _filter_sibling_relocated_symbols(
                         present_in_siblings.add(f"{parent}.{sym}")
         except (sqlite3.Error, OSError) as exc:
             _logger.debug("Skipping sibling symbol lookup due to SQLite error: %s", exc)
-        remaining = [s for s in remaining if s not in present_in_siblings]
+        remaining = _remaining_after_filter(remaining)
     return remaining
 
 
@@ -882,13 +897,15 @@ def _collect_1hop_spec_targets(
 
 def _path_in(changed_spec: str, allowed_paths: set[str]) -> bool:
     s_norm = changed_spec.replace("\\", "/").lower().strip("/")
-    for ap in allowed_paths:
-        if not ap:
-            continue
-        ap_norm = ap.replace("\\", "/").lower().strip("/")
-        if s_norm == ap_norm or s_norm.endswith("/" + ap_norm) or ap_norm.endswith("/" + s_norm):
-            return True
-    return False
+    return any(
+        ap
+        and (
+            s_norm == (ap_norm := ap.replace("\\", "/").lower().strip("/"))
+            or s_norm.endswith("/" + ap_norm)
+            or ap_norm.endswith("/" + s_norm)
+        )
+        for ap in allowed_paths
+    )
 
 
 def _relevant_changed_specs(
@@ -899,14 +916,12 @@ def _relevant_changed_specs(
     system_spec_paths: tuple[str, ...] = SYSTEM_LEVEL_SPEC_PATHS,
 ) -> list[str]:
     """Modified spec files inside the 1-hop neighborhood of a modified code file (system-level specs excluded)."""
-    relevant: list[str] = []
-    for s in changed_specs:
-        s_norm = s.replace("\\", "/").lower()
-        if _is_system_level_spec(s_norm, system_spec_paths):
-            continue
-        if _path_in(s_norm, allowed_paths):
-            relevant.append(s)
-    return relevant
+    return [
+        s
+        for s in changed_specs
+        if not _is_system_level_spec(s.replace("\\", "/").lower(), system_spec_paths)
+        and _path_in(s.replace("\\", "/").lower(), allowed_paths)
+    ]
 
 
 def _spec_coverage_verdict(
@@ -1011,32 +1026,22 @@ def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str
 
 def _resolve_token_manifest_path(tok: str, fp: str, *, repo_root: Path | None = None) -> str:
     """Resolve a design system's ``tokens.manifest`` path relative to ``Path(fp).parent`` unless already rooted."""
-    tok_raw = tok.strip().replace("\\", "/")
-    fp_norm = fp.strip().replace("\\", "/")
+    tok_raw, fp_norm = tok.strip().replace("\\", "/"), fp.strip().replace("\\", "/")
     fp_dir = posixpath.dirname(fp_norm)
-    tok_norm = posixpath.normpath(tok_raw)
-    if tok_norm.startswith("./"):
-        tok_norm = tok_norm[2:]
-
+    tok_norm = posixpath.normpath(tok_raw).removeprefix("./")
     fp_low = fp_norm.lower()
     design_idx = fp_low.find("/design/")
-    if design_idx > 0:
-        spec_prefix = fp_norm[:design_idx]
-    elif fp_low.startswith("design/"):
-        spec_prefix = ""
-    else:
-        spec_prefix = fp_norm.split("/", 1)[0] if "/" in fp_norm else ""
-
-    rel_candidate = posixpath.normpath(posixpath.join(fp_dir, tok_raw)) if fp_dir else tok_norm
-    if rel_candidate.startswith("./"):
-        rel_candidate = rel_candidate[2:]
-
+    spec_prefix = (
+        fp_norm[:design_idx]
+        if design_idx > 0
+        else ("" if fp_low.startswith("design/") else (fp_norm.split("/", 1)[0] if "/" in fp_norm else ""))
+    )
+    rel_candidate = (posixpath.normpath(posixpath.join(fp_dir, tok_raw)) if fp_dir else tok_norm).removeprefix("./")
     is_explicit_relative = tok_raw.startswith(("./", "../")) or tok_raw in (".", "..")
     spec_pref_low = spec_prefix.lower().rstrip("/")
     spec_pref_base = posixpath.basename(spec_pref_low) if spec_pref_low else ""
     tok_norm_low = tok_norm.lower()
-
-    already_spec_rooted = (
+    if (
         not is_explicit_relative
         and "/" in tok_norm
         and (
@@ -1044,20 +1049,16 @@ def _resolve_token_manifest_path(tok: str, fp: str, *, repo_root: Path | None = 
             or (bool(spec_pref_base) and tok_norm_low.startswith(f"{spec_pref_base}/"))
             or tok_norm_low.startswith("eidos/")
         )
-    )
-    if already_spec_rooted:
+    ):
         return tok_norm
-
     if repo_root is not None and not is_explicit_relative and not tok_raw.startswith("/"):
-        if not rel_candidate.startswith("..") and (repo_root / rel_candidate).is_file():
-            return rel_candidate
-        if spec_prefix and not tok_norm.startswith(".."):
-            spec_rel_cand = posixpath.normpath(posixpath.join(spec_prefix, tok_norm))
-            if not spec_rel_cand.startswith("..") and (repo_root / spec_rel_cand).is_file():
-                return spec_rel_cand
-        if "/" in tok_norm and not tok_norm.startswith("..") and (repo_root / tok_norm).is_file():
-            return tok_norm
-
+        for cand in (
+            rel_candidate,
+            posixpath.normpath(posixpath.join(spec_prefix, tok_norm)) if spec_prefix else "",
+            tok_norm if "/" in tok_norm else "",
+        ):
+            if cand and not cand.startswith("..") and (repo_root / cand).is_file():
+                return cand
     return rel_candidate
 
 
@@ -1189,16 +1190,3 @@ def _collect_design_subgraph(
             if fp_low:
                 paths.add(fp_low)
     return paths, sub_ids
-
-
-def _remap_boundary_records(records: list[dict[str, Any]], remap_fn: Any) -> list[dict[str, Any]]:
-    """Normalize snapshot paths inside boundary_violations and ratchet_shrink_candidates records."""
-    remapped: list[dict[str, Any]] = []
-    for rec in records:
-        item = dict(rec)
-        if isinstance(item.get("spec_path"), str):
-            item["spec_path"] = remap_fn(item["spec_path"])
-        if isinstance(item.get("evidence"), list):
-            item["evidence"] = [remap_fn(str(ev)) for ev in item["evidence"]]
-        remapped.append(item)
-    return remapped

@@ -1,0 +1,103 @@
+---
+type: delta/mutation
+id: DLT-2026-217-DECOMPOSE-BACKEND-ORCHESTRATORS-AND-DRIFT-9E4B
+title: "Decompose Giant Backend Orchestrators into Typed Pipeline Stages and DriftEvalContext"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate the 4 largest monolithic single-function backend orchestrators (build_tiered_context_slice at 1,476 LOC, detect_drift at 1,242 LOC, _extract_python_cli_model at 1,071 LOC, and _apply_sync_write_transaction at 899 LOC) and unify dual working-tree vs. --head snapshot evaluation in CMP-DRIFT-DETECTOR behind an immutable DriftEvalContext, enforcing < 1,200 LOC per module, acyclic DAGs, and 100% facade re-export identity across all four components."
+mutations:
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Decompose build_tiered_context_slice into typed pipeline stage modules inside src/eidos/core/index/context/ (resolve.py, expand.py, rank.py) behind thin < 1,200 LOC facade context/__init__.py, and record DEC-CONTEXT-TYPED-PIPELINE-STAGES."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/context/resolve.py"
+          - "src/eidos/core/index/context/expand.py"
+          - "src/eidos/core/index/context/rank.py"
+        decisions.id:
+          - "DEC-CONTEXT-TYPED-PIPELINE-STAGES"
+      body:
+        contains:
+          - "context/resolve.py"
+          - "context/expand.py"
+          - "context/rank.py"
+          - "DEC-CONTEXT-TYPED-PIPELINE-STAGES"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Extract typed _SyncWriteContext and write-transaction phase helpers from _apply_sync_write_transaction into src/eidos/core/index/sync/write_phases.py while keeping sync/__init__.py and sync/write_phases.py strictly < 1,200 LOC and acyclic."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/sync/write_phases.py"
+      body:
+        contains:
+          - "sync/write_phases.py"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Introduce immutable DriftEvalContext in src/eidos/vcs/snapshot.py unifying eval_root, eval_eidos, snap_root, freshly synced ArchitecturalIndex, path remapping, and version fetching; extract typed drift pipeline stages into src/eidos/vcs/drift_stages.py keeping drift.py, drift_stages.py, and structural.py strictly < 1,200 LOC; and record DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/vcs/drift_stages.py"
+        decisions.id:
+          - "DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES"
+      body:
+        contains:
+          - "DriftEvalContext"
+          - "drift_stages.py"
+          - "DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES"
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Decompose src/eidos/core/spec/contracts/cli.py (1,934 LOC) into acyclic < 1,200 LOC modules: contracts/cli_lazy.py (lazy Click/Typer registry discovery), contracts/cli_python.py (typed _PythonCliExtractor + _extract_python_cli_model), and contracts/cli.py verification facade with exact identity re-exports."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/spec/contracts/cli_lazy.py"
+          - "src/eidos/core/spec/contracts/cli_python.py"
+      body:
+        contains:
+          - "contracts/cli_lazy.py"
+          - "contracts/cli_python.py"
+  - operation: modify
+    target: CAP-DRIFT-DETECTION
+    details: "Bump CAP-DRIFT-DETECTION from 1.21.0 to 1.22.0 and bind INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES."
+    expect:
+      frontmatter:
+        version: "1.22.0"
+        technical.invariants.id:
+          - "INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES"
+      body:
+        contains:
+          - "INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES"
+  - operation: add
+    target: INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES
+    details: "Bind INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES on CAP-DRIFT-DETECTION to tests/test_orchestrator_decomposition.py::test_inv_orchestrator_typed_pipeline_stages."
+    expect:
+      frontmatter:
+        rule: "DriftEvalContext"
+        test_binding: "tests/test_orchestrator_decomposition.py::test_inv_orchestrator_typed_pipeline_stages"
+vcs:
+  branch: main
+  base_commit: 97a6512e078b7083fa21d1889fa94d20c300ac8f
+---
+= SpecDelta: Decompose Giant Backend Orchestrators into Typed Pipeline Stages and `DriftEvalContext`
+:toc: left
+
+== Problem Statement
+
+Four core backend orchestrators concentrate 899–1,476 LOC into single functions with deeply nested closures and implicit shared mutable state:
+
+1. `build_tiered_context_slice` in `src/eidos/core/index/context/__init__.py` (1,476 LOC in one function; 1,872 LOC file).
+2. `detect_drift` in `src/eidos/vcs/drift.py` (1,242 LOC in one function; 1,580 LOC file) with manual dual-path working-tree vs. `--head` snapshot plumbing (`eval_root`/`eval_eidos`/`snap_root`).
+3. `_extract_python_cli_model` in `src/eidos/core/spec/contracts/cli.py` (1,071 LOC in one function; 1,934 LOC file).
+4. `_apply_sync_write_transaction` in `src/eidos/core/index/sync/__init__.py` (899 LOC in one function; 1,184 LOC file).
+
+== Proposed Changes
+
+* **`CMP-TIERED-CONTEXT-COMPRESSOR` (`DEC-CONTEXT-TYPED-PIPELINE-STAGES`)**: Decompose `context/__init__.py` into typed `_SliceBuildState` + `context/resolve.py` (seed resolution & parent container interleaving), `context/expand.py` (1-hop dependencies, contracts, capabilities, invariants, policies, decisions & design pointers), and `context/rank.py` (deterministic ranking, memory/co-change attachment & budget assembly), leaving `context/__init__.py` as a clean `< 450` LOC facade.
+* **`CMP-INCREMENTAL-SYNC-ENGINE`**: Extract `_SyncWriteContext` and discrete write-transaction phase functions into `src/eidos/core/index/sync/write_phases.py` (`< 1,200` LOC), keeping `sync/__init__.py` `< 400` LOC and preserving `reconcile_code_ownership` and `_project_ast_code_symbols_into_fts` monkeypatch propagation.
+* **`CMP-DRIFT-DETECTOR` (`DEC-VCS-DRIFT-EVAL-CONTEXT-AND-STAGES`)**: Introduce immutable `DriftEvalContext` in `src/eidos/vcs/snapshot.py` owning `eval_root`, `eval_eidos`, `snap_root`, freshly synced `ArchitecturalIndex` (`sync()` on snapshot, `_ensure_synced` with `bypass_debounce=True` on uncommitted), `remap_path`, and `fetch_versions`; extract delta scope/verification, spec coverage, validation/onboarding, and invariant traceability stages into `src/eidos/vcs/drift_stages.py` (`< 1,200` LOC), bringing `drift.py`, `drift_stages.py`, `snapshot.py`, and `structural.py` all strictly `< 1,200` LOC.
+* **`CMP-CONTRACT-PARITY-VALIDATOR`**: Split `contracts/cli.py` (1,934 LOC) into acyclic `< 1,200` LOC modules `contracts/cli_lazy.py`, `contracts/cli_python.py` (`_PythonCliExtractor` + `_extract_python_cli_model`), and `contracts/cli.py` verification facade with exact `f_val is s_val` re-exports.
+* **Governance & Invariant Enforcement**: Register all four newly decomposed groups in `tests/test_pipeline_facade_parity.py` (`DECOMPOSED_FACADE_GROUPS`) and bind `INV-ORCHESTRATOR-TYPED-PIPELINE-STAGES` to `tests/test_orchestrator_decomposition.py::test_inv_orchestrator_typed_pipeline_stages`.
