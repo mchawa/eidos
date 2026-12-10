@@ -375,12 +375,15 @@ def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | 
 
 def find_repo_root(start_dir: Path | None = None) -> Path:
     """Find the nearest owning project/sub-project root containing eidos/ living specifications, or the enclosing .git root."""
-    cwd = (start_dir or Path.cwd()).resolve()
+    raw_cwd = start_dir or Path.cwd()
+    cwd = _safe_resolve_or_none(raw_cwd) or Path(
+        os.path.normpath(str(raw_cwd if raw_cwd.is_absolute() else (Path.cwd() / raw_cwd)))
+    )
     if cwd.is_file():
         cwd = cwd.parent
 
     for parent in (cwd, *cwd.parents):
-        if parent.name == "eidos" and not _is_inside_plugin_or_assets(parent) and _has_eidos_markers(parent):
+        if parent.name == "eidos" and _has_eidos_markers(parent) and not _is_inside_plugin_or_assets(parent):
             return parent.parent
         eidos_cand = parent / "eidos"
         if eidos_cand.is_dir() and not _is_inside_plugin_or_assets(eidos_cand) and _has_eidos_markers(eidos_cand):
@@ -388,10 +391,14 @@ def find_repo_root(start_dir: Path | None = None) -> Path:
         if (parent / ".git").exists():
             return parent
 
-    if not _is_inside_plugin_or_assets(cwd) and (cwd.name == "eidos" or _has_eidos_markers(cwd)):
+    if (
+        not _has_symlink_loop(cwd)
+        and not _is_inside_plugin_or_assets(cwd)
+        and (cwd.name == "eidos" or _has_eidos_markers(cwd))
+    ):
         return cwd.parent
 
-    git_root = find_git_root(cwd)
+    git_root = None if _has_symlink_loop(cwd) else find_git_root(cwd)
     if git_root is not None:
         return git_root
 
@@ -405,12 +412,18 @@ def resolve_spec_and_repo_roots(
     """Resolve (spec_root, repo_root) for standard ('eidos/', '.spec/'), custom ('specs/'), or subdirectory paths."""
     if root_dir is None and doc_path is None:
         repo = find_repo_root(None)
-        return (repo / "eidos").resolve(), repo
+        return (_safe_resolve_or_none(repo / "eidos") or (repo / "eidos")), repo
 
-    base = (root_dir if root_dir is not None else (doc_path.parent if doc_path is not None else Path.cwd())).resolve()
+    raw_base = root_dir if root_dir is not None else (doc_path.parent if doc_path is not None else Path.cwd())
+    base = _safe_resolve_or_none(raw_base)
+    if base is None:
+        raw_base_abs = Path(os.path.normpath(str(raw_base if raw_base.is_absolute() else (Path.cwd() / raw_base))))
+        return raw_base_abs, (
+            raw_base_abs.parent if raw_base_abs.name in ("eidos", ".spec", "specs", "spec") else raw_base_abs
+        )
     if _is_inside_plugin_or_assets(base):
         repo = find_repo_root(base)
-        return (repo / "eidos").resolve(), repo
+        return (_safe_resolve_or_none(repo / "eidos") or (repo / "eidos")), repo
 
     # 1. If base itself is a repo root containing a standard child spec directory ('eidos', '.spec', 'specs')
     for child_name in ("eidos", ".spec", "specs"):
@@ -418,7 +431,7 @@ def resolve_spec_and_repo_roots(
         if child.is_dir() and (
             _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
         ):
-            return child.resolve(), base
+            return (_safe_resolve_or_none(child) or child), base
 
     is_named_repo_root = (base / ".git").exists() or (base / "eidos").is_dir()
     if (
@@ -470,8 +483,9 @@ def resolve_spec_and_repo_roots(
     # 2. Walk (base, *base.parents) (and doc_path parents if provided) to find spec_root
     search_roots = [base]
     if doc_path is not None:
-        res_doc_parent = doc_path.resolve().parent
-        if res_doc_parent != base:
+        res_doc = _safe_resolve_or_none(doc_path)
+        res_doc_parent = res_doc.parent if res_doc is not None else _safe_resolve_or_none(doc_path.parent)
+        if res_doc_parent is not None and res_doc_parent != base:
             search_roots.append(res_doc_parent)
 
     for start in search_roots:
@@ -498,7 +512,7 @@ def resolve_spec_and_repo_roots(
                         or rel_first in ("src", "lib", "app", "tests", "test", "pkg", "cmd", "internal")
                     )
                 ):
-                    return eidos_child.resolve(), cand
+                    return (_safe_resolve_or_none(eidos_child) or eidos_child), cand
             elif _is_spec_root(cand):
                 return cand, _repo_root_for_spec_root(cand)
             if (cand / ".git").exists():
@@ -507,7 +521,8 @@ def resolve_spec_and_repo_roots(
     if base.name in ("eidos", ".spec", "specs", "spec") and not is_named_repo_root:
         return base, base.parent
     if is_named_repo_root:
-        return ((base / "eidos").resolve() if (base / "eidos").is_dir() else base), base
+        eidos_dir = base / "eidos"
+        return ((_safe_resolve_or_none(eidos_dir) or eidos_dir) if eidos_dir.is_dir() else base), base
 
     # 3. Check if an immediate or ancestor directory is a repo root with markers
     for depth, cand in enumerate((base.parent, *base.parents)):
@@ -519,7 +534,7 @@ def resolve_spec_and_repo_roots(
             except ValueError:
                 break
             if rel_parts and rel_parts[0] not in ("src", "tests", "services", "packages"):
-                spec_root = (cand / rel_parts[0]).resolve()
+                spec_root = _safe_resolve_or_none(cand / rel_parts[0]) or (cand / rel_parts[0])
                 return spec_root, cand
             break
 

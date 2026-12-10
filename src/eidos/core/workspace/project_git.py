@@ -86,7 +86,7 @@ def _has_eidos_markers(cand: Path) -> bool:
 def find_git_root(start_dir: Path | None = None) -> Path | None:
     """Find the enclosing Git worktree root (.git) across ancestor directories, or None if not in a Git repo."""
     raw = start_dir or Path.cwd()
-    cwd = raw.resolve() if raw.exists() else raw.parent.resolve()
+    cwd = (_safe_resolve_or_none(raw) or raw) if raw.exists() else (_safe_resolve_or_none(raw.parent) or raw.parent)
     if cwd.is_file():
         cwd = cwd.parent
 
@@ -115,9 +115,11 @@ def _infer_enclosing_repo_root_for_plugin_check(resolved_path: Path) -> Path | N
 
 def _is_inside_plugin_or_assets(path: Path, repo_root: Path | None = None) -> bool:
     """Return True if path is inside a repository-relative .agents, plugins, or assets bundle directory."""
-    resolved_path = path.resolve()
+    resolved_path = _safe_resolve_or_none(path) or path
     effective_root = (
-        repo_root.resolve() if repo_root is not None else _infer_enclosing_repo_root_for_plugin_check(resolved_path)
+        (_safe_resolve_or_none(repo_root) or repo_root)
+        if repo_root is not None
+        else _infer_enclosing_repo_root_for_plugin_check(resolved_path)
     )
     if effective_root is not None:
         try:

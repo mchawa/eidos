@@ -235,8 +235,14 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
             client_paths_seen.add(doc.file_path.resolve())
             _collect_client_screens(doc)
 
-    resolved_root = root_dir.resolve()
-    if resolved_root != spec_root.resolve() and resolved_root.is_relative_to(spec_root.resolve()):
+    resolved_root = _safe_resolve_or_none(root_dir)
+    resolved_spec = _safe_resolve_or_none(spec_root)
+    if (
+        resolved_root is not None
+        and resolved_spec is not None
+        and resolved_root != resolved_spec
+        and resolved_root.is_relative_to(resolved_spec)
+    ):
         clients_dir = spec_root / "design" / "clients"
         if clients_dir.is_dir():
             from eidos.core.index.storage import get_cached_spec_document

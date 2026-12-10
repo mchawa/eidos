@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.workspace.project import normalize_rel_path, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import _safe_resolve_or_none, normalize_rel_path, resolve_spec_and_repo_roots
 
 
 def validate_import_boundary_declarations(
@@ -122,8 +122,8 @@ def _build_doc_path_to_id_map(
     spec_root: Path | None = None,
 ) -> dict[str, str]:
     mapping: dict[str, str] = {}
-    res_repo = repo_root.resolve()
-    res_spec = spec_root.resolve() if spec_root is not None else None
+    res_repo = _safe_resolve_or_none(repo_root) or repo_root
+    res_spec = (_safe_resolve_or_none(spec_root) or spec_root) if spec_root is not None else None
     for doc in documents:
         if not doc.doc_id:
             continue
@@ -186,8 +186,16 @@ def evaluate_import_boundaries(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Evaluate ARCH-*.import_boundaries and CNT-*/CMP-*.import_boundary against synced AST/HTTP code_couplings."""
     spec_root, inferred_repo_root = resolve_spec_and_repo_roots(eidos_dir)
-    eff_spec = Path(eidos_dir).resolve() if Path(eidos_dir).is_dir() else spec_root.resolve()
-    eff_repo = Path(repo_root).resolve() if repo_root is not None else inferred_repo_root.resolve()
+    eff_spec = (
+        (_safe_resolve_or_none(Path(eidos_dir)) or Path(eidos_dir))
+        if Path(eidos_dir).is_dir()
+        else (_safe_resolve_or_none(spec_root) or spec_root)
+    )
+    eff_repo = (
+        (_safe_resolve_or_none(Path(repo_root)) or Path(repo_root))
+        if repo_root is not None
+        else (_safe_resolve_or_none(inferred_repo_root) or inferred_repo_root)
+    )
     if not eff_spec.is_dir():
         return [], []
 

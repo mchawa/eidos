@@ -652,10 +652,11 @@ class SpecValidator:
         # catalog_ids and entity_types from sibling specs in spec_root so cross-directory
         # references (such as SYS-* or CNT-*) do not falsely fail.
         spec_root, _ = resolve_spec_and_repo_roots(root_dir)
-        resolved_root = root_dir.resolve()
+        resolved_root = _safe_resolve_or_none(root_dir)
         sibling_docs: dict[str, SpecDocument] = {}
         if (
-            spec_root != resolved_root
+            resolved_root is not None
+            and spec_root != resolved_root
             and resolved_root.is_relative_to(spec_root)
             and ((spec_root / "system.adoc").is_file() or (spec_root / "architecture").is_dir())
         ):
