@@ -537,8 +537,13 @@ def find_untouched_consumers(
 
         resolved_targets: list[tuple[str, bool]] = []
         src_ext = posixpath.splitext(src_file)[1].lower()
-        cache_dir = "" if (src_ext in (".py", ".pyi") and not imp.startswith(".")) else posixpath.dirname(src_file)
-        imp_cache_key = (cache_dir, src_ext, imp)
+        if src_ext in (".rs", ".php"):
+            cache_scope = src_file
+        elif src_ext in (".py", ".pyi") and not imp.startswith("."):
+            cache_scope = ""
+        else:
+            cache_scope = posixpath.dirname(src_file)
+        imp_cache_key = (cache_scope, src_ext, imp)
         dst_files = import_resolve_cache.get(imp_cache_key)
         if dst_files is None:
             dst_files = resolve_import_target_files(

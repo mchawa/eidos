@@ -541,7 +541,7 @@ def _remap_boundary_records(records: list[dict[str, Any]], remap_fn: Callable[[s
 
 
 def _resolve_range_commit_order(git_root: Path, base_ref: str, head_ref: str) -> tuple[str, dict[str, int]]:
-    """Return ``(head_sha, {commit_sha: chronological_index})`` for commits in ``base_ref..head_ref``."""
+    """Return ``(head_sha, {commit_sha: topo_index})`` for commits in ``base_ref..head_ref``."""
     if not is_safe_git_ref(base_ref) or not is_safe_git_ref(head_ref):
         return "", {}
     try:
@@ -556,7 +556,7 @@ def _resolve_range_commit_order(git_root: Path, base_ref: str, head_ref: str) ->
         if not head_sha:
             return "", {}
         rev_res = subprocess.run(
-            ["git", "rev-list", "--reverse", "--end-of-options", f"{base_ref}..{head_sha}"],
+            ["git", "rev-list", "--topo-order", "--reverse", "--end-of-options", f"{base_ref}..{head_sha}"],
             cwd=git_root,
             capture_output=True,
             text=True,
@@ -570,6 +570,34 @@ def _resolve_range_commit_order(git_root: Path, base_ref: str, head_ref: str) ->
         return "", {}
 
 
+def _is_git_ancestor(
+    git_root: Path,
+    older_sha: str,
+    newer_sha: str,
+    cache: dict[tuple[str, str], bool],
+) -> bool:
+    """Return True iff ``older_sha`` is a Git ancestor of (or equal to) ``newer_sha``."""
+    if not older_sha or not newer_sha or not is_safe_git_ref(older_sha) or not is_safe_git_ref(newer_sha):
+        return False
+    if older_sha == newer_sha:
+        return True
+    key = (older_sha, newer_sha)
+    if key in cache:
+        return cache[key]
+    try:
+        res = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "--end-of-options", older_sha, newer_sha],
+            cwd=git_root,
+            capture_output=True,
+            check=False,
+        )
+        ans = res.returncode == 0
+    except OSError:
+        ans = False
+    cache[key] = ans
+    return ans
+
+
 def _find_delta_apply_commit(
     git_root: Path,
     base_ref: str,
@@ -580,6 +608,20 @@ def _find_delta_apply_commit(
     """Find the earliest ``(commit_sha, path_at_commit)`` in ``base_ref..head_sha`` where a delta has ``status: applied``."""
     if not git_rel_path or not commit_order:
         return None
+
+    def _parse_log_entries(stdout_text: str) -> list[tuple[str, str]]:
+        parsed: list[tuple[str, str]] = []
+        cur_sha = ""
+        for line in stdout_text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("COMMIT:"):
+                cur_sha = s[len("COMMIT:") :].strip()
+            elif cur_sha and cur_sha in commit_order:
+                parsed.append((cur_sha, s))
+        return parsed
+
     try:
         log_res = subprocess.run(
             [
@@ -605,19 +647,42 @@ def _find_delta_apply_commit(
     except OSError:
         return None
 
-    entries: list[tuple[str, str]] = []
-    cur_sha = ""
-    for line in log_res.stdout.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        if s.startswith("COMMIT:"):
-            cur_sha = s[len("COMMIT:") :].strip()
-        elif cur_sha and cur_sha in commit_order:
-            entries.append((cur_sha, s))
-            cur_sha = ""
-    entries.sort(key=lambda item: commit_order[item[0]])
+    entries_by_key: dict[tuple[str, str], None] = {}
+    candidate_paths: list[str] = [git_rel_path]
+    for sha, path_at_sha in _parse_log_entries(log_res.stdout):
+        entries_by_key[(sha, path_at_sha)] = None
+        if path_at_sha not in candidate_paths:
+            candidate_paths.append(path_at_sha)
 
+    # `--name-only` without `-m` omits merge commits; inspect merge commits explicitly across discovered paths.
+    try:
+        merge_res = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "-m",
+                "--merges",
+                "--name-only",
+                "--format=COMMIT:%H",
+                "--end-of-options",
+                f"{base_ref}..{head_sha}",
+                "--",
+                *candidate_paths,
+            ],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if merge_res.returncode == 0:
+            for sha, path_at_sha in _parse_log_entries(merge_res.stdout):
+                entries_by_key[(sha, path_at_sha)] = None
+    except OSError:
+        pass
+
+    entries = sorted(entries_by_key.keys(), key=lambda item: commit_order[item[0]])
     for sha, path_at_sha in entries:
         try:
             blob_res = subprocess.run(
@@ -634,6 +699,193 @@ def _find_delta_apply_commit(
         except OSError:
             continue
     return None
+
+
+def _collect_snapshot_spec_aliases(
+    snap_eidos: Path,
+    snap_root: Path,
+    eidos_rel_prefix: str,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build ``(canon_id_map, child_to_owner)`` from a materialized apply-commit snapshot for deleted-spec matching."""
+    from eidos.core.spec.models import FrontmatterModel
+
+    canon_map: dict[str, str] = {}
+    child_owner: dict[str, str] = {}
+    pref_low = eidos_rel_prefix.lower().strip("/")
+    if not snap_eidos.is_dir() or snap_eidos.is_symlink():
+        return canon_map, child_owner
+    snap_root_res = snap_root.resolve()
+    for adoc in snap_eidos.rglob("*.adoc"):
+        if adoc.name.lower() == "readme.adoc" or adoc.name.startswith("_") or adoc.is_symlink():
+            continue
+        try:
+            fm, _, _ = extract_frontmatter(adoc.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if not isinstance(fm, dict):
+            continue
+        vid = str(fm.get("id") or "").strip()
+        if not vid:
+            continue
+        canon_map[vid.upper()] = vid
+        try:
+            rel = adoc.resolve().relative_to(snap_root_res).as_posix().lower()
+        except (ValueError, OSError, RuntimeError):
+            rel = ""
+        if rel:
+            canon_map[rel] = vid
+            if pref_low and rel.startswith(f"{pref_low}/"):
+                canon_map[rel[len(pref_low) + 1 :]] = vid
+        if str(fm.get("type") or "").strip() != "delta/mutation":
+            with contextlib.suppress(ValueError, TypeError):
+                mdl = FrontmatterModel.model_validate(fm)
+                for inv in mdl.all_invariants():
+                    if inv.id:
+                        child_owner[str(inv.id).strip().upper()] = vid.upper()
+                for dec in mdl.all_decisions():
+                    if dec.id:
+                        child_owner[str(dec.id).strip().upper()] = vid.upper()
+    return canon_map, child_owner
+
+
+def _canonicalize_delta_target(
+    raw_target: str,
+    canon_id_map: dict[str, str],
+    pref_low_v: str,
+    delta_rel: str = "",
+    extra_canon: dict[str, str] | None = None,
+) -> str:
+    """Resolve a SpecDelta target (ID, repo/eidos path, or delta-relative ``../`` path) to a canonical ID or path."""
+    from eidos.core.workspace.project import normalize_rel_path
+
+    t = str(raw_target or "").strip()
+    if not t:
+        return ""
+    t_up = t.upper()
+    if t_up in canon_id_map:
+        return canon_id_map[t_up]
+    if extra_canon and t_up in extra_canon:
+        return extra_canon[t_up]
+    raw_posix = t.replace("\\", "/")
+    if raw_posix.startswith(("./", "../")) or "/../" in raw_posix or "/./" in raw_posix:
+        base_dir = posixpath.dirname(delta_rel.replace("\\", "/")) if delta_rel else f"{pref_low_v}/deltas"
+        norm_t = normalize_rel_path(posixpath.normpath(posixpath.join(base_dir, raw_posix))).lower()
+    else:
+        norm_t = normalize_rel_path(raw_posix).lower()
+    for cand in (
+        norm_t,
+        f"{pref_low_v}/{norm_t}" if pref_low_v else "",
+        norm_t[len(pref_low_v) + 1 :] if pref_low_v and norm_t.startswith(f"{pref_low_v}/") else "",
+    ):
+        if not cand:
+            continue
+        if cand in canon_id_map:
+            return canon_id_map[cand]
+        if extra_canon and cand in extra_canon:
+            return extra_canon[cand]
+    if pref_low_v and norm_t.startswith(f"{pref_low_v}/"):
+        return norm_t[len(pref_low_v) + 1 :]
+    return norm_t if "/" in raw_posix or raw_posix.endswith(".adoc") else t
+
+
+def _verify_delta_at_apply_commit(
+    ctx: DriftEvalContext,
+    *,
+    apply_sha: str,
+    path_at_sha: str,
+    delta_id_str: str,
+    df_rel: str,
+    range_base: str,
+    unres: list[tuple[int, Any, str]],
+    decl_muts: list[dict[str, Any]],
+    superseded_indices: set[int],
+    target_superseded_fn: Callable[[str, str, str, dict[str, str] | None, dict[str, str] | None], bool],
+    verify_fn: Callable[..., tuple[bool, str, Any]],
+    commit_snap_cache: dict[str, Any],
+    snap_alias_cache: dict[str, tuple[dict[str, str], dict[str, str]]],
+) -> tuple[list[tuple[int, Any, str]], dict[str, str] | None, dict[str, str] | None]:
+    """Materialize ``apply_sha``, resolve deleted-spec aliases, and verify superseded mutations fail-closed."""
+    if ctx.git_root is None:
+        return unres, None, None
+    if apply_sha not in commit_snap_cache:
+        commit_snap_cache[apply_sha] = _materialize_head_snapshot(
+            ctx.git_root, ctx.repo_root, ctx.eidos_dir, ctx.eidos_rel_prefix, apply_sha
+        )
+    snap_obj = commit_snap_cache[apply_sha]
+    if snap_obj is None:
+        return unres, None, None
+    snap_root_ac = Path(snap_obj.name)
+    snap_eidos_ac = snap_root_ac / ctx.eidos_rel_prefix
+    snap_canon: dict[str, str] | None = None
+    snap_child: dict[str, str] | None = None
+    if len(superseded_indices) < len(unres):
+        if apply_sha not in snap_alias_cache:
+            snap_alias_cache[apply_sha] = _collect_snapshot_spec_aliases(
+                snap_eidos_ac, snap_root_ac, ctx.eidos_rel_prefix
+            )
+        snap_canon, snap_child = snap_alias_cache[apply_sha]
+        for m_idx, fm_item, _reason in unres:
+            if m_idx not in superseded_indices and target_superseded_fn(
+                str(fm_item.target), df_rel, apply_sha, snap_canon, snap_child
+            ):
+                superseded_indices.add(m_idx)
+    if not superseded_indices:
+        return unres, snap_canon, snap_child
+    rel_in_repo = path_at_sha
+    if ctx.git_sub_prefix and rel_in_repo.startswith(f"{ctx.git_sub_prefix}/"):
+        rel_in_repo = rel_in_repo[len(ctx.git_sub_prefix) + 1 :]
+    snap_delta_path = snap_root_ac / rel_in_repo
+    lookup_ac = str(snap_delta_path) if snap_delta_path.is_file() else delta_id_str
+    _ok_ac, _msg_ac, rep_ac = verify_fn(
+        snap_eidos_ac,
+        lookup_ac,
+        git_repo_root=ctx.git_root,
+        snapshot_root=snap_root_ac,
+        git_sub_prefix=ctx.git_sub_prefix,
+        head_ref=apply_sha,
+        base_ref=range_base,
+    )
+    if rep_ac is None:
+        return unres, snap_canon, snap_child
+    snap_decl_muts: list[dict[str, Any]] = []
+    if rep_ac.delta_file.is_file():
+        with contextlib.suppress(OSError):
+            s_fm, _, _ = extract_frontmatter(rep_ac.delta_file.read_text(encoding="utf-8"))
+            if isinstance(s_fm, dict) and isinstance(s_fm.get("mutations"), list):
+                snap_decl_muts = [m for m in s_fm["mutations"] if isinstance(m, dict)]
+    remaining = [
+        (m_idx, fm_item, reason)
+        for m_idx, fm_item, reason in unres
+        if not (
+            m_idx in superseded_indices
+            and m_idx < len(rep_ac.mutations)
+            and m_idx < len(snap_decl_muts)
+            and m_idx < len(decl_muts)
+            and snap_decl_muts[m_idx] == decl_muts[m_idx]
+            and rep_ac.mutations[m_idx].verified
+        )
+    ]
+    return remaining, snap_canon, snap_child
+
+
+def _cleanup_snapshot_tmpdir(snap_obj: Any, eidos_rel_prefix: str) -> None:
+    """Evict any cached ArchitecturalIndex for ``snap_obj``, close its SQLite handle, and delete the tempdir."""
+    import eidos.core.index.graph.graph_index as gi
+
+    if snap_obj is None:
+        return
+    snap_root = Path(snap_obj.name)
+    snap_eidos = snap_root / eidos_rel_prefix
+    snap_key = _safe_resolve_or_none(snap_eidos) or snap_eidos
+    with gi._INDEX_LOCK:
+        snap_idx = gi._INDEX_INSTANCES.pop(snap_key, None)
+        if gi._INDEX_INSTANCE is not None and (gi._INDEX_INSTANCE is snap_idx or gi._INDEX_INSTANCE.root == snap_root):
+            snap_idx = snap_idx or gi._INDEX_INSTANCE
+            gi._INDEX_INSTANCE = None
+    if snap_idx is not None:
+        snap_idx.close()
+    with contextlib.suppress(OSError):
+        snap_obj.cleanup()
 
 
 @dataclass(frozen=True)

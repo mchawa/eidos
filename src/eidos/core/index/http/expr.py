@@ -87,7 +87,7 @@ def _normalize_cs_empty_raw_strings(content: str) -> str:
                         break
                     search = c_end
                 if matched_close != -1 and not content[run_end:matched_close].lstrip().startswith(
-                    (";", ",", ")", "]", "}")
+                    (";", ",", ")", "]", "}", "+")
                 ):
                     out.append(content[i:matched_close])
                     i = matched_close

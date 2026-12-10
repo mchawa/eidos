@@ -117,7 +117,7 @@ def _find_sg_decl_body_node(node: Any, lang: str) -> Any | None:
             return next((c for c in tn.children() if c.kind() == "field_declaration_list"), None)
         if tn is not None and tn.kind() == "interface_type":
             return next((c for c in tn.children() if not c.is_named() and c.text() == "{"), None)
-    if lang == "ruby" and kind in ("method", "singleton_method"):
+    if lang == "ruby" and kind in ("method", "singleton_method", "class", "module"):
         return next((c for c in node.children() if not c.is_named() and c.text() in (";", "end")), None)
     if lang in ("c", "cpp") and kind in ("class_specifier", "struct_specifier", "union_specifier"):
         return next((c for c in node.children() if c.kind() == "field_declaration_list"), None)
@@ -173,8 +173,14 @@ def _extract_node_header_signature(
             if s_ln == e_ln and s_ln < len(content_lines):
                 raw_header = content_lines[s_ln][s_col : rng_obj.end.column]
             else:
-                slice_lines = content_lines[s_ln : min(e_ln + 1, s_ln + 60)]
-                raw_header = "\n".join([slice_lines[0][s_col:], *slice_lines[1:]]) if slice_lines else node.text()
+                slice_lines = list(content_lines[s_ln : min(e_ln + 1, s_ln + 60)])
+                if slice_lines:
+                    if e_ln < s_ln + 60 and e_ln < len(content_lines):
+                        slice_lines[-1] = slice_lines[-1][: rng_obj.end.column]
+                    slice_lines[0] = slice_lines[0][s_col:]
+                    raw_header = "\n".join(slice_lines)
+                else:
+                    raw_header = node.text()
     else:
         node_txt = node.text()
         if body_node is not None:
@@ -229,20 +235,45 @@ def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
     """Extract normalized declaration header signature (before body block) via ``SgRoot``."""
     if not node_text or not node_text.strip():
         return ""
-    head_slice = node_text[:4096] if len(node_text) > 4096 else node_text
-    eff_lang = lang or _infer_header_sg_lang(head_slice)
-    is_ts_type_alias = eff_lang in ("typescript", "tsx") and bool(_TS_TYPE_ALIAS_HEAD_RE.match(head_slice.lstrip()))
+    eff_lang = lang or _infer_header_sg_lang(node_text[:4096])
+    is_ts_type_alias = eff_lang in ("typescript", "tsx") and bool(
+        _TS_TYPE_ALIAS_HEAD_RE.match(node_text[:4096].lstrip())
+    )
 
-    root = _sg_parse_root_safe(head_slice, eff_lang)
-    if root is not None:
-        target = next((ch for ch in root.children() if ch.is_named() and "comment" not in ch.kind()), None)
-        if target is not None and target.kind() != "ERROR":
-            if is_ts_type_alias:
-                clean = _strip_comments_in_slice(target.text(), eff_lang, root_node=target)
-                return _compact_header_whitespace(clean)
-            return _extract_node_header_signature(target, lang=eff_lang)
+    root = _sg_parse_root_safe(node_text, eff_lang)
+    target = (
+        next((ch for ch in root.children() if ch.is_named() and "comment" not in ch.kind()), None)
+        if root is not None
+        else None
+    )
+    if (
+        target is None or target.kind() == "ERROR" or (eff_lang == "csharp" and target.kind() == "global_statement")
+    ) and eff_lang in ("csharp", "typescript", "tsx", "javascript", "jsx", "java", "kotlin", "swift"):
+        wrapped_root = _sg_parse_root_safe(f"class _C {{\n{node_text}\n}}", eff_lang)
+        if wrapped_root is not None and wrapped_root.find(kind="ERROR") is None:
+            cls_n = next((ch for ch in wrapped_root.children() if ch.is_named() and "comment" not in ch.kind()), None)
+            cls_body = (
+                cls_n.field("body")
+                or next((c for c in cls_n.children() if c.kind() in ("declaration_list", "class_body")), None)
+                if cls_n is not None
+                else None
+            )
+            member = (
+                next((c for c in cls_body.children() if c.is_named() and "comment" not in c.kind()), None)
+                if cls_body is not None
+                else None
+            )
+            if member is not None:
+                target = member
+
+    if target is not None and target.kind() != "ERROR":
+        if is_ts_type_alias:
+            clean = _strip_comments_in_slice(target.text(), eff_lang, root_node=target)
+            return _compact_header_whitespace(clean)
+        return _extract_node_header_signature(target, lang=eff_lang)
 
     # Syntax-incomplete snippet fallback (e.g., partial headers already sliced before body)
+    head_slice = node_text[:4096] if len(node_text) > 4096 else node_text
     clean = _strip_comments_in_slice(head_slice, eff_lang)
     if eff_lang == "python":
         first_lines: list[str] = []
@@ -536,7 +567,9 @@ def _parse_python_ast(source: str) -> ast.Module:
         parent = tp.parent()
         if parent is not None and parent.kind() in ("class_definition", "function_definition"):
             rng = tp.range()
-            edits.append((rng.start.index, rng.end.index, ""))
+            s_idx, e_idx = rng.start.index, rng.end.index
+            nl_cont = "\\\n" * source[s_idx:e_idx].count("\n")
+            edits.append((s_idx, e_idx, nl_cont))
     if edits:
         edits.sort(key=lambda item: item[0], reverse=True)
         parts: list[str] = []

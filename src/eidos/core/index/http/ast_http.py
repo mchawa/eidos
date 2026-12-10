@@ -526,7 +526,23 @@ def _emit_ts_js_http_endpoints(
         if arg_nodes and (lit := _unquote_str_token(arg_nodes[0].text())[0]):
             router_mounts[n_node.text().strip()] = lit
 
-    for call in sg_root.find_all(kind="call_expression"):
+    all_calls = sg_root.find_all(kind="call_expression")
+    # Pass 1: collect all app.use("/prefix", router) / app.route("/prefix", router) mounts before emitting routes.
+    for call in all_calls:
+        fn, args_n = call.field("function"), call.field("arguments")
+        if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
+            continue
+        prop = fn.field("property")
+        if prop is None or prop.text().strip() not in ("use", "route"):
+            continue
+        arg_nodes = [c for c in args_n.children() if c.is_named() and "comment" not in c.kind()]
+        if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
+            lit, _ = _unquote_str_token(arg_nodes[0].text())
+            if lit:
+                router_mounts[arg_nodes[1].text().strip()] = lit
+
+    # Pass 2: emit HTTP route handler endpoints using the complete mount map.
+    for call in all_calls:
         fn, args_n = call.field("function"), call.field("arguments")
         if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
             continue
@@ -534,13 +550,6 @@ def _emit_ts_js_http_endpoints(
         if prop is None:
             continue
         pname = prop.text().strip()
-        if pname in ("use", "route"):
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
-            if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
-                lit, _ = _unquote_str_token(arg_nodes[0].text())
-                if lit:
-                    router_mounts[arg_nodes[1].text().strip()] = lit
-            continue
         if pname not in _TS_HTTP_VERBS_LOWER:
             continue
         if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
@@ -1024,7 +1033,7 @@ def _extract_polyglot_http_requests(
             if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
                 continue
             call_start = call.range().start.index
-            if call_start > 0 and content[:call_start].rstrip().endswith("."):
+            if call_start > 0 and block_text[:call_start].rstrip().endswith("."):
                 continue
             type_args = call.field("type_arguments")
             if type_args is not None and type_args.find(kind="ERROR") is not None:

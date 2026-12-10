@@ -344,15 +344,15 @@ class SpecValidator:
             return str(res_fp).replace("\\", "/")
 
         def _load_or_validate(fp: Path) -> SpecDocument | None:
-            try:
-                rel_fp_parts = fp.resolve().relative_to(spec_root).parts
-            except ValueError:
-                try:
-                    rel_fp_parts = fp.resolve().relative_to(resolved_repo_root).parts
-                except ValueError:
-                    rel_fp_parts = (fp.name,)
             if fp.name.lower() == "readme.adoc" or fp.name.startswith("_") or fp.is_symlink():
                 return None
+            try:
+                rel_fp_parts = fp.resolve().relative_to(spec_root).parts
+            except (ValueError, OSError, RuntimeError):
+                try:
+                    rel_fp_parts = fp.resolve().relative_to(resolved_repo_root).parts
+                except (ValueError, OSError, RuntimeError):
+                    rel_fp_parts = (fp.name,)
             try:
                 st = fp.stat()
             except OSError:

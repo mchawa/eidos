@@ -83,7 +83,10 @@ def extract_cached_test_symbols(
     qualified_names: set[str] = set()
 
     if test_file.suffix.lower() == ".py":
-        tree = _parse_python_ast(source)
+        try:
+            tree = _parse_python_ast(source)
+        except (SyntaxError, ValueError):
+            tree = None
         if tree is not None:
 
             def _walk_py_stmts(stmts: list[ast.stmt], class_stack: tuple[str, ...]) -> None:

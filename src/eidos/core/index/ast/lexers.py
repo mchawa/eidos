@@ -258,13 +258,30 @@ def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
                 nl = raw_text.find("\n", q_end)
                 line_end = n if nl == -1 else nl
                 rest_line = raw_text[q_end:line_end]
-                is_multiline_open = not rest_line.strip()
+                is_multiline_open = nl != -1 and not rest_line.strip()
                 if is_multiline_open:
+                    search = q_end
+                    matched_close = -1
+                    while search < n:
+                        cand = raw_text.find('""""""', search)
+                        if cand == -1:
+                            break
+                        c_end = cand + 6
+                        while c_end < n and raw_text[c_end] == '"':
+                            c_end += 1
+                        if c_end - cand == 6:
+                            matched_close = c_end
+                            break
+                        search = c_end
+                    if matched_close != -1:
+                        out.append(raw_text[i:matched_close])
+                        i = matched_close
+                        continue
                     out.append(raw_text[i:q_end])
                     i = q_end
                     continue
                 close_pos = raw_text.find('""""""', q_end, line_end)
-                if close_pos == -1 or raw_text[q_end] in ";,)]}" or rest_line.count('""""""') % 2 == 0:
+                if close_pos == -1 or rest_line.lstrip()[:1] in ";,)]}+" or rest_line.count('""""""') % 2 == 0:
                     out.append('""    ')
                     i = q_end
                     continue

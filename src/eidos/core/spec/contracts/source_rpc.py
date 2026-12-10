@@ -81,18 +81,25 @@ def _unquote_js_string_node(node: Any) -> str | None:
     return None
 
 
+_SG_COMMENT_KINDS = frozenset({"comment", "line_comment", "block_comment"})
+
+
+def _named_non_comment(node: Any) -> list[Any]:
+    return [c for c in node.children() if c.is_named() and c.kind() not in _SG_COMMENT_KINDS]
+
+
 def _unwrap_ts_expr(node: Any) -> Any:
     """Unwrap TS/JS ``parenthesized_expression``, ``as_expression``, and ``satisfies_expression`` wrappers."""
     cur = node
     while cur is not None:
         kind = cur.kind()
         if kind == "parenthesized_expression":
-            named = [c for c in cur.children() if c.is_named()]
+            named = _named_non_comment(cur)
             if len(named) != 1:
                 break
             cur = named[0]
         elif kind in ("as_expression", "satisfies_expression"):
-            named = [c for c in cur.children() if c.is_named()]
+            named = _named_non_comment(cur)
             if not named:
                 break
             cur = named[0]
@@ -144,7 +151,7 @@ def _extract_ts_router_objects(expr_node: Any) -> list[Any]:
         return []
     leaf = _ts_call_leaf_name(node)
     args = node.field("arguments")
-    named_args = [c for c in args.children() if c.is_named()] if args is not None else []
+    named_args = _named_non_comment(args) if args is not None else []
     if _is_trpc_merge_helper_name(leaf):
         objs: list[Any] = []
         for arg in named_args:
@@ -197,7 +204,7 @@ def _walk_trpc_object_node(
     for child in container_node.children():
         ck = child.kind()
         if ck == "spread_element":
-            named = [c for c in child.children() if c.is_named()]
+            named = _named_non_comment(child)
             if not named:
                 continue
             for nested_obj in _extract_ts_router_objects(named[0]):
@@ -238,6 +245,9 @@ def _walk_trpc_object_node(
                 continue
             if _ts_expr_is_trpc_procedure(val_n):
                 procs.append((key_name, dotted_key))
+                if visited_router_braces is not None:
+                    for inner_obj in val_n.find_all(kind="object"):
+                        visited_router_braces.add(inner_obj.range().start.index + offset_delta)
     return procs
 
 
@@ -480,7 +490,7 @@ def _py_sg_extract_decorator_name(args_node: Any, *, allow_uri: bool, token_re: 
     first_pos: Any | None = None
     first_seen = False
     for ch in args_node.children():
-        if not ch.is_named():
+        if not ch.is_named() or ch.kind() in _SG_COMMENT_KINDS:
             continue
         ck = ch.kind()
         if ck == "keyword_argument":
@@ -524,7 +534,7 @@ def _scan_python_handlers_sg_fallback(
             # Reject decorators with trailing garbage / ERROR children on the decorator line
             if any(c.kind() == "ERROR" for c in dec.children()):
                 continue
-            named = [c for c in dec.children() if c.is_named()]
+            named = _named_non_comment(dec)
             if len(named) != 1:
                 continue
             expr = named[0]
@@ -557,7 +567,7 @@ def _scan_python_handlers_sg_fallback(
         args_n = call.field("arguments")
         if args_n is None:
             continue
-        first_arg = next((c for c in args_n.children() if c.is_named()), None)
+        first_arg = next(iter(_named_non_comment(args_n)), None)
         val = _py_sg_unquote_string(first_arg, token_re)
         if val is not None:
             registered.append((verb, val))
@@ -566,7 +576,7 @@ def _scan_python_handlers_sg_fallback(
         for cmp_n in root.find_all(kind="comparison_operator"):
             if not any(not c.is_named() and c.text() == "==" for c in cmp_n.children()):
                 continue
-            named = [c for c in cmp_n.children() if c.is_named()]
+            named = _named_non_comment(cmp_n)
             if len(named) != 2:
                 continue
             left_s, right_s = named[0].text().strip(), named[1].text().strip()
@@ -614,7 +624,7 @@ def _scan_js_ts_handlers_ast(
         args = call.field("arguments")
         if args is None:
             continue
-        first_arg = next((c for c in args.children() if c.is_named()), None)
+        first_arg = next(iter(_named_non_comment(args)), None)
         val = _unquote_js_string_node(first_arg)
         if val is not None and token_re.fullmatch(val):
             registered.append((verb, val))

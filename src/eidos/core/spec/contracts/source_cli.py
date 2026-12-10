@@ -29,6 +29,13 @@ _BUILTIN_CLI_FLAGS = frozenset({"--help", "-h", "--version", "-V"})
 _SUPPORTED_CLI_SG_LANGS = frozenset({"go", "rust", "typescript", "tsx", "javascript", "csharp"})
 
 _CLI_CMD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_:-]+$")
+_SG_COMMENT_KINDS = frozenset({"comment", "line_comment", "block_comment"})
+
+
+def _named_non_comment_children(node: Any) -> list[Any]:
+    return [c for c in node.children() if c.is_named() and c.kind() not in _SG_COMMENT_KINDS]
+
+
 _CLI_FLAG_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _CLI_LONG_FLAG_RE = re.compile(r"--([A-Za-z0-9_-]+)")
 _CS_FLAG_TOKEN_RE = re.compile(r"^--?[A-Za-z0-9_-]+$")
@@ -110,7 +117,7 @@ def _extract_go_cobra_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
         for elem in lit_val.children():
             if elem.kind() != "keyed_element":
                 continue
-            named = [c for c in elem.children() if c.is_named()]
+            named = _named_non_comment_children(elem)
             if len(named) < 2:
                 continue
             key_txt = named[0].text().strip()
@@ -118,13 +125,13 @@ def _extract_go_cobra_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
                 continue
             val_node = named[-1]
             if val_node.kind() == "literal_element":
-                inner = next((c for c in val_node.children() if c.is_named()), None)
+                inner = next(iter(_named_non_comment_children(val_node)), None)
                 val_node = inner if inner is not None else val_node
             use_val = _unquote_go_string(val_node)
             if use_val:
-                cmd_tok = use_val.strip().split()[0]
-                if _CLI_CMD_TOKEN_RE.fullmatch(cmd_tok):
-                    commands.append(cmd_tok)
+                parts = use_val.strip().split()
+                if parts and _CLI_CMD_TOKEN_RE.fullmatch(parts[0]):
+                    commands.append(parts[0])
 
     for call in root.find_all(kind="call_expression"):
         fn = call.field("function")
@@ -147,7 +154,7 @@ def _extract_go_cobra_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
         args = call.field("arguments")
         if args is None:
             continue
-        named_args = [c for c in args.children() if c.is_named()]
+        named_args = _named_non_comment_children(args)
         if not named_args:
             continue
         name_val = _unquote_go_string(named_args[0])
@@ -326,7 +333,7 @@ def _extract_rust_clap_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
         args = call.field("arguments")
         if args is None:
             continue
-        first_arg = next((c for c in args.children() if c.is_named()), None)
+        first_arg = next(iter(_named_non_comment_children(args)), None)
         val = _unquote_rust_string(first_arg)
         if val and _CLI_FLAG_NAME_RE.fullmatch(val):
             commands.append(val)
@@ -367,7 +374,7 @@ def _extract_js_ts_cli_ast(raw_text: str, suffix: str) -> tuple[list[str], list[
         if method not in ("command", "option", "requiredOption"):
             continue
         args = call.field("arguments")
-        first_arg = next((c for c in args.children() if c.is_named()), None) if args is not None else None
+        first_arg = next(iter(_named_non_comment_children(args)), None) if args is not None else None
         val = _unquote_js_cli_string(first_arg)
         if val and prop is not None:
             raw_matches.append((prop.range().start.index, method, val))
@@ -375,9 +382,9 @@ def _extract_js_ts_cli_ast(raw_text: str, suffix: str) -> tuple[list[str], list[
     raw_matches.sort(key=lambda item: item[0])
     for _, method, val in raw_matches:
         if method == "command":
-            tok = val.strip().split()[0]
-            if _CLI_CMD_TOKEN_RE.fullmatch(tok):
-                commands.append(tok)
+            parts = val.strip().split()
+            if parts and _CLI_CMD_TOKEN_RE.fullmatch(parts[0]):
+                commands.append(parts[0])
         else:
             for m_long in _CLI_LONG_FLAG_RE.finditer(val):
                 flags.append(f"--{m_long.group(1)}")
@@ -436,10 +443,22 @@ def _extract_cs_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
         arg_list = obj.field("arguments") or next((c for c in obj.children() if c.kind() == "argument_list"), None)
         if arg_list is None:
             continue
-        first_arg = next((c for c in arg_list.children() if c.kind() == "argument"), None)
-        if first_arg is None:
+        arg_nodes = [c for c in arg_list.children() if c.kind() == "argument"]
+        if not arg_nodes:
             continue
-        expr = next((c for c in first_arg.children() if c.is_named()), None)
+        expr = None
+        for arg_n in arg_nodes:
+            raw_children = [c for c in arg_n.children() if c.kind() not in _SG_COMMENT_KINDS]
+            colon_idx = next((i for i, c in enumerate(raw_children) if c.text() == ":"), -1)
+            if colon_idx > 0:
+                arg_label = raw_children[colon_idx - 1].text().strip().lower()
+                if arg_label == "name":
+                    expr = next((c for c in raw_children[colon_idx + 1 :] if c.is_named()), None)
+                    break
+        if expr is None:
+            first_raw = [c for c in arg_nodes[0].children() if c.kind() not in _SG_COMMENT_KINDS]
+            if not any(c.text() == ":" for c in first_raw):
+                expr = next((c for c in first_raw if c.is_named()), None)
         val = _unquote_cs_cli_string(expr)
         if not val:
             continue

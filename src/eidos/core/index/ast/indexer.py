@@ -872,8 +872,8 @@ class AstGrepIndexer(BaseAstIndexer):
             return []
 
         symbols: list[CodeSymbol] = []
-        content_lines = content.splitlines()
-        parse_lines = parse_content.splitlines() if parse_content is not content else content_lines
+        content_lines = content.split("\n")
+        parse_lines = parse_content.split("\n") if parse_content is not content else content_lines
         py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=node) if lang == "python" else None
         ts_exports = (
             _extract_ts_exported_names(content, ts_root=node, lang=lang)

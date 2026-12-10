@@ -104,11 +104,11 @@ def schema_error_key(doc_path: Path, root_dir: Path | None = None, repo_root: Pa
     if doc_path.is_symlink():
         try:
             return (doc_path.parent.resolve() / doc_path.name).relative_to(eff_repo).as_posix()
-        except (ValueError, OSError):
+        except (ValueError, OSError, RuntimeError):
             pass
     try:
         return doc_path.resolve().relative_to(eff_repo).as_posix()
-    except ValueError:
+    except (ValueError, OSError, RuntimeError):
         return str(doc_path)
 
 

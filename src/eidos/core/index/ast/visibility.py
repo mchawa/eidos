@@ -476,67 +476,95 @@ def _extract_ast_node_modifiers(ast_node: Any, suffix: str) -> set[str]:
     return mods
 
 
+def _unwrap_probe_decl(root: Any, *, wrapped_in_class: bool) -> Any | None:
+    """Return the direct target declaration node from a synthetic signature probe AST without descending into params/members."""
+    top = next(
+        (c for c in root.children() if c.is_named() and "comment" not in c.kind() and c.kind() != "php_tag"),
+        None,
+    )
+    if top is None:
+        return None
+    if wrapped_in_class:
+        body = top.field("body") or next(
+            (c for c in top.children() if c.kind() in ("declaration_list", "class_body")),
+            None,
+        )
+        if body is None:
+            return None
+        return next((c for c in body.children() if c.is_named() and "comment" not in c.kind()), None)
+    if top.kind() == "global_statement":
+        inner = next((c for c in top.children() if c.is_named() and "comment" not in c.kind()), None)
+        return inner if inner is not None else top
+    if top.kind() == "export_statement":
+        inner = next((c for c in top.children() if c.is_named() and "comment" not in c.kind()), None)
+        if inner is not None and inner.kind() == "ambient_declaration":
+            amb = next((c for c in inner.children() if c.is_named() and "comment" not in c.kind()), None)
+            if amb is not None:
+                return amb
+        return inner if inner is not None else top
+    if top.kind() == "ambient_declaration":
+        inner = next((c for c in top.children() if c.is_named() and "comment" not in c.kind()), None)
+        return inner if inner is not None else top
+    return top
+
+
 def _extract_signature_modifiers_ast(sig: str, suffix: str) -> set[str]:
     """Derive visibility modifiers from a signature string via ``SgRoot`` when ``ast_node`` is absent (e.g. cached symbols)."""
     if not sig:
         return set()
     clean_sig = sig.strip()
+    probes: list[tuple[str, str, bool]] = []
     if suffix == ".cs":
-        for probe in (f"{clean_sig} {{}}", f"class _C {{ {clean_sig} {{}} }}", f"class _C {{ {clean_sig}; }}"):
-            root = _sg_parse_root_safe(probe, "csharp")
-            if root is None or root.find(kind="ERROR") is not None:
-                continue
-            target = next(
-                (
-                    n
-                    for n in root.find_all(kind="modifier")
-                    if n.parent() is not None and n.parent().kind() != "compilation_unit"
-                ),
-                None,
-            )
-            if target is not None and target.parent() is not None:
-                return _extract_ast_node_modifiers(target.parent(), ".cs")
-            return set()
+        if clean_sig.endswith(("}", ";")):
+            probes.append((clean_sig, "csharp", False))
+        probes.extend(
+            [
+                (f"{clean_sig} {{}}", "csharp", False),
+                (f"class _C {{ {clean_sig} {{}} }}", "csharp", True),
+                (f"class _C {{ {clean_sig}; }}", "csharp", True),
+            ]
+        )
     elif suffix == ".rs":
-        root = _sg_parse_root_safe(f"{clean_sig} {{}}", "rust")
-        if root is not None:
-            vis = root.find(kind="visibility_modifier")
-            if vis is not None:
-                cls = classify_rust_visibility(vis)
-                return {"pub"} if cls in ("pub", "restricted") else ({"private"} if cls == "private" else set())
+        if clean_sig.endswith(("}", ";")):
+            probes.append((clean_sig, "rust", False))
+        probes.extend([(f"{clean_sig} {{}}", "rust", False), (f"{clean_sig};", "rust", False)])
     elif suffix in _JAVA_KT_EXTS:
         lang = "java" if suffix == ".java" else "kotlin"
-        for probe in (f"{clean_sig} {{}}", f"class _C {{\n{clean_sig} {{}}\n}}"):
-            root = _sg_parse_root_safe(probe, lang)
-            if root is None or root.find(kind="ERROR") is not None:
-                continue
-            mod_n = root.find(kind="modifiers")
-            if mod_n is not None and mod_n.parent() is not None:
-                return _extract_ast_node_modifiers(mod_n.parent(), suffix)
-            return set()
+        if clean_sig.endswith(("}", ";")):
+            probes.append((clean_sig, lang, False))
+        probes.extend([(f"{clean_sig} {{}}", lang, False), (f"class _C {{\n{clean_sig} {{}}\n}}", lang, True)])
     elif suffix in _JS_TS_EXTS:
         if clean_sig.startswith("#"):
             return {"private"}
-        for probe in (f"class _C {{ {clean_sig} {{}} }}", f"{clean_sig} {{}}"):
-            root = _sg_parse_root_safe(probe, "typescript")
-            if root is None or root.find(kind="ERROR") is not None:
-                continue
-            acc = root.find(kind="accessibility_modifier")
-            if acc is not None:
-                return {acc.text().strip()}
-            if root.find(kind="export_statement") is not None:
-                return {"export"}
-            return set()
-    elif suffix in (".php", ".swift"):
-        lang = "php" if suffix == ".php" else "swift"
-        probe = f"class _C {{ {clean_sig} {{}} }}"
+        probes.extend(
+            [
+                (f"class _C {{ {clean_sig} {{}} }}", "typescript", True),
+                (f"{clean_sig} {{}}", "typescript", False),
+                (clean_sig, "typescript", False),
+            ]
+        )
+    elif suffix == ".php":
+        probes.extend(
+            [
+                (f"<?php class _C {{ {clean_sig} {{}} }}", "php", True),
+                (f"<?php {clean_sig} {{}}", "php", False),
+            ]
+        )
+    elif suffix == ".swift":
+        if clean_sig.endswith("}"):
+            probes.append((clean_sig, "swift", False))
+        probes.extend([(f"{clean_sig} {{}}", "swift", False), (f"class _C {{ {clean_sig} {{}} }}", "swift", True)])
+    elif suffix in _C_CPP_EXTS:
+        lang = "c" if suffix == ".c" else "cpp"
+        probes.extend([(f"{clean_sig} {{}}", lang, False), (f"{clean_sig};", lang, False)])
+
+    for probe, lang, wrapped in probes:
         root = _sg_parse_root_safe(probe, lang)
-        if root is not None and root.find(kind="ERROR") is None:
-            if suffix == ".php":
-                return {n.text().strip() for n in root.find_all(kind="visibility_modifier")}
-            mod_n = root.find(kind="modifiers")
-            if mod_n is not None and mod_n.parent() is not None:
-                return _extract_ast_node_modifiers(mod_n.parent(), suffix)
+        if root is None or root.find(kind="ERROR") is not None:
+            continue
+        decl = _unwrap_probe_decl(root, wrapped_in_class=wrapped)
+        if decl is not None:
+            return _extract_ast_node_modifiers(decl, suffix)
 
     # Minimal token fallback for partial/non-compilable synthetic signatures in unit tests
     head = re.split(r"[([={]|=>", clean_sig, maxsplit=1)[0]

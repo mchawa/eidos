@@ -26,4 +26,4 @@ Classifies structural public/boundary code symbol diffs (`PublicSymbolDiff`, `ha
 * `classify_design_changes(old_content: str | None, new_content: str | None, file_path: Path | str) -> tuple[str, list[str]]`
 
 == Design Constraints & Operational Notes
-* **Acyclic Index Directionality (`DEC-ARCH-MODULAR-COMPONENT-COHESION`)**: Depends unidirectionally on `CMP-AST-SYMBOL-INDEXER` (`ast_indexer.py` / `ast_preprocess.py`) for symbol extraction without introducing reverse static imports back into `CMP-AST-SYMBOL-INDEXER`.
+* **Acyclic Index Directionality (`DEC-ARCH-MODULAR-COMPONENT-COHESION`)**: Depends unidirectionally on `CMP-AST-SYMBOL-INDEXER` (`ast/indexer.py` / `ast/preprocess.py`) for symbol extraction without introducing reverse static imports back into `CMP-AST-SYMBOL-INDEXER`.

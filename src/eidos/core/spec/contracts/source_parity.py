@@ -682,16 +682,20 @@ def _extract_cs_decl_auth_ast(decl_node) -> tuple[str | None, tuple[str, ...], t
             for arg in arg_list.children():
                 if arg.kind() != "attribute_argument":
                     continue
-                named = [c for c in arg.children() if c.is_named()]
+                named = [
+                    c
+                    for c in arg.children()
+                    if c.is_named() and c.kind() not in ("comment", "line_comment", "block_comment")
+                ]
                 has_eq = any(not c.is_named() and c.text() in ("=", ":") for c in arg.children())
                 if has_eq and len(named) >= 2:
-                    kname = named[0].text().strip()
+                    kname = named[0].text().strip().lower()
                     lit = _unquote_cs_literal(named[-1].text())
                     if lit is None:
                         continue
-                    if kname == "Policy" and lit.strip():
+                    if kname == "policy" and lit.strip():
                         policies.append(lit.strip())
-                    elif kname == "Roles":
+                    elif kname == "roles":
                         roles.extend(r.strip() for r in lit.split(",") if r.strip())
                 elif named:
                     lit = _unquote_cs_literal(named[-1].text())
@@ -733,7 +737,7 @@ def _extract_signalr_hub_methods_ast(
             if ch.kind() != "method_declaration":
                 continue
             m_mods = {c.text().strip() for c in ch.children() if c.kind() == "modifier"}
-            if "public" not in m_mods:
+            if "public" not in m_mods or "static" in m_mods:
                 continue
             mn = ch.field("name")
             if mn is None:
@@ -785,11 +789,18 @@ def find_auth_contradictions(
 
 
 def _first_named_arg(call_node: Any) -> Any | None:
-    """Return the first named argument node of an ``ast-grep`` call expression, or ``None``."""
+    """Return the first named non-comment argument node of an ``ast-grep`` call expression, or ``None``."""
     args_node = call_node.field("arguments")
     if args_node is None:
         return None
-    return next((ch for ch in args_node.children() if ch.is_named()), None)
+    return next(
+        (
+            ch
+            for ch in args_node.children()
+            if ch.is_named() and ch.kind() not in ("comment", "line_comment", "block_comment")
+        ),
+        None,
+    )
 
 
 def _sg_receiver_leaf(obj: Any, attr_kind: str, attr_field: str) -> str:

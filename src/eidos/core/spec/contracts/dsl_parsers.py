@@ -130,9 +130,11 @@ def _match_dollar_quote_delim(text: str, idx: int) -> str | None:
 
 
 def _try_scan_bracket_ident(text: str, idx: int) -> tuple[str, int] | None:
-    """Scan a single-line T-SQL ``[ident]`` (supporting ``]]`` escapes); return ``None`` for empty/nested/multiline."""
+    """Scan a single-line T-SQL ``[ident]`` (supporting ``]]`` escapes); return ``None`` for empty/quoted/nested/multiline."""
     n = len(text)
     j = idx + 1
+    if j < n and text[j] in ("'", '"'):
+        return None
     buf: list[str] = []
     while j < n:
         c = text[j]
@@ -283,11 +285,11 @@ def tokenize_dsl(
                 tokens.append(DslToken("quoted_ident", val, line))
                 continue
 
-        # Identifiers
+        # Identifiers (allow SQL continuation `$` such as `app$v1$users` when dollar_quotes is active)
         if ch.isalpha() or ch == "_":
             start = i
             i += 1
-            while i < n and (text[i].isalnum() or text[i] == "_"):
+            while i < n and (text[i].isalnum() or text[i] == "_" or (dollar_quotes and text[i] == "$")):
                 i += 1
             tokens.append(DslToken("ident", text[start:i], line))
             continue
@@ -369,7 +371,7 @@ def _parse_proto_service_body(tokens: list[DslToken], start: int, end: int, rpcs
     i = start
     while i < end:
         tok = tokens[i]
-        if _is_ident(tok, "option"):
+        if _is_ident(tok, "option") and (i == start or _is_punct(tokens[i - 1], ";") or _is_punct(tokens[i - 1], "}")):
             i = _skip_proto_option(tokens, i, end)
             continue
         if _is_ident(tok, "rpc") and i + 2 < end and _is_ident(tokens[i + 1]) and _is_punct(tokens[i + 2], "("):
@@ -395,7 +397,7 @@ def _parse_proto_message_body(tokens: list[DslToken], start: int, end: int, all_
     i = start
     while i < end:
         tok = tokens[i]
-        if _is_ident(tok, "option"):
+        if _is_ident(tok, "option") and (i == start or _is_punct(tokens[i - 1], ";") or _is_punct(tokens[i - 1], "}")):
             i = _skip_proto_option(tokens, i, end)
             continue
         if _is_ident(tok, "message") and i + 2 < end and _is_ident(tokens[i + 1]) and _is_punct(tokens[i + 2], "{"):
@@ -432,7 +434,7 @@ def parse_proto_declarations(text: str) -> ProtoDeclarations:
     i = 0
     while i < n:
         tok = tokens[i]
-        if _is_ident(tok, "option"):
+        if _is_ident(tok, "option") and (i == 0 or _is_punct(tokens[i - 1], ";") or _is_punct(tokens[i - 1], "}")):
             i = _skip_proto_option(tokens, i, n)
             continue
         if _is_ident(tok, "service") and i + 2 < n and _is_ident(tokens[i + 1]) and _is_punct(tokens[i + 2], "{"):
@@ -592,6 +594,9 @@ def parse_graphql_declarations(text: str) -> GraphqlDeclarations:
         if tok.kind == "string":
             i += 1
             continue
+        if _is_punct(tok, "@"):
+            i = _skip_gql_directives(tokens, i, n)
+            continue
 
         is_extend = False
         if _is_ident(tok, "extend") and i + 1 < n and tokens[i + 1].kind == "ident":
@@ -695,6 +700,8 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
     )
     results: list[tuple[str, list[str]]] = []
     paren_depth = 0
+    stmt_start = True
+    in_privilege_stmt = False
     n = len(tokens)
     i = 0
 
@@ -702,13 +709,26 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
         tok = tokens[i]
         if _is_punct(tok, "("):
             paren_depth += 1
+            stmt_start = False
             i += 1
             continue
         if _is_punct(tok, ")"):
             paren_depth = max(0, paren_depth - 1)
+            stmt_start = False
             i += 1
             continue
-        if paren_depth == 0 and tok.kind == "ident" and tok.text.upper() == "CREATE":
+        if paren_depth == 0 and _is_punct(tok, ";"):
+            stmt_start = True
+            in_privilege_stmt = False
+            i += 1
+            continue
+        if paren_depth == 0 and stmt_start and tok.kind == "ident" and tok.text.upper() in ("GRANT", "REVOKE", "DENY"):
+            in_privilege_stmt = True
+            stmt_start = False
+            i += 1
+            continue
+        if paren_depth == 0 and not in_privilege_stmt and tok.kind == "ident" and tok.text.upper() == "CREATE":
+            stmt_start = False
             j = i + 1
             if (
                 j + 1 < n
@@ -747,6 +767,8 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
                         results.append((".".join(parts), parts))
                         i = j
                         continue
+        if paren_depth == 0:
+            stmt_start = False
         i += 1
 
     return results

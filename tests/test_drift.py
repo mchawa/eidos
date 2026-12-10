@@ -64,8 +64,12 @@ def _synthetic_substantive_versions(
         )
     if rel_path.endswith(".adoc"):
         if "/deltas/" in f"/{rel_path}":
-            if "/deltas/archive/" in f"/{rel_path}":
-                new_txt = new_txt.replace("status: applied", "status: proposed", 1)
+            if not new_txt and "/deltas/archive/" not in f"/{rel_path}":
+                arch_fallback = Path(repo_root) / rel_path.replace("/deltas/", "/deltas/archive/", 1)
+                if arch_fallback.exists():
+                    new_txt = arch_fallback.read_text(encoding="utf-8").replace(
+                        "status: applied", "status: proposed", 1
+                    )
             return (None, new_txt)
         return (new_txt, new_txt + "\nUpdated specification details.\n")
     return (
@@ -268,7 +272,7 @@ def test_pr_check_gate_pass_planned(monkeypatch):
         "eidos.vcs.drift.get_git_diff_files",
         lambda repo_root, base_ref=None, head_ref="HEAD", uncommitted=False, merge_base=None: [
             "src/eidos/core/spec/parser.py",
-            "eidos/deltas/archive/dlt-2026-010.adoc",
+            "eidos/deltas/dlt-2026-010.adoc",
         ],
     )
     _patch_versions(
@@ -276,7 +280,9 @@ def test_pr_check_gate_pass_planned(monkeypatch):
         lambda repo_root, rel_path, base_ref=None, head_ref="HEAD", uncommitted=False, merge_base=None: (
             (
                 None,
-                (Path.cwd() / rel_path).read_text(encoding="utf-8").replace("status: applied", "status: proposed", 1),
+                (Path.cwd() / "eidos/deltas/archive/dlt-2026-010.adoc")
+                .read_text(encoding="utf-8")
+                .replace("status: applied", "status: proposed", 1),
             )
             if "dlt-2026-010" in rel_path
             else (
@@ -877,7 +883,7 @@ def test_uncovered_delta_drift_detection(monkeypatch):
     monkeypatch.setattr(
         "eidos.vcs.drift.get_git_diff_files",
         lambda repo_root, base_ref=None, head_ref="HEAD", uncommitted=False, merge_base=None: [
-            "eidos/deltas/archive/dlt-2026-001.adoc",
+            "eidos/deltas/dlt-2026-001.adoc",
             "src/eidos/portal/frontend/src/theme/theme.css",
         ],
     )
@@ -886,7 +892,9 @@ def test_uncovered_delta_drift_detection(monkeypatch):
         lambda repo_root, rel_path, base_ref=None, head_ref="HEAD", uncommitted=False, merge_base=None: (
             (
                 None,
-                (Path.cwd() / rel_path).read_text(encoding="utf-8").replace("status: applied", "status: proposed", 1),
+                (Path.cwd() / "eidos/deltas/archive/dlt-2026-001.adoc")
+                .read_text(encoding="utf-8")
+                .replace("status: applied", "status: proposed", 1),
             )
             if "dlt-2026-001" in rel_path
             else (_OLD_CSS, _TOKEN_CSS)
@@ -1169,7 +1177,7 @@ def test_planned_mode_design_target_satisfies_design_drift(monkeypatch):
     """Verify DLT-2026-030: an active SpecDelta declaring the bound design system satisfies design drift."""
     _mock_versions(monkeypatch, _TOKEN_CSS)
     # dlt-2026-019 declares target_design_system: DS-CORE
-    _mock_diff(monkeypatch, [THEME, "eidos/deltas/archive/dlt-2026-019.adoc"])
+    _mock_diff(monkeypatch, [THEME, "eidos/deltas/dlt-2026-019.adoc"])
     res = detect_drift(repo_root=Path.cwd(), eidos_dir=Path("eidos"))
     assert res.workflow_mode == "planned"
     assert res.uncovered_design_files == []
