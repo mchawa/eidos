@@ -579,10 +579,11 @@ def _scan_python_handlers_sg_fallback(
                 if val is not None:
                     dispatched.append(val)
         for case_n in root.find_all(kind="case_clause"):
-            for pat in case_n.find_all(kind="string"):
-                val = _py_sg_unquote_string(pat, token_re)
-                if val is not None:
-                    dispatched.append(val)
+            for pat_n in (c for c in case_n.children() if c.kind() == "case_pattern"):
+                for str_n in pat_n.find_all(kind="string"):
+                    val = _py_sg_unquote_string(str_n, token_re)
+                    if val is not None:
+                        dispatched.append(val)
 
     return registered, dispatched
 

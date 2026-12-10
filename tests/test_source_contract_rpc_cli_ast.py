@@ -200,7 +200,7 @@ def handle(method):
         pass
     match method:
         case "rpc/broken_case":
-            pass
+            return "body_string_not_a_method"
 """
     assert extract_json_rpc_methods_from_text(".py", py_broken) == [
         "recovered_tool",
@@ -318,8 +318,7 @@ program
 
     cs_cli_src = '''
 // new Command("comment-cmd"); new Option<string>("--comment-flag");
-var emptyRaw = """""";
-var sixQuote = """"""raw6"""""";
+var emptyRaw = """"""; var sixQuote = """"""raw6"""""";
 var decoy = @"new Command(""verbatim-fake"")";
 var ignoredObj = new List<string>();
 var noArgs = new Command();

@@ -183,7 +183,9 @@ def _match_triple_or_raw_quote_end(
         if cr_pos != -1:
             line_end = min(line_end, cr_pos)
         same_line_end = text.find(closing_raw, q_end, line_end)
-        if same_line_end != -1:
+        if same_line_end != -1 and not (
+            q_len == 6 and (text[q_end] in ";,)]}" or text[q_end:line_end].count(closing_raw) % 2 == 0)
+        ):
             return same_line_end + q_len
 
     # Empty triple-quoted literal `""""""` (not followed by newline or a matching 6-quote closer on the same line)
