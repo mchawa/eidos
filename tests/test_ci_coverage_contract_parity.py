@@ -13,12 +13,11 @@ from eidos.core.spec.cli_contract_parity import (
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.source_contract_parity import (
-    _advance_balanced_angle_brackets,
     _extract_brace_body,
-    _extract_paren_body,
-    _scan_rust_balanced_delim,
+    _extract_rust_clap_arg_flags,
+    _extract_trpc_procedures_with_paths,
     _skip_cs_verbatim_string,
-    _skip_py_balanced_parens,
+    extract_mcp_symbols_from_text,
     verify_code_interface_contract,
     verify_mcp_contract,
     verify_polyglot_cli_contract,
@@ -704,7 +703,6 @@ def test_code_interface_polyglot_generics_annotations_raw_strings_and_edge_cases
     assert _skip_cs_verbatim_string('@"unterminated', 0) == len('@"unterminated')
     assert _extract_brace_body("no brace here", 0) == ""
     assert _extract_brace_body("{ unclosed brace", 0) == ""
-    assert _advance_balanced_angle_brackets("plain", 0) == -1
 
     # Empty directory guard
     empty_dir = tmp_path / "empty_iface"
@@ -795,9 +793,9 @@ interface BillingStore {
 
 def test_trpc_nested_merge_routers_parenthesized_generics_templates_fallback_and_collisions(tmp_path: Path) -> None:
     """Verify tRPC mergeRouters, parenthesized routers, template strings, fallback chunks, and suffix collisions."""
-    # Direct boundary checks for _extract_paren_body
-    assert _extract_paren_body("no paren", 0) == ""
-    assert _extract_paren_body("(unclosed paren", 0) == ""
+    # Behavioral guard for malformed/unclosed parenthesized tRPC chunks
+    assert _extract_trpc_procedures_with_paths("") == []
+    assert _extract_trpc_procedures_with_paths("broken: (router({ unclosed") == []
 
     # Empty dir guard
     empty_dir = tmp_path / "empty_trpc"
@@ -950,7 +948,7 @@ public class ChatHub : Hub
 
 def test_mcp_python_incomplete_decorator_fallback_imperative_registration_and_edge_cases(tmp_path: Path) -> None:
     """Verify MCP Python decorator fallback splitting, imperative registration, and EOF/empty guards."""
-    assert _skip_py_balanced_parens("no paren", 0) == ("", 0)
+    assert extract_mcp_symbols_from_text(".py", '@mcp.tool(name="unclosed"\ndef ignored(): pass\n') == ([], [], [])
 
     empty_dir = tmp_path / "empty_mcp"
     empty_dir.mkdir()
@@ -1023,8 +1021,7 @@ def test_mcp_python_incomplete_decorator_fallback_imperative_registration_and_ed
 
 def test_polyglot_cli_rust_clap_escapes_char_literals_malformed_attrs_and_contrast_cues(tmp_path: Path) -> None:
     """Verify Rust Clap enum escapes, char literals, malformed attributes, and AsciiDoc contrast cues."""
-    assert _scan_rust_balanced_delim("plain", 0, "(", ")") == ("", 0)
-    assert _scan_rust_balanced_delim("(unclosed", 0, "(", ")") == ("", len("(unclosed"))
+    assert _extract_rust_clap_arg_flags("#[arg(long\npub broken: bool,\n") == []
 
     empty_dir = tmp_path / "empty_cli"
     empty_dir.mkdir()

@@ -22,10 +22,10 @@ from eidos.core.spec.schema_contract_parity import (
 )
 from eidos.core.spec.source_contract_parity import (
     _extract_brace_body,
-    _extract_decorator_explicit_name,
     _extract_trpc_procedures_from_chunk,
     _skip_rust_raw_string,
     _strip_brace_blocks,
+    extract_mcp_symbols_from_text,
     verify_code_interface_contract,
     verify_mcp_contract,
     verify_polyglot_cli_contract,
@@ -928,31 +928,28 @@ def test_bug_14_test_symbol_exists_dotted_class_method_parity(tmp_path: Path) ->
 
 
 def test_bug_15_decorator_explicit_name_ignores_nested_description_strings(tmp_path: Path) -> None:
-    """Bug 15: _extract_decorator_explicit_name parses top-level kwargs and ignores name=/uri= inside description literals."""
-    tok = r"[A-Za-z0-9_./:{}-]+"
-    assert (
-        _extract_decorator_explicit_name(
-            "description='Search items where name=\"foo\" matches'", allow_uri=True, token_re=tok
-        )
-        is None
+    """Bug 15: MCP AST extraction parses top-level kwargs and ignores name=/uri= inside description literals."""
+    py_cases = (
+        "@mcp.tool(description='Search items where name=\"foo\" matches')\n"
+        "def fallback_desc_fn():\n"
+        "    pass\n\n"
+        "@mcp.resource(description=\"Lookup uri='bad://x'\", uri='eidos://good')\n"
+        "def res_fn():\n"
+        "    pass\n\n"
+        "@mcp.tool(description='name=\"wrong\"', name='real_tool')\n"
+        "def kw_tool_fn():\n"
+        "    pass\n\n"
+        "@mcp.tool('pos_tool', description='name=\"wrong\"')\n"
+        "def pos_tool_fn():\n"
+        "    pass\n\n"
+        "@mcp.tool(meta={'name': 'nested'})\n"
+        "def nested_meta_fn():\n"
+        "    pass\n"
     )
-    assert (
-        _extract_decorator_explicit_name(
-            'description="Lookup uri=\'bad://x\'", uri="eidos://good"', allow_uri=True, token_re=tok
-        )
-        == "eidos://good"
-    )
-    assert (
-        _extract_decorator_explicit_name(
-            'description=\'name="wrong"\', name="real_tool"', allow_uri=False, token_re=tok
-        )
-        == "real_tool"
-    )
-    assert (
-        _extract_decorator_explicit_name('"pos_tool", description=\'name="wrong"\'', allow_uri=False, token_re=tok)
-        == "pos_tool"
-    )
-    assert _extract_decorator_explicit_name('meta={"name": "nested"}', allow_uri=False, token_re=tok) is None
+    tools, resources, prompts = extract_mcp_symbols_from_text(".py", py_cases)
+    assert tools == ["fallback_desc_fn", "real_tool", "pos_tool", "nested_meta_fn"]
+    assert resources == ["eidos://good"]
+    assert prompts == []
 
     mcp_py = _write(
         tmp_path / "server.py",

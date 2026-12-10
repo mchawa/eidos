@@ -1,0 +1,107 @@
+---
+type: delta/mutation
+id: DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC
+title: "Migrate tRPC, MCP, JSON-RPC, and Polyglot CLI Parity to Tree-Sitter and Decompose source_contract_parity"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Complete the Tree-sitter AST migration and modular decomposition of CMP-CONTRACT-PARITY-VALIDATOR deferred by DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E: replace the remaining regex and manual character-scanning extractors in source_contract_parity.py (tRPC routers, MCP tools/resources/prompts, JSON-RPC dispatch, and Go/Rust/Node/C# polyglot CLI contracts) with ast-grep-py SgRoot / Python AST queries, and split the 2,067-LOC module into three acyclic <1,200-LOC modules with 100% facade re-export parity."
+mutations:
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Add src/eidos/core/spec/source_contract_rpc.py (SgRoot/Python-AST tRPC, MCP, and JSON-RPC extractors) and src/eidos/core/spec/source_contract_cli.py (SgRoot polyglot CLI extractors for Go cobra, Rust clap, Node/TS commander/yargs, and C# System.CommandLine) to source_path; keep source_contract_parity.py as a <1,200-LOC facade re-exporting all public and legacy tested symbols (INV-DECOMPOSED-CORE-PIPELINE-FACADES); and record DEC-CONTRACT-PARITY-SOURCE-DECOMPOSITION."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/spec/source_contract_rpc.py"
+          - "src/eidos/core/spec/source_contract_cli.py"
+        decisions.id:
+          - "DEC-CONTRACT-PARITY-SOURCE-DECOMPOSITION"
+      body:
+        contains:
+          - "source_contract_rpc.py"
+          - "source_contract_cli.py"
+          - "DEC-CONTRACT-PARITY-SOURCE-DECOMPOSITION"
+          - "SgRoot"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE from 1.27.0 (post DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E) to 1.28.0 and bind INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION."
+    expect:
+      frontmatter:
+        version: "1.28.0"
+        technical.invariants.id:
+          - "INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION"
+      body:
+        contains:
+          - "INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION"
+  - operation: add
+    target: INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION
+    details: "Bind INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION on CAP-LIVING-SPEC-ENGINE to tests/test_source_contract_rpc_cli_ast.py::test_inv_contract_parity_rpc_cli_ast_decomposition."
+    expect:
+      frontmatter:
+        rule: "source_contract_rpc.py"
+        test_binding: "tests/test_source_contract_rpc_cli_ast.py::test_inv_contract_parity_rpc_cli_ast_decomposition"
+vcs:
+  branch: main
+  base_commit: 2979ac4b4a4240ae1576a6957cd391a4c7455a92
+---
+= SpecDelta: Migrate tRPC, MCP, JSON-RPC, and Polyglot CLI Parity to Tree-Sitter and Decompose `source_contract_parity`
+:toc: left
+
+== Problem Statement
+
+`DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E` migrates `code_interface` and SignalR `websocket` extraction in `src/eidos/core/spec/source_contract_parity.py` to `ast-grep-py` (`SgRoot`), while explicitly deferring the remaining four protocol extractors and `< 1,200` LOC decomposition of `source_contract_parity.py` (currently **2,067 LOC** with **68** `re.*` calls and zero `SgRoot` usage):
+
+1. **tRPC (`verify_trpc_contract`, ~350 LOC)**: Relies on nested character-by-character brace, paren, comma, quote, and regex loops (`_find_trpc_nested_router_brace`, `_find_trpc_nested_router_braces`, `_extract_trpc_procedures_with_paths`, `_extract_trpc_fallback_router_chunks`) over TypeScript/JavaScript router expressions—making nested `mergeRouters(...)`, spread sub-routers, multiline chains, and template/string literals fragile.
+2. **MCP & JSON-RPC (`verify_mcp_contract`, `extract_mcp_symbols_from_text`, `extract_json_rpc_methods_from_text`, ~332 LOC)**: Mixes line-oriented Python decorator regexes + manual `_skip_py_balanced_parens` + partial `ast.parse(f"f({args_s})")` fallbacks with JS/TS regex scans over `.tool`/`.registerTool` and `method === "..."` / `case "...":`, which can be spoofed by string literals, multiline arguments, or non-dispatch expressions.
+3. **Polyglot CLI (`verify_polyglot_cli_contract`, ~313 LOC)**: Relies on manual Rust delimiter/raw-string/attribute scanners (`_scan_rust_balanced_delim`, `_skip_rust_ws_and_attrs`, `_iter_rust_clap_subcommand_enum_bodies`, `_extract_rust_clap_arg_flags`, plus a 50-line manual brace/paren/raw-string enum variant loop) alongside regexes for Go (`cobra`), Node/TS (`commander`/`yargs`), and C# (`System.CommandLine`).
+4. **Module size & decomposition**: At 2,067 LOC, `source_contract_parity.py` exceeds the `MAX_DECOMPOSED_LOC = 1200` guardrail enforced across core pipeline components by `INV-DECOMPOSED-CORE-PIPELINE-FACADES` (`tests/test_pipeline_facade_parity.py`).
+
+== Sequencing Prerequisite
+
+This SpecDelta is explicitly sequenced **after** `DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E` (`CAP-LIVING-SPEC-ENGINE` `1.26.0` -> `1.27.0` in `DLT-2026-212`, then `1.27.0` -> `1.28.0` here; both touch `CMP-CONTRACT-PARITY-VALIDATOR`). Apply `DLT-2026-212` and refresh this delta's `vcs.base_commit` to post-`DLT-2026-212` `main` before moving `DLT-2026-213` to `approved` so `_verify_modify_target_digest` diffs cleanly against the post-`212` baseline. This delta has **zero** direct target conflicts with sibling follow-up `DLT-2026-214-DECOMPOSE-AST-PREPROCESS-INTO-1F05` (`CMP-AST-SYMBOL-INDEXER` / `CAP-AST-CODE-GRAPH`) and may execute in parallel with it once `DLT-2026-212` lands.
+
+== Proposed Specification Changes
+
+=== 1. Tree-Sitter & Python-AST RPC/MCP Extractor Module (`src/eidos/core/spec/source_contract_rpc.py`)
+* Extract and migrate `trpc`, `mcp`, and `json_rpc_stdio` source extractors from `source_contract_parity.py` into `src/eidos/core/spec/source_contract_rpc.py` (`< 1,200` LOC, inside `CNT-EIDOS-CORE` / `CMP-CONTRACT-PARITY-VALIDATOR`, strictly free of reverse imports from `source_contract_parity.py`):
+  - **tRPC (`verify_trpc_contract`, `_extract_trpc_procedures_with_paths`, `_extract_trpc_procedures_from_chunk`)**: Parse TypeScript/TSX/JavaScript via `SgRoot` (`"typescript"` / `"tsx"` / `"javascript"`), recursively walking `call_expression` (`router({...})`, `createTRPCRouter({...})`, `mergeRouters(...)`), `object`, `pair`, `spread_element`, and `member_expression` (`.query`, `.mutation`, `.subscription`) AST nodes. Preserves dotted-path ambiguity resolution and unambiguous suffix matching while eliminating string-literal/comment spoofing and manual delimiter loops.
+  - **MCP & JSON-RPC (`extract_mcp_symbols_from_text`, `extract_json_rpc_methods_from_text`, `verify_mcp_contract`)**:
+    * Parse Python servers with stdlib `_parse_python_ast` (from `eidos.core.index.ast_preprocess`, already allowed in `CNT-EIDOS-CORE`) inspecting `@*.tool`/`resource`/`prompt`/`method`/`rpc_method` `FunctionDef`/`AsyncFunctionDef` decorators (including explicit `name=`/`uri=` keyword or leading positional string literal args), `.add_tool`/`.register_tool`/`.register_method` `Call` nodes, and `Compare` (`method == "..."`) / `MatchValue` (`case "...":`) AST nodes—eliminating `_skip_py_balanced_parens`, `_split_top_level_args`, and decorator line regexes.
+    * Parse JS/TS servers with `SgRoot` inspecting `.tool`/`.registerTool`/`.resource`/`.registerResource`/`.prompt`/`.registerPrompt`/`.method`/`.registerMethod` `call_expression` nodes and `binary_expression` (`method === "..."`) / `switch_case` (`case "...":`) AST nodes.
+    * Retain exact `orjson` / `safe_load_yaml` JSON and YAML MCP manifest parsing in `verify_mcp_contract`.
+
+=== 2. Tree-Sitter Polyglot CLI Extractor Module (`src/eidos/core/spec/source_contract_cli.py`)
+* Extract and migrate `verify_polyglot_cli_contract` (and `_extract_rust_clap_arg_flags`) from `source_contract_parity.py` into `src/eidos/core/spec/source_contract_cli.py` (`< 1,200` LOC, strictly free of reverse imports from `source_contract_parity.py`):
+  - **Python**: Preserve direct delegation to `verify_cli_contract_commands` and `verify_cli_contract_commands_multi` in `cli_contract_parity.py`.
+  - **Go (`cobra`)**: Parse via `SgRoot(..., "go")` extracting `Use: "..."` fields on `composite_literal` structs and `.Flags()`/`.PersistentFlags()` long flag registrations on `call_expression` nodes.
+  - **Rust (`clap`)**: Parse via `SgRoot(..., "rust")` extracting `enum_variant` names (converted to kebab-case) on `enum_item` declarations carrying `#[derive(...Subcommand...)]` `attribute_item` nodes (with arbitrary intervening attributes), `Command::new("...")` `call_expression` nodes, and `#[arg(long, long = "...", long("..."))]` attributes bound to their following `field_declaration` (supporting raw string literals and `r#` raw identifiers)—eliminating `_scan_rust_balanced_delim`, `_skip_rust_ws_and_attrs`, and manual enum-body scanning.
+  - **Node/TS (`commander` / `yargs`)**: Parse via `SgRoot` (`"typescript"` / `"tsx"` / `"javascript"`) extracting `.command("...")` and `.option("--flag ...")` `call_expression` arguments.
+  - **C# (`System.CommandLine`)**: Parse via `SgRoot(..., "csharp")` extracting `new Command("...")` and `new Option<T>("--flag")` `object_creation_expression` arguments.
+
+=== 3. `< 1,200` LOC Facade Parity & Architectural Decision (`CMP-CONTRACT-PARITY-VALIDATOR`, `CAP-LIVING-SPEC-ENGINE`)
+* Keep `src/eidos/core/spec/source_contract_parity.py` strictly `< 1,200` LOC (holding `code_interface` and `websocket` AST extractors from `DLT-2026-212`, shared `_extract_brace_body` used by `contract_parity.py`, and 100% backwards-compatible `f_val is s_val` re-exports of every non-`_` public def plus live tested symbols from `source_contract_rpc.py` and `source_contract_cli.py`: `verify_trpc_contract`, `verify_mcp_contract`, `verify_polyglot_cli_contract`, `extract_mcp_symbols_from_text`, `extract_json_rpc_methods_from_text`, `_extract_trpc_procedures_with_paths`, `_extract_trpc_procedures_from_chunk`, and `_extract_rust_clap_arg_flags`). All internal helpers inside `source_contract_rpc.py` and `source_contract_cli.py` not meant for `source_contract_parity.py`'s public surface must be `_`-prefixed so `test_pipeline_facade_parity.py`'s dynamic public-def audit stays clean.
+* **Legacy private-helper test migration**: When obsolete manual scanner helpers (`_extract_decorator_explicit_name`, `_skip_py_balanced_parens`, `_scan_rust_balanced_delim`, `_extract_paren_body`) are retired, migrate their direct unit tests in `tests/test_bug_hunt_v42_spec_parity.py` and `tests/test_ci_coverage_contract_parity.py` to public/behavioral API assertions rather than keeping dead helpers alive.
+* Register `CMP-CONTRACT-PARITY-VALIDATOR` (`eidos.core.spec.source_contract_parity` -> `source_contract_rpc`, `source_contract_cli`) in `DECOMPOSED_GROUPS`, `FACADE_EXPORT_CONTRACTS`, and `FACADE_PRIMARY_SURFACE` inside `tests/test_pipeline_facade_parity.py` to enforce the acyclic import DAG, 100% public re-export parity, and `MAX_DECOMPOSED_LOC = 1200` on all three modules (`INV-DECOMPOSED-CORE-PIPELINE-FACADES`).
+* Record `DEC-CONTRACT-PARITY-SOURCE-DECOMPOSITION` on `CMP-CONTRACT-PARITY-VALIDATOR` with rejected alternatives (e.g., keeping a monolithic >2,000-LOC regex scanner or splitting per-language into 10 tiny files).
+* Bump `CAP-LIVING-SPEC-ENGINE` from `1.27.0` to `1.28.0` and bind `INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION` to `tests/test_source_contract_rpc_cli_ast.py::test_inv_contract_parity_rpc_cli_ast_decomposition` (enforcing AST extraction across tRPC, MCP, JSON-RPC, and Go/Rust/Node/C# CLI, zero string/comment spoofing, `< 1,200` LOC across all three modules, and `> 90.0%` per-file statement coverage under `POL-STATEMENT-TEST-COVERAGE`).
+
+== Implementation Plan
+
+Execute after `DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E` is applied, keeping every test suite, `POL-STATEMENT-TEST-COVERAGE` (`>90.0%` per file), `eidos validate`, and `eidos drift` green at every step:
+
+1. **Phase 1 — Extract & Migrate `source_contract_rpc.py` (`trpc`, `mcp`, `json_rpc_stdio`)**:
+   * Create `src/eidos/core/spec/source_contract_rpc.py` (`< 1,200` LOC; imports shared helpers strictly from `schema_contract_parity.py` and `ast_preprocess.py`, never from `source_contract_parity.py`) implementing `SgRoot`-backed tRPC router extraction and Python-AST/`SgRoot`-backed MCP and JSON-RPC extraction.
+   * Re-export `verify_trpc_contract`, `verify_mcp_contract`, `extract_mcp_symbols_from_text`, `extract_json_rpc_methods_from_text`, `_extract_trpc_procedures_with_paths`, and `_extract_trpc_procedures_from_chunk` from `src/eidos/core/spec/source_contract_parity.py`, and migrate direct unit tests of retired private helpers (`_extract_decorator_explicit_name`, `_skip_py_balanced_parens`, `_extract_paren_body`) in `tests/test_bug_hunt_v42_spec_parity.py` and `tests/test_ci_coverage_contract_parity.py` to behavioral API tests.
+   * Verify zero regressions across `tests/test_bug_hunt_v40_ast_spec_portal.py`, `tests/test_bug_hunt_v41_spec_parity.py`, `tests/test_bug_hunt_v42_spec_parity.py`, `tests/test_bug_hunt_v43_spec_parity.py`, `tests/test_bug_hunt_v44_spec_parity.py`, `tests/test_bug_hunt_wave1_spec_lifecycle.py`, and `tests/test_dedup_wave1_core_plugin.py`.
+
+2. **Phase 2 — Extract & Migrate `source_contract_cli.py` (Polyglot CLI)**:
+   * Create `src/eidos/core/spec/source_contract_cli.py` (`< 1,200` LOC; imports strictly from `cli_contract_parity.py` and `schema_contract_parity.py`, never from `source_contract_parity.py`) implementing `SgRoot`-backed Go (`cobra`), Rust (`clap`), Node/TS (`commander`/`yargs`), and C# (`System.CommandLine`) CLI extraction.
+   * Re-export `verify_polyglot_cli_contract` and `_extract_rust_clap_arg_flags` from `src/eidos/core/spec/source_contract_parity.py`, migrate direct unit tests of `_scan_rust_balanced_delim` in `tests/test_ci_coverage_contract_parity.py` to behavioral Rust `clap` parity tests, and remove dead manual scanner helpers (preserving `_extract_brace_body` for `src/eidos/core/spec/contract_parity.py`).
+   * Verify `source_contract_parity.py`, `source_contract_rpc.py`, and `source_contract_cli.py` are each `< 1,200` LOC and free of circular imports.
+
+3. **Phase 3 — Specs, Invariant Binding, Facade Parity & Verification Gate**:
+   * Update `eidos/architecture/components/contract-parity-validator.adoc` (`CMP-CONTRACT-PARITY-VALIDATOR` `source_path`, prose, and `DEC-CONTRACT-PARITY-SOURCE-DECOMPOSITION`) and `eidos/domains/spec-engine/capabilities/living-spec-engine.adoc` (`CAP-LIVING-SPEC-ENGINE` `1.28.0` + `INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION`).
+   * Add `CMP-CONTRACT-PARITY-VALIDATOR` (`eidos.core.spec.source_contract_parity` -> `source_contract_rpc`, `source_contract_cli`) to `DECOMPOSED_GROUPS`, `FACADE_EXPORT_CONTRACTS`, and `FACADE_PRIMARY_SURFACE` in `tests/test_pipeline_facade_parity.py`.
+   * Add `tests/test_source_contract_rpc_cli_ast.py::test_inv_contract_parity_rpc_cli_ast_decomposition` (covering AST extraction, comment/string-literal immunity, Hypothesis property checks over randomized Rust clap / tRPC / MCP fixtures, and `< 1,200` LOC / acyclic parity).
+   * Verify via `pytest --cov=src/eidos`, `ruff`, `ty`, `eidos validate --json`, `eidos delta verify DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC --json`, `eidos delta apply DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC`, `eidos delta audit --strict`, and `eidos drift --uncommitted --json`.

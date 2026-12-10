@@ -57,6 +57,13 @@ DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
             "eidos.core.workspace.workspace_context",
         ),
     ),
+    "CMP-CONTRACT-PARITY-VALIDATOR": (
+        "eidos.core.spec.source_contract_parity",
+        (
+            "eidos.core.spec.source_contract_rpc",
+            "eidos.core.spec.source_contract_cli",
+        ),
+    ),
 }
 
 # Canonical facade exports that must remain importable on the primary facade module.
@@ -212,6 +219,20 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "resolve_spec_and_repo_roots",
         ),
     },
+    "eidos.core.spec.source_contract_parity": {
+        "eidos.core.spec.source_contract_rpc": (
+            "verify_trpc_contract",
+            "verify_mcp_contract",
+            "extract_mcp_symbols_from_text",
+            "extract_json_rpc_methods_from_text",
+            "_extract_trpc_procedures_with_paths",
+            "_extract_trpc_procedures_from_chunk",
+        ),
+        "eidos.core.spec.source_contract_cli": (
+            "verify_polyglot_cli_contract",
+            "_extract_rust_clap_arg_flags",
+        ),
+    },
 }
 
 # Facade functions that intentionally wrap submodules to forward module-level monkeypatch hooks.
@@ -272,6 +293,16 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "load_project",
         "check_not_symlink",
         "atomic_write_bytes",
+    ),
+    "eidos.core.spec.source_contract_parity": (
+        "verify_code_interface_contract",
+        "verify_websocket_contract",
+        "find_auth_contradictions",
+        "verify_trpc_contract",
+        "verify_mcp_contract",
+        "extract_mcp_symbols_from_text",
+        "extract_json_rpc_methods_from_text",
+        "verify_polyglot_cli_contract",
     ),
 }
 
