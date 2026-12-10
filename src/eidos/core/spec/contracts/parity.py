@@ -1,4 +1,4 @@
-"""Multi-protocol bidirectional CTR-* interface contract parity validator (CMP-CONTRACT-PARITY-VALIDATOR)."""
+"""Multi-protocol bidirectional CTR-* interface contract parity validator."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ from eidos.core.index.http.ast_http import (
     normalize_http_route_path,
 )
 from eidos.core.spec.contracts.cli import _parse_python_ast, verify_cli_contract_commands
+from eidos.core.spec.contracts.dsl_parsers import (
+    parse_graphql_declarations,
+    parse_proto_declarations,
+)
 from eidos.core.spec.contracts.schema import (
     CONTRAST_CUE_RE as _CONTRAST_CUE_RE,
 )
@@ -30,13 +34,11 @@ from eidos.core.spec.contracts.schema import (
     iter_contract_interface_sections,
     iter_section_lines_with_auth_column,
     load_contract_mapping_file,
-    strip_c_comments,
     verify_avro_contract,
     verify_sql_ddl_contract,
     verify_wsdl_contract,
 )
 from eidos.core.spec.contracts.source_parity import (
-    _extract_brace_body,
     extract_json_rpc_methods_from_text,
     find_auth_contradictions,
     verify_code_interface_contract,
@@ -334,71 +336,14 @@ class ContractParityValidator:
             report=report,
         )
 
-    @staticmethod
-    def _blank_proto_string_literals(text: str) -> str:
-        """Blank single- and double-quoted string literal contents in comment-stripped ``.proto`` text."""
-        if not text or ('"' not in text and "'" not in text):
-            return text
-        out: list[str] = []
-        i = 0
-        n = len(text)
-        while i < n:
-            ch = text[i]
-            if ch in ('"', "'"):
-                q = ch
-                out.append(q)
-                i += 1
-                while i < n:
-                    c = text[i]
-                    if c == "\\" and i + 1 < n:
-                        if text[i + 1] == "\n":
-                            out.append("\n")
-                        i += 2
-                        continue
-                    if c == q:
-                        out.append(q)
-                        i += 1
-                        break
-                    if c == "\n":
-                        out.append("\n")
-                    i += 1
-                continue
-            out.append(ch)
-            i += 1
-        return "".join(out)
-
-    @staticmethod
-    def _extract_proto_messages_and_enums(stripped_text: str) -> tuple[list[str], set[str]]:
-        """Return (top_level_types, all_defined_types) for message and enum declarations in a .proto file."""
-        cleaned_text = ContractParityValidator._blank_proto_string_literals(stripped_text)
-        top_level: list[str] = []
-        all_types: set[str] = set()
-        depth = 0
-        token_re = re.compile(r"\b(message|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b|[{}]")
-        for tok in token_re.finditer(cleaned_text):
-            raw = tok.group(0)
-            if raw == "{":
-                depth += 1
-            elif raw == "}":
-                depth = max(0, depth - 1)
-            else:
-                name = tok.group(2)
-                if name:
-                    all_types.add(name)
-                    if depth == 0 and name not in top_level:
-                        top_level.append(name)
-        return top_level, all_types
-
     def _verify_grpc_proto_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
-        """Verify bidirectional parity between gRPC/Protobuf declarations in .proto specification_file and the contract (DLT-2026-082, DLT-2026-135)."""
+        """Verify bidirectional parity between gRPC/Protobuf declarations in .proto specification_file and the contract (DLT-2026-082, DLT-2026-135, DLT-2026-219)."""
         try:
             text = spec_file.read_text(encoding="utf-8")
         except OSError:
             return
-        stripped_text = self._blank_proto_string_literals(strip_c_comments(text))
-        services = re.findall(r"\bservice\s+([A-Za-z_][A-Za-z0-9_]*)\b", stripped_text)
-        rpcs = re.findall(r"\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", stripped_text)
-        ordered_syms = list(dict.fromkeys([*services, *rpcs]))
+        proto = parse_proto_declarations(text)
+        ordered_syms = list(dict.fromkeys([*proto.services, *proto.rpcs]))
         defined_syms = set(ordered_syms)
         body = self._strip_asciidoc_comments(doc.body or "")
         for sym in ordered_syms:
@@ -424,7 +369,8 @@ class ContractParityValidator:
                             f"Contract drift in {doc.file_path.name}: documented gRPC symbol '{doc_sym}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
                         )
 
-        top_proto_types, all_proto_types = self._extract_proto_messages_and_enums(stripped_text)
+        top_proto_types = proto.top_level_types
+        all_proto_types = proto.all_types
         for p_sym in top_proto_types:
             if not re.search(rf"(?:`|\b){re.escape(p_sym)}\b", body):
                 report.broken_references.append(
@@ -446,196 +392,15 @@ class ContractParityValidator:
                             f"Contract drift in {doc.file_path.name}: documented Protobuf symbol '{doc_p_sym}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
                         )
 
-    @staticmethod
-    def _strip_graphql_strings_and_comments(text: str) -> str:
-        """Strip GraphQL ``\"\"\"...\"\"\"`` block strings, ``\"...\"`` strings, and ``#`` comments in one pass."""
-        out: list[str] = []
-        i = 0
-        n = len(text)
-        while i < n:
-            if text.startswith('"""', i):
-                i += 3
-                nl_cnt = 0
-                while i < n:
-                    if text.startswith('\\"""', i):
-                        i += 4
-                    elif text.startswith('"""', i):
-                        i += 3
-                        break
-                    else:
-                        if text[i] == "\n":
-                            nl_cnt += 1
-                        i += 1
-                out.append('""' + ("\n" * nl_cnt))
-                continue
-            ch = text[i]
-            if ch == '"':
-                i += 1
-                nl_cnt = 0
-                while i < n:
-                    c = text[i]
-                    if c == "\\" and i + 1 < n:
-                        if text[i + 1] == "\n":
-                            nl_cnt += 1
-                        i += 2
-                    elif c == '"':
-                        i += 1
-                        break
-                    else:
-                        if c == "\n":
-                            nl_cnt += 1
-                        i += 1
-                out.append('""' + ("\n" * nl_cnt))
-                continue
-            if ch == "#":
-                i += 1
-                while i < n and text[i] not in "\r\n":
-                    i += 1
-                continue
-            out.append(ch)
-            i += 1
-        return "".join(out)
-
-    @staticmethod
-    def _extract_graphql_block_fields(block: str) -> list[str]:
-        """Extract field names at depth 0 inside a comment/string-stripped GraphQL type/interface/input block."""
-        fields: list[str] = []
-        i = 0
-        n = len(block)
-        p_depth = 0
-        b_depth = 0
-        k_depth = 0
-        while i < n:
-            ch = block[i]
-            if ch == "(":
-                p_depth += 1
-                i += 1
-                continue
-            if ch == ")":
-                if p_depth > 0:
-                    p_depth -= 1
-                i += 1
-                continue
-            if ch == "{":
-                b_depth += 1
-                i += 1
-                continue
-            if ch == "}":
-                if b_depth > 0:
-                    b_depth -= 1
-                i += 1
-                continue
-            if ch == "[":
-                k_depth += 1
-                i += 1
-                continue
-            if ch == "]":
-                if k_depth > 0:
-                    k_depth -= 1
-                i += 1
-                continue
-            if p_depth > 0 or b_depth > 0 or k_depth > 0:
-                i += 1
-                continue
-            if ch == "@":
-                m_dir = re.match(r"@[A-Za-z_][A-Za-z0-9_]*", block[i:])
-                i += m_dir.end() if m_dir else 1
-                continue
-            if ch.isalpha() or ch == "_":
-                m_id = re.match(r"[A-Za-z_][A-Za-z0-9_]*", block[i:])
-                if m_id is not None:
-                    name = m_id.group(0)
-                    j = i + m_id.end()
-                    while j < n and block[j] in " \t\r\n":
-                        j += 1
-                    if j < n and block[j] in ("(", ":"):
-                        fields.append(name)
-                    i += m_id.end()
-                    continue
-            i += 1
-        return fields
-
     def _verify_graphql_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
-        """Verify bidirectional parity between root Query/Mutation/Subscription fields in GraphQL specification_file and the contract (DLT-2026-082)."""
+        """Verify bidirectional parity between root GraphQL operations in specification_file and the contract (DLT-2026-082, DLT-2026-219)."""
         try:
             text = spec_file.read_text(encoding="utf-8")
         except OSError:
             return
-        cleaned_sdl = self._strip_graphql_strings_and_comments(text)
-        gql_top_keywords = frozenset(
-            {"type", "extend", "input", "interface", "union", "enum", "scalar", "directive", "schema"}
-        )
-        operations: list[str] = []
-        non_root_fields: set[str] = set()
-        for hdr_match in re.finditer(
-            r"\b(?:extend\s+)?(type|interface|input)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
-            cleaned_sdl,
-        ):
-            decl_kind = hdr_match.group(1)
-            type_name = hdr_match.group(2)
-            pos = hdr_match.end()
-            n_sdl = len(cleaned_sdl)
-            p_depth = 0
-            in_implements = False
-            expect_iface_name = False
-            open_idx = -1
-            while pos < n_sdl:
-                ch = cleaned_sdl[pos]
-                if p_depth > 0:
-                    if ch == "(":
-                        p_depth += 1
-                    elif ch == ")":
-                        p_depth -= 1
-                    pos += 1
-                    continue
-                if ch in " \t\r\n,":
-                    pos += 1
-                    continue
-                if ch == "(":
-                    p_depth += 1
-                    pos += 1
-                    continue
-                if ch == "{":
-                    open_idx = pos
-                    break
-                if ch in (";", "}"):
-                    break
-                if ch == "@":
-                    in_implements = False
-                    expect_iface_name = False
-                    m_dir = re.match(r"@[A-Za-z_][A-Za-z0-9_]*", cleaned_sdl[pos:])
-                    if not m_dir:
-                        break
-                    pos += m_dir.end()
-                    continue
-                if ch == "&" and in_implements:
-                    expect_iface_name = True
-                    pos += 1
-                    continue
-                m_word = re.match(r"[A-Za-z_][A-Za-z0-9_]*", cleaned_sdl[pos:])
-                if m_word:
-                    word = m_word.group(0)
-                    if word == "implements" and not in_implements:
-                        in_implements = True
-                        expect_iface_name = True
-                        pos += len(word)
-                        continue
-                    if word in gql_top_keywords:
-                        break
-                    if expect_iface_name:
-                        expect_iface_name = False
-                        pos += len(word)
-                        continue
-                break
-            if open_idx == -1:
-                continue
-            block = _extract_brace_body(cleaned_sdl, open_idx)
-            block_fields = self._extract_graphql_block_fields(block)
-            if decl_kind == "type" and type_name in ("Query", "Mutation", "Subscription"):
-                operations.extend(block_fields)
-            else:
-                non_root_fields.update(block_fields)
-        operations = list(dict.fromkeys(operations))
+        gql = parse_graphql_declarations(text)
+        operations = list(gql.operations)
+        non_root_fields = gql.non_root_fields
         body = self._strip_asciidoc_comments(doc.body or "")
         defined_ops = set(operations)
         for op in operations:

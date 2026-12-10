@@ -1,0 +1,74 @@
+---
+type: delta/mutation
+id: DLT-2026-219-DSL-TOKENIZING-PARSERS-A7F2
+title: "Replace Ad-Hoc Contract DSL Regex Scanners with Stdlib Tokenizing Recursive-Descent Parsers"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Replace the five remaining ad-hoc regex and character-index contract DSL scanners (.proto, .graphql, .sql, .prisma, .avdl) in contracts/schema.py and contracts/parity.py with a single zero-dependency stdlib tokenizing recursive-descent module (src/eidos/core/spec/contracts/dsl_parsers.py), eliminating SQL string/dollar-quote spoofing, GraphQL custom schema root-type misses, Protobuf service/rpc scope leakage, Prisma string-literal spoofing, and Avro IDL char-array blanking while bringing contracts/schema.py below 1,200 LOC."
+mutations:
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Add src/eidos/core/spec/contracts/dsl_parsers.py to source_path, record DEC-CONTRACT-DSL-TOKENIZING-PARSERS in decisions, and document the shared zero-dependency tokenizing recursive-descent DSL parsers for Protobuf, GraphQL SDL, SQL DDL, Prisma, and Avro IDL."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/spec/contracts/dsl_parsers.py"
+        decisions.id:
+          - "DEC-CONTRACT-DSL-TOKENIZING-PARSERS"
+      body:
+        contains:
+          - "contracts/dsl_parsers.py"
+          - "DEC-CONTRACT-DSL-TOKENIZING-PARSERS"
+          - "tokenize_dsl"
+          - "parse_proto_declarations"
+          - "parse_graphql_declarations"
+          - "parse_sql_ddl_declarations"
+          - "parse_prisma_declarations"
+          - "parse_avdl_declarations"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE from 1.28.1 to 1.29.0 and add INV-CONTRACT-DSL-TOKENIZING-PARSERS."
+    expect:
+      frontmatter:
+        version: "1.29.0"
+        technical.invariants.id:
+          - "INV-CONTRACT-DSL-TOKENIZING-PARSERS"
+      body:
+        contains:
+          - "INV-CONTRACT-DSL-TOKENIZING-PARSERS"
+  - operation: add
+    target: INV-CONTRACT-DSL-TOKENIZING-PARSERS
+    details: "Bind INV-CONTRACT-DSL-TOKENIZING-PARSERS on CAP-LIVING-SPEC-ENGINE to tests/test_contract_dsl_parsers.py::test_inv_contract_dsl_tokenizing_parsers."
+    expect:
+      frontmatter:
+        rule: "dsl_parsers.py"
+        test_binding: "tests/test_contract_dsl_parsers.py::test_inv_contract_dsl_tokenizing_parsers"
+vcs:
+  branch: main
+  base_commit: 69d499ff88354a462c7912fa10f071904b212004
+---
+= SpecDelta: Replace Ad-Hoc Contract DSL Regex Scanners with Stdlib Tokenizing Recursive-Descent Parsers
+:toc: left
+
+== Problem Statement
+
+After migrating source-backed HTTP, code interface, tRPC, MCP, JSON-RPC, WebSocket, and polyglot CLI extractors to Tree-sitter (`ast-grep-py` `SgRoot`) and Python AST, five non-Tree-sitter contract DSLs remain parsed by ad-hoc regexes and character-index scanners across `src/eidos/core/spec/contracts/schema.py` (1,357 LOC) and `src/eidos/core/spec/contracts/parity.py` (1,186 LOC):
+
+* **SQL DDL (`.sql`)**: `verify_sql_ddl_contract` strips `--` and `/* */` comments with raw `re.sub` outside string/dollar-quote awareness (corrupting `'-- ...'` string literals and extracting phantom `CREATE TABLE` statements inside PostgreSQL `$tag$...$tag$` function bodies or single-quoted strings).
+* **GraphQL SDL (`.graphql`)**: `_verify_graphql_contract` hardcodes root operation type names (`Query`, `Mutation`, `Subscription`), missing custom `schema { query: ... }` / `extend schema` root overrides, and relies on regex header scans paired with character-level brace extraction.
+* **Protobuf (`.proto`)**: `_verify_grpc_proto_contract` matches `service` and `rpc` globally with flat regexes, allowing fields named `service` or `rpc` inside `message` blocks or aggregate `option` blocks to leak as phantom gRPC declarations.
+* **Prisma (`.prisma`)**: `verify_sql_ddl_contract` scans line-anchored regexes across comment-stripped text without string or brace-depth tracking, allowing string defaults such as `@default("model Fake {")` or nested constructs to spoof declarations.
+* **Avro IDL (`.avdl`)**: `verify_avro_contract` combines multi-pass character-array blanking (`_blank_avdl_strings`, `_strip_avdl_annotations`, `_split_avdl_top_level`, `_extract_avdl_messages`) and regex scans inside `schema.py`, pushing `schema.py` above the 1,200 LOC maintainability threshold.
+
+== Proposed Changes
+
+* **New Zero-Dependency Leaf Module (`src/eidos/core/spec/contracts/dsl_parsers.py`)**: Introduce a strictly acyclic stdlib-only lexer and recursive-descent parser module (`< 1,200` LOC) under `CMP-CONTRACT-PARITY-VALIDATOR` exporting:
+** `DslToken` and `tokenize_dsl`: Configurable single-pass `O(n)` lexer supporting line/block comments (`//`, `--`, `#`, `/* */`), escaped single/double strings, SQL `''` and `E'...'` escape strings, GraphQL `"""..."""` block strings, PostgreSQL `$tag$...$tag$` dollar-quoted strings, and SQL/Avro quoted identifiers (`"..."`, backticks, and single-line T-SQL `[...]`).
+** `ProtoDeclarations` and `parse_proto_declarations`: Depth-aware Protobuf parser extracting depth-0 `service`, `message`, and `enum` declarations, nested `message`/`enum` types, and `rpc` declarations strictly inside `service { ... }` blocks while skipping `option` statements and field names.
+** `GraphqlDeclarations` and `parse_graphql_declarations`: GraphQL SDL recursive-descent parser honoring `schema { ... }` and `extend schema { ... }` root operation overrides (with standard `Query`/`Mutation`/`Subscription` defaults), descriptions, directives, `implements` lists, empty root stubs, and `type`/`interface`/`input` field extraction.
+** `parse_sql_ddl_declarations`: Token-aware SQL DDL declaration extractor handling `CREATE [OR REPLACE] [GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED|MATERIALIZED] (TABLE|VIEW|FUNCTION|PROCEDURE) [IF NOT EXISTS]` with schema-qualified unquoted/quoted identifiers while ignoring string literals and PostgreSQL dollar-quoted bodies.
+** `parse_prisma_declarations`: Depth-0 Prisma schema parser extracting top-level `model`, `enum`, and `view` blocks while ignoring comments, string defaults, and nested block contents.
+** `AvdlDeclarations` and `parse_avdl_declarations`: Recursive-descent Avro IDL parser capturing `@namespace("...")` and `namespace ...;`, `protocol`/`record`/`enum`/`fixed`/`error` declarations (including backtick-escaped identifiers), enum symbols, record/error field names (including multi-declarator fields, unions, decimals, generics, and annotations), and protocol messages (`oneway` and `throws`).
+* **Delegate & Slim Callers**: Rewire `verify_avro_contract` and `verify_sql_ddl_contract` in `src/eidos/core/spec/contracts/schema.py` (bringing `schema.py` cleanly below 1,200 LOC) and `_verify_grpc_proto_contract` and `_verify_graphql_contract` in `src/eidos/core/spec/contracts/parity.py` to delegate exclusively to `contracts/dsl_parsers.py`, deleting the obsolete bespoke regex/char-index helpers.
+* **Invariant & Property-Based Verification**: Add `INV-CONTRACT-DSL-TOKENIZING-PARSERS` to `CAP-LIVING-SPEC-ENGINE` (bumping `1.28.1` -> `1.29.0`) bound to `tests/test_contract_dsl_parsers.py::test_inv_contract_dsl_tokenizing_parsers`, backed by targeted regression tests and Hypothesis property tests verifying injection resistance and exception safety across all five DSL parsers.

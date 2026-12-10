@@ -1,4 +1,4 @@
-"""Schema & IDL contract parity verifiers (wsdl, avro, sql_ddl) plus shared parity utilities (CMP-CONTRACT-PARITY-VALIDATOR)."""
+"""Schema & IDL contract parity verifiers (wsdl, avro, sql_ddl) plus shared parity utilities."""
 
 from __future__ import annotations
 
@@ -10,6 +10,11 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from eidos.core.spec.contracts.dsl_parsers import (
+    parse_avdl_declarations,
+    parse_prisma_declarations,
+    parse_sql_ddl_declarations,
+)
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import (
     YamlError,
@@ -41,17 +46,6 @@ CONTRAST_CUE_RE = re.compile(
 
 _MAX_WSDL_BYTES = 5 * 1024 * 1024
 _XML_UNSAFE_DTD_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
-_SQL_DDL_RE = re.compile(
-    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY|MATERIALIZED)\s+)?(TABLE|VIEW|FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`\"\[\]A-Za-z0-9_.-]+)",
-    re.IGNORECASE,
-)
-_PRISMA_DECL_RE = re.compile(r"^\s*(model|enum|view)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{", re.MULTILINE)
-_AVDL_TYPE_RE = re.compile(r"\b(protocol|record|enum|fixed|error)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-_AVDL_NON_MESSAGE_HEAD_RE = re.compile(r"^(?:fixed|import|schema|namespace|protocol|record|enum|error)\b")
-_AVDL_THROWS_TAIL_RE = re.compile(r"^throws\s+`?[A-Za-z_][A-Za-z0-9_.]*`?(?:\s*,\s*`?[A-Za-z_][A-Za-z0-9_.]*`?)*$")
-_AVDL_MSG_SKIP_NAMES: frozenset[str] = frozenset(
-    {"import", "schema", "protocol", "record", "enum", "fixed", "error", "namespace", "throws", "oneway"}
-)
 
 
 _DASH_FENCE_RE = re.compile(r"^[ \t]*(-{4,})[ \t]*$")
@@ -912,166 +906,6 @@ def verify_wsdl_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
     )
 
 
-def _blank_avdl_strings(text: str) -> str:
-    """Replace double-quoted string literal contents in ``.avdl`` text with spaces (preserving newlines)."""
-    if '"' not in text:
-        return text
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == '"':
-            out.append('"')
-            i += 1
-            while i < n:
-                c = text[i]
-                if c == "\\" and i + 1 < n:
-                    out.append("\n" if text[i + 1] == "\n" else "  ")
-                    i += 2
-                    continue
-                if c == '"':
-                    out.append('"')
-                    i += 1
-                    break
-                out.append("\n" if c == "\n" else " ")
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _strip_avdl_annotations(chunk: str) -> str:
-    """Remove ``@name`` and balanced ``@name(...)`` annotations from string-blanked ``.avdl`` text."""
-    out: list[str] = []
-    i = 0
-    n = len(chunk)
-    while i < n:
-        if chunk[i] == "@" and i + 1 < n and (chunk[i + 1].isalpha() or chunk[i + 1] == "_"):
-            j = i + 1
-            while j < n and (chunk[j].isalnum() or chunk[j] in "_.-"):
-                j += 1
-            k = j
-            while k < n and chunk[k] in " \t\r\n":
-                k += 1
-            if k < n and chunk[k] == "(":
-                depth = 1
-                k += 1
-                while k < n and depth > 0:
-                    if chunk[k] == "(":
-                        depth += 1
-                    elif chunk[k] == ")":
-                        depth -= 1
-                    k += 1
-                i = k
-            else:
-                i = j
-            out.append(" ")
-            continue
-        out.append(chunk[i])
-        i += 1
-    return "".join(out)
-
-
-def _split_avdl_top_level(text: str, sep: str) -> list[str]:
-    """Split ``text`` on ``sep`` only at depth 0 of ``{}``, ``()``, ``[]``, and ``<>``."""
-    parts: list[str] = []
-    start = 0
-    brace = paren = bracket = angle = 0
-    for i, ch in enumerate(text):
-        if ch == "{":
-            brace += 1
-        elif ch == "}" and brace > 0:
-            brace -= 1
-        elif ch == "(":
-            paren += 1
-        elif ch == ")" and paren > 0:
-            paren -= 1
-        elif ch == "[":
-            bracket += 1
-        elif ch == "]" and bracket > 0:
-            bracket -= 1
-        elif ch == "<":
-            angle += 1
-        elif ch == ">" and angle > 0:
-            angle -= 1
-        elif ch == sep and brace == 0 and paren == 0 and bracket == 0 and angle == 0:
-            parts.append(text[start:i])
-            start = i + 1
-    parts.append(text[start:])
-    return parts
-
-
-def _extract_avdl_messages(msg_scan_text: str) -> list[str]:
-    """Extract protocol message names from preprocessed ``.avdl`` text with balanced paren/brace awareness."""
-    protocol_bodies: list[str] = []
-    n_m = len(msg_scan_text)
-    for pm in re.finditer(r"\bprotocol\s+`?[A-Za-z_][A-Za-z0-9_]*`?\s*\{", msg_scan_text):
-        brace_start = pm.end() - 1
-        depth = 1
-        pos = brace_start + 1
-        while pos < n_m and depth > 0:
-            if msg_scan_text[pos] == "{":
-                depth += 1
-            elif msg_scan_text[pos] == "}":
-                depth -= 1
-            pos += 1
-        if depth == 0:
-            protocol_bodies.append(msg_scan_text[brace_start + 1 : pos - 1])
-
-    scan_bodies = protocol_bodies if protocol_bodies else [msg_scan_text]
-    messages: list[str] = []
-    for body in scan_bodies:
-        stmts = _split_avdl_top_level(body, ";")
-        for raw_stmt in stmts[:-1]:
-            stmt = raw_stmt.strip()
-            if not stmt or _AVDL_NON_MESSAGE_HEAD_RE.match(stmt):
-                continue
-            brace = paren = bracket = angle = 0
-            paren_open = -1
-            last_top_paren: tuple[int, int] | None = None
-            for idx, ch in enumerate(stmt):
-                if ch == "{":
-                    brace += 1
-                elif ch == "}" and brace > 0:
-                    brace -= 1
-                elif ch == "[":
-                    bracket += 1
-                elif ch == "]" and bracket > 0:
-                    bracket -= 1
-                elif ch == "<":
-                    angle += 1
-                elif ch == ">" and angle > 0:
-                    angle -= 1
-                elif ch == "(":
-                    if brace == 0 and bracket == 0 and angle == 0 and paren == 0:
-                        paren_open = idx
-                    paren += 1
-                elif ch == ")" and paren > 0:
-                    paren -= 1
-                    if brace == 0 and bracket == 0 and angle == 0 and paren == 0 and paren_open != -1:
-                        last_top_paren = (paren_open, idx)
-                        paren_open = -1
-            if last_top_paren is None:
-                continue
-            open_p, close_p = last_top_paren
-            tail = stmt[close_p + 1 :].strip()
-            if tail and tail != "oneway" and not _AVDL_THROWS_TAIL_RE.match(tail):
-                continue
-            before_p = stmt[:open_p].rstrip()
-            m_name = re.search(r"(?:`([A-Za-z_][A-Za-z0-9_]*)`|(?<![A-Za-z0-9_.])([A-Za-z_][A-Za-z0-9_]*))$", before_p)
-            if not m_name:
-                continue
-            ret_type = before_p[: m_name.start()].rstrip()
-            if not ret_type or ret_type.endswith("."):
-                continue
-            msg_name = m_name.group(1) or m_name.group(2)
-            if msg_name and msg_name not in _AVDL_MSG_SKIP_NAMES:
-                messages.append(msg_name)
-    return messages
-
-
 def _collect_avro_json_symbols(
     node: object,
     types_out: list[str],
@@ -1189,76 +1023,15 @@ def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
             forward_aliases=forward_aliases,
         )
     elif suffix == ".avdl":
-        stripped = strip_c_comments(text)
-        avdl_namespaces = {
-            ns.strip()
-            for ns in (
-                *re.findall(r'@namespace\s*\(\s*"([^"]+)"\s*\)', stripped),
-                *re.findall(r"\bnamespace\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;", stripped),
-            )
-            if ns.strip()
-        }
-        blanked = _blank_avdl_strings(stripped)
-        for m in _AVDL_TYPE_RE.finditer(blanked):
-            tname = m.group(2)
+        avdl = parse_avdl_declarations(text)
+        for tname in avdl.types:
             defined_types.append(tname)
-            for ns in avdl_namespaces:
+            for ns in avdl.namespaces:
                 fqn = f"{ns}.{tname}"
                 allowed_only.add(fqn)
                 forward_aliases.setdefault(tname, set()).add(fqn)
-
-        block_spans: list[tuple[int, int]] = []
-        n_b = len(blanked)
-        for bm in re.finditer(r"\b(record|error|enum)\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s*\{", blanked):
-            kind = bm.group(1)
-            brace_start = bm.end() - 1
-            depth = 1
-            pos = brace_start + 1
-            while pos < n_b and depth > 0:
-                if blanked[pos] == "{":
-                    depth += 1
-                elif blanked[pos] == "}":
-                    depth -= 1
-                pos += 1
-            if depth != 0:
-                continue
-            brace_end = pos - 1
-            span_end = brace_end + 1
-            if kind == "enum":
-                m_default = re.match(r"\s*=\s*`?[A-Za-z_][A-Za-z0-9_]*`?\s*;", blanked[span_end:])
-                if m_default:
-                    span_end += m_default.end()
-            block_spans.append((bm.start(), span_end))
-            block_body = _strip_avdl_annotations(blanked[brace_start + 1 : brace_end])
-            if kind == "enum":
-                for raw_sym in block_body.split(","):
-                    tok = raw_sym.strip().strip("`")
-                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tok):
-                        allowed_only.add(tok)
-            else:
-                for stmt in _split_avdl_top_level(block_body, ";"):
-                    stmt_s = stmt.strip()
-                    if not stmt_s:
-                        continue
-                    for decl_idx, decl in enumerate(_split_avdl_top_level(stmt_s, ",")):
-                        lhs = _split_avdl_top_level(decl, "=")[0].strip()
-                        if not lhs:
-                            continue
-                        m_id = re.search(r"`?([A-Za-z_][A-Za-z0-9_]*)`?\s*$", lhs)
-                        if m_id and (decl_idx > 0 or lhs[: m_id.start()].strip()):
-                            allowed_only.add(m_id.group(1))
-
-        if block_spans:
-            chars = list(blanked)
-            for sp_start, sp_end in block_spans:
-                for idx in range(sp_start, sp_end):
-                    if chars[idx] != "\n":
-                        chars[idx] = " "
-            msg_scan_text = _strip_avdl_annotations("".join(chars))
-        else:
-            msg_scan_text = _strip_avdl_annotations(blanked)
-
-        defined_members.extend(_extract_avdl_messages(msg_scan_text))
+        allowed_only.update(avdl.allowed_members)
+        defined_members.extend(avdl.messages)
     else:
         return
 
@@ -1298,23 +1071,14 @@ def verify_sql_ddl_contract(doc: SpecDocument, spec_file: Path | list[Path], rep
         except OSError:
             continue
         if path.suffix.lower() == ".prisma":
-            cleaned = strip_c_comments(text)
-            for m in _PRISMA_DECL_RE.finditer(cleaned):
-                obj_name = m.group(2)
+            for obj_name in parse_prisma_declarations(text):
                 low_key = obj_name.lower()
                 if low_key not in seen_lower:
                     seen_lower.add(low_key)
                     parsed_objects.append((obj_name, [obj_name]))
                 allowed_objects.add(obj_name)
         else:
-            cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-            cleaned = re.sub(r"--[^\r\n]*", "", cleaned)
-            for m in _SQL_DDL_RE.finditer(cleaned):
-                raw_name = m.group(2).strip().rstrip("(")
-                parts = [p.strip('`"[]') for p in raw_name.split(".") if p.strip('`"[]')]
-                if not parts:
-                    continue
-                full_name = ".".join(parts)
+            for full_name, parts in parse_sql_ddl_declarations(text):
                 low_key = full_name.lower()
                 if low_key not in seen_lower:
                     seen_lower.add(low_key)
