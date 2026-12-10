@@ -161,6 +161,113 @@ interface OrderedSpecEntry {
   isParent: boolean;
 }
 
+function normalizePosixPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "").trim();
+}
+
+function resolveRelativeSpecPath(sourcePath: string, relRef: string): string | null {
+  const normSource = sourcePath.replace(/\\/g, "/").trim();
+  const normRef = relRef.replace(/\\/g, "/").trim();
+  if (!normSource || !normRef) return null;
+  const rawDirSegs: string[] = [];
+  for (const seg of normSource.split("/").slice(0, -1)) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (rawDirSegs.length > 0) rawDirSegs.pop();
+    } else {
+      rawDirSegs.push(seg);
+    }
+  }
+  const eidosIdx = normSource.startsWith("/")
+    ? rawDirSegs.map((s) => s.toLowerCase()).lastIndexOf("eidos")
+    : rawDirSegs[0]?.toLowerCase() === "eidos"
+    ? 0
+    : -1;
+  const baseSegs = eidosIdx >= 0 ? rawDirSegs.slice(eidosIdx) : rawDirSegs;
+  const minDepth = eidosIdx >= 0 ? 1 : 0;
+  const out = [...baseSegs];
+  for (const seg of normRef.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (out.length <= minDepth) return null;
+      out.pop();
+    } else {
+      out.push(seg);
+    }
+  }
+  return out.length > minDepth ? out.join("/") : null;
+}
+
+function stripLeadingEidosPrefix(p: string): string {
+  return p.startsWith("eidos/") ? p.slice(6) : p;
+}
+
+function matchesResolvedSpecPath(targetLow: string, resolvedLow: string): boolean {
+  if (!targetLow || !resolvedLow) return false;
+  return (
+    targetLow === resolvedLow ||
+    stripLeadingEidosPrefix(targetLow) === stripLeadingEidosPrefix(resolvedLow) ||
+    (targetLow.startsWith("eidos/") && resolvedLow.endsWith(`/${targetLow}`))
+  );
+}
+
+/**
+ * Resolve a raw frontmatter reference (canonical ID, repo-relative path, or relative `.adoc` path)
+ * against a list of candidate specs using relative path resolution and segment-boundary suffix matching.
+ */
+export function findMatchingSpecs<T extends Pick<SpecItem, "id" | "path">>(
+  rawRef: unknown,
+  candidates: T[],
+  sourcePath?: string
+): T[] {
+  if (typeof rawRef !== "string") return [];
+  const ref = rawRef.trim();
+  if (!ref) return [];
+
+  const refLow = ref.toLowerCase();
+  const byId = candidates.filter((c) => c.id === ref || c.id.toLowerCase() === refLow);
+  if (byId.length > 0) return byId;
+
+  const cleanRef = ref.split("#")[0].replace(/\\/g, "/").trim();
+  if (!cleanRef) return [];
+
+  const isExplicitRelative = cleanRef.startsWith("./") || cleanRef.startsWith("../");
+  if (isExplicitRelative && sourcePath) {
+    const resolved = resolveRelativeSpecPath(sourcePath, cleanRef);
+    if (!resolved) return [];
+    const resolvedLow = resolved.toLowerCase();
+    return candidates.filter((c) => {
+      const targetLow = normalizePosixPath(c.path || "").toLowerCase();
+      return matchesResolvedSpecPath(targetLow, resolvedLow);
+    });
+  }
+
+  const normRef = normalizePosixPath(cleanRef).toLowerCase();
+  const exactPath = candidates.filter(
+    (c) => normalizePosixPath(c.path || "").toLowerCase() === normRef
+  );
+  if (exactPath.length > 0) return exactPath;
+
+  if (sourcePath && !cleanRef.startsWith("/")) {
+    const resolved = resolveRelativeSpecPath(sourcePath, cleanRef);
+    if (resolved) {
+      const resolvedLow = resolved.toLowerCase();
+      const relMatches = candidates.filter((c) => {
+        const targetLow = normalizePosixPath(c.path || "").toLowerCase();
+        return matchesResolvedSpecPath(targetLow, resolvedLow);
+      });
+      if (relMatches.length > 0) return relMatches;
+    }
+  }
+
+  const strippedRef = cleanRef.replace(/^(?:\.\.?\/)+/, "").replace(/^\/+/, "").toLowerCase();
+  if (!strippedRef) return [];
+  return candidates.filter((c) => {
+    const targetLow = normalizePosixPath(c.path || "").toLowerCase();
+    return Boolean(targetLow) && (targetLow === strippedRef || targetLow.endsWith(`/${strippedRef}`));
+  });
+}
+
 function buildExpandedAllMap(branches: HierarchyBranch[]): Record<string, boolean> {
   const next: Record<string, boolean> = {};
   branches.forEach((b) => {
@@ -284,9 +391,9 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
   const resolveSpecSection = React.useCallback(
     (spec: SpecItem): string => {
       const fm = spec.frontmatter || {};
-      if (fm.domain) return resolveEntityTitle(String(fm.domain), labelIndex);
-      if (fm.container) return resolveEntityTitle(String(fm.container), labelIndex);
-      if (fm.design_system) return resolveEntityTitle(String(fm.design_system), labelIndex);
+      if (fm.domain) return resolveEntityTitle(String(fm.domain), labelIndex, undefined, spec.path);
+      if (fm.container) return resolveEntityTitle(String(fm.container), labelIndex, undefined, spec.path);
+      if (fm.design_system) return resolveEntityTitle(String(fm.design_system), labelIndex, undefined, spec.path);
       const cat = SPEC_CATEGORIES.find((c) => c.types.includes(spec.type));
       return cat?.name || "General";
     },
@@ -308,7 +415,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
           const domCaps = capSpecs.filter((c) => {
             const explicitDom = typeof c.frontmatter?.domain === "string" ? c.frontmatter.domain.trim() : "";
             if (explicitDom) {
-              return explicitDom === dom.id || (Boolean(dom.path) && explicitDom === dom.path);
+              return findMatchingSpecs(explicitDom, domainSpecs, c.path).some((m) => m.id === dom.id);
             }
             const normPath = (c.path || "").replace(/\\/g, "/").toLowerCase();
             return normPath.includes(`/domains/${domSlug}/`) || normPath.startsWith(`domains/${domSlug}/`);
@@ -348,7 +455,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
             (u) =>
               ds.id.toLowerCase() in (u.frontmatter || {}) ||
               (Boolean(dsDir) && u.path.startsWith(`${dsDir}/`)) ||
-              u.frontmatter?.design_system === ds.id
+              findMatchingSpecs(u.frontmatter?.design_system, dsSpecs, u.path).some((m) => m.id === ds.id)
           );
           subgroups.push({
             id: `subgroup-${ds.id}`,
@@ -368,17 +475,29 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
           const cltFlowsList: string[] = Array.isArray(clt.frontmatter?.flows)
             ? clt.frontmatter.flows
             : [];
+          const matchedScreenIds = new Set(
+            cltScreensList.flatMap((ref) =>
+              findMatchingSpecs(ref, screenSpecs, clt.path).map((m) => m.id)
+            )
+          );
+          const matchedFlowIds = new Set(
+            cltFlowsList.flatMap((ref) =>
+              findMatchingSpecs(ref, flowSpecs, clt.path).map((m) => m.id)
+            )
+          );
           const clientScreens = screenSpecs.filter(
             (sc) =>
-              cltScreensList.some((ref) => ref === sc.id || sc.path.endsWith(ref)) ||
+              matchedScreenIds.has(sc.id) ||
               (Boolean(cltDir) && sc.path.startsWith(`${cltDir}/`))
           );
           const clientFlows = flowSpecs.filter(
             (fl) =>
-              cltFlowsList.some((ref) => ref === fl.id || fl.path.endsWith(ref)) ||
+              matchedFlowIds.has(fl.id) ||
               (Boolean(cltDir) && fl.path.startsWith(`${cltDir}/`)) ||
               (Array.isArray(fl.frontmatter?.steps) &&
-                fl.frontmatter.steps.some((st: any) => st?.client === clt.id))
+                fl.frontmatter.steps.some((st: any) =>
+                  findMatchingSpecs(st?.client, clientSpecs, fl.path).some((m) => m.id === clt.id)
+                ))
           );
           subgroups.push({
             id: `subgroup-${clt.id}`,
@@ -568,10 +687,18 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         }
       }
 
+      const seenSubSpecKeys = new Set<string>();
       const allSubSpecs: SpecItem[] = [];
+      const pushUniqueSubSpec = (spec: SpecItem) => {
+        const key = spec.id || spec.path;
+        if (!key || !seenSubSpecKeys.has(key)) {
+          if (key) seenSubSpecKeys.add(key);
+          allSubSpecs.push(spec);
+        }
+      };
       subgroups.forEach((sg) => {
-        if (sg.parentSpec) allSubSpecs.push(sg.parentSpec);
-        sg.specs.forEach((s) => allSubSpecs.push(s));
+        if (sg.parentSpec) pushUniqueSubSpec(sg.parentSpec);
+        sg.specs.forEach(pushUniqueSubSpec);
       });
       const validCount = allSubSpecs.filter((s) => s.is_valid).length;
 
@@ -708,27 +835,32 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
   const nextEntry = activeIndex >= 0 && activeIndex < orderedSpecs.length - 1 ? orderedSpecs[activeIndex + 1] : null;
 
   const selectDocForReading = React.useCallback(
-    (specRef: string) => {
+    (specRef: string, sourcePath?: string) => {
       const cleaned = specRef.trim();
       if (!cleaned) return;
-      const matchedSpec = resolveSpecTarget(data.specs, cleaned);
+      const effectiveSourcePath = sourcePath ?? activeSpec?.path;
+      const matchedSpec = resolveSpecTarget(data.specs, cleaned, effectiveSourcePath);
 
       if (!matchedSpec) {
         const upper = cleaned.toUpperCase();
         if (upper.startsWith("INV-") || upper.startsWith("DEC-")) {
-          requestSpecNavigation(cleaned, { mode: "entity" });
+          requestSpecNavigation(cleaned, {
+            mode: "entity",
+            ...(effectiveSourcePath ? { sourcePath: effectiveSourcePath } : {}),
+          });
         } else {
-          requestSpecNavigation(cleaned, { mode: "reader" });
+          requestSpecNavigation(cleaned, {
+            mode: "reader",
+            ...(effectiveSourcePath ? { sourcePath: effectiveSourcePath } : {}),
+          });
         }
         return;
       }
 
       activateSpecEntry(matchedSpec);
-      if (readerPaneRef.current) {
-        readerPaneRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      readerPaneRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     },
-    [data.specs, activateSpecEntry]
+    [data.specs, activeSpec?.path, activateSpecEntry]
   );
 
   const toggleTreeGridRow = (nodeKey: string, defaultExpanded = false) => {

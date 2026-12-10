@@ -23,7 +23,7 @@ states:
 
 == 1. View Purpose & Docs Reader Architecture
 The Catalog View (`SCR-PORTAL-CATALOG`) opens by default into a **Docs Reader** (`#catalogDocsReader`) 3-pane documentation experience, with one-click switching to **Tree** and **List** tabular overviews (`#specsTreeGridTable`):
-* **Left Navigation Tree**: Collapsible sticky specification directory organized across Overview & Policies, Domains & Capabilities, Architecture & Systems, Design Systems & Experience, Personas & Explorations, Change Proposals, and Team Memory, paired with `/` instant search and category filtering.
+* **Left Navigation Tree**: Collapsible sticky specification directory organized across Overview & Policies, Domains & Capabilities, Architecture & Systems, Design Systems & Experience, Personas & Explorations, Change Proposals, and Team Memory (grouping relative `.adoc` domain, screen, and flow references via `findMatchingSpecs` and deduplicating cross-client flows in branch totals), paired with `/` instant search and category filtering.
 * **Center Borderless Reading Stage**: Renders the active specification inline through `SpecReader` (`UIC-PORTAL-READER`) with breadcrumbs, deduplicated title, clickable `xref:` navigation that updates the active document in place, and sequential Previous / Next links—eliminating modal popups for routine reading.
 * **Right On-This-Page Outline**: Quiet borderless sticky Table of Contents synced to scroll progress.
 * **Tree & List Table Modes**: Structured 4-column tabular view (`Document`, `Category`, `Section`, `Status`) inside a keyboard-scrollable `.table-wrapper` where clicking any document jumps straight into the inline Docs Reader.

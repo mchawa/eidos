@@ -46,6 +46,7 @@ export function OpenInReaderButton({
 
 export interface DrawerSpecDocumentSectionProps {
   specId?: string | null;
+  sourcePath?: string;
   content?: string | null;
   title?: string;
   heading?: string;
@@ -60,6 +61,7 @@ export interface DrawerSpecDocumentSectionProps {
  */
 export function DrawerSpecDocumentSection({
   specId,
+  sourcePath,
   content,
   title,
   heading = "Full Specification",
@@ -82,6 +84,7 @@ export function DrawerSpecDocumentSection({
       </div>
       <AsciiDocRenderer
         specId={specId}
+        sourcePath={sourcePath}
         content={content || ""}
         title={title}
         measure="full"

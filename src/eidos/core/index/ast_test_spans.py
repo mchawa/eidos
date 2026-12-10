@@ -20,6 +20,7 @@ from eidos.core.index.ast_preprocess import (
     _extract_preceding_context,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
+    _has_csharp_xunit_skip_attr,
     _skip_js_regex_literal,
     _strip_commented_out_code_blocks,
 )
@@ -135,8 +136,21 @@ def extract_decorator_info(node: Any, lang: str = "") -> tuple[int, list[str]]:
     return start_line, decorators
 
 
+def _ts_object_pair_value(obj_node: Any, key_name: str) -> Any | None:
+    """Return the value node for a direct ``pair`` property matching ``key_name`` on a JS/TS ``object`` node."""
+    for prop in obj_node.children():
+        if prop.kind() != "pair":
+            continue
+        k = prop.field("key")
+        if k is None:
+            continue
+        if k.text().strip().strip("'\"") == key_name:
+            return prop.field("value")
+    return None
+
+
 def extract_ts_test_call_title(c: Any) -> str | None:
-    """Extract runnable test title from TS/JS it/test (.each/.concurrent/.only) and Deno.test call_expression.
+    """Extract runnable test title from TS/JS it/test/fit/ftest (.each/.concurrent/.only) and Deno.test call_expression.
 
     Disabled test modifiers (.skip, .todo, .fixme, xit, xtest) and suite-only describe(...) wrappers are excluded.
     """
@@ -144,20 +158,20 @@ def extract_ts_test_call_title(c: Any) -> str | None:
     if fn_ident is None:
         return None
     fn_text = re.sub(r"\s+", " ", fn_ident.text().strip())
-    is_deno = fn_text == "Deno.test"
+    is_deno = bool(re.match(r"^Deno\s*\.\s*test$", fn_text))
     is_direct_or_member = (
-        fn_text in ("it", "test")
+        fn_text in ("it", "test", "fit", "ftest")
         or is_deno
         or bool(
             re.match(
-                r"^(?:it|test)(?:\.(?:only|concurrent|serial|sequential|fails))+$",
+                r"^(?:it|test|fit|ftest)(?:\s*\.\s*(?:only|concurrent|serial|sequential|parallel|fails))+$",
                 fn_text,
             )
         )
     )
     is_parameterized_each = bool(
         re.match(
-            r"^(?:it|test)(?:\.(?:only|concurrent|serial|sequential|fails))*\.each\s*(?:<|\(|`|$)",
+            r"^(?:it|test|fit|ftest)(?:\s*\.\s*(?:only|concurrent|serial|sequential|parallel|fails))*\s*\.\s*each\s*(?:<|\(|`|$)",
             fn_text,
         )
     )
@@ -172,7 +186,13 @@ def extract_ts_test_call_title(c: Any) -> str | None:
             if anc_fn is not None:
                 anc_fn_txt = re.sub(r"\s+", " ", anc_fn.text().strip())
                 if re.match(
-                    r"^(?:(?:test\s*\.\s*describe|describe|context|suite)(?:\s*\.\s*(?:only|serial|parallel|concurrent|sequential))*\s*\.\s*(?:skip|todo|fixme)|xdescribe|xcontext|fdescribe\s*\.\s*(?:skip|todo|fixme))(?:\b|$)",
+                    r"^(?:"
+                    r"(?:test\s*\.\s*describe|describe|context|suite|fdescribe)"
+                    r"(?:\s*\.\s*(?:only|serial|parallel|concurrent|sequential|fails|shuffle))*"
+                    r"\s*\.\s*(?:skip|todo|fixme)"
+                    r"(?:\s*\.\s*(?:only|serial|parallel|concurrent|sequential|fails|shuffle|skip|todo|fixme))*"
+                    r"|xdescribe|xcontext"
+                    r")(?:\b|$)",
                     anc_fn_txt,
                 ):
                     return None
@@ -190,8 +210,12 @@ def extract_ts_test_call_title(c: Any) -> str | None:
     if first_arg is None:
         return None
     raw_arg = first_arg.text().strip()
-    if is_deno and any(re.search(r"\bignore\s*:\s*true\b", ch.text()) for ch in arg_children):
-        return None
+    if is_deno:
+        for ch in arg_children:
+            if ch.kind() == "object":
+                ign_val = _ts_object_pair_value(ch, "ignore")
+                if ign_val is not None and ign_val.text().strip() == "true":
+                    return None
     if (
         first_arg.kind() in ("string", "template_string")
         and len(raw_arg) >= 2
@@ -201,12 +225,33 @@ def extract_ts_test_call_title(c: Any) -> str | None:
         title = raw_arg[1:-1]
         return title if title else None
     if is_deno:
-        m_obj = re.search(r"""\bname\s*:\s*(['"`])(.*?)\1""", raw_arg)
-        if m_obj and m_obj.group(2):
-            return m_obj.group(2)
-        m_fn = re.search(r"\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)", raw_arg)
-        if m_fn and m_fn.group(1):
-            return m_fn.group(1)
+        if first_arg.kind() == "object":
+            name_val = _ts_object_pair_value(first_arg, "name")
+            if name_val is not None and name_val.kind() in ("string", "template_string"):
+                raw_name = name_val.text().strip()
+                if (
+                    len(raw_name) >= 2
+                    and raw_name[0] in ("'", '"', "`")
+                    and raw_name[-1] == raw_name[0]
+                    and raw_name[1:-1]
+                ):
+                    return raw_name[1:-1]
+            if len(arg_children) >= 2 and arg_children[1].kind() in (
+                "function_expression",
+                "function",
+                "generator_function",
+            ):
+                fn_name_node = arg_children[1].field("name")
+                if fn_name_node is not None and fn_name_node.text().strip():
+                    return fn_name_node.text().strip()
+        elif first_arg.kind() in ("function_expression", "function", "generator_function"):
+            fn_name_node = first_arg.field("name")
+            if fn_name_node is not None and fn_name_node.text().strip():
+                return fn_name_node.text().strip()
+        else:
+            m_fn = re.match(r"^(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)", raw_arg)
+            if m_fn and m_fn.group(1):
+                return m_fn.group(1)
     return None
 
 
@@ -329,13 +374,7 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
                                 re.IGNORECASE,
                             )
                         )
-                        or bool(
-                            re.search(
-                                r"(?:^|\[|,)\s*(?:method\s*:\s*)?(?:[\w.]+\.)?(?:Fact|Theory)(?:Attribute)?\s*\([^)]*\bSkip\s*=",
-                                d,
-                                re.IGNORECASE,
-                            )
-                        )
+                        or _has_csharp_xunit_skip_attr(d)
                     )
                 )
                 for d in dec_list
@@ -368,7 +407,7 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
                 or fname.endswith("_test")
                 or (fname.startswith("Test") and sg_lang != "python")
                 or (fname.startswith("test") and sg_lang != "python")
-                or (sg_lang == "rust" and bool(_RUST_TEST_ATTR_RE.search(full_text)))
+                or (sg_lang == "rust" and any(_RUST_TEST_ATTR_RE.search(d) for d in dec_list))
                 or is_java_kt_test_anno
                 or (
                     sg_lang == "csharp"

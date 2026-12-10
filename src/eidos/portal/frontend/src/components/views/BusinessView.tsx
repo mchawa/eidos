@@ -17,12 +17,14 @@ import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
 import { EntityMemoriesStrip } from "@/components/ui/EntityMemoriesStrip";
 import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
-import { requestSpecNavigation } from "@/lib/specNav";
+import { getSpecPathById } from "@/lib/specChunks";
+import { requestSpecNavigation, resolveRelativeSpecPath } from "@/lib/specNav";
 import {
   formatDisplayTitle,
   formatHumanProse,
   formatSeverity,
   formatStatus,
+  hasRealTestBinding,
   humanizeInvariantTitle,
   humanizeToken,
   resolveEntityTitle,
@@ -158,31 +160,35 @@ export function BusinessView({
     }
     const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
     if (lastConsumedBusinessKeyRef.current === key) return;
-    const pol = (policies || []).find((p) => p.id === initialSelectedId);
+    const targetUpper = initialSelectedId.toUpperCase();
+    const matchById = <T extends { id: string }>(items?: T[]): T | undefined =>
+      (items || []).find((x) => x.id === initialSelectedId) ??
+      (items || []).find((x) => Boolean(x.id) && x.id.toUpperCase() === targetUpper);
+    const pol = matchById(policies);
     if (pol) {
       lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "policy", item: pol });
       return;
     }
-    const dom = (domains || []).find((d) => d.id === initialSelectedId);
+    const dom = matchById(domains);
     if (dom) {
       lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "domain", item: dom });
       return;
     }
-    const cap = (capabilities || []).find((c) => c.id === initialSelectedId);
+    const cap = matchById(capabilities);
     if (cap) {
       lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "capability", item: cap });
       return;
     }
-    const per = (personas || []).find((p) => p.id === initialSelectedId);
+    const per = matchById(personas);
     if (per) {
       lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "persona", item: per });
       return;
     }
-    const inv = (invariants || []).find((i) => i.id === initialSelectedId);
+    const inv = matchById(invariants);
     if (inv) {
       lastConsumedBusinessKeyRef.current = key;
       setSelectedEntity({ type: "invariant", item: inv });
@@ -236,10 +242,12 @@ export function BusinessView({
     );
   }, [policies, query]);
 
-  const filteredDomainEntries = React.useMemo(() => {
-    return domains.reduce<Array<{ domain: SpecDomain; capabilities: SpecCapability[] }>>(
+  const { filteredDomainEntries, orphanCapabilities } = React.useMemo(() => {
+    const ownedCapIds = new Set<string>();
+    const entries = domains.reduce<Array<{ domain: SpecDomain; capabilities: SpecCapability[] }>>(
       (acc, dom) => {
         const ownedCaps = capabilities.filter((c) => domainOwnsCapability(dom, c));
+        ownedCaps.forEach((c) => ownedCapIds.add(c.id));
         if (!query) {
           acc.push({ domain: dom, capabilities: ownedCaps });
           return acc;
@@ -256,6 +264,10 @@ export function BusinessView({
       },
       []
     );
+    const orphans = capabilities.filter(
+      (c) => !ownedCapIds.has(c.id) && (!query || capabilityMatchesQuery(c, query))
+    );
+    return { filteredDomainEntries: entries, orphanCapabilities: orphans };
   }, [domains, capabilities, query]);
 
   const filteredPersonas = React.useMemo(() => {
@@ -294,7 +306,12 @@ export function BusinessView({
       case "domain":
         return `${humanizeToken(selectedEntity.item.classification || "Core")} Domain`;
       case "capability":
-        return resolveEntityTitle(selectedEntity.item.domain, labelIndex, "Product Capability");
+        return resolveEntityTitle(
+          selectedEntity.item.domain,
+          labelIndex,
+          "Product Capability",
+          selectedEntity.item.path || getSpecPathById(selectedEntity.item.id, data.specs)
+        );
       case "policy":
         return `${humanizeToken(selectedEntity.item.category)} Policy`;
       case "persona":
@@ -302,7 +319,7 @@ export function BusinessView({
       case "invariant":
         return selectedEntity.item.source_title || humanizeToken(selectedEntity.item.category);
     }
-  }, [selectedEntity, labelIndex]);
+  }, [selectedEntity, labelIndex, data.specs]);
 
   return (
     <div className="space-y-8 animate-in fade-in duration-200">
@@ -504,6 +521,66 @@ export function BusinessView({
                 </div>
               );
             })}
+            {orphanCapabilities.length > 0 && (
+              <div id="businessOrphanCapabilities" className="py-5 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0 flex-1 max-w-3xl">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-bold text-foreground">
+                        Other Capabilities
+                      </span>
+                      <Badge variant="outline" className="text-[10px] font-semibold">
+                        Unassigned ({orphanCapabilities.length})
+                      </Badge>
+                    </div>
+                    <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                      Capabilities not linked to a defined product domain.
+                    </p>
+                  </div>
+                </div>
+                <div className="pl-4 border-l-2 border-border/60 divide-y divide-border/50">
+                  {orphanCapabilities.map((cap) => {
+                    const capInvariants = cap.invariants || cap.technical?.invariants || [];
+                    return (
+                      <button
+                        key={cap.id}
+                        type="button"
+                        onClick={() => setSelectedEntity({ type: "capability", item: cap })}
+                        className="w-full py-2.5 px-2 -mx-2 rounded-lg hover:bg-muted/40 transition-colors cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left group"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Layers className="h-3.5 w-3.5 text-emerald-500 shrink-0" aria-hidden="true" />
+                            <span className="text-xs sm:text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
+                              {formatDisplayTitle(cap.title, cap.id)}
+                            </span>
+                            {cap.status && (
+                              <Badge variant="outline" className="text-[10px] py-0">
+                                {formatStatus(cap.status)}
+                              </Badge>
+                            )}
+                          </div>
+                          {cap.summary && (
+                            <p className="text-xs text-muted-foreground line-clamp-1 pl-5.5">
+                              {cap.summary}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0 pl-5.5 sm:pl-0 text-[11px]">
+                          {capInvariants.length > 0 && (
+                            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                              <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              {capInvariants.length} {capInvariants.length === 1 ? "rule" : "rules"}
+                            </span>
+                          )}
+                          <ArrowRight className="h-3.5 w-3.5 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all" aria-hidden="true" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -689,7 +766,7 @@ export function BusinessView({
                       {inv.source_title || "—"}
                     </td>
                     <td className="py-2.5 px-3 align-top whitespace-nowrap">
-                      {inv.test_binding && inv.test_binding !== "N/A" ? (
+                      {hasRealTestBinding(inv.test_binding) ? (
                         <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium text-[11px]">
                           <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                           Test Verified
@@ -759,7 +836,7 @@ export function BusinessView({
                             <span className="font-semibold text-foreground">
                               {humanizeInvariantTitle(inv as SpecInvariant)}
                             </span>
-                            {inv.test_binding && (
+                            {hasRealTestBinding(inv.test_binding) && (
                               <span className="text-[11px] text-emerald-500 font-medium">
                                 Test Verified
                               </span>
@@ -806,6 +883,10 @@ export function BusinessView({
 
                 <DrawerSpecDocumentSection
                   specId={selectedEntity.item.id}
+                  sourcePath={
+                    selectedEntity.item.path ||
+                    getSpecPathById(selectedEntity.item.id, data.specs)
+                  }
                   content={selectedEntity.item.body}
                   heading="Policy Specification"
                 />
@@ -906,6 +987,10 @@ export function BusinessView({
 
                 <DrawerSpecDocumentSection
                   specId={selectedEntity.item.id}
+                  sourcePath={
+                    selectedEntity.item.path ||
+                    getSpecPathById(selectedEntity.item.id, data.specs)
+                  }
                   content={selectedEntity.item.body}
                   heading="Domain Specification"
                   className="pt-2 border-t border-border/60"
@@ -914,7 +999,11 @@ export function BusinessView({
             )}
 
             {/* CAPABILITY DETAIL DRAWER */}
-            {selectedEntity.type === "capability" && (
+            {selectedEntity.type === "capability" && (() => {
+              const capSourcePath =
+                selectedEntity.item.path ||
+                getSpecPathById(selectedEntity.item.id, data.specs);
+              return (
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/60">
                   <div className="flex flex-wrap items-center gap-2">
@@ -923,12 +1012,22 @@ export function BusinessView({
                       <button
                         type="button"
                         onClick={() => {
-                          const dom = domainsById.get(selectedEntity.item.domain);
+                          const relDom = capSourcePath
+                            ? resolveRelativeSpecPath(selectedEntity.item.domain, capSourcePath)
+                            : null;
+                          const dom =
+                            domainsById.get(selectedEntity.item.domain) ||
+                            (relDom ? domainsById.get(relDom) : undefined);
                           if (dom) setSelectedEntity({ type: "domain", item: dom });
                         }}
                         className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 hover:bg-primary/20 transition-colors cursor-pointer"
                       >
-                        {resolveEntityTitle(selectedEntity.item.domain, labelIndex)}
+                        {resolveEntityTitle(
+                          selectedEntity.item.domain,
+                          labelIndex,
+                          undefined,
+                          capSourcePath
+                        )}
                       </button>
                     )}
                     {selectedEntity.item.status && (
@@ -980,7 +1079,7 @@ export function BusinessView({
                                   <span className="font-semibold text-foreground">
                                     {humanizeInvariantTitle(inv as SpecInvariant)}
                                   </span>
-                                  {inv.test_binding && inv.test_binding !== "N/A" && (
+                                  {hasRealTestBinding(inv.test_binding) && (
                                     <span className="text-[10px] text-emerald-500 font-medium shrink-0">
                                       Test Verified
                                     </span>
@@ -1012,11 +1111,14 @@ export function BusinessView({
                                     type="button"
                                     onClick={() => {
                                       setSelectedEntity(null);
-                                      requestSpecNavigation(String(ctr));
+                                      requestSpecNavigation(
+                                        String(ctr),
+                                        capSourcePath ? { sourcePath: capSourcePath } : undefined
+                                      );
                                     }}
                                     className="text-[11px] px-2 py-0.5 rounded bg-muted/60 hover:bg-primary/15 text-primary font-medium cursor-pointer"
                                   >
-                                    {resolveEntityTitle(String(ctr), labelIndex)}
+                                    {resolveEntityTitle(String(ctr), labelIndex, undefined, capSourcePath)}
                                   </button>
                                 ))}
                               </div>
@@ -1030,11 +1132,14 @@ export function BusinessView({
                                     type="button"
                                     onClick={() => {
                                       setSelectedEntity(null);
-                                      requestSpecNavigation(String(c));
+                                      requestSpecNavigation(
+                                        String(c),
+                                        capSourcePath ? { sourcePath: capSourcePath } : undefined
+                                      );
                                     }}
                                     className="text-[11px] px-2 py-0.5 rounded bg-muted/60 hover:bg-primary/15 text-primary font-medium cursor-pointer"
                                   >
-                                    {resolveEntityTitle(String(c), labelIndex)}
+                                    {resolveEntityTitle(String(c), labelIndex, undefined, capSourcePath)}
                                   </button>
                                 ))}
                               </div>
@@ -1048,11 +1153,14 @@ export function BusinessView({
                                     type="button"
                                     onClick={() => {
                                       setSelectedEntity(null);
-                                      requestSpecNavigation(String(c));
+                                      requestSpecNavigation(
+                                        String(c),
+                                        capSourcePath ? { sourcePath: capSourcePath } : undefined
+                                      );
                                     }}
                                     className="text-[11px] px-2 py-0.5 rounded bg-muted/60 hover:bg-primary/15 text-foreground font-medium cursor-pointer"
                                   >
-                                    {resolveEntityTitle(String(c), labelIndex)}
+                                    {resolveEntityTitle(String(c), labelIndex, undefined, capSourcePath)}
                                   </button>
                                 ))}
                               </div>
@@ -1071,7 +1179,7 @@ export function BusinessView({
                                       }}
                                       className="px-2 py-0.5 rounded text-[11px] font-medium bg-purple-500/10 text-purple-500 dark:text-purple-400 hover:bg-purple-500/20 cursor-pointer"
                                     >
-                                      {persona ? formatDisplayTitle(persona.title, persona.id) : resolveEntityTitle(pRef, labelIndex)}
+                                      {persona ? formatDisplayTitle(persona.title, persona.id) : resolveEntityTitle(pRef, labelIndex, undefined, capSourcePath)}
                                     </button>
                                   );
                                 })}
@@ -1091,7 +1199,7 @@ export function BusinessView({
                                       }}
                                       className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-500 dark:text-blue-400 hover:bg-blue-500/20 cursor-pointer"
                                     >
-                                      {policy ? formatDisplayTitle(policy.title, policy.id) : resolveEntityTitle(pRef, labelIndex)}
+                                      {policy ? formatDisplayTitle(policy.title, policy.id) : resolveEntityTitle(pRef, labelIndex, undefined, capSourcePath)}
                                     </button>
                                   );
                                 })}
@@ -1112,11 +1220,13 @@ export function BusinessView({
 
                 <DrawerSpecDocumentSection
                   specId={selectedEntity.item.id}
+                  sourcePath={capSourcePath}
                   content={selectedEntity.item.body}
                   heading="Capability Specification"
                 />
               </div>
-            )}
+              );
+            })()}
 
             {/* PERSONA DETAIL DRAWER */}
             {selectedEntity.type === "persona" && (
@@ -1169,6 +1279,10 @@ export function BusinessView({
 
                 <DrawerSpecDocumentSection
                   specId={selectedEntity.item.id}
+                  sourcePath={
+                    selectedEntity.item.path ||
+                    getSpecPathById(selectedEntity.item.id, data.specs)
+                  }
                   content={selectedEntity.item.body}
                   heading="Persona Profile"
                 />
@@ -1186,7 +1300,7 @@ export function BusinessView({
                   {selectedEntity.item.severity && (
                     <Badge variant="warning">{formatSeverity(selectedEntity.item.severity)}</Badge>
                   )}
-                  {selectedEntity.item.test_binding && selectedEntity.item.test_binding !== "N/A" && (
+                  {hasRealTestBinding(selectedEntity.item.test_binding) && (
                     <Badge variant="success">Test Verified</Badge>
                   )}
                 </div>

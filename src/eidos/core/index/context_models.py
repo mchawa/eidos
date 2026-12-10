@@ -961,105 +961,188 @@ class TieredContextSlice(ArchitecturalContextSlice):
         self.__dict__.pop("_json_char_lb", None)
         self.__dict__.pop("_md_ok", None)
 
+    @staticmethod
+    def _json_array_item_bytes_ub(proj: dict[str, Any]) -> int:
+        """Exact upper bound on UTF-8 JSON bytes removed when ``proj`` is popped from a top-level ``to_dict()`` array."""
+        dumped = orjson.dumps(proj, option=orjson.OPT_INDENT_2)
+        # Inside a top-level array formatted with OPT_INDENT_2, every line gains 4 spaces of indentation,
+        # plus ",\n" between items (or "\n" + "\n  " when the last item collapses "[\n...\n  ]" to "[]").
+        return len(dumped) + 4 * (dumped.count(b"\n") + 1) + 8
+
     def _item_md_and_json_upper_bounds(
         self, lst: list[dict[str, Any]], item: dict[str, Any], idx: int
     ) -> tuple[int, int]:
         cid = str(item.get("id", "") or "")
         id_len = len(cid)
+        norm_idx = idx if idx >= 0 else len(lst)
         if lst is self.invariants:
             raw_rule = str(item.get("rule", "") or "")
             rule_len = min(len(raw_rule), 120) if self._compact_prose else len(raw_rule)
             tb = str(item.get("test_binding") or "")
             tb_len = len(tb) if tb and tb != "None" else 0
-            pe_len = 0 if self._compact_prose else len(str(item.get("source_id") or ""))
-            md_ub = id_len + rule_len + (tb_len + 20 if tb_len else 0) + 32
-            json_ub = id_len + rule_len + tb_len + pe_len + 135
+            md_ub = id_len + rule_len + (tb_len + 24 if tb_len else 0) + 56
+            json_ub = self._json_array_item_bytes_ub(self._project_invariant(item))
             return md_ub, json_ub
         if lst is self.capabilities:
-            proj_cap = self._project_capability(item, idx if idx >= 0 else len(lst))
-            cap_ub = len(orjson.dumps(proj_cap, option=orjson.OPT_INDENT_2)) + 48
-            return cap_ub + 32, cap_ub
+            proj_cap = self._project_capability(item, norm_idx)
+            json_ub = self._json_array_item_bytes_ub(proj_cap)
+            extra_md = 64
+            if self.tier == "deep" and not self._compact_metadata:
+                raw_biz = item.get("business")
+                if isinstance(raw_biz, dict):
+                    personas = [str(p) for p in (raw_biz.get("personas") or []) if p]
+                    if len(personas) > 10:
+                        extra_md += sum(len(p) + 4 for p in personas[10:])
+                raw_exp = item.get("experience")
+                if isinstance(raw_exp, dict):
+                    for k in ("clients", "design_systems", "screens", "flows", "ui_components"):
+                        vals = [str(x) for x in (raw_exp.get(k) or []) if x]
+                        if len(vals) > 10:
+                            extra_md += sum(len(x) + 4 for x in vals[10:])
+            return json_ub + extra_md, json_ub
         if lst is self.policies:
             proj_pol = self._project_policy(item)
-            pol_ub = len(orjson.dumps(proj_pol, option=orjson.OPT_INDENT_2)) + 32
-            return pol_ub, pol_ub
+            json_ub = self._json_array_item_bytes_ub(proj_pol)
+            md_ub = max(
+                json_ub,
+                id_len + len(str(item.get("title", "") or cid)) + len(str(item.get("severity", "") or "")) + 32,
+            )
+            return md_ub, json_ub
         if lst is self.memories:
             proj_mem = self._project_memory(item)
-            mem_ub = len(orjson.dumps(proj_mem, option=orjson.OPT_INDENT_2)) + 48
-            return mem_ub, mem_ub
+            json_ub = self._json_array_item_bytes_ub(proj_mem)
+            return json_ub + 64, json_ub
         if lst is self.contracts:
             title_len = len(str(item.get("title", "") or cid))
             prot_len = len(str(item.get("protocol", "") or "standard"))
             cnt_len = len(str(item.get("container", "") or "N/A"))
             path_len = len(str(item.get("file_path") or item.get("specification_file") or ""))
-            return id_len + title_len + prot_len + cnt_len + path_len + 60, (
-                id_len + title_len + prot_len + cnt_len + path_len + 125
-            )
+            md_ub = id_len + title_len + prot_len + cnt_len + path_len + 80
+            json_ub = self._json_array_item_bytes_ub(self._project_contract(item))
+            return md_ub, json_ub
         invs_len = 0
         raw_invs = item.get("invariants")
-        if isinstance(raw_invs, list) and raw_invs:
-            invs_len = 56
+        if self.tier in ("guardrails", "deep") and isinstance(raw_invs, list) and raw_invs:
+            invs_len = 64
             for inv in raw_invs:
                 if isinstance(inv, dict):
                     irule = str(inv.get("rule", "") or "")
-                    irule_len = min(len(irule), 123) if self._compact_prose else len(irule)
-                    invs_len += len(str(inv.get("id", "") or "")) + irule_len + 16
-        if self._compact_decisions and (idx > 0 or (idx < 0 and len(lst) >= 1)):
-            title_len = len(str(item.get("title", "") or cid))
-            raw_sp = item.get("source_path", "")
-            sp_len = sum(len(str(x)) + 2 for x in raw_sp) if isinstance(raw_sp, list) else len(str(raw_sp or ""))
-            fp_len = len(str(item.get("file_path", "") or ""))
-            dom_len = len(str(item.get("domain", "") or ""))
-            dom_path_len = len(str(item.get("domain_path", "") or ""))
-            cnt_meta_len = (
-                len(str(item.get("container", "") or ""))
-                + len(str(item.get("container_type", "") or ""))
-                + len(str(item.get("runtime", "") or ""))
-                + len(str(item.get("status", "") or ""))
-            )
-            raw_design = item.get("design")
-            design_len = len(orjson.dumps(raw_design)) + 32 if raw_design else 0
-            raw_ctrs = item.get("contracts")
-            ctrs_len = len(orjson.dumps(raw_ctrs)) + 80 if raw_ctrs else 0
-            base_ub = id_len + title_len + sp_len + fp_len + dom_len + dom_path_len + cnt_meta_len + design_len
-            return base_ub + ctrs_len + invs_len + 180, base_ub + ctrs_len + invs_len + 280
-        proj = self._project_component(item, idx if idx >= 0 else len(lst))
-        comp_ub = len(orjson.dumps(proj, option=orjson.OPT_INDENT_2)) + 64
-        extra_md_invs = invs_len if ("invariants" not in proj and invs_len > 0) else 0
-        return comp_ub + extra_md_invs, comp_ub
+                    irule_len = min(len(irule), 120) if self._compact_prose else len(irule)
+                    invs_len += len(str(inv.get("id", "") or "")) + irule_len + 24
+        proj = self._project_component(item, norm_idx)
+        json_ub = self._json_array_item_bytes_ub(proj)
+        raw_sp = item.get("source_path", "")
+        pkg_len = sum(len(str(x)) + 2 for x in raw_sp) if isinstance(raw_sp, list) else len(str(raw_sp or ""))
+        title_len = len(str(item.get("title", "") or cid))
+        fp_len = len(str(item.get("file_path") or ""))
+        dom_len = len(str(item.get("domain") or ""))
+        dom_path_len = len(str(item.get("domain_path") or ""))
+        cnt_len = len(str(item.get("container") or "N/A"))
+        ctype_len = len(str(item.get("container_type") or "service"))
+        rt_len = len(str(item.get("runtime") or "N/A"))
+        stat_len = len(str(item.get("status") or ""))
+        md_ub = (
+            id_len
+            + title_len
+            + pkg_len
+            + cnt_len
+            + ctype_len
+            + rt_len
+            + (fp_len + 32 if fp_len else 0)
+            + (dom_len + 24 if dom_len else 0)
+            + (dom_path_len + 32 if (self.tier in ("guardrails", "deep") and dom_path_len) else 0)
+            + (stat_len + 32 if (self.tier == "deep" and stat_len) else 0)
+            + invs_len
+            + 128
+        )
+        if self.tier in ("guardrails", "deep"):
+            if item.get("design"):
+                md_ub += len(orjson.dumps(item["design"])) + 64
+            if item.get("contracts"):
+                md_ub += len(orjson.dumps(item["contracts"])) + 80
+        is_secondary = self._is_secondary_dependency(cid)
+        if (
+            not is_secondary
+            and (not self._compact_decisions or norm_idx == 0)
+            and not (self.tier != "deep" and len(self.components) > 4)
+        ):
+            decisions = collect_component_decisions(item)
+            if decisions and not (self.tier == "anchor" and self._drop_anchor_decisions):
+                heavy_primary_guardrails = (
+                    self.tier == "guardrails"
+                    and self._compact_primary_decisions
+                    and norm_idx == 0
+                    and len(decisions) > 3
+                )
+                compact_decs = (
+                    (self.tier == "guardrails" and norm_idx > 0)
+                    or (self._compact_prose and norm_idx > 0)
+                    or self._compact_decisions
+                )
+                compact_tail = (
+                    self._compact_primary_decisions
+                    and norm_idx == 0
+                    and not compact_decs
+                    and (self.tier != "deep" or len(decisions) > 3)
+                )
+                if self.tier == "anchor" and self._compact_decisions:
+                    max_dec_items: int | None = 1
+                elif self.tier == "guardrails" and self._compact_prose and norm_idx > 0:
+                    max_dec_items = 1
+                elif (
+                    self.tier == "guardrails" and self._compact_decisions and norm_idx == 0
+                ) or heavy_primary_guardrails:
+                    max_dec_items = 2
+                elif self.tier == "guardrails" and self._compact_primary_decisions and norm_idx == 0:
+                    max_dec_items = 3
+                elif self.tier == "deep" and self._compact_primary_decisions and norm_idx == 0 and len(decisions) > 7:
+                    max_dec_items = 7
+                else:
+                    max_dec_items = None
+                dec_lines = format_decisions_markdown(
+                    decisions,
+                    tier=self.tier,
+                    compact=compact_decs,
+                    compact_tail=compact_tail,
+                    compact_prose=self._compact_prose,
+                    max_items=max_dec_items,
+                )
+                md_ub += sum(len(ln) + 1 for ln in dec_lines) + 8
+        return md_ub, json_ub
 
     def _pop_item(self, lst: list[dict[str, Any]], idx: int = -1) -> None:
         norm_idx = len(lst) + idx if idx < 0 else idx
         item = lst.pop(idx)
-        if lst is self.memories and not self.memories:
-            self._invalidate_budget_cache()
-            return
-        if lst is self.capabilities and norm_idx == 0 and self.capabilities:
-            self._invalidate_budget_cache()
-            return
-        if lst is self.components and (
-            (0 <= norm_idx < 2 and norm_idx < len(self.components))
-            or (len(self.components) == 4 and self.tier != "deep")
-            or (
-                len(self.components) == 3
-                and any(self._is_secondary_dependency(c.get("id", "")) for c in self.components)
-            )
-        ):
-            self._invalidate_budget_cache()
-            return
         eid = str(item.get("id", "") or "")
+        if (
+            (lst is self.memories and not self.memories)
+            or (lst is self.capabilities and norm_idx == 0 and self.capabilities)
+            or (lst is self.components and (0 <= norm_idx < 2 or len(self.components) in (3, 4)))
+        ):
+            if eid and not eid.startswith(self._EXPANDED_REASON_PREFIXES):
+                self.matched_reasons.pop(eid, None)
+            if eid:
+                self.provenance_tags.pop(eid, None)
+            self._invalidate_budget_cache()
+            return
+        md_ub, json_ub = self._item_md_and_json_upper_bounds(lst, item, norm_idx)
         reason_ub = 0
         prov_md_ub = 0
         if eid and not eid.startswith(self._EXPANDED_REASON_PREFIXES):
             removed_reasons = self.matched_reasons.pop(eid, None)
             if removed_reasons:
-                reason_ub = len(eid) + sum(len(str(r)) + 12 for r in removed_reasons) + 24
+                dumped_r = orjson.dumps({eid: removed_reasons}, option=orjson.OPT_INDENT_2)
+                reason_ub = len(dumped_r) + 2 * (dumped_r.count(b"\n") + 1) + 8
         removed_ptag = self.provenance_tags.pop(eid, None) if eid else None
         if removed_ptag:
-            ev_len = len(str(removed_ptag.get("evidence") or ""))
-            reason_ub += len(eid) + ev_len + 96
-            prov_md_ub = 56
-        md_ub, json_ub = self._item_md_and_json_upper_bounds(lst, item, idx)
+            dumped_p = orjson.dumps({eid: removed_ptag}, option=orjson.OPT_INDENT_2)
+            reason_ub += len(dumped_p) + 2 * (dumped_p.count(b"\n") + 1) + 8
+            prov_md_ub = (
+                len(str(removed_ptag.get("provenance") or ""))
+                + len(str(removed_ptag.get("confidence") or ""))
+                + len(str(removed_ptag.get("evidence") or ""))
+                + 64
+            )
         md_ub += prov_md_ub
         json_ub += reason_ub
         md_lb = self.__dict__.get("_md_char_lb", 0)

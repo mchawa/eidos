@@ -34,8 +34,11 @@ from eidos.core.index.storage import (
 from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     discover_container_package_paths,
+    discover_nested_subproject_prefixes,
     discover_polyglot_test_files,
+    is_generated_or_vendored,
     is_test_binding_path_allowed,
+    parse_test_binding,
 )
 
 
@@ -174,6 +177,8 @@ def _load_or_update_test_binding_cache(
     eidos_dir: Path | None = None,
     *,
     repo_config: EidosConfig | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> dict[str, _CachedTestFile]:
     """Stat polyglot test files and load or incrementally update test_binding_cache in eidos/.cache/index.db."""
     root = repo_root.resolve()
@@ -199,13 +204,26 @@ def _load_or_update_test_binding_cache(
     if effective_eidos.exists():
         cached_rows = load_test_binding_cache(db_path)
 
-    discovered: list[tuple[str, Path, int]] = []
-    for rel_norm, file_path in discover_polyglot_test_files(
+    raw_discovered = discover_polyglot_test_files(
         root,
         eidos_dir=effective_eidos,
         package_paths=pkg_paths,
         repo_config=cfg,
-    ).items():
+    )
+    if raw_discovered and (git_repo_root is not None or source_ref is not None):
+        ignored_attrs = is_generated_or_vendored(
+            root,
+            list(raw_discovered.keys()),
+            git_repo_root=git_repo_root,
+            source_ref=source_ref,
+        )
+        if ignored_attrs:
+            raw_discovered = {
+                rel_norm: file_path for rel_norm, file_path in raw_discovered.items() if rel_norm not in ignored_attrs
+            }
+
+    discovered: list[tuple[str, Path, int]] = []
+    for rel_norm, file_path in raw_discovered.items():
         try:
             mtime_ns = file_path.stat().st_mtime_ns
         except OSError:
@@ -332,7 +350,9 @@ def _verify_single_invariant(
     inv_to_test_funcs: dict[str, list[str]],
     ast_idx: Any = None,
     *,
+    eidos_dir: Path | None = None,
     repo_config: EidosConfig | None = None,
+    nested_prefixes: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Strictly verify static invariant coverage against test_binding (file::func or file) or test suite."""
     uses_cached_entries = (
@@ -341,12 +361,18 @@ def _verify_single_invariant(
     pattern: re.Pattern[str] | None = None
 
     if tb:
-        parts = [p.strip() for p in tb.split("::") if p.strip()]
-        if not parts:
+        parsed_tb = parse_test_binding(tb, allow_bare_file=True)
+        if parsed_tb is None:
             return []
-        tb_file = parts[0].replace("\\", "/")
-        tb_func = "::".join(parts[1:]) if len(parts) > 1 else None
-        allowed, tb_path = is_test_binding_path_allowed(tb_file, repo_root, repo_config=repo_config)
+        tb_file, tb_func_raw = parsed_tb
+        tb_func = tb_func_raw or None
+        allowed, tb_path = is_test_binding_path_allowed(
+            tb_file,
+            repo_root,
+            eidos_dir=eidos_dir,
+            repo_config=repo_config,
+            nested_prefixes=nested_prefixes,
+        )
         if not allowed or tb_path is None or not tb_path.exists():
             return []
 
@@ -481,6 +507,8 @@ def detect_orphan_invariants(
     *,
     cached_tests: dict[str, _CachedTestFile] | None = None,
     repo_config: EidosConfig | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> list[tuple[str, str]]:
     """Find INV-* tokens referenced in tests that do not exist in any living specification."""
     from eidos.core.index.ast_indexer import get_ast_indexer
@@ -495,6 +523,8 @@ def detect_orphan_invariants(
                 repo_root,
                 eidos_dir=eidos_dir,
                 repo_config=repo_config,
+                git_repo_root=git_repo_root,
+                source_ref=source_ref,
             )
         for tpath, entry in sorted(cached_tests.items()):
             qualified_invs_by_suffix: dict[str, set[str]] = {}
@@ -562,6 +592,8 @@ def extract_invariants_and_verify(
     *,
     cached_tests: dict[str, _CachedTestFile] | None = None,
     repo_config: EidosConfig | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> list[InvariantTrace]:
     """Extract all invariants declared in capabilities, policies, containers, and C4 components, and strictly verify static test bindings."""
     invariants: list[InvariantTrace] = []
@@ -570,12 +602,15 @@ def extract_invariants_and_verify(
         if repo_config is not None
         else load_repo_config_with_errors(eidos_dir=eidos_dir, repo_root=repo_root)[0]
     )
+    nested_prefixes = discover_nested_subproject_prefixes(repo_root, repo_config=eff_cfg)
 
     if cached_tests is None:
         cached_tests = _load_or_update_test_binding_cache(
             repo_root,
             eidos_dir=eidos_dir,
             repo_config=eff_cfg,
+            git_repo_root=git_repo_root,
+            source_ref=source_ref,
         )
 
     inv_to_test_funcs: dict[str, list[str]] = {}
@@ -600,7 +635,16 @@ def extract_invariants_and_verify(
         rule = (getattr(inv, "rule", None) or "") if not isinstance(inv, dict) else inv.get("rule", "")
         tb_norm = str(tb or "").strip().upper()
         is_pending_draft_tbd = doc_status in ("draft", "planned") and (not tb_norm or tb_norm == "TBD")
-        matching = _verify_single_invariant(iid, tb, repo_root, cached_tests, inv_to_test_funcs, repo_config=eff_cfg)
+        matching = _verify_single_invariant(
+            iid,
+            tb,
+            repo_root,
+            cached_tests,
+            inv_to_test_funcs,
+            eidos_dir=eidos_dir,
+            repo_config=eff_cfg,
+            nested_prefixes=nested_prefixes,
+        )
         invariants.append(
             InvariantTrace(
                 invariant_id=iid,

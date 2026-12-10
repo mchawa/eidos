@@ -123,10 +123,15 @@ class BaseAstIndexer(ABC):
                                     ),
                                     None,
                                 )
-                                if first_arg is not None:
+                                if first_arg is not None and first_arg.kind() in ("string", "template_string"):
                                     raw = first_arg.text().strip()
-                                    if raw.startswith(("'", '"', "`")) and len(raw) >= 2:
-                                        _add(raw.strip("'\"`"))
+                                    if (
+                                        len(raw) >= 2
+                                        and raw[0] in ("'", '"', "`")
+                                        and raw[-1] == raw[0]
+                                        and not (first_arg.kind() == "template_string" and "${" in raw)
+                                    ):
+                                        _add(raw[1:-1])
                 return imports
 
             if suffix == ".go":

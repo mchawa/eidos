@@ -20,6 +20,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
 import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
+import { getSpecPathById } from "@/lib/specChunks";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDeltaKind,
@@ -148,10 +149,10 @@ export function DeltasView({
   const [viewLayout, setViewLayout] = React.useState<"kanban" | "timeline">("timeline");
   const [appliedVisibleCount, setAppliedVisibleCount] = React.useState<number>(PAGE_SIZE);
 
-  const handleEntityPillClick = (entityId: string) => {
+  const handleEntityPillClick = (entityId: string, sourcePath?: string) => {
     setSelectedDelta(null);
     onClearSelectedDelta?.();
-    requestSpecNavigation(entityId);
+    requestSpecNavigation(entityId, sourcePath ? { sourcePath } : undefined);
   };
 
   React.useEffect(() => {
@@ -595,8 +596,15 @@ export function DeltasView({
                 </summary>
                 <div className="pt-2.5 pl-5 divide-y divide-border/50">
                   {(selectedDelta.mutations || []).map((m, i) => {
+                    const deltaSourcePath =
+                      selectedDelta.path || getSpecPathById(selectedDelta.id, data.specs);
                     const rawTarget = getMutationTarget(m);
-                    const targetTitle = resolveEntityTitle(rawTarget, labelIndex, "Target Item");
+                    const targetTitle = resolveEntityTitle(
+                      rawTarget,
+                      labelIndex,
+                      "Target Item",
+                      deltaSourcePath
+                    );
                     return (
                       <div key={i} className="py-2 first:pt-0 text-xs space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -605,7 +613,7 @@ export function DeltasView({
                           </span>
                           <button
                             type="button"
-                            onClick={() => handleEntityPillClick(rawTarget)}
+                            onClick={() => handleEntityPillClick(rawTarget, deltaSourcePath)}
                             className="font-semibold text-foreground hover:text-primary hover:underline cursor-pointer text-left"
                           >
                             {targetTitle}
@@ -703,6 +711,51 @@ export function DeltasView({
                               ))}
                             </div>
                           )}
+                          {selectedDelta.blast_radius.impacted_design_systems && selectedDelta.blast_radius.impacted_design_systems.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-muted-foreground mr-1">Design Systems:</span>
+                              {selectedDelta.blast_radius.impacted_design_systems.map((ds: string, idx: number) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => handleEntityPillClick(ds)}
+                                  className="text-[11px] px-2 py-0.5 rounded bg-muted hover:bg-primary/15 text-foreground cursor-pointer"
+                                >
+                                  {resolveEntityTitle(ds, labelIndex)}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {selectedDelta.blast_radius.impacted_screens && selectedDelta.blast_radius.impacted_screens.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-muted-foreground mr-1">Screens:</span>
+                              {selectedDelta.blast_radius.impacted_screens.map((scr: string, idx: number) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => handleEntityPillClick(scr)}
+                                  className="text-[11px] px-2 py-0.5 rounded bg-muted hover:bg-primary/15 text-foreground cursor-pointer"
+                                >
+                                  {resolveEntityTitle(scr, labelIndex)}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {selectedDelta.blast_radius.impacted_personas && selectedDelta.blast_radius.impacted_personas.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-muted-foreground mr-1">Personas:</span>
+                              {selectedDelta.blast_radius.impacted_personas.map((per: string, idx: number) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => handleEntityPillClick(per)}
+                                  className="text-[11px] px-2 py-0.5 rounded bg-muted hover:bg-primary/15 text-foreground cursor-pointer"
+                                >
+                                  {resolveEntityTitle(per, labelIndex)}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                           {selectedDelta.blast_radius.invariants_to_enforce && selectedDelta.blast_radius.invariants_to_enforce.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1">
                               <span className="text-muted-foreground mr-1">Rules Verified:</span>
@@ -728,6 +781,7 @@ export function DeltasView({
             {/* Full Document */}
             <DrawerSpecDocumentSection
               specId={selectedDelta.id}
+              sourcePath={selectedDelta.path || getSpecPathById(selectedDelta.id, data.specs)}
               content={selectedDelta.body}
               heading="Full Proposal Document"
             />

@@ -20,6 +20,7 @@ import { Sheet } from "@/components/ui/sheet";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDisplayTitle,
+  hasRealTestBinding,
   humanizeInvariantTitle,
   resolveEntityTitle,
   resolvePrecomputedTitle,
@@ -62,16 +63,67 @@ export function HomeView({
   const advisoryWarnings = validation?.warnings || [];
   const invalidSpecs = (data.specs || []).filter((s) => s.is_valid === false);
 
+  const driftError = driftStatus?.error || "";
+  const driftChangedFiles = driftStatus?.changed_files || [];
+  const driftUnmappedFiles = driftStatus?.unmapped_files || [];
+  const driftUncoveredInvariants = driftStatus?.uncovered_invariants || [];
+  const driftOrphanInvariants = driftStatus?.orphan_invariants || [];
+  const driftRemediations = driftStatus?.remediation_suggestions || [];
+  const driftValidationErrors = driftStatus?.validation_errors || [];
+
   const driftClean = driftStatus
-    ? Boolean(driftStatus.is_clean && !driftStatus.drift_detected && !driftStatus.error)
+    ? Boolean(driftStatus.is_clean && !driftStatus.drift_detected && !driftError)
     : Boolean(overview.is_clean);
+  const hasLiveDriftIssue = Boolean(
+    driftStatus && (driftError || driftStatus.drift_detected || !driftStatus.is_clean)
+  );
+  const overallDiagnosticsClean = Boolean(overview.is_clean && !hasLiveDriftIssue);
   const driftImpactedFiles = Array.from(
-    new Set([
-      ...(driftStatus?.changed_files || []),
-      ...(driftStatus?.unmapped_files || []),
-    ])
+    new Set([...driftChangedFiles, ...driftUnmappedFiles])
   );
   const driftTouchedComponents = driftStatus?.touched_components || [];
+
+  const driftCardSummary = (() => {
+    if (driftError) {
+      return "Unable to complete the workspace sync check.";
+    }
+    if (!driftStatus) {
+      return overview.is_clean
+        ? "All documents and links are verified with zero issues."
+        : "Some documents or references require attention.";
+    }
+    if (driftClean) {
+      return "Source code, automated checks, and documentation are fully in sync.";
+    }
+    if (driftImpactedFiles.length > 0 && driftTouchedComponents.length > 0) {
+      return `${driftImpactedFiles.length} changed ${driftImpactedFiles.length === 1 ? "file" : "files"} across ${driftTouchedComponents.length} ${driftTouchedComponents.length === 1 ? "area" : "areas"} need documentation updates.`;
+    }
+    if (driftImpactedFiles.length > 0) {
+      const unmappedSuffix =
+        driftUnmappedFiles.length > 0 ? ` (${driftUnmappedFiles.length} unmapped)` : "";
+      return `${driftImpactedFiles.length} changed ${driftImpactedFiles.length === 1 ? "file" : "files"}${unmappedSuffix} ${driftImpactedFiles.length === 1 ? "needs" : "need"} documentation updates.`;
+    }
+    const issueParts: string[] = [];
+    if (driftUncoveredInvariants.length > 0) {
+      issueParts.push(
+        `${driftUncoveredInvariants.length} uncovered ${driftUncoveredInvariants.length === 1 ? "rule" : "rules"}`
+      );
+    }
+    if (driftOrphanInvariants.length > 0) {
+      issueParts.push(
+        `${driftOrphanInvariants.length} orphan ${driftOrphanInvariants.length === 1 ? "rule reference" : "rule references"}`
+      );
+    }
+    if (driftValidationErrors.length > 0) {
+      issueParts.push(
+        `${driftValidationErrors.length} validation ${driftValidationErrors.length === 1 ? "issue" : "issues"}`
+      );
+    }
+    if (issueParts.length > 0) {
+      return `${issueParts.join(", ")} detected in the live workspace check.`;
+    }
+    return "Live workspace updates are needed; open Details for remediation guidance.";
+  })();
 
   const metricCards = [
     {
@@ -196,17 +248,7 @@ export function HomeView({
                   </span>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground">
-                {driftStatus?.error
-                  ? "Unable to complete the workspace sync check."
-                  : driftStatus
-                  ? driftClean
-                    ? "Source code, automated checks, and documentation are fully in sync."
-                    : `${driftImpactedFiles.length} changed ${driftImpactedFiles.length === 1 ? "file" : "files"} across ${driftTouchedComponents.length} ${driftTouchedComponents.length === 1 ? "area" : "areas"} need documentation updates.`
-                  : overview.is_clean
-                  ? "All documents and links are verified with zero issues."
-                  : "Some documents or references require attention."}
-              </p>
+              <p className="text-xs text-muted-foreground">{driftCardSummary}</p>
               {driftTouchedComponents.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   {driftTouchedComponents.slice(0, 6).map((cid) => {
@@ -298,13 +340,28 @@ export function HomeView({
                   Deterministic repository coverage across source ownership, documented surfaces, contracts, and test-backed rules.
                 </p>
               </div>
-              <Badge variant={data.governance_health.validation.is_clean ? "success" : "warning"}>
-                {data.governance_health.validation.warning_count > 0
-                  ? `${data.governance_health.validation.warning_count} Advisory ${
-                      data.governance_health.validation.warning_count === 1 ? "Warning" : "Warnings"
-                    }`
-                  : "Zero Advisory Warnings"}
-              </Badge>
+              {(() => {
+                const v = data.governance_health.validation;
+                const hasBlockingErrors = !v.is_clean || v.error_count > 0;
+                const hasWarnings = v.warning_count > 0;
+                const badgeVariant = hasBlockingErrors
+                  ? "danger"
+                  : hasWarnings
+                  ? "warning"
+                  : "success";
+                const badgeLabel = hasBlockingErrors
+                  ? v.error_count > 0
+                    ? `${v.error_count} Validation ${v.error_count === 1 ? "Error" : "Errors"}${
+                        hasWarnings
+                          ? ` • ${v.warning_count} ${v.warning_count === 1 ? "Warning" : "Warnings"}`
+                          : ""
+                      }`
+                    : "Validation Failed"
+                  : hasWarnings
+                  ? `${v.warning_count} Advisory ${v.warning_count === 1 ? "Warning" : "Warnings"}`
+                  : "Zero Advisory Warnings";
+                return <Badge variant={badgeVariant}>{badgeLabel}</Badge>;
+              })()}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
               <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1">
@@ -569,7 +626,7 @@ export function HomeView({
                       {inv.rule}
                     </p>
                   </div>
-                  {inv.test_binding && inv.test_binding !== "N/A" && (
+                  {hasRealTestBinding(inv.test_binding) && (
                     <Badge
                       variant="outline"
                       className="text-[10px] text-emerald-500 border-emerald-500/30 shrink-0"
@@ -638,16 +695,22 @@ export function HomeView({
         <div className="space-y-4 text-xs">
           <div className="p-4 rounded-2xl border border-border/80 bg-muted/20 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              {overview.is_clean ? (
+              {driftError ? (
+                <AlertTriangle className="h-5 w-5 text-rose-500 shrink-0" />
+              ) : overallDiagnosticsClean ? (
                 <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0" />
               ) : (
                 <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0" />
               )}
               <div>
                 <p className="font-bold text-foreground">
-                  {overview.is_clean
+                  {driftError
+                    ? "Live Workspace Sync Check Failed"
+                    : overallDiagnosticsClean
                     ? "All Documents & Links Verified"
-                    : "Document or Link Attention Required"}
+                    : !overview.is_clean
+                    ? "Document or Link Attention Required"
+                    : "Live Workspace Drift Detected"}
                 </p>
                 <p className="text-muted-foreground">
                   {overview.valid_specs} of {overview.total_specs} documents verified •{" "}
@@ -655,13 +718,168 @@ export function HomeView({
                   {advisoryWarnings.length > 0
                     ? ` • ${advisoryWarnings.length} advisory ${advisoryWarnings.length === 1 ? "warning" : "warnings"}`
                     : ""}
+                  {driftStatus && !driftError && hasLiveDriftIssue
+                    ? ` • ${driftImpactedFiles.length} live changed ${driftImpactedFiles.length === 1 ? "file" : "files"}`
+                    : ""}
                 </p>
               </div>
             </div>
-            <Badge variant={overview.is_clean ? "success" : "warning"}>
-              {overview.is_clean ? "Healthy" : "Needs Attention"}
+            <Badge
+              variant={
+                driftError ? "danger" : overallDiagnosticsClean ? "success" : "warning"
+              }
+            >
+              {driftError
+                ? "Check Failed"
+                : overallDiagnosticsClean
+                ? "Healthy"
+                : !overview.is_clean
+                ? "Needs Attention"
+                : "Updates Needed"}
             </Badge>
           </div>
+
+          {driftError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 space-y-1"
+            >
+              <p className="font-bold text-rose-400 uppercase tracking-wider flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Live Drift Check Error
+              </p>
+              <p className="text-foreground break-words font-mono text-[11px]">{driftError}</p>
+            </div>
+          )}
+
+          {driftStatus && !driftError && (driftStatus.drift_detected || !driftStatus.is_clean) && (
+            <div id="liveDriftDiagnosticsSection" className="space-y-3">
+              {driftChangedFiles.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-bold text-amber-400 uppercase tracking-wider">
+                    Live Changed Files ({driftChangedFiles.length})
+                  </h4>
+                  <ul className="space-y-1">
+                    {driftChangedFiles.map((filePath) => (
+                      <li
+                        key={filePath}
+                        className="px-2.5 py-1.5 rounded-lg border border-border/60 bg-muted/20 font-mono text-[11px] text-foreground break-all"
+                      >
+                        {filePath}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {driftUnmappedFiles.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-bold text-rose-400 uppercase tracking-wider">
+                    Unmapped Source Files ({driftUnmappedFiles.length})
+                  </h4>
+                  <ul className="space-y-1">
+                    {driftUnmappedFiles.map((filePath) => (
+                      <li
+                        key={filePath}
+                        className="px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/5 font-mono text-[11px] text-foreground break-all"
+                      >
+                        {filePath}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {driftUncoveredInvariants.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-bold text-amber-400 uppercase tracking-wider">
+                    Uncovered Rules ({driftUncoveredInvariants.length})
+                  </h4>
+                  <div className="space-y-1">
+                    {driftUncoveredInvariants.map((invId) => {
+                      const invTitle = resolveEntityTitle(invId, labelIndex);
+                      return (
+                        <button
+                          key={invId}
+                          type="button"
+                          onClick={() => {
+                            setDiagnosticsOpen(false);
+                            requestSpecNavigation(invId);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/15 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <span className="font-medium text-foreground">{invTitle || invId}</span>
+                          {invTitle && invTitle !== invId && (
+                            <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                              {invId}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {driftOrphanInvariants.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-bold text-rose-400 uppercase tracking-wider">
+                    Orphan Rule References ({driftOrphanInvariants.length})
+                  </h4>
+                  <div className="space-y-1">
+                    {driftOrphanInvariants.map((entry, idx) => (
+                      <div
+                        key={`${entry.invariant_id}-${entry.test_id}-${idx}`}
+                        className="px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/5 space-y-0.5"
+                      >
+                        <p className="font-mono text-[11px] font-semibold text-rose-400">
+                          {entry.invariant_id}
+                        </p>
+                        <p className="font-mono text-[11px] text-muted-foreground break-all">
+                          {entry.test_id}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {driftStatus.validation_passed === false &&
+                driftValidationErrors.length > 0 &&
+                schemaErrorEntries.length === 0 && (
+                  <div className="space-y-1.5">
+                    <h4 className="font-bold text-rose-400 uppercase tracking-wider">
+                      Live Validation Errors ({driftValidationErrors.length})
+                    </h4>
+                    <ul className="space-y-1">
+                      {driftValidationErrors.map((errMsg, idx) => (
+                        <li
+                          key={idx}
+                          className="px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/5 text-foreground break-words"
+                        >
+                          {errMsg}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+              {driftRemediations.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-bold text-primary uppercase tracking-wider">
+                    Recommended Remediation ({driftRemediations.length})
+                  </h4>
+                  <ul className="list-disc pl-5 space-y-1 text-foreground">
+                    {driftRemediations.map((step, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {step}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
 
           {schemaErrorEntries.length > 0 && (
             <div className="space-y-2">
@@ -769,7 +987,7 @@ export function HomeView({
             </details>
           )}
 
-          {overview.is_clean && schemaErrorEntries.length === 0 && brokenRefs.length === 0 && (
+          {overallDiagnosticsClean && schemaErrorEntries.length === 0 && brokenRefs.length === 0 && (
             <div className="p-6 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 text-center space-y-1.5">
               <p className="font-semibold text-emerald-400">
                 Zero Validation Issues &amp; Zero Broken Links

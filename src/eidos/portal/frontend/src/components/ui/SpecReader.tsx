@@ -17,6 +17,7 @@ import {
   formatSeverity,
   formatSpecType,
   formatStatus,
+  hasRealTestBinding,
   humanizeInvariantTitle,
   humanizeToken,
   resolveEntityTitle,
@@ -50,7 +51,7 @@ export interface SpecReaderProps {
   breadcrumb?: string[];
   prevSpec?: SpecReaderNavLink | null;
   nextSpec?: SpecReaderNavLink | null;
-  onNavigateDoc?: (id: string) => void;
+  onNavigateDoc?: (id: string, sourcePath?: string) => void;
   hideHeaderTitle?: boolean;
 }
 
@@ -94,7 +95,7 @@ export function SpecReader({
           return {
             key: entry || `rule-${idx}`,
             id: entry,
-            title: resolveEntityTitle(entry, labelIndex, humanizeToken(entry)),
+            title: resolveEntityTitle(entry, labelIndex, humanizeToken(entry), spec.path),
             rule: "",
             category: undefined as string | undefined,
             severity: undefined as string | undefined,
@@ -115,14 +116,14 @@ export function SpecReader({
             rule: formatHumanProse(String(obj.rule || ""), labelIndex),
             category: obj.category ? String(obj.category) : undefined,
             severity: obj.severity ? String(obj.severity) : undefined,
-            verified: Boolean(obj.test_binding && obj.test_binding !== "N/A"),
+            verified: typeof obj.test_binding === "string" && hasRealTestBinding(obj.test_binding),
             isRefOnly: false,
           };
         }
         return null;
       })
       .filter((r): r is NonNullable<typeof r> => r !== null);
-  }, [rawInvariants, labelIndex]);
+  }, [rawInvariants, labelIndex, spec.path]);
 
   const rulesSectionId = React.useMemo(
     () =>
@@ -197,20 +198,28 @@ export function SpecReader({
     }
   };
 
-  const domainTitle = domainBinding ? resolveEntityTitle(String(domainBinding), labelIndex) : "";
-  const containerTitle = containerBinding ? resolveEntityTitle(String(containerBinding), labelIndex) : "";
+  const domainTitle = domainBinding
+    ? resolveEntityTitle(String(domainBinding), labelIndex, undefined, spec.path)
+    : "";
+  const containerTitle = containerBinding
+    ? resolveEntityTitle(String(containerBinding), labelIndex, undefined, spec.path)
+    : "";
   const displayTitle = formatDisplayTitle(spec.title, spec.id);
   const suppressTitle = hideHeaderTitle || isModal;
 
   const handleEntityNavigate = React.useCallback(
     (ref: string) => {
       if (onNavigateDoc) {
-        onNavigateDoc(ref);
+        if (spec.path) {
+          onNavigateDoc(ref, spec.path);
+        } else {
+          onNavigateDoc(ref);
+        }
       } else {
-        requestSpecNavigation(ref);
+        requestSpecNavigation(ref, spec.path ? { sourcePath: spec.path } : undefined);
       }
     },
-    [onNavigateDoc]
+    [onNavigateDoc, spec.path]
   );
 
   return (
@@ -302,6 +311,7 @@ export function SpecReader({
           ) : resolvedBody ? (
             <AsciiDocRenderer
               specId={spec.id}
+              sourcePath={spec.path}
               bodyChunk={spec.body_chunk}
               content={resolvedBody}
               title={displayTitle}

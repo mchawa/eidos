@@ -162,13 +162,13 @@ export function resolveSvgNodeId(nodeEl: Element, knownNodeIds: Set<string>): st
 
   const rawId = (nodeEl.getAttribute("id") || "").trim();
   if (rawId) {
-    // Strip Mermaid v11/v12 prefix `flowchart-` and trailing instance suffix `-<digits>`
-    const stripped = rawId.replace(/^flowchart-/, "").replace(/-\d+$/, "");
-    if (stripped && (knownNodeIds.size === 0 || knownNodeIds.has(stripped))) {
-      return stripped;
-    }
     if (knownNodeIds.has(rawId)) {
       return rawId;
+    }
+    // Strip Mermaid v11/v12 prefix `<uniqueId>-flowchart-` or `flowchart-` and trailing instance suffix `-<digits>`
+    const stripped = rawId.replace(/^(?:flowchart-|.*?-flowchart-)/, "").replace(/-\d+$/, "");
+    if (stripped && (knownNodeIds.size === 0 || knownNodeIds.has(stripped))) {
+      return stripped;
     }
     // Longest known node ID boundary match fallback
     const candidates = Array.from(knownNodeIds).sort((a, b) => b.length - a.length);
@@ -216,12 +216,12 @@ export function matchSvgEdgeEndpoints(
     }
   }
 
-  // 2. Mermaid v12 `data-id` / `id`: `L_<src>_<dst>_<n>` or `L-<src>-<dst>-<n>`
+  // 2. Mermaid v12 `data-id` / `id`: `L_<src>_<dst>_<n>`, `L-<src>-<dst>-<n>`, or `<uniqueId>-L_<src>_<dst>_<n>`
   const rawId = (edgeEl.getAttribute("data-id") || edgeEl.getAttribute("id") || "").trim();
-  const bodyMatch = /^L[_-](.+)[_-]\d+$/.exec(rawId);
+  const bodyMatch = /^(L[_-])(.+)[_-]\d+$/.exec(rawId) || /^.+-(L_)(.+)[_-]\d+$/.exec(rawId);
   if (bodyMatch) {
-    const body = bodyMatch[1];
-    const sep = rawId.startsWith("L_") ? "_" : "-";
+    const sep = bodyMatch[1] === "L_" ? "_" : "-";
+    const body = bodyMatch[2];
     const sortedKnown = Array.from(knownNodeIds).sort((a, b) => b.length - a.length);
     const matches: Array<{ source: string; target: string }> = [];
 
@@ -287,7 +287,39 @@ function queryEdgePaths(svgRoot: Element): Element[] {
 }
 
 function queryEdgeLabels(svgRoot: Element): Element[] {
-  return Array.from(svgRoot.querySelectorAll(".edgeLabels .edgeLabel, g.edgeLabel"));
+  const seen = new Set<Element>();
+  const ordered: Element[] = [];
+  svgRoot.querySelectorAll(".edgeLabels > g.edgeLabel, g.edgeLabel").forEach((el) => {
+    if (!seen.has(el) && !el.parentElement?.closest("g.edgeLabel")) {
+      seen.add(el);
+      ordered.push(el);
+    }
+  });
+  return ordered;
+}
+
+function resolveEdgeLabelDataId(labelEl: Element): string {
+  return (
+    labelEl.getAttribute("data-id") ||
+    labelEl.querySelector("g.label[data-id]")?.getAttribute("data-id") ||
+    labelEl.querySelector("[data-id]")?.getAttribute("data-id") ||
+    ""
+  ).trim();
+}
+
+function buildEdgeStateByDataId<T extends string>(
+  edgePaths: Element[],
+  edgeStates: T[]
+): Map<string, T> {
+  const map = new Map<string, T>();
+  edgePaths.forEach((edgeEl, idx) => {
+    const state = edgeStates[idx];
+    const dataId = (edgeEl.getAttribute("data-id") || "").trim();
+    const rawId = (edgeEl.getAttribute("id") || "").trim();
+    if (dataId) map.set(dataId, state);
+    if (rawId && rawId !== dataId) map.set(rawId, state);
+  });
+  return map;
 }
 
 /**
@@ -298,7 +330,7 @@ export function restoreC4SvgStyles(svgRoot: Element | null): void {
   if (!svgRoot) return;
 
   const styledNodes = svgRoot.querySelectorAll(
-    '.node, [data-c4-entity], [data-c4-highlight], [data-blast-hop], path[data-edge="true"], .edgePaths path.flowchart-link, path.flowchart-link, .edgeLabels .edgeLabel, g.edgeLabel, [data-c4-edge-state]'
+    '.node, [data-c4-entity], [data-c4-highlight], [data-blast-hop], path[data-edge="true"], .edgePaths path.flowchart-link, path.flowchart-link, .edgeLabels > g.edgeLabel, g.edgeLabel, [data-c4-edge-state]'
   );
 
   styledNodes.forEach((node) => {
@@ -451,16 +483,12 @@ export function applyC4ConnectionHighlight(
     }
   });
 
-  // 3. Style edge labels matching edge order (or matching data-id when present)
+  // 3. Style edge labels matching edge data-id (including Mermaid v12 child g.label[data-id]) or edge order
   const edgeLabels = queryEdgeLabels(svgRoot);
-  const edgeStateByDataId = new Map<string, "incoming" | "outgoing" | "dimmed">();
-  edgePaths.forEach((edgeEl, idx) => {
-    const did = edgeEl.getAttribute("data-id") || edgeEl.getAttribute("id");
-    if (did) edgeStateByDataId.set(did, edgeStates[idx]);
-  });
+  const edgeStateByDataId = buildEdgeStateByDataId(edgePaths, edgeStates);
 
   edgeLabels.forEach((labelEl, idx) => {
-    const labelDataId = labelEl.getAttribute("data-id") || "";
+    const labelDataId = resolveEdgeLabelDataId(labelEl);
     const state =
       (labelDataId && edgeStateByDataId.get(labelDataId)) ||
       edgeStates[idx] ||
@@ -516,8 +544,13 @@ export function applyC4BlastRadiusEdges(
   });
 
   const edgeLabels = queryEdgeLabels(svgRoot);
+  const edgeStateByDataId = buildEdgeStateByDataId(edgePaths, edgeStates);
   edgeLabels.forEach((labelEl, idx) => {
-    const state = edgeStates[idx] || "dimmed";
+    const labelDataId = resolveEdgeLabelDataId(labelEl);
+    const state =
+      (labelDataId && edgeStateByDataId.get(labelDataId)) ||
+      edgeStates[idx] ||
+      "dimmed";
     labelEl.setAttribute("data-c4-edge-state", state);
     if (state === "dimmed") {
       labelEl.classList.add("c4-edge-label-dimmed");

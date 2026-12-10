@@ -11,7 +11,7 @@ import {
 } from "@/lib/asciidoc";
 import { DocumentMermaidBlock } from "@/components/ui/DocumentMermaidBlock";
 import { requestSpecNavigation } from "@/lib/specNav";
-import { useResolvedSpecBody } from "@/lib/specChunks";
+import { getSpecPathById, useResolvedSpecBody } from "@/lib/specChunks";
 import {
   looksLikeRawEntityId,
   resolveEntityTitle,
@@ -24,6 +24,8 @@ export type { AsciiDocMermaidBlock, AsciiDocOutlineItem };
 export interface AsciiDocRendererProps {
   content: string;
   specId?: string;
+  /** Optional repo-relative path of the rendered specification, used to resolve relative `.adoc`/`.html` links. */
+  sourcePath?: string;
   bodyChunk?: string;
   className?: string;
   title?: string;
@@ -36,7 +38,7 @@ export interface AsciiDocRendererProps {
    * Invoked when the reader clicks an `xref:` / `<<SPEC-ID>>` / `link:*.adoc[]` reference to another
    * living specification. Defaults to broadcasting on the portal's spec-navigation event bus.
    */
-  onNavigateSpec?: (target: string) => void;
+  onNavigateSpec?: (target: string, sourcePath?: string) => void;
 }
 
 type RenderState =
@@ -90,6 +92,7 @@ function copyCodeFrom(button: HTMLElement) {
 export function AsciiDocRenderer({
   content,
   specId,
+  sourcePath,
   bodyChunk,
   className,
   measure = "prose",
@@ -102,6 +105,7 @@ export function AsciiDocRenderer({
     content,
     bodyChunk
   );
+  const effectiveSourcePath = sourcePath || getSpecPathById(specId);
   const labelIndex = useEntityLabels();
   const bodyRef = React.useRef<HTMLDivElement>(null);
   const [state, setState] = React.useState<RenderState>({ status: "loading" });
@@ -144,15 +148,22 @@ export function AsciiDocRenderer({
     const tpl = document.createElement("template");
     tpl.innerHTML = state.result.html;
     tpl.content.querySelectorAll<HTMLAnchorElement>("a[data-spec-ref]").forEach((a) => {
-      const ref = a.getAttribute("data-spec-ref") || "";
+      const ref = (a.getAttribute("data-spec-ref") || "").trim();
+      const refBase = ref.split("#")[0];
       const txt = (a.textContent || "").trim();
-      if (looksLikeRawEntityId(txt) || txt.endsWith(".adoc") || txt === ref) {
-        const resolved = resolveEntityTitle(ref, labelIndex);
+      const txtBase = txt.split("#")[0];
+      if (
+        looksLikeRawEntityId(txt) ||
+        /\.(?:adoc|html)$/i.test(txtBase) ||
+        txt === ref ||
+        (Boolean(refBase) && txt === refBase)
+      ) {
+        const resolved = resolveEntityTitle(ref, labelIndex, undefined, effectiveSourcePath);
         if (resolved) a.textContent = resolved;
       }
     });
     return tpl.innerHTML;
-  }, [state, labelIndex]);
+  }, [state, labelIndex, effectiveSourcePath]);
 
   const htmlMarkup = React.useMemo(() => ({ __html: renderedHtml }), [renderedHtml]);
   const isEmpty = state.status === "ready" && !state.result.html;
@@ -203,7 +214,18 @@ export function AsciiDocRenderer({
     const specRef = anchor.getAttribute("data-spec-ref");
     if (specRef) {
       event.preventDefault();
-      (onNavigateSpec ?? requestSpecNavigation)(specRef);
+      if (onNavigateSpec) {
+        if (effectiveSourcePath) {
+          onNavigateSpec(specRef, effectiveSourcePath);
+        } else {
+          onNavigateSpec(specRef);
+        }
+      } else {
+        requestSpecNavigation(
+          specRef,
+          effectiveSourcePath ? { sourcePath: effectiveSourcePath } : undefined
+        );
+      }
       return;
     }
 

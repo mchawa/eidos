@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
-from eidos.core.workspace.project import find_git_root
+from eidos.core.workspace.project import _safe_resolve_or_none, find_git_root
 
 _logger = logging.getLogger(__name__)
 
@@ -461,6 +461,9 @@ class ChangelogGenerator:
         try:
             rev_range = f"{prev_ref}..{target_ref}" if prev_ref else target_ref
             cmd = ["git", "log", rev_range, "--no-merges", "--format=%s"]
+            git_root = find_git_root(self.root)
+            if git_root is not None and self.root != git_root.resolve():
+                cmd.extend(["--", "."])
             raw = subprocess.check_output(cmd, cwd=self.root, text=True, stderr=subprocess.DEVNULL)
             commits = [c.strip() for c in raw.splitlines() if c.strip()]
             return commits
@@ -626,10 +629,41 @@ class ChangelogGenerator:
         include_unreleased: bool = True,
     ) -> dict[str, Any]:
         """Generate and write CHANGELOG.md, update docs/changelog.md, and register in zensical.toml."""
+        import tempfile
+
         content = self.generate_changelog(include_unreleased=include_unreleased)
 
-        default_target = (self.root / "CHANGELOG.md").resolve()
-        target_file = (output_file or default_target).resolve()
+        default_raw = self.root / "CHANGELOG.md"
+        raw_target = Path(output_file) if output_file is not None else default_raw
+        if raw_target.is_symlink():
+            raise ValueError(f"Changelog output path '{raw_target}' cannot be a symbolic link.")
+
+        raw_abs = raw_target if raw_target.is_absolute() else (Path.cwd() / raw_target)
+        stop_ancestors: set[Path] = {self.root, self.root.resolve()}
+        for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+            stop_ancestors.add(base)
+            resolved_base = _safe_resolve_or_none(base)
+            if resolved_base is not None:
+                stop_ancestors.add(resolved_base)
+        for anc in raw_abs.parents:
+            if anc in stop_ancestors or anc.absolute() in stop_ancestors:
+                break
+            if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+                break
+            if anc.is_symlink():
+                raise ValueError(
+                    f"Parent directory '{anc}' of changelog output path '{raw_target}' cannot be a symbolic link."
+                )
+            if (anc / ".git").exists():
+                break
+
+        default_target = default_raw.resolve()
+        target_file = _safe_resolve_or_none(raw_target)
+        if target_file is None:
+            raise ValueError(f"Changelog output path '{raw_target}' cannot be resolved safely.")
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        if target_file.is_symlink():
+            raise ValueError(f"Changelog output path '{target_file}' cannot be a symbolic link.")
         target_file.write_text(content, encoding="utf-8")
 
         docs_changelog = self.root / "docs" / "changelog.md"

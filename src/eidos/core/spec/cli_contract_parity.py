@@ -1,5 +1,7 @@
 """Bidirectional CLI interface contract parity verification across Typer, Click, and argparse (CMP-CONTRACT-PARITY-VALIDATOR)."""
 
+from __future__ import annotations
+
 import ast
 import contextlib
 import re
@@ -140,9 +142,10 @@ def _extract_lazy_cli_registry_entries(
 
 def _is_typer_registrar_function(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     """Return the first parameter name if ``fn_node`` registers Typer commands/sub-apps onto it."""
-    if not fn_node.args.args:
+    params = [*fn_node.args.posonlyargs, *fn_node.args.args]
+    if not params:
         return None
-    param_name = fn_node.args.args[0].arg
+    param_name = params[0].arg
     for child in ast.walk(fn_node):
         if (
             isinstance(child, ast.Call)
@@ -155,15 +158,69 @@ def _is_typer_registrar_function(fn_node: ast.FunctionDef | ast.AsyncFunctionDef
     return None
 
 
-def _extract_click_sibling_model(
+def _extract_dotted_module_attr(
+    expr: ast.expr,
+    mod_aliases: dict[str, str],
+) -> tuple[str, str] | None:
+    """Resolve ``mod.attr`` or ``pkg.sub.attr`` AST expressions into ``(module_ref, attr_name)``."""
+    if not isinstance(expr, ast.Attribute):
+        return None
+    parts: list[str] = [expr.attr]
+    cur: ast.expr = expr.value
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if not isinstance(cur, ast.Name):
+        return None
+    base_ref = mod_aliases.get(cur.id, cur.id)
+    parts.reverse()
+    attr_name = parts[-1]
+    mod_parts = parts[:-1]
+    mod_ref = ".".join([base_ref, *mod_parts]) if mod_parts else base_ref
+    return mod_ref, attr_name
+
+
+def _extract_add_command_explicit_name(call_node: ast.Call) -> str | None:
+    """Extract explicit command name from ``group.add_command(cmd, name=...)`` or ``group.add_command(cmd, 'name')``."""
+    explicit_name = next(
+        (
+            kw.value.value
+            for kw in call_node.keywords
+            if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
+        ),
+        None,
+    )
+    if (
+        not explicit_name
+        and len(call_node.args) >= 2
+        and isinstance(call_node.args[1], ast.Constant)
+        and isinstance(call_node.args[1].value, str)
+    ):
+        explicit_name = call_node.args[1].value
+    return explicit_name
+
+
+def _extract_click_sibling_details(
     sib_ast: ast.Module,
     target_attr: str,
     extract_cmd_name_fn: Any,
-) -> tuple[bool, set[str], dict[str, set[str]]]:
-    """Verify ``target_attr`` is a Click command/group in ``sib_ast`` and collect its subcommands/nested groups."""
+    *,
+    get_sibling_tree_fn: Any | None = None,
+    scan_imports_fn: Any | None = None,
+    _visited: set[tuple[int, str]] | None = None,
+) -> tuple[bool, bool, str | None, bool, set[str], dict[str, set[str]]]:
+    """Inspect ``target_attr`` in ``sib_ast`` and return ``(is_valid_click, is_group, declared_name, is_hidden, direct_subs, nested_subs)``."""
+    visited = set(_visited) if _visited is not None else set()
+    visit_key = (id(sib_ast), target_attr)
+    if visit_key in visited:
+        return False, False, None, False, set(), {}
+    visited.add(visit_key)
+
     click_mods: set[str] = set()
     click_grps: set[str] = set()
     click_cmds: set[str] = set()
+    click_grp_classes: set[str] = set()
+    click_cmd_classes: set[str] = set()
     for n in ast.walk(sib_ast):
         if isinstance(n, ast.Import):
             for al in n.names:
@@ -175,6 +232,30 @@ def _extract_click_sibling_model(
                     click_grps.add(al.asname or al.name)
                 elif al.name == "command":
                     click_cmds.add(al.asname or al.name)
+                elif al.name in ("Group", "MultiCommand"):
+                    click_grp_classes.add(al.asname or al.name)
+                elif al.name == "Command":
+                    click_cmd_classes.add(al.asname or al.name)
+
+    for n in sib_ast.body:
+        if isinstance(n, ast.ClassDef):
+            for base in n.bases:
+                if (
+                    isinstance(base, ast.Attribute)
+                    and isinstance(base.value, ast.Name)
+                    and base.value.id in click_mods
+                    and base.attr in ("Group", "MultiCommand")
+                ) or (isinstance(base, ast.Name) and base.id in click_grp_classes):
+                    click_grp_classes.add(n.name)
+                    break
+                if (
+                    isinstance(base, ast.Attribute)
+                    and isinstance(base.value, ast.Name)
+                    and base.value.id in click_mods
+                    and base.attr == "Command"
+                ) or (isinstance(base, ast.Name) and base.id in click_cmd_classes):
+                    click_cmd_classes.add(n.name)
+                    break
 
     def _is_click_dec(dec: ast.expr, names: set[str], attr_names: tuple[str, ...]) -> bool:
         dec_target = dec.func if isinstance(dec, ast.Call) else dec
@@ -185,36 +266,104 @@ def _extract_click_sibling_model(
             and dec_target.attr in attr_names
         ) or (isinstance(dec_target, ast.Name) and dec_target.id in names)
 
+    def _is_click_ctor(call_node: ast.AST | None, class_names: set[str], attr_names: tuple[str, ...]) -> bool:
+        if not isinstance(call_node, ast.Call):
+            return False
+        fn = call_node.func
+        if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+            return fn.value.id in click_mods and fn.attr in attr_names
+        if isinstance(fn, ast.Name):
+            return fn.id in class_names
+        return False
+
     target_is_click = False
     target_is_group = False
+    target_declared_name: str | None = None
+    target_is_hidden = False
     standalone_funcs: dict[str, str] = {}
+    local_groups: set[str] = set()
+    hidden_funcs: set[str] = set()
     nested_groups: dict[str, str] = {}  # fn_name -> group_cmd_name
+
+    def _record_sib_ctor(var_name: str, call_node: ast.Call, is_grp_ctor: bool) -> None:
+        nonlocal target_is_click, target_is_group, target_declared_name, target_is_hidden
+        cmd_lbl = extract_cmd_name_fn(call_node, var_name)
+        if is_grp_ctor:
+            local_groups.add(var_name)
+        if var_name == target_attr:
+            target_is_click = True
+            target_is_group = is_grp_ctor
+            target_declared_name = cmd_lbl
+            target_is_hidden = cmd_lbl is None
+        if cmd_lbl:
+            standalone_funcs[var_name] = cmd_lbl
+        else:
+            hidden_funcs.add(var_name)
 
     for n in sib_ast.body:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in n.decorator_list:
                 dec_call = dec if isinstance(dec, ast.Call) else None
                 if _is_click_dec(dec, click_grps, ("group",)):
+                    cmd_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
+                    local_groups.add(n.name)
                     if n.name == target_attr:
                         target_is_click = True
                         target_is_group = True
-                    cmd_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
+                        target_declared_name = cmd_lbl
+                        target_is_hidden = cmd_lbl is None
                     if cmd_lbl:
                         standalone_funcs[n.name] = cmd_lbl
+                    else:
+                        hidden_funcs.add(n.name)
                 elif _is_click_dec(dec, click_cmds, ("command",)):
+                    cmd_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
                     if n.name == target_attr:
                         target_is_click = True
-                    cmd_lbl = extract_cmd_name_fn(dec_call, n.name) if dec_call else n.name.replace("_", "-")
+                        target_declared_name = cmd_lbl
+                        target_is_hidden = cmd_lbl is None
                     if cmd_lbl:
                         standalone_funcs[n.name] = cmd_lbl
+                    else:
+                        hidden_funcs.add(n.name)
+        elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Call):
+            is_grp_ctor = _is_click_ctor(n.value, click_grp_classes, ("Group", "MultiCommand"))
+            is_cmd_ctor = not is_grp_ctor and _is_click_ctor(n.value, click_cmd_classes, ("Command",))
+            if is_grp_ctor or is_cmd_ctor:
+                for tgt in n.targets:
+                    if isinstance(tgt, ast.Name):
+                        _record_sib_ctor(tgt.id, n.value, is_grp_ctor)
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.value, ast.Call) and isinstance(n.target, ast.Name):
+            is_grp_ctor = _is_click_ctor(n.value, click_grp_classes, ("Group", "MultiCommand"))
+            is_cmd_ctor = not is_grp_ctor and _is_click_ctor(n.value, click_cmd_classes, ("Command",))
+            if is_grp_ctor or is_cmd_ctor:
+                _record_sib_ctor(n.target.id, n.value, is_grp_ctor)
+
+    sib_mods: dict[str, str] = {}
+    sib_imps: dict[str, tuple[str, str]] = {}
+    if scan_imports_fn is not None:
+        sib_mods, sib_imps = scan_imports_fn(sib_ast)
 
     if not target_is_click:
-        return False, set(), {}
+        if get_sibling_tree_fn is not None and target_attr in sib_imps:
+            re_mod, re_attr = sib_imps[target_attr]
+            re_ast = get_sibling_tree_fn(re_mod)
+            if re_ast is not None:
+                return _extract_click_sibling_details(
+                    re_ast,
+                    re_attr,
+                    extract_cmd_name_fn,
+                    get_sibling_tree_fn=get_sibling_tree_fn,
+                    scan_imports_fn=scan_imports_fn,
+                    _visited=visited,
+                )
+        return False, False, None, False, set(), {}
     if not target_is_group:
-        return True, set(), {}
+        return True, False, target_declared_name, target_is_hidden, set(), {}
 
     direct_subs: set[str] = set()
     nested_subs: dict[str, set[str]] = {}
+    handled_add_calls: set[int] = set()
     changed = True
     while changed:
         changed = False
@@ -244,31 +393,94 @@ def _extract_click_sibling_model(
                             direct_subs.add(sub_lbl)
             elif (
                 isinstance(n, ast.Call)
+                and id(n) not in handled_add_calls
                 and isinstance(n.func, ast.Attribute)
                 and isinstance(n.func.value, ast.Name)
                 and n.func.value.id in known
                 and n.func.attr == "add_command"
                 and n.args
             ):
+                handled_add_calls.add(id(n))
                 parent_id = n.func.value.id
-                explicit_name = next(
-                    (
-                        kw.value.value
-                        for kw in n.keywords
-                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
-                    ),
-                    None,
-                )
+                explicit_name = _extract_add_command_explicit_name(n)
                 arg0 = n.args[0]
-                if not explicit_name and isinstance(arg0, ast.Name):
-                    explicit_name = standalone_funcs.get(arg0.id) or arg0.id.replace("_", "-")
-                if explicit_name:
-                    if parent_id == target_attr:
-                        direct_subs.add(explicit_name)
-                    else:
-                        nested_subs.setdefault(nested_groups[parent_id], set()).add(explicit_name)
-                        direct_subs.add(explicit_name)
+                child_direct: set[str] = set()
+                child_nested: dict[str, set[str]] = {}
+                sub_lbl: str | None = None
 
+                if isinstance(arg0, ast.Name) and (
+                    arg0.id in standalone_funcs or arg0.id in local_groups or arg0.id in hidden_funcs
+                ):
+                    if arg0.id in hidden_funcs:
+                        continue
+                    sub_lbl = explicit_name or standalone_funcs.get(arg0.id) or arg0.id.replace("_", "-")
+                    if arg0.id in local_groups and arg0.id not in known:
+                        nested_groups[arg0.id] = sub_lbl
+                        changed = True
+                elif get_sibling_tree_fn is not None:
+                    sib_target: tuple[str, str] | None = None
+                    if isinstance(arg0, ast.Name) and arg0.id in sib_imps:
+                        sib_target = sib_imps[arg0.id]
+                    elif isinstance(arg0, ast.Attribute):
+                        sib_target = _extract_dotted_module_attr(arg0, sib_mods)
+                    if sib_target is not None:
+                        c_mod, c_attr = sib_target
+                        c_ast = get_sibling_tree_fn(c_mod)
+                        if c_ast is not None:
+                            c_valid, c_is_grp, c_decl, c_hidden, c_direct, c_nested = _extract_click_sibling_details(
+                                c_ast,
+                                c_attr,
+                                extract_cmd_name_fn,
+                                get_sibling_tree_fn=get_sibling_tree_fn,
+                                scan_imports_fn=scan_imports_fn,
+                                _visited=visited,
+                            )
+                            if c_valid:
+                                if c_hidden:
+                                    continue
+                                sub_lbl = explicit_name or c_decl or c_attr.replace("_", "-")
+                                if c_is_grp:
+                                    child_direct = c_direct
+                                    child_nested = c_nested
+                                    if isinstance(arg0, ast.Name) and arg0.id not in known:
+                                        nested_groups[arg0.id] = sub_lbl
+                                        changed = True
+                    if sub_lbl is None:
+                        sub_lbl = explicit_name or (arg0.id.replace("_", "-") if isinstance(arg0, ast.Name) else None)
+                else:
+                    sub_lbl = explicit_name or (arg0.id.replace("_", "-") if isinstance(arg0, ast.Name) else None)
+
+                if sub_lbl:
+                    if parent_id == target_attr:
+                        direct_subs.add(sub_lbl)
+                        if child_direct:
+                            nested_subs.setdefault(sub_lbl, set()).update(child_direct)
+                            direct_subs.update(child_direct)
+                        for gc_set in child_nested.values():
+                            nested_subs.setdefault(sub_lbl, set()).update(gc_set)
+                            direct_subs.update(gc_set)
+                    else:
+                        p_grp_name = nested_groups[parent_id]
+                        nested_subs.setdefault(p_grp_name, set()).add(sub_lbl)
+                        direct_subs.add(sub_lbl)
+                        if child_direct:
+                            nested_subs.setdefault(p_grp_name, set()).update(child_direct)
+                            direct_subs.update(child_direct)
+
+    return True, True, target_declared_name, target_is_hidden, direct_subs, nested_subs
+
+
+def _extract_click_sibling_model(
+    sib_ast: ast.Module,
+    target_attr: str,
+    extract_cmd_name_fn: Any,
+) -> tuple[bool, set[str], dict[str, set[str]]]:
+    """Verify ``target_attr`` is a Click command/group in ``sib_ast`` and collect its subcommands/nested groups."""
+    is_valid, _is_grp, _decl, is_hidden, direct_subs, nested_subs = _extract_click_sibling_details(
+        sib_ast, target_attr, extract_cmd_name_fn
+    )
+    if not is_valid or is_hidden:
+        return False, set(), {}
     return True, direct_subs, nested_subs
 
 
@@ -315,6 +527,7 @@ def _extract_python_cli_model(
     click_group_decorators: set[str] = set()
     click_cmd_decorators: set[str] = set()
     click_group_classes: set[str] = set()
+    click_cmd_classes: set[str] = set()
 
     def _register_typer_aliases(mod_ast: ast.AST) -> None:
         for n_imp in ast.walk(mod_ast):
@@ -351,6 +564,28 @@ def _extract_python_cli_model(
                     click_cmd_decorators.add(alias.asname or alias.name)
                 elif alias.name in ("Group", "MultiCommand"):
                     click_group_classes.add(alias.asname or alias.name)
+                elif alias.name == "Command":
+                    click_cmd_classes.add(alias.asname or alias.name)
+
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                if (
+                    isinstance(base, ast.Attribute)
+                    and isinstance(base.value, ast.Name)
+                    and base.value.id in click_module_aliases
+                    and base.attr in ("Group", "MultiCommand")
+                ) or (isinstance(base, ast.Name) and base.id in click_group_classes):
+                    click_group_classes.add(node.name)
+                    break
+                if (
+                    isinstance(base, ast.Attribute)
+                    and isinstance(base.value, ast.Name)
+                    and base.value.id in click_module_aliases
+                    and base.attr == "Command"
+                ) or (isinstance(base, ast.Name) and base.id in click_cmd_classes):
+                    click_cmd_classes.add(node.name)
+                    break
 
     def _is_typer_ctor(call_node: ast.AST | None) -> bool:
         if not isinstance(call_node, ast.Call):
@@ -478,9 +713,13 @@ def _extract_python_cli_model(
         if not mod_parts:
             return None
         candidates: list[Path] = []
+        search_bases: list[Path] = [cli_file.parent]
+        if cli_file.parent.parent != cli_file.parent and cli_file.parent.parent.is_relative_to(cli_repo_root):
+            search_bases.append(cli_file.parent.parent)
+        search_bases.extend((cli_repo_root / "src", cli_repo_root))
         for i in range(len(mod_parts)):
             rel_sub = Path(*mod_parts[i:])
-            for search_base in (cli_file.parent, cli_repo_root / "src", cli_repo_root):
+            for search_base in search_bases:
                 candidates.append(search_base / rel_sub.with_suffix(".py"))
                 candidates.append(search_base / rel_sub / "__init__.py")
         seen_cands: set[Path] = set()
@@ -589,14 +828,17 @@ def _extract_python_cli_model(
             fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
         ) -> list[tuple[str, str | None, bool]]:
             pos_out: list[tuple[str, str | None, bool]] = []
-            args_list = list(fn_node.args.args)
+            args_list = [*fn_node.args.posonlyargs, *fn_node.args.args]
             defaults_list = list(fn_node.args.defaults)
             default_offset = len(args_list) - len(defaults_list)
-            for idx_a, arg_node in enumerate(args_list):
+            param_pairs: list[tuple[ast.arg, ast.expr | None]] = [
+                (arg_node, defaults_list[idx_a - default_offset] if idx_a >= default_offset else None)
+                for idx_a, arg_node in enumerate(args_list)
+            ]
+            param_pairs.extend(zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults, strict=False))
+            for arg_node, def_val in param_pairs:
                 if arg_node.arg in ("self", "cls") or _is_typer_context_annotation(arg_node.annotation):
                     continue
-                def_idx = idx_a - default_offset
-                def_val = defaults_list[def_idx] if def_idx >= 0 else None
                 arg_call = _find_typer_param_call(def_val, "Argument") if isinstance(def_val, ast.Call) else None
                 from_annotation = False
                 if arg_call is None:
@@ -606,7 +848,7 @@ def _extract_python_cli_model(
                     opt_call = (
                         _find_typer_param_call(def_val, "Option") if isinstance(def_val, ast.Call) else None
                     ) or _find_typer_param_call(arg_node.annotation, "Option")
-                    if opt_call is None and def_idx < 0:
+                    if opt_call is None and def_val is None:
                         pos_out.append((arg_node.arg, None, True))
                     continue
                 call_has_default = bool(
@@ -824,9 +1066,11 @@ def _extract_python_cli_model(
                         if (
                             isinstance(sib_node, (ast.FunctionDef, ast.AsyncFunctionDef))
                             and sib_node.name == "register"
-                            and sib_node.args.args
                         ):
-                            app_param = sib_node.args.args[0].arg
+                            sib_params = [*sib_node.args.posonlyargs, *sib_node.args.args]
+                            if not sib_params:
+                                continue
+                            app_param = sib_params[0].arg
                             sib_cmds, sib_subs, sib_c_pos, sib_s_pos, sib_nested = _collect_commands_from_ast(
                                 sib_node, {app_param}, sib_tree, sib_imp_map, sib_mods_map
                             )
@@ -926,10 +1170,37 @@ def _extract_python_cli_model(
                     cmd_pos_args[lazy_cmd] = _extract_typer_positional_args(fn_node)
 
     # Click CLI extraction (@click.group / @click.command / @<group>.group / @<group>.command / <group>.add_command)
-    if not commands and (click_module_aliases or click_group_decorators or click_cmd_decorators or click_group_classes):
+    if not commands and (
+        click_module_aliases
+        or click_group_decorators
+        or click_cmd_decorators
+        or click_group_classes
+        or click_cmd_classes
+    ):
         root_click_groups: set[str] = set()
         sub_click_groups: dict[str, str] = {}  # func_name -> group_command_name
         standalone_click_funcs: dict[str, str] = {}  # func_name -> default_command_name
+        hidden_click_funcs: set[str] = set()
+
+        def _is_click_group_ctor(call_node: ast.AST | None) -> bool:
+            if not isinstance(call_node, ast.Call):
+                return False
+            fn = call_node.func
+            if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+                return fn.value.id in click_module_aliases and fn.attr in ("Group", "MultiCommand")
+            if isinstance(fn, ast.Name):
+                return fn.id in click_group_classes
+            return False
+
+        def _is_click_cmd_ctor(call_node: ast.AST | None) -> bool:
+            if not isinstance(call_node, ast.Call):
+                return False
+            fn = call_node.func
+            if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+                return fn.value.id in click_module_aliases and fn.attr == "Command"
+            if isinstance(fn, ast.Name):
+                return fn.id in click_cmd_classes
+            return False
 
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -943,16 +1214,102 @@ def _extract_python_cli_model(
                         and dec_target.attr == "group"
                     ) or (isinstance(dec_target, ast.Name) and dec_target.id in click_group_decorators)
                     if is_root_grp:
-                        root_click_groups.add(node.name)
                         grp_cmd = (
                             _extract_command_name_from_call(dec_call, node.name)
                             if dec_call
                             else node.name.replace("_", "-")
                         )
                         if grp_cmd:
+                            root_click_groups.add(node.name)
                             standalone_click_funcs[node.name] = grp_cmd
+                        else:
+                            hidden_click_funcs.add(node.name)
+            elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                if _is_click_group_ctor(node.value):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            grp_cmd = _extract_command_name_from_call(node.value, target.id)
+                            if grp_cmd:
+                                root_click_groups.add(target.id)
+                                standalone_click_funcs[target.id] = grp_cmd
+                            else:
+                                hidden_click_funcs.add(target.id)
+                elif _is_click_cmd_ctor(node.value):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            cmd_lbl = _extract_command_name_from_call(node.value, target.id)
+                            if cmd_lbl:
+                                standalone_click_funcs[target.id] = cmd_lbl
+                            else:
+                                hidden_click_funcs.add(target.id)
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.target, ast.Name)
+            ):
+                if _is_click_group_ctor(node.value):
+                    grp_cmd = _extract_command_name_from_call(node.value, node.target.id)
+                    if grp_cmd:
+                        root_click_groups.add(node.target.id)
+                        standalone_click_funcs[node.target.id] = grp_cmd
+                    else:
+                        hidden_click_funcs.add(node.target.id)
+                elif _is_click_cmd_ctor(node.value):
+                    cmd_lbl = _extract_command_name_from_call(node.value, node.target.id)
+                    if cmd_lbl:
+                        standalone_click_funcs[node.target.id] = cmd_lbl
+                    else:
+                        hidden_click_funcs.add(node.target.id)
+
+        def _resolve_click_sibling_arg(
+            first_arg: ast.expr,
+        ) -> tuple[bool, bool, str | None, bool, set[str], dict[str, set[str]], str | None]:
+            """Resolve an imported Click command/group expression to sibling details plus original attr name."""
+            sib_target: tuple[str, str] | None = None
+            if isinstance(first_arg, ast.Name) and first_arg.id in imported_symbol_modules:
+                sib_target = imported_symbol_modules[first_arg.id]
+            elif isinstance(first_arg, ast.Attribute):
+                sib_target = _extract_dotted_module_attr(first_arg, sibling_module_aliases)
+            if sib_target is None:
+                return False, False, None, False, set(), {}, None
+            sib_mod, orig_attr = sib_target
+            sib_ast = _get_sibling_tree(sib_mod)
+            if sib_ast is None:
+                return False, False, None, False, set(), {}, orig_attr
+            is_valid, is_grp, decl_name, is_hidden, direct_subs, nested_subs = _extract_click_sibling_details(
+                sib_ast,
+                orig_attr,
+                _extract_command_name_from_call,
+                get_sibling_tree_fn=_get_sibling_tree,
+                scan_imports_fn=_scan_module_imports,
+            )
+            return is_valid, is_grp, decl_name, is_hidden, direct_subs, nested_subs, orig_attr
+
+        def _mount_click_group_subcommands(
+            parent_grp: str,
+            grp_cmd: str,
+            direct_subs: set[str],
+            nested_subs: dict[str, set[str]],
+        ) -> None:
+            if parent_grp in sub_click_groups:
+                parent_g_name = sub_click_groups[parent_grp]
+                subcommands_by_group.setdefault(parent_g_name, set()).add(grp_cmd)
+                if direct_subs:
+                    subcommands_by_group.setdefault(parent_g_name, set()).update(direct_subs)
+                    nested_subcommands_by_group.setdefault((parent_g_name, grp_cmd), set()).update(direct_subs)
+                for gc_set in nested_subs.values():
+                    subcommands_by_group.setdefault(parent_g_name, set()).update(gc_set)
+                    nested_subcommands_by_group.setdefault((parent_g_name, grp_cmd), set()).update(gc_set)
+            else:
+                commands.add(grp_cmd)
+                if direct_subs:
+                    subcommands_by_group.setdefault(grp_cmd, set()).update(direct_subs)
+                for gc_grp, gc_set in nested_subs.items():
+                    nested_subcommands_by_group.setdefault((grp_cmd, gc_grp), set()).update(gc_set)
+                    subcommands_by_group.setdefault(grp_cmd, set()).update(gc_set)
 
         # Iteratively discover nested @<group>.group() definitions and <group>.add_command(<sub_group>) mounts
+        resolved_sibling_add_cmds: set[int] = set()
         changed = True
         while changed:
             changed = False
@@ -981,43 +1338,57 @@ def _extract_python_cli_model(
                                 else:
                                     commands.add(grp_cmd)
                                 changed = True
+                            else:
+                                hidden_click_funcs.add(node.name)
                 elif (
                     isinstance(node, ast.Call)
+                    and id(node) not in resolved_sibling_add_cmds
                     and isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id in known_groups
                     and node.func.attr == "add_command"
                     and node.args
-                    and isinstance(node.args[0], ast.Name)
-                    and node.args[0].id in root_click_groups
                 ):
                     parent_grp = node.func.value.id
-                    target_var = node.args[0].id
-                    explicit_name = next(
-                        (
-                            kw.value.value
-                            for kw in node.keywords
-                            if kw.arg == "name"
-                            and isinstance(kw.value, ast.Constant)
-                            and isinstance(kw.value.value, str)
-                        ),
-                        None,
-                    )
-                    if (
-                        not explicit_name
-                        and len(node.args) >= 2
-                        and isinstance(node.args[1], ast.Constant)
-                        and isinstance(node.args[1].value, str)
+                    first_arg = node.args[0]
+                    explicit_name = _extract_add_command_explicit_name(node)
+                    if isinstance(first_arg, ast.Name) and first_arg.id in hidden_click_funcs:
+                        resolved_sibling_add_cmds.add(id(node))
+                        continue
+                    if isinstance(first_arg, ast.Name) and first_arg.id in root_click_groups:
+                        target_var = first_arg.id
+                        grp_cmd = (
+                            explicit_name or standalone_click_funcs.get(target_var) or target_var.replace("_", "-")
+                        )
+                        root_click_groups.discard(target_var)
+                        sub_click_groups[target_var] = grp_cmd
+                        if parent_grp in sub_click_groups:
+                            subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(grp_cmd)
+                        else:
+                            commands.add(grp_cmd)
+                        changed = True
+                    elif not (
+                        isinstance(first_arg, ast.Name)
+                        and (
+                            first_arg.id in standalone_click_funcs
+                            or first_arg.id in known_groups
+                            or first_arg.id in hidden_click_funcs
+                        )
                     ):
-                        explicit_name = node.args[1].value
-                    grp_cmd = explicit_name or standalone_click_funcs.get(target_var) or target_var.replace("_", "-")
-                    root_click_groups.discard(target_var)
-                    sub_click_groups[target_var] = grp_cmd
-                    if parent_grp in sub_click_groups:
-                        subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(grp_cmd)
-                    else:
-                        commands.add(grp_cmd)
-                    changed = True
+                        is_valid, is_grp, decl_name, is_hidden, direct_subs, nested_subs, orig_attr = (
+                            _resolve_click_sibling_arg(first_arg)
+                        )
+                        if is_valid and is_grp:
+                            resolved_sibling_add_cmds.add(id(node))
+                            if is_hidden:
+                                continue
+                            fallback_attr = orig_attr or (first_arg.id if isinstance(first_arg, ast.Name) else "")
+                            grp_cmd = explicit_name or decl_name or fallback_attr.replace("_", "-")
+                            if grp_cmd:
+                                if isinstance(first_arg, ast.Name) and first_arg.id not in sub_click_groups:
+                                    sub_click_groups[first_arg.id] = grp_cmd
+                                    changed = True
+                                _mount_click_group_subcommands(parent_grp, grp_cmd, direct_subs, nested_subs)
 
         all_click_groups = root_click_groups | set(sub_click_groups)
 
@@ -1055,12 +1426,26 @@ def _extract_python_cli_model(
                                     subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(cmd_name)
                                 else:
                                     commands.add(cmd_name)
+                        else:
+                            hidden_click_funcs.add(node.name)
 
-        # Inspect <group>.add_command(cmd_obj, name=...) calls
+        # Inspect <group>.add_command(cmd_obj, name=...) calls (including imported sibling commands & groups)
         mounted_via_add_cmd: set[str] = set()
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in hidden_click_funcs
+                and node.func.attr == "add_command"
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+            ):
+                mounted_via_add_cmd.add(node.args[0].id)
+                continue
+            if (
+                isinstance(node, ast.Call)
+                and id(node) not in resolved_sibling_add_cmds
                 and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in all_click_groups
@@ -1068,22 +1453,33 @@ def _extract_python_cli_model(
                 and node.args
             ):
                 parent_grp = node.func.value.id
-                explicit_name = next(
-                    (
-                        kw.value.value
-                        for kw in node.keywords
-                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
-                    ),
-                    None,
-                )
-                if (
-                    not explicit_name
-                    and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
-                ):
-                    explicit_name = node.args[1].value
+                explicit_name = _extract_add_command_explicit_name(node)
                 first_arg = node.args[0]
+                if isinstance(first_arg, ast.Name) and first_arg.id in hidden_click_funcs:
+                    mounted_via_add_cmd.add(first_arg.id)
+                    continue
+                is_local_symbol = isinstance(first_arg, ast.Name) and (
+                    first_arg.id in standalone_click_funcs or first_arg.id in all_click_groups
+                )
+                if not is_local_symbol:
+                    is_valid, is_grp, decl_name, is_hidden, direct_subs, nested_subs, orig_attr = (
+                        _resolve_click_sibling_arg(first_arg)
+                    )
+                    if is_valid:
+                        if isinstance(first_arg, ast.Name):
+                            mounted_via_add_cmd.add(first_arg.id)
+                        if is_hidden:
+                            continue
+                        fallback_attr = orig_attr or (first_arg.id if isinstance(first_arg, ast.Name) else "")
+                        resolved_name = explicit_name or decl_name or fallback_attr.replace("_", "-")
+                        if resolved_name:
+                            if is_grp:
+                                _mount_click_group_subcommands(parent_grp, resolved_name, direct_subs, nested_subs)
+                            elif parent_grp in sub_click_groups:
+                                subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(resolved_name)
+                            else:
+                                commands.add(resolved_name)
+                        continue
                 if isinstance(first_arg, ast.Name):
                     target_var = first_arg.id
                     mounted_via_add_cmd.add(target_var)
@@ -1216,7 +1612,7 @@ def _verify_extracted_cli_model(
                 and not t_clean[1:-1].startswith("-")
             ):
                 inner = t_clean[1:-1].rstrip(".").strip()
-                if inner:
+                if inner and inner.lower() not in ("options", "flags", "opts"):
                     out.append((inner, False))
             idx_t += 1
         return out

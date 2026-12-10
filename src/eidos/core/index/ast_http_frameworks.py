@@ -11,17 +11,19 @@ from eidos.core.index.ast_http_expr import (
     _CS_METHOD_NAME_RE,
     HttpEndpointMeta,
     _blank_comments_outside_strings,
+    _collect_decorator_groups,
     _collect_intra_file_url_env,
     _enclosing_parent_at_line,
     _expand_template_text,
     _extract_balanced_call_args,
+    _extract_class_preamble,
     _join_http_paths,
     _skip_cs_verbatim_string,
     _split_top_level_args,
     _unquote_str_token,
     normalize_http_route_path,
 )
-from eidos.core.index.ast_preprocess import CodeSymbol
+from eidos.core.index.ast_preprocess import CodeSymbol, _mask_string_literals_preserving_offsets
 
 
 def _scan_cs_attr_bracket(text: str, open_idx: int) -> int:
@@ -235,11 +237,34 @@ def _parse_cs_fluent_chain_auth(cleaned: str, start_idx: int) -> tuple[str | Non
             i += 1
         if i >= n or cleaned[i] != ".":
             break
-        m_call = re.match(r"\.([A-Za-z_][A-Za-z0-9_]*)\s*\(", cleaned[i:])
-        if not m_call:
+        m_name = re.match(r"\.([A-Za-z_][A-Za-z0-9_]*)\s*", cleaned[i:])
+        if not m_name:
             break
-        method_name = m_call.group(1)
-        args_txt, close_p = _extract_balanced_call_args(cleaned, i + m_call.end() - 1, is_csharp=True)
+        method_name = m_name.group(1)
+        pos = i + m_name.end()
+        if pos < n and cleaned[pos] == "<":
+            g_depth = 0
+            while pos < n:
+                ch = cleaned[pos]
+                if ch == "<":
+                    g_depth += 1
+                elif ch == ">":
+                    g_depth -= 1
+                    if g_depth == 0:
+                        pos += 1
+                        break
+                elif ch in (";", "{", "}"):
+                    break
+                pos += 1
+            if g_depth != 0:
+                break
+            while pos < n and cleaned[pos] in " \t\r\n":
+                pos += 1
+        if pos >= n or cleaned[pos] != "(":
+            break
+        args_txt, close_p = _extract_balanced_call_args(cleaned, pos, is_csharp=True)
+        if close_p == -1:
+            break
         if method_name == "AllowAnonymous":
             has_anon = True
         elif method_name == "RequireAuthorization":
@@ -248,7 +273,7 @@ def _parse_cs_fluent_chain_auth(cleaned: str, start_idx: int) -> tuple[str | Non
                 lit, _ = _unquote_str_token(arg.strip())
                 if lit and lit.strip():
                     policies.append(lit.strip())
-        i = close_p + 1 if close_p != -1 else i + m_call.end()
+        i = close_p + 1
     if has_anon:
         return "allow_anonymous", []
     if has_auth:
@@ -257,82 +282,191 @@ def _parse_cs_fluent_chain_auth(cleaned: str, start_idx: int) -> tuple[str | Non
 
 
 _CS_CLASS_DECL_RE = re.compile(
-    r"\b(?:(?:public|internal|private|protected|sealed|abstract|partial|static)\s+)*"
-    r"class\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>]+>)?(?:\s*:\s*([^{;]+))?"
+    r"\b(?:(?:public|internal|private|protected|sealed|abstract|partial|static|new|file)\s+)*"
+    r"(?:record(?:\s+class)?(?!\s+struct\b)|class)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
+_CS_NON_CLASS_NAMES = frozenset({"where", "new", "struct", "notnull", "unmanaged"})
 
 
 def _extract_cs_base_names(base_clause: str) -> tuple[str, ...]:
-    """Extract normalized immediate base class/interface names from a C# ': Base, IFoo' clause."""
+    """Extract normalized immediate base class/interface names from a C# ': Base(...), IFoo<T>' clause."""
     if not base_clause:
         return ()
-    # Strip balanced generic arguments <...>
+    # Strip balanced generic arguments <...> and primary-constructor base call arguments (...)
     cleaned_chars: list[str] = []
-    depth = 0
-    for ch in base_clause:
-        if ch == "<":
-            depth += 1
-        elif ch == ">" and depth > 0:
-            depth -= 1
-        elif depth == 0:
+    angle_depth = 0
+    paren_depth = 0
+    in_q: str | None = None
+    esc = False
+    i = 0
+    n = len(base_clause)
+    while i < n:
+        ch = base_clause[i]
+        if esc:
+            esc = False
+            i += 1
+            continue
+        if in_q is not None:
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        v_end = _skip_cs_verbatim_string(base_clause, i)
+        if v_end != -1:
+            i = v_end
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            i += 1
+            continue
+        if ch == "(" and angle_depth == 0:
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "<" and paren_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and angle_depth > 0 and (i == 0 or base_clause[i - 1] != "="):
+            angle_depth -= 1
+        elif angle_depth == 0 and paren_depth == 0:
             cleaned_chars.append(ch)
-    cleaned_clause = "".join(cleaned_chars)
+        i += 1
+    cleaned_clause = re.split(r"\bwhere\b", "".join(cleaned_chars), maxsplit=1)[0]
     bases: list[str] = []
     for raw_part in cleaned_clause.split(","):
-        part = raw_part.split("where", 1)[0].strip()
+        part = raw_part.strip()
         if not part:
             continue
-        short = part.rsplit(".", 1)[-1].strip()
+        short = part.rsplit(".", 1)[-1].rsplit("::", 1)[-1].strip()
         m_id = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", short)
         if m_id:
             bases.append(m_id.group(1))
     return tuple(dict.fromkeys(bases))
 
 
+def _parse_cs_class_header_tail(cleaned: str, start_idx: int) -> tuple[str, tuple[str, ...]] | None:
+    """Parse optional generic params, C# 12 primary constructor `(...)`, and `: Base(...)` after `class Name`."""
+    n = len(cleaned)
+    pos = start_idx
+    while pos < n and cleaned[pos] in " \t\r\n":
+        pos += 1
+    if pos < n and cleaned[pos] == "<":
+        g_depth = 0
+        while pos < n:
+            ch = cleaned[pos]
+            if ch == "<":
+                g_depth += 1
+            elif ch == ">" and (pos == 0 or cleaned[pos - 1] != "="):
+                g_depth -= 1
+                if g_depth == 0:
+                    pos += 1
+                    break
+            elif ch in ("{", "}", ";"):
+                return None
+            pos += 1
+        if g_depth != 0:
+            return None
+        while pos < n and cleaned[pos] in " \t\r\n":
+            pos += 1
+    if pos < n and cleaned[pos] == "(":
+        _, close_p = _extract_balanced_call_args(cleaned, pos, is_csharp=True)
+        if close_p == -1:
+            return None
+        pos = close_p + 1
+        while pos < n and cleaned[pos] in " \t\r\n":
+            pos += 1
+    if pos < n and cleaned[pos] == ":":
+        pos += 1
+        base_start = pos
+        p_depth = 0
+        a_depth = 0
+        b_depth = 0
+        in_q: str | None = None
+        esc = False
+        while pos < n:
+            ch = cleaned[pos]
+            if esc:
+                esc = False
+                pos += 1
+                continue
+            if in_q is not None:
+                if ch == "\\":
+                    esc = True
+                elif ch == in_q:
+                    in_q = None
+                pos += 1
+                continue
+            v_end = _skip_cs_verbatim_string(cleaned, pos)
+            if v_end != -1:
+                pos = v_end
+                continue
+            if ch in ('"', "'"):
+                in_q = ch
+                pos += 1
+                continue
+            if ch == "(":
+                p_depth += 1
+            elif ch == ")" and p_depth > 0:
+                p_depth -= 1
+            elif ch == "[":
+                b_depth += 1
+            elif ch == "]" and b_depth > 0:
+                b_depth -= 1
+            elif ch == "<" and p_depth == 0 and b_depth == 0:
+                a_depth += 1
+            elif ch == ">" and p_depth == 0 and b_depth == 0 and a_depth > 0 and (pos == 0 or cleaned[pos - 1] != "="):
+                a_depth -= 1
+            elif p_depth == 0 and a_depth == 0 and b_depth == 0 and ch in ("{", ";"):
+                break
+            pos += 1
+        raw_base = cleaned[base_start:pos]
+        return raw_base, _extract_cs_base_names(raw_base)
+    if pos < n and (cleaned[pos] in ("{", ";") or re.match(r"where\b", cleaned[pos:])):
+        return "", ()
+    return None
+
+
 def _collect_cs_class_metadata(cleaned: str) -> dict[str, dict[str, Any]]:
     """Collect C# controller class base-type chains and class-level [Route]/[Authorize]/[AllowAnonymous] metadata."""
     meta_by_cls: dict[str, dict[str, Any]] = {}
+
+    def _ensure_entry(cname: str, bases: tuple[str, ...]) -> dict[str, Any]:
+        entry = meta_by_cls.setdefault(
+            cname,
+            {"bases": (), "route_template": "", "auth_mode": None, "auth_policies": (), "auth_roles": ()},
+        )
+        if bases:
+            entry["bases"] = tuple(dict.fromkeys([*entry["bases"], *bases]))
+        return entry
+
     for m_cls in _CS_CLASS_DECL_RE.finditer(cleaned):
         cname = m_cls.group(1)
-        bases = _extract_cs_base_names(m_cls.group(2) or "")
-        entry = meta_by_cls.setdefault(
-            cname,
-            {
-                "bases": (),
-                "route_template": "",
-                "auth_mode": None,
-                "auth_policies": (),
-                "auth_roles": (),
-            },
-        )
-        if bases:
-            entry["bases"] = tuple(dict.fromkeys([*entry["bases"], *bases]))
-
-    blocks = _collect_cs_attr_blocks(cleaned)
-    for group in blocks:
-        tail = cleaned[group[-1][1] + 1 : group[-1][1] + 320]
-        m_cls = re.match(
-            r"^\s*(?:(?:public|internal|private|protected|sealed|abstract|partial|static)\s+)*"
-            r"class\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>]+>)?(?:\s*:\s*([^{;]+))?",
-            tail,
-        )
-        if not m_cls:
+        if cname in _CS_NON_CLASS_NAMES:
             continue
-        cname = m_cls.group(1)
-        bases = _extract_cs_base_names(m_cls.group(2) or "")
+        parsed = _parse_cs_class_header_tail(cleaned, m_cls.end())
+        if parsed is not None:
+            _ensure_entry(cname, parsed[1])
+
+    n = len(cleaned)
+    for group in _collect_cs_attr_blocks(cleaned):
+        pos = group[-1][1] + 1
+        while pos < n:
+            while pos < n and cleaned[pos] in " \t\r\n":
+                pos += 1
+            if pos < n and cleaned[pos] == "#":
+                nl = cleaned.find("\n", pos)
+                pos = n if nl == -1 else nl + 1
+                continue
+            break
+        m_cls = _CS_CLASS_DECL_RE.match(cleaned, pos)
+        if not m_cls or m_cls.group(1) in _CS_NON_CLASS_NAMES:
+            continue
+        parsed = _parse_cs_class_header_tail(cleaned, m_cls.end())
+        if parsed is None:
+            continue
         _http_a, routes, has_anon, has_auth, pols, roles = _parse_cs_attr_block(cleaned, group)
-        entry = meta_by_cls.setdefault(
-            cname,
-            {
-                "bases": (),
-                "route_template": "",
-                "auth_mode": None,
-                "auth_policies": (),
-                "auth_roles": (),
-            },
-        )
-        if bases:
-            entry["bases"] = tuple(dict.fromkeys([*entry["bases"], *bases]))
+        entry = _ensure_entry(m_cls.group(1), parsed[1])
         if routes and not entry["route_template"]:
             entry["route_template"] = routes[0]
         if has_anon:
@@ -352,7 +486,7 @@ def collect_aspnet_core_controller_bases(
     """Build a cross-file ASP.NET Core controller class metadata table for base-controller inheritance (DLT-2026-146)."""
     merged: dict[str, dict[str, Any]] = {}
     for _fp, content in cs_files_content:
-        if not content or "class " not in content:
+        if not content or ("class" not in content and "record" not in content):
             continue
         cleaned = _blank_comments_outside_strings(content, hash_comments=False, rust_lifetimes=False, ext=".cs")
         for cname, info in _collect_cs_class_metadata(cleaned).items():
@@ -599,16 +733,38 @@ def _extract_aspnet_core_endpoints(
     return endpoints
 
 
+def _decorator_block_for_endpoint(
+    cleaned: str,
+    line_offsets: list[int],
+    groups: list[tuple[int, int]],
+    ep: HttpEndpointMeta,
+) -> str:
+    """Return the full chronological decorator/annotation block containing ``ep``."""
+    n_lines = len(line_offsets) - 1
+    if n_lines <= 0:
+        return ""
+    lo = line_offsets[max(0, min(n_lines, ep.line_start - 1))]
+    hi = line_offsets[max(0, min(n_lines, max(ep.line_end, ep.line_start)))]
+    for g_start, g_end in groups:
+        if g_start < hi and g_end > lo:
+            return cleaned[g_start:g_end]
+    return cleaned[lo:hi]
+
+
 def _parse_spring_auth_annotations(text: str) -> tuple[bool, bool, list[str], list[str]]:
     """Parse Spring @PermitAll, @PreAuthorize, @Secured, @RolesAllowed annotations from a snippet."""
-    has_permit_all = bool(re.search(r"@PermitAll\b", text))
+    masked = _mask_string_literals_preserving_offsets(text, is_js=False)
+    has_permit_all = bool(re.search(r"@(?:[A-Za-z0-9_]+\.)*PermitAll\b", masked))
     has_auth = False
     policies: list[str] = []
     roles: list[str] = []
 
-    for m_pre in re.finditer(r"@PreAuthorize\s*\(\s*\"([^\"]*)\"\s*\)", text):
+    for m_pre in re.finditer(r"@(?:[A-Za-z0-9_]+\.)*PreAuthorize\s*\(", masked):
+        args_txt, close_p = _extract_balanced_call_args(text, m_pre.end() - 1)
+        if close_p == -1:
+            continue
         has_auth = True
-        expr = m_pre.group(1)
+        expr = re.sub(r'"\s*\+\s*"', "", args_txt).replace('\\"', '"').replace("\\'", "'")
         for m_r in re.finditer(r"has(?:Any)?Role\s*\(([^)]+)\)", expr):
             for tok in re.findall(r"['\"]([^'\"]+)['\"]", m_r.group(1)):
                 roles.append(tok)
@@ -618,9 +774,12 @@ def _parse_spring_auth_annotations(text: str) -> tuple[bool, bool, list[str], li
             for tok in re.findall(r"['\"]([^'\"]+)['\"]", m_a.group(1)):
                 policies.append(tok)
 
-    for m_sec in re.finditer(r"@(?:Secured|RolesAllowed)\s*\(([^)]+)\)", text):
+    for m_sec in re.finditer(r"@(?:[A-Za-z0-9_]+\.)*(?:Secured|RolesAllowed)\s*\(", masked):
+        args_txt, close_p = _extract_balanced_call_args(text, m_sec.end() - 1)
+        if close_p == -1:
+            continue
         has_auth = True
-        for tok in re.findall(r"['\"]([^'\"]+)['\"]", m_sec.group(1)):
+        for tok in re.findall(r"['\"]([^'\"]+)['\"]", args_txt):
             roles.append(tok)
             if tok.startswith("ROLE_"):
                 roles.append(tok[5:])
@@ -634,39 +793,24 @@ def _enrich_spring_endpoint_auth(
     metas: list[HttpEndpointMeta],
 ) -> list[HttpEndpointMeta]:
     """Populate Spring @PreAuthorize/@Secured/@RolesAllowed/@PermitAll auth metadata on Java/Kotlin endpoints."""
-    lines = cleaned.splitlines()
+    cls_syms = [s for s in struct_syms if s.kind == "class"]
     cls_auth: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {}
-    for cls_sym in [s for s in struct_syms if s.kind == "class"]:
-        start_ln = max(0, cls_sym.line_start - 1)
-        end_ln = start_ln + 1
-        while end_ln < min(len(lines), start_ln + 12) and (
-            lines[end_ln - 1].lstrip().startswith("@") or "{" not in lines[end_ln - 1]
-        ):
-            end_ln += 1
-        win = "\n".join(lines[max(0, start_ln - 8) : end_ln])
+    for cls_sym in cls_syms:
+        win = _extract_class_preamble(cleaned, cls_sym, cls_syms, is_ts=False)
         has_anon, has_auth, pols, roles = _parse_spring_auth_annotations(win)
         if has_anon:
             cls_auth[cls_sym.name] = ("allow_anonymous", (), ())
         elif has_auth:
             cls_auth[cls_sym.name] = ("authorize", tuple(pols), tuple(roles))
 
+    line_offsets: list[int] = [0]
+    for ln in cleaned.splitlines(keepends=True):
+        line_offsets.append(line_offsets[-1] + len(ln))
+    deco_groups = _collect_decorator_groups(cleaned, is_ts=False)
+
     out: list[HttpEndpointMeta] = []
     for ep in metas:
-        ep_idx = max(0, ep.line_start - 1)
-        # Collect contiguous annotation lines above/around the endpoint line without crossing a previous method body
-        win_lines: list[str] = []
-        for idx in range(ep_idx, max(-1, ep_idx - 10), -1):
-            ln = lines[idx] if idx < len(lines) else ""
-            if idx < ep_idx and (";" in ln or (not ln.lstrip().startswith("@") and ("{" in ln or "}" in ln))):
-                break
-            win_lines.append(ln)
-        for idx in range(ep_idx + 1, min(len(lines), ep_idx + 4)):
-            ln = lines[idx]
-            if ln.lstrip().startswith("@"):
-                win_lines.append(ln)
-            elif "{" in ln or ";" in ln:
-                break
-        win = "\n".join(reversed(win_lines))
+        win = _decorator_block_for_endpoint(cleaned, line_offsets, deco_groups, ep)
         has_anon, has_auth, act_pols, act_roles = _parse_spring_auth_annotations(win)
         c_mode, c_pols, c_roles = cls_auth.get(ep.parent_symbol or "", ("unannotated", (), ()))
         if has_anon:
@@ -695,20 +839,27 @@ def _enrich_spring_endpoint_auth(
 
 def _parse_nestjs_auth_decorators(text: str) -> tuple[bool, bool, list[str], list[str]]:
     """Parse NestJS @Public(), @UseGuards(...), and @Roles(...) decorators from a snippet."""
-    has_public = bool(re.search(r"@Public\s*\(\s*\)", text))
+    masked = _mask_string_literals_preserving_offsets(text, is_js=True)
+    has_public = bool(re.search(r"@Public\s*\(\s*\)", masked))
     has_auth = False
     guards: list[str] = []
     roles: list[str] = []
 
-    for m_g in re.finditer(r"@UseGuards\s*\(([^)]*)\)", text):
+    for m_g in re.finditer(r"@UseGuards\s*\(", masked):
+        args_txt, close_p = _extract_balanced_call_args(text, m_g.end() - 1, is_js=True)
+        if close_p == -1:
+            continue
         has_auth = True
-        for arg in _split_top_level_args(m_g.group(1)):
+        for arg in _split_top_level_args(args_txt, is_js=True):
             clean_g = re.sub(r"^new\s+", "", arg.strip()).split("(", 1)[0].strip()
             if clean_g:
                 guards.append(clean_g)
-    for m_r in re.finditer(r"@Roles\s*\(([^)]+)\)", text):
+    for m_r in re.finditer(r"@Roles\s*\(", masked):
+        args_txt, close_p = _extract_balanced_call_args(text, m_r.end() - 1, is_js=True)
+        if close_p == -1 or not args_txt.strip():
+            continue
         has_auth = True
-        for tok in re.findall(r"['\"]([^'\"]+)['\"]", m_r.group(1)):
+        for tok in re.findall(r"['\"]([^'\"]+)['\"]", args_txt):
             roles.append(tok)
     return has_public, has_auth, list(dict.fromkeys(guards)), list(dict.fromkeys(roles))
 
@@ -721,18 +872,12 @@ def _enrich_nestjs_endpoint_auth(
     """Populate NestJS @UseGuards/@Roles/@Public auth metadata on TS/JS controller endpoints."""
     if "@Controller" not in cleaned:
         return metas
-    lines = cleaned.splitlines()
+    cls_syms = [s for s in struct_syms if s.kind == "class"]
     cls_auth: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {}
     ctrl_classes: set[str] = set()
-    for cls_sym in [s for s in struct_syms if s.kind == "class"]:
-        start_ln = max(0, cls_sym.line_start - 1)
-        end_ln = start_ln + 1
-        while end_ln < min(len(lines), start_ln + 12) and (
-            lines[end_ln - 1].lstrip().startswith("@") or "{" not in lines[end_ln - 1]
-        ):
-            end_ln += 1
-        win = "\n".join(lines[max(0, start_ln - 8) : end_ln])
-        if "@Controller" not in win:
+    for cls_sym in cls_syms:
+        win = _extract_class_preamble(cleaned, cls_sym, cls_syms, is_ts=True)
+        if "@Controller" not in _mask_string_literals_preserving_offsets(win, is_js=True):
             continue
         ctrl_classes.add(cls_sym.name)
         has_pub, has_auth, guards, roles = _parse_nestjs_auth_decorators(win)
@@ -741,25 +886,17 @@ def _enrich_nestjs_endpoint_auth(
         elif has_auth:
             cls_auth[cls_sym.name] = ("authorize", tuple(guards), tuple(roles))
 
+    line_offsets: list[int] = [0]
+    for ln in cleaned.splitlines(keepends=True):
+        line_offsets.append(line_offsets[-1] + len(ln))
+    deco_groups = _collect_decorator_groups(cleaned, is_ts=True)
+
     out: list[HttpEndpointMeta] = []
     for ep in metas:
         if ep.parent_symbol not in ctrl_classes:
             out.append(ep)
             continue
-        ep_idx = max(0, ep.line_start - 1)
-        win_lines: list[str] = []
-        for idx in range(ep_idx, max(-1, ep_idx - 10), -1):
-            ln = lines[idx] if idx < len(lines) else ""
-            if idx < ep_idx and (";" in ln or (not ln.lstrip().startswith("@") and ("{" in ln or "}" in ln))):
-                break
-            win_lines.append(ln)
-        for idx in range(ep_idx + 1, min(len(lines), ep_idx + 4)):
-            ln = lines[idx]
-            if ln.lstrip().startswith("@"):
-                win_lines.append(ln)
-            elif "{" in ln or ";" in ln:
-                break
-        win = "\n".join(reversed(win_lines))
+        win = _decorator_block_for_endpoint(cleaned, line_offsets, deco_groups, ep)
         has_pub, has_auth, act_guards, act_roles = _parse_nestjs_auth_decorators(win)
         c_mode, c_guards, c_roles = cls_auth.get(ep.parent_symbol or "", ("unannotated", (), ()))
         if has_pub:
@@ -815,40 +952,142 @@ def _extract_fastapi_auth_deps(snippet: str, *, require_auth_name: bool) -> list
     return list(dict.fromkeys(found))
 
 
+def _extract_fastapi_endpoint_snippet(cleaned: str, line_offsets: list[int], ep: HttpEndpointMeta) -> str:
+    """Return the full decorator stack + handler ``def`` signature (up to closing ``):``) for a FastAPI endpoint."""
+    n_lines = len(line_offsets) - 1
+    if n_lines <= 0:
+        return ""
+    start_ln = max(0, min(n_lines - 1, ep.line_start - 1))
+    end_ln = max(start_ln + 1, min(n_lines, max(ep.line_end, ep.line_start)))
+    start_off = line_offsets[start_ln]
+    ep_end_off = line_offsets[end_ln]
+    first_line = cleaned[start_off : line_offsets[start_ln + 1]]
+    if not first_line.lstrip().startswith("@"):
+        return cleaned[start_off:ep_end_off]
+
+    n = len(cleaned)
+    pos = ep_end_off
+    # Advance past any stacked decorators and blank lines immediately preceding the handler def
+    while pos < n:
+        while pos < n and cleaned[pos] in " \t\r\n":
+            pos += 1
+        if pos >= n:
+            break
+        if cleaned[pos] == "@":
+            # Skip decorator line / balanced call arguments
+            nl = cleaned.find("\n", pos)
+            line_end = n if nl == -1 else nl
+            open_p = cleaned.find("(", pos, line_end)
+            if open_p != -1:
+                _, close_p = _extract_balanced_call_args(cleaned, open_p)
+                if close_p != -1:
+                    nl_after = cleaned.find("\n", close_p + 1)
+                    pos = n if nl_after == -1 else nl_after + 1
+                    continue
+            pos = n if nl == -1 else nl + 1
+            continue
+        m_def_head = re.match(r"(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^\]]*\])?\s*\(", cleaned[pos:])
+        if m_def_head:
+            _, close_p = _extract_balanced_call_args(cleaned, pos + m_def_head.end() - 1)
+            if close_p != -1:
+                # Scan return annotation (if any) up to ':' at bracket/paren depth 0
+                c_idx = close_p + 1
+                r_depth = 0
+                in_q: str | None = None
+                esc = False
+                while c_idx < n:
+                    ch = cleaned[c_idx]
+                    if esc:
+                        esc = False
+                    elif in_q is not None:
+                        if ch == "\\":
+                            esc = True
+                        elif ch == in_q:
+                            in_q = None
+                    elif ch in ("'", '"'):
+                        in_q = ch
+                    elif ch in "([{":
+                        r_depth += 1
+                    elif ch in ")]}" and r_depth > 0:
+                        r_depth -= 1
+                    elif ch == ":" and r_depth == 0:
+                        return cleaned[start_off : c_idx + 1]
+                    c_idx += 1
+                return cleaned[start_off : close_p + 1]
+        break
+    return cleaned[start_off:ep_end_off]
+
+
 def _enrich_fastapi_endpoint_auth(cleaned: str, metas: list[HttpEndpointMeta]) -> list[HttpEndpointMeta]:
     """Populate FastAPI Security/Depends auth metadata on Python endpoints."""
     router_deps: dict[str, list[str]] = {}
-    for m_r in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*APIRouter\s*\(", cleaned):
+    for m_r in re.finditer(
+        r"([A-Za-z_][A-Za-z0-9_.]*)(?:\s*:\s*[^=\n]+)?\s*=\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?:APIRouter|FastAPI)\s*\(",
+        cleaned,
+    ):
         args_txt, _ = _extract_balanced_call_args(cleaned, m_r.end() - 1)
         deps = _extract_fastapi_auth_deps(args_txt, require_auth_name=False)
         if deps:
-            router_deps[m_r.group(1)] = deps
-    for m_inc in re.finditer(r"\.include_router\s*\(", cleaned):
+            r_key = m_r.group(1)
+            router_deps[r_key] = deps
+            if "." in r_key:
+                router_deps.setdefault(r_key.rsplit(".", 1)[-1], deps)
+    include_edges: list[tuple[str, str, list[str]]] = []
+    for m_inc in re.finditer(r"([A-Za-z_][A-Za-z0-9_.]*)\.include_router\s*\(", cleaned):
+        parent_obj = m_inc.group(1)
         args_txt, _ = _extract_balanced_call_args(cleaned, m_inc.end() - 1)
         args = _split_top_level_args(args_txt)
-        if args:
+        rname = ""
+        for raw_arg in args:
+            m_rkw = _NAMED_ARG_RE.match(raw_arg.strip())
+            if m_rkw and m_rkw.group(1) == "router":
+                rname = m_rkw.group(2).strip()
+                break
+        if not rname and args and not _NAMED_ARG_RE.match(args[0].strip()):
             rname = args[0].strip()
-            deps = _extract_fastapi_auth_deps(args_txt, require_auth_name=False)
-            if deps:
-                router_deps[rname] = list(dict.fromkeys([*router_deps.get(rname, []), *deps]))
+        if rname:
+            include_edges.append((parent_obj, rname, _extract_fastapi_auth_deps(args_txt, require_auth_name=False)))
 
+    for _ in range(len(include_edges) + 1):
+        changed = False
+        for parent_obj, rname, edge_deps in include_edges:
+            parent_deps = router_deps.get(parent_obj) or router_deps.get(parent_obj.rsplit(".", 1)[-1], [])
+            deps = list(dict.fromkeys([*parent_deps, *edge_deps]))
+            if not deps:
+                continue
+            prev = router_deps.get(rname, [])
+            merged = list(dict.fromkeys([*prev, *deps]))
+            if merged != prev:
+                router_deps[rname] = merged
+                changed = True
+            if "." in rname:
+                short_r = rname.rsplit(".", 1)[-1]
+                prev_short = router_deps.get(short_r, [])
+                merged_short = list(dict.fromkeys([*prev_short, *deps]))
+                if merged_short != prev_short:
+                    router_deps[short_r] = merged_short
+                    changed = True
+        if not changed:
+            break
+
+    lines_keep = cleaned.splitlines(keepends=True)
+    line_offsets: list[int] = [0]
+    for ln in lines_keep:
+        line_offsets.append(line_offsets[-1] + len(ln))
     lines = cleaned.splitlines()
     out: list[HttpEndpointMeta] = []
     for ep in metas:
         start_idx = max(0, ep.line_start - 1)
-        end_idx = min(len(lines), max(ep.line_end, ep.line_start) + 8)
-        snippet = "\n".join(lines[start_idx:end_idx])
-        # Cut snippet at the start of the next decorator/def body after the handler signature ':'
-        m_def_head = re.search(r"(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", snippet)
-        if m_def_head:
-            _, close_p = _extract_balanced_call_args(snippet, m_def_head.end() - 1)
-            if close_p != -1:
-                m_colon = re.match(r"\s*(?:->[^:]+)?:", snippet[close_p + 1 :])
-                if m_colon:
-                    snippet = snippet[: close_p + 1 + m_colon.end()]
+        snippet = _extract_fastapi_endpoint_snippet(cleaned, line_offsets, ep)
         dec_line = lines[start_idx] if start_idx < len(lines) else ""
-        m_obj = re.search(r"@([A-Za-z_][A-Za-z0-9_]*)\.", dec_line)
-        r_deps = list(router_deps.get(m_obj.group(1), [])) if m_obj else []
+        m_obj = re.search(
+            r"(?:@|\b)([A-Za-z_][A-Za-z0-9_.]*)\.(?:get|post|put|patch|delete|options|head|route|api_route|add_api_route|add_route)\b",
+            dec_line,
+        )
+        r_deps: list[str] = []
+        if m_obj:
+            obj_name = m_obj.group(1)
+            r_deps = list(router_deps.get(obj_name) or router_deps.get(obj_name.rsplit(".", 1)[-1], []))
         # Decorator-level dependencies=[...] (any Depends/Security counts) vs handler params (Security or auth-named Depends)
         m_def = re.search(r"\b(?:async\s+)?def\b", snippet)
         dec_part = snippet[: m_def.start()] if m_def else snippet

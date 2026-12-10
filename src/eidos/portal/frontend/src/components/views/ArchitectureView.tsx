@@ -1,6 +1,6 @@
 import * as React from "react";
 import { renderMermaidSvg, sanitizeMermaidCode } from "@/lib/mermaid";
-import { hasSpecBodyOrChunk } from "@/lib/specChunks";
+import { getSpecPathById, hasSpecBodyOrChunk } from "@/lib/specChunks";
 import {
   ZoomIn,
   ZoomOut,
@@ -49,6 +49,7 @@ import {
   formatContainerType,
   formatDisplayTitle,
   formatProtocol,
+  hasRealTestBinding,
   humanizeInvariantTitle,
   humanizeToken,
   resolveEntityTitle,
@@ -108,8 +109,34 @@ export type C4ResolvedNodeMatch =
     }
   | { kind: "persona"; entityId: string; label: string };
 
-function extractMermaidNodeCoreId(nid: string): string {
-  return (nid || "").replace(/^flowchart-/, "").replace(/-\d+$/, "");
+const C4_DIAGRAM_NODE_SELECTOR = "g.node, .node, [data-c4-entity]";
+
+function isExcludedC4Element(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  return (
+    tag === "path" ||
+    el.classList.contains("cluster") ||
+    el.classList.contains("flowchart-link") ||
+    el.classList.contains("edgePath") ||
+    el.classList.contains("edgeLabel") ||
+    el.getAttribute("data-edge") === "true"
+  );
+}
+
+function queryC4DiagramNodes(root: Element): Element[] {
+  const seen = new Set<Element>();
+  const out: Element[] = [];
+  root.querySelectorAll(C4_DIAGRAM_NODE_SELECTOR).forEach((el) => {
+    if (!seen.has(el) && !isExcludedC4Element(el)) {
+      seen.add(el);
+      out.push(el);
+    }
+  });
+  return out;
+}
+
+export function extractMermaidNodeCoreId(nid: string): string {
+  return (nid || "").trim().replace(/^(?:flowchart-|.*?-flowchart-)/, "").replace(/-\d+$/, "");
 }
 
 function matchesEntityToken(text: string, entityId: string): boolean {
@@ -162,6 +189,7 @@ export function resolveC4DiagramNode(
     // Pass 1: exact ID match
     if (
       entityAttr === sysId ||
+      nid === sysId ||
       coreId === "SYS" ||
       coreId === sysSlug ||
       coreId === sysId
@@ -184,7 +212,7 @@ export function resolveC4DiagramNode(
     // Pass 1: exact ID match across ALL containers first
     const exactMatch = components.find((c) => {
       const slug = sanitizeNodeSlug(c.id);
-      return entityAttr === c.id || coreId === slug || coreId === c.id;
+      return entityAttr === c.id || nid === c.id || coreId === slug || coreId === c.id;
     });
     if (exactMatch) {
       return {
@@ -235,7 +263,10 @@ export function resolveC4DiagramNode(
     // Pass 1: exact ID matches across peers, contracts, and internal subcomponents first
     const exactPeer = components.find((c) => {
       const slug = sanitizeNodeSlug(c.id);
-      return (entityAttr === c.id && c.id !== selectedContainerId) || coreId === `peer_${slug}`;
+      return (
+        ((entityAttr === c.id || nid === c.id) && c.id !== selectedContainerId) ||
+        coreId === `peer_${slug}`
+      );
     });
     if (exactPeer) {
       return {
@@ -251,6 +282,7 @@ export function resolveC4DiagramNode(
       const slug = sanitizeNodeSlug(ct.id);
       return (
         entityAttr === ct.id ||
+        nid === ct.id ||
         coreId === `ctr_${slug}` ||
         coreId === slug ||
         coreId === ct.id
@@ -272,6 +304,7 @@ export function resolveC4DiagramNode(
         return Boolean(
           (sub.id &&
             (entityAttr === sub.id ||
+              nid === sub.id ||
               coreId === `mod_${subSlug}` ||
               coreId === subSlug ||
               coreId === sub.id)) ||
@@ -363,32 +396,49 @@ export function resolveC4DiagramNode(
   }
 
   // Exact Mermaid node-token mode (used by highlight dropdown options across any active C4 diagram)
-  if (nid === "SYS" || nid === sysSlug || nid === sysId) {
+  if (
+    nid === "SYS" ||
+    nid === sysSlug ||
+    nid === sysId ||
+    coreId === "SYS" ||
+    coreId === sysSlug ||
+    coreId === sysId
+  ) {
     return { kind: "system", entityId: sysId, label: sysTitle || "System" };
   }
 
-  const cntMatch = (data.components || []).find(
-    (c) =>
-      nid === sanitizeNodeSlug(c.id) ||
+  const cntMatch = (data.components || []).find((c) => {
+    const slug = sanitizeNodeSlug(c.id);
+    return (
+      nid === slug ||
       nid === c.id ||
-      nid === `peer_${sanitizeNodeSlug(c.id)}`
-  );
+      nid === `peer_${slug}` ||
+      coreId === slug ||
+      coreId === c.id ||
+      coreId === `peer_${slug}`
+    );
+  });
   if (cntMatch) {
     return {
       kind: "container",
       entityId: cntMatch.id,
       label: formatDisplayTitle(cntMatch.title, cntMatch.id),
       component: cntMatch,
-      isPeer: nid.startsWith("peer_"),
+      isPeer: nid.startsWith("peer_") || coreId.startsWith("peer_"),
     };
   }
 
-  const ctrMatch = (data.contracts || []).find(
-    (ct) =>
-      nid === `ctr_${sanitizeNodeSlug(ct.id)}` ||
-      nid === sanitizeNodeSlug(ct.id) ||
-      nid === ct.id
-  );
+  const ctrMatch = (data.contracts || []).find((ct) => {
+    const slug = sanitizeNodeSlug(ct.id);
+    return (
+      nid === `ctr_${slug}` ||
+      nid === slug ||
+      nid === ct.id ||
+      coreId === `ctr_${slug}` ||
+      coreId === slug ||
+      coreId === ct.id
+    );
+  });
   if (ctrMatch) {
     return {
       kind: "contract",
@@ -399,13 +449,18 @@ export function resolveC4DiagramNode(
   }
 
   for (const comp of data.components || []) {
-    const subMatch = (comp.internal_components || []).find(
-      (sub) =>
-        sub.id &&
-        (nid === `mod_${sanitizeNodeSlug(sub.id)}` ||
-          nid === sanitizeNodeSlug(sub.id) ||
-          nid === sub.id)
-    );
+    const subMatch = (comp.internal_components || []).find((sub) => {
+      if (!sub.id) return false;
+      const slug = sanitizeNodeSlug(sub.id);
+      return (
+        nid === `mod_${slug}` ||
+        nid === slug ||
+        nid === sub.id ||
+        coreId === `mod_${slug}` ||
+        coreId === slug ||
+        coreId === sub.id
+      );
+    });
     if (subMatch) {
       return {
         kind: "subcomponent",
@@ -417,9 +472,10 @@ export function resolveC4DiagramNode(
     }
   }
 
-  const perMatch = (data.personas || []).find(
-    (p) => nid === sanitizeNodeSlug(p.id) || nid === p.id
-  );
+  const perMatch = (data.personas || []).find((p) => {
+    const slug = sanitizeNodeSlug(p.id);
+    return nid === slug || nid === p.id || coreId === slug || coreId === p.id;
+  });
   if (perMatch) {
     return {
       kind: "persona",
@@ -582,31 +638,66 @@ export function ArchitectureView({
     onClearSelectedComponent?.();
   }, [onClearSelectedComponent]);
 
-  const inspectArchitectureEntityById = React.useCallback(
-    (entityId: string, options?: { drillLevel3?: boolean }) => {
-      const ctrMatch = (data.contracts || []).find((ct) => ct.id === entityId);
-      if (ctrMatch) {
-        setInspectedContract(ctrMatch);
-        return;
+  const setC4Level = React.useCallback(
+    (lvl: 1 | 2 | 3, preservePendingHighlight = false) => {
+      if (!preservePendingHighlight) {
+        pendingHighlightNodeRef.current = null;
+        setHighlightedNodeId("");
       }
-      const cntMatch = (data.components || []).find((c) => c.id === entityId);
+      setLevelState(lvl);
+      setZoom(1);
+    },
+    [setZoom]
+  );
+
+  const drillDownToContainer = React.useCallback(
+    (cid: string, preservePendingHighlight = false) => {
+      if (!preservePendingHighlight) {
+        pendingHighlightNodeRef.current = null;
+        setHighlightedNodeId("");
+      }
+      setSelectedContainerId(cid);
+      setLevelState(3);
+      setZoom(1);
+    },
+    [setZoom]
+  );
+
+  const inspectArchitectureEntityById = React.useCallback(
+    (entityId: string, options?: { drillLevel3?: boolean }): boolean => {
+      const lower = entityId.toLowerCase();
+      const ctrMatch =
+        (data.contracts || []).find((ct) => ct.id === entityId) ??
+        (data.contracts || []).find((ct) => ct.id.toLowerCase() === lower);
+      if (ctrMatch) {
+        setInspectorOpen(false);
+        setInspectedContract(ctrMatch);
+        return true;
+      }
+      const cntMatch =
+        (data.components || []).find((c) => c.id === entityId) ??
+        (data.components || []).find((c) => c.id.toLowerCase() === lower);
       if (cntMatch) {
+        setInspectedContract(null);
         openC4Inspector(cntMatch, null);
-        return;
+        return true;
       }
       for (const c of data.components || []) {
-        const sub = (c.internal_components || []).find((ic) => ic.id === entityId);
+        const sub =
+          (c.internal_components || []).find((ic) => ic.id === entityId) ??
+          (c.internal_components || []).find((ic) => ic.id?.toLowerCase() === lower);
         if (sub) {
+          setInspectedContract(null);
           if (options?.drillLevel3) {
-            setSelectedContainerId(c.id);
-            setLevelState(3);
+            drillDownToContainer(c.id);
           }
           openC4Inspector(c, sub.id);
-          return;
+          return true;
         }
       }
+      return false;
     },
-    [data.components, data.contracts, openC4Inspector]
+    [data.components, data.contracts, drillDownToContainer, openC4Inspector]
   );
 
   const lastConsumedArchKeyRef = React.useRef<string | null>(null);
@@ -752,17 +843,17 @@ export function ArchitectureView({
 
     if (!blastRadiusReport) return;
 
-    const nodes = svgRoot.querySelectorAll(
-      '[data-c4-entity], [id*="CNT-"], [id*="CNT_"], [id*="CMP-"], [id*="CMP_"], [id*="SYS-"], .node'
-    );
+    const nodes = queryC4DiagramNodes(svgRoot);
     const nodeMatchesEntity = (el: Element, entityId: string): boolean => {
       if (!entityId) return false;
       const explicit = el.getAttribute("data-c4-entity") || "";
       if (explicit === entityId) return true;
       const txt = el.textContent || "";
-      const coreId = extractMermaidNodeCoreId(el.id || "");
+      const rawId = el.getAttribute("data-id") || el.id || "";
+      const coreId = extractMermaidNodeCoreId(rawId);
       const slug = sanitizeNodeSlug(entityId);
       return (
+        rawId === entityId ||
         coreId === slug ||
         coreId === entityId ||
         coreId === `peer_${slug}` ||
@@ -958,25 +1049,6 @@ export function ArchitectureView({
     };
   }, [isFullPage, inspectorOpen, inspectedContract, exitFullPage]);
 
-  const setC4Level = (lvl: 1 | 2 | 3, preservePendingHighlight = false) => {
-    if (!preservePendingHighlight) {
-      pendingHighlightNodeRef.current = null;
-      setHighlightedNodeId("");
-    }
-    setLevelState(lvl);
-    setZoom(1);
-  };
-
-  const drillDownToContainer = (cid: string, preservePendingHighlight = false) => {
-    if (!preservePendingHighlight) {
-      pendingHighlightNodeRef.current = null;
-      setHighlightedNodeId("");
-    }
-    setSelectedContainerId(cid);
-    setLevelState(3);
-    setZoom(1);
-  };
-
   const highlightEntityOnDiagram = (
     targetLevel: 2 | 3,
     mermaidNodeId: string,
@@ -1005,15 +1077,13 @@ export function ArchitectureView({
 
   const decorateC4Nodes = React.useCallback(() => {
     if (!diagramRef.current) return;
-    const nodes = diagramRef.current.querySelectorAll(
-      '[id*="CNT-"], [id*="CNT_"], [id*="CMP-"], [id*="CMP_"], [id*="SYS-"], [id*="SYS"], [id*="mod_"], [id*="peer_"], [id*="ctr_"], .node'
-    );
+    const nodes = queryC4DiagramNodes(diagramRef.current);
 
     nodes.forEach((node) => {
       node.classList.add("cursor-pointer");
       const matched = resolveC4DiagramNode(
         {
-          nodeId: node.id || node.getAttribute("data-id") || "",
+          nodeId: node.getAttribute("data-id") || node.id || "",
           text: node.textContent || "",
         },
         data,
@@ -1055,9 +1125,8 @@ export function ArchitectureView({
     const target = e.target as Element | null;
     if (!target || !diagramRef.current) return;
 
-    const node = target.closest(
-      '[data-c4-entity], [id*="CNT-"], [id*="CNT_"], [id*="CMP-"], [id*="CMP_"], [id*="SYS-"], [id*="SYS"], [id*="ctr_"], [id*="peer_"], [id*="mod_"], .node'
-    );
+    const candidate = target.closest(C4_DIAGRAM_NODE_SELECTOR);
+    const node = candidate && !isExcludedC4Element(candidate) ? candidate : null;
     if (!node || !diagramRef.current.contains(node)) return;
     e.stopPropagation();
 
@@ -1072,7 +1141,7 @@ export function ArchitectureView({
 
     const matched = resolveC4DiagramNode(
       {
-        nodeId: node.id || node.getAttribute("data-id") || "",
+        nodeId: node.getAttribute("data-id") || node.id || "",
         text: node.textContent || "",
         entityAttr: node.getAttribute("data-c4-entity") || "",
       },
@@ -1185,7 +1254,11 @@ export function ArchitectureView({
   const inspectHighlightedEntity = () => {
     const eid = selectedHighlightOption?.entityId;
     if (!eid) return;
-    inspectArchitectureEntityById(eid);
+    if (inspectArchitectureEntityById(eid)) return;
+    if (isFullPage) {
+      exitFullPage();
+    }
+    requestSpecNavigation(eid);
   };
 
   return (
@@ -2129,6 +2202,11 @@ export function ArchitectureView({
                     />
                     <DrawerSpecDocumentSection
                       specId={focusedSub.id}
+                      sourcePath={
+                        focusedSub.spec_path ||
+                        focusedSub.file_path ||
+                        getSpecPathById(focusedSub.id, data.specs)
+                      }
                       content={focusedSub.description}
                       title={focusedTitle}
                       heading="Full Specification"
@@ -2216,6 +2294,11 @@ export function ArchitectureView({
                             measure="full"
                             hideLeadingTitle={true}
                             specId={sub.id}
+                            sourcePath={
+                              sub.spec_path ||
+                              sub.file_path ||
+                              getSpecPathById(sub.id, data.specs)
+                            }
                             content={sub.description || ""}
                           />
                         </div>
@@ -2235,7 +2318,7 @@ export function ArchitectureView({
                                 <span className="font-semibold text-emerald-400">
                                   {humanizeInvariantTitle(inv as SpecInvariant)}
                                 </span>
-                                {inv.test_binding && (
+                                {hasRealTestBinding(inv.test_binding) && (
                                   <span className="text-[10px] text-emerald-500 shrink-0">
                                     Test Verified
                                   </span>
@@ -2302,7 +2385,7 @@ export function ArchitectureView({
                           <span className="font-semibold text-emerald-400">
                             {humanizeInvariantTitle(inv as SpecInvariant)}
                           </span>
-                          {inv.test_binding && (
+                          {hasRealTestBinding(inv.test_binding) && (
                             <span className="text-[10px] text-emerald-500 shrink-0">
                               Test Verified
                             </span>
@@ -2498,6 +2581,7 @@ export function ArchitectureView({
               {/* Full Documentation (escalates via OpenInReaderButton with { mode: "reader" }) */}
               <DrawerSpecDocumentSection
                 specId={inspectedComponent.id}
+                sourcePath={getSpecPathById(inspectedComponent.id, data.specs)}
                 content={inspectedComponent.description}
                 title={formatDisplayTitle(inspectedComponent.title, inspectedComponent.id)}
                 heading="Full Specification"
@@ -2573,6 +2657,7 @@ export function ArchitectureView({
             </div>
             <DrawerSpecDocumentSection
               specId={inspectedContract.id}
+              sourcePath={getSpecPathById(inspectedContract.id, data.specs)}
               content={inspectedContract.description}
               title={formatDisplayTitle(inspectedContract.title, inspectedContract.id)}
               heading="Contract Specification"

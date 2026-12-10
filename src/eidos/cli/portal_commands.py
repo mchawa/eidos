@@ -13,9 +13,33 @@ from eidos.cli._shared import (
     resolve_cli_eidos_dir,
     resolve_param_from_config,
 )
+from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
+from eidos.core.workspace.project import _safe_resolve_or_none
 from eidos.portal.builder import build_static_portal
 from eidos.portal.generator import _resolve_portal_roots
 from eidos.portal.server import run_portal_server
+
+
+def _validate_portal_target(target: Path) -> None:
+    """Fail closed if ``target`` is missing, non-directory, a symlink, under a symlinked parent, or a symlink loop."""
+    if target.is_symlink():
+        fail_cli(
+            f"Specifications directory '{target}' is a symbolic link; "
+            "refusing to serve or build portal through a symlink."
+        )
+    sym_parent = _find_symlink_parent_for_config(target / CONFIG_FILENAME, repo_root=None)
+    if sym_parent is not None:
+        fail_cli(
+            f"Parent directory '{sym_parent}' of '{target}' is a symbolic link; "
+            "refusing to serve or build portal through a symlink."
+        )
+    if _safe_resolve_or_none(target) is None:
+        fail_cli(f"Specifications directory '{target}' cannot be resolved safely (possible symlink loop).")
+    if not target.exists():
+        fail_cli(f"Specifications directory '{target}' not found.")
+    if not target.is_dir():
+        fail_cli(f"Specifications path '{target}' is not a directory.")
+
 
 portal_app = typer.Typer(
     name="portal",
@@ -51,8 +75,7 @@ def serve_cmd(
 ):
     """Launch the interactive Eidos Living Web Portal."""
     target = resolve_cli_eidos_dir(target_path)
-    if not target.exists():
-        fail_cli(f"Specifications directory '{target}' not found.")
+    _validate_portal_target(target)
 
     spec_root, repo_root = _resolve_portal_roots(target)
     repo_cfg = load_cli_repo_config(spec_root, repo_root=repo_root)
@@ -85,8 +108,7 @@ def build_site_cmd(
 ):
     """Export the Eidos Living Web Portal as a self-contained static web site."""
     target = resolve_cli_eidos_dir(target_path)
-    if not target.exists():
-        fail_cli(f"Specifications directory '{target}' not found.")
+    _validate_portal_target(target)
 
     spec_root, repo_root = _resolve_portal_roots(target)
     repo_cfg, _cfg_path, cfg_sources = load_cli_repo_config_with_sources(spec_root, repo_root=repo_root)

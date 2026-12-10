@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 import posixpath
+import re
+import secrets
 import sqlite3
 import subprocess
 import tarfile
@@ -15,6 +17,61 @@ from typing import Any
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import extract_frontmatter
 from eidos.core.workspace.project import _safe_resolve_or_none, is_safe_git_ref
+
+_OUTSIDE_SYMLINK_PLACEHOLDER = "__eidos_outside_symlink__"
+_OUTSIDE_SYMLINK_FALLBACK = "__eidos_outside_symlink_target__"
+_AGENTS_MD_MARKER_RE = re.compile(r"<!--[ \t]*eidos:(?:begin|end)[ \t]+agents-md(?![A-Za-z0-9_]|-[A-Za-z0-9])")
+_CLAUDE_IMPORT_MARKER_RE = re.compile(r"<!--[ \t]*eidos:(?:begin|end)[ \t]+claude-import(?![A-Za-z0-9_]|-[A-Za-z0-9])")
+
+
+def _is_available_symlink_placeholder(
+    dest: Path,
+    name: str,
+    reserved_names: frozenset[str] | set[str],
+) -> bool:
+    """Return True if ``name`` is distinct from ``dest.name``, not reserved, and absent in ``dest.parent``."""
+    if name == dest.name or name in reserved_names:
+        return False
+    sibling = dest.parent / name
+    try:
+        return not sibling.exists() and not sibling.is_symlink()
+    except OSError:
+        return False
+
+
+def _neutralized_symlink_target(
+    dest: Path,
+    *,
+    reserved_names: frozenset[str] | set[str] = frozenset(),
+) -> str:
+    """Return a guaranteed-dangling sibling placeholder name for neutralizing an unsafe symlink at ``dest``."""
+    if _is_available_symlink_placeholder(dest, _OUTSIDE_SYMLINK_PLACEHOLDER, reserved_names):
+        return _OUTSIDE_SYMLINK_PLACEHOLDER
+    if dest.name == _OUTSIDE_SYMLINK_PLACEHOLDER and _is_available_symlink_placeholder(
+        dest, _OUTSIDE_SYMLINK_FALLBACK, reserved_names
+    ):
+        return _OUTSIDE_SYMLINK_FALLBACK
+    while True:
+        candidate = f"__eidos_outside_symlink_{secrets.token_hex(6)}__"
+        if _is_available_symlink_placeholder(dest, candidate, reserved_names):
+            return candidate
+
+
+def _symlink_needs_neutralization(sym_dest: Path, snap_res: Path, *, is_neutralized: bool) -> bool:
+    """Return True if ``sym_dest`` has an ELOOP/escape target or is a non-dangling/chained neutralized symlink."""
+    if not sym_dest.is_symlink():
+        return False
+    resolved_sym = _safe_resolve_or_none(sym_dest)
+    if resolved_sym is None or not resolved_sym.is_relative_to(snap_res):
+        return True
+    if is_neutralized:
+        try:
+            raw_lnk = os.readlink(sym_dest)
+            lnk_target = sym_dest.parent / raw_lnk
+            return sym_dest.exists() or lnk_target.is_symlink()
+        except OSError:
+            return True
+    return False
 
 
 def _safe_extract_member(tf: tarfile.TarFile, member: tarfile.TarInfo, snap_root: Path, snap_res: Path) -> None:
@@ -35,7 +92,7 @@ def _safe_extract_member(tf: tarfile.TarFile, member: tarfile.TarInfo, snap_root
                 raise
             cur.mkdir(exist_ok=True)
         dest = cur / raw_parts[-1]
-        os.symlink("__eidos_outside_symlink__", dest)
+        os.symlink(_neutralized_symlink_target(dest), dest)
 
 
 def _resolve_safe_snapshot_dest(rel_path: str, snap_res: Path) -> tuple[Path, list[str]] | None:
@@ -58,6 +115,9 @@ def _materialize_snapshot_symlink(
     blob_sha: str,
     rel_path: str,
     snap_res: Path,
+    *,
+    reserved_names: frozenset[str] | set[str] = frozenset(),
+    neutralized_out: set[Path] | None = None,
 ) -> Path | None:
     """Materialize a Git mode 120000 symlink inside snap_res, replacing outside-pointing targets safely."""
     resolved = _resolve_safe_snapshot_dest(rel_path, snap_res)
@@ -67,7 +127,7 @@ def _materialize_snapshot_symlink(
     if dest.exists() or dest.is_symlink():
         return None
 
-    target = "__eidos_outside_symlink__"
+    safe_target: str | None = None
     if blob_sha and all(ch in "0123456789abcdefABCDEF" for ch in blob_sha):
         with contextlib.suppress(OSError):
             res = subprocess.run(
@@ -92,8 +152,11 @@ def _materialize_snapshot_symlink(
                     if norm_joined != ".." and not norm_joined.startswith("../"):
                         resolved_target = _safe_resolve_or_none(dest.parent / raw_target)
                         if resolved_target is not None and resolved_target.is_relative_to(snap_res):
-                            target = raw_target
+                            safe_target = raw_target
+    target = _neutralized_symlink_target(dest, reserved_names=reserved_names) if safe_target is None else safe_target
     os.symlink(target, dest)
+    if safe_target is None and neutralized_out is not None:
+        neutralized_out.add(dest)
     return dest
 
 
@@ -107,7 +170,7 @@ def _materialize_head_snapshot(
     """Materialize `--head` Git commit tree into an isolated TemporaryDirectory without export-ignore omissions."""
     if not is_safe_git_ref(head_ref):
         return None
-    if not repo_root.is_relative_to(git_root) or not target_eidos.is_relative_to(repo_root):
+    if not repo_root.is_relative_to(git_root):
         return None
     sub_rel = ""
     if repo_root != git_root:
@@ -121,10 +184,14 @@ def _materialize_head_snapshot(
             ["git", "rev-parse", "--verify", "--end-of-options", tree_spec],
             cwd=git_root,
             capture_output=True,
-            text=True,
             check=False,
         )
-        tree_sha = rev_res.stdout.strip() if rev_res.returncode == 0 else ""
+        rev_out = (
+            rev_res.stdout.decode("utf-8", errors="surrogateescape")
+            if isinstance(rev_res.stdout, bytes)
+            else str(rev_res.stdout or "")
+        )
+        tree_sha = rev_out.strip() if rev_res.returncode == 0 else ""
         if not tree_sha or not all(ch in "0123456789abcdefABCDEF" for ch in tree_sha):
             return None
 
@@ -132,7 +199,6 @@ def _materialize_head_snapshot(
             ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--end-of-options", tree_sha],
             cwd=git_root,
             capture_output=True,
-            text=True,
             check=False,
         )
         if ls_res.returncode != 0:
@@ -140,10 +206,15 @@ def _materialize_head_snapshot(
     except OSError:
         return None
 
+    ls_out = (
+        ls_res.stdout.decode("utf-8", errors="surrogateescape")
+        if isinstance(ls_res.stdout, bytes)
+        else str(ls_res.stdout or "")
+    )
     symlinks: list[tuple[str, str]] = []
     gitlinks: list[str] = []
     special_paths: list[str] = []
-    for rec in ls_res.stdout.split("\0"):
+    for rec in ls_out.split("\0"):
         if not rec or "\t" not in rec:
             continue
         meta, entry_path = rec.split("\t", 1)
@@ -174,7 +245,7 @@ def _materialize_head_snapshot(
                 cmds.append(
                     (
                         ["git", "update-index", "--force-remove", "-z", "--stdin"],
-                        "".join(f"{p}\0" for p in special_paths).encode("utf-8"),
+                        "".join(f"{p}\0" for p in special_paths).encode("utf-8", errors="surrogateescape"),
                     )
                 )
             cmds.append(
@@ -213,47 +284,98 @@ def _materialize_head_snapshot(
             if resolved_gl is not None and not resolved_gl[0].is_symlink():
                 resolved_gl[0].mkdir(parents=True, exist_ok=True)
 
+        reserved_by_parent: dict[Path, set[str]] = {}
+        for _blob_sha, sym_path in symlinks:
+            norm_sym = sym_path.replace("\\", "/")
+            sym_parts = [seg for seg in norm_sym.split("/") if seg and seg != "."]
+            if not sym_parts or norm_sym.startswith("/") or any(seg == ".." for seg in sym_parts):
+                continue
+            parent_dir = snap_res.joinpath(*sym_parts[:-1]) if len(sym_parts) > 1 else snap_res
+            reserved_by_parent.setdefault(parent_dir, set()).add(sym_parts[-1])
+
         created_symlinks: list[Path] = []
+        neutralized: set[Path] = set()
         for blob_sha, sym_path in symlinks:
-            sym_dest = _materialize_snapshot_symlink(git_root, blob_sha, sym_path, snap_res)
+            norm_sym = sym_path.replace("\\", "/")
+            sym_parts = [seg for seg in norm_sym.split("/") if seg and seg != "."]
+            parent_dir = snap_res.joinpath(*sym_parts[:-1]) if len(sym_parts) > 1 else snap_res
+            sym_dest = _materialize_snapshot_symlink(
+                git_root,
+                blob_sha,
+                sym_path,
+                snap_res,
+                reserved_names=reserved_by_parent.get(parent_dir, frozenset()),
+                neutralized_out=neutralized,
+            )
             if sym_dest is not None:
                 created_symlinks.append(sym_dest)
 
-        # Post-verification pass to neutralize multi-hop symlink chains and ELOOP cycles
+        # Post-verification pass to neutralize multi-hop symlink chains, ELOOP cycles,
+        # and any neutralized symlink that ended up non-dangling or chained to a sibling symlink.
         for _ in range(len(created_symlinks) + 1):
             to_replace = [
                 sym_dest
                 for sym_dest in created_symlinks
-                if sym_dest.is_symlink()
-                and (
-                    (resolved_sym := _safe_resolve_or_none(sym_dest)) is None
-                    or not resolved_sym.is_relative_to(snap_res)
-                )
+                if _symlink_needs_neutralization(sym_dest, snap_res, is_neutralized=sym_dest in neutralized)
             ]
             if not to_replace:
                 break
             for sym_dest in to_replace:
                 sym_dest.unlink(missing_ok=True)
+                placeholder = _neutralized_symlink_target(
+                    sym_dest,
+                    reserved_names=reserved_by_parent.get(sym_dest.parent, frozenset()),
+                )
+                try:
+                    os.symlink(placeholder, sym_dest)
+                except OSError:
+                    sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
+                neutralized.add(sym_dest)
+
+        # Final verification pass confirming zero surviving ELOOP cycles, escapes,
+        # or non-dangling neutralized symlinks.
+        for sym_dest in created_symlinks:
+            if not _symlink_needs_neutralization(sym_dest, snap_res, is_neutralized=sym_dest in neutralized):
+                continue
+            sym_dest.unlink(missing_ok=True)
+            placeholder = _neutralized_symlink_target(
+                sym_dest,
+                reserved_names=reserved_by_parent.get(sym_dest.parent, frozenset()),
+            )
+            try:
+                os.symlink(placeholder, sym_dest)
+            except OSError:
                 sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
+            else:
+                neutralized.add(sym_dest)
+                if _symlink_needs_neutralization(sym_dest, snap_res, is_neutralized=True):
+                    sym_dest.unlink(missing_ok=True)
+                    sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
     except OSError:
         tmp_dir.cleanup()
         return None
 
-    src_cache_db = target_eidos / ".cache" / "index.db"
-    snap_eidos = snap_root / eidos_rel_prefix
-    if src_cache_db.is_file() and snap_eidos.is_dir():
-        with contextlib.suppress(OSError, sqlite3.Error):
-            dst_cache_dir = snap_eidos / ".cache"
-            dst_cache_dir.mkdir(parents=True, exist_ok=True)
-            dst_db = dst_cache_dir / "index.db"
-            src_uri = f"{src_cache_db.resolve().as_uri()}?mode=ro"
-            with (
-                contextlib.closing(sqlite3.connect(src_uri, uri=True)) as src_conn,
-                contextlib.closing(sqlite3.connect(dst_db)) as dst_conn,
-            ):
-                src_conn.backup(dst_conn)
-                dst_conn.execute("UPDATE indexed_files SET mtime = -1.0;")
-                dst_conn.commit()
+    if target_eidos.is_relative_to(repo_root) and not target_eidos.is_symlink():
+        src_cache_db = target_eidos / ".cache" / "index.db"
+        snap_eidos = snap_root / eidos_rel_prefix
+        if (
+            src_cache_db.is_file()
+            and not src_cache_db.is_symlink()
+            and snap_eidos.is_dir()
+            and not snap_eidos.is_symlink()
+        ):
+            with contextlib.suppress(OSError, sqlite3.Error):
+                dst_cache_dir = snap_eidos / ".cache"
+                dst_cache_dir.mkdir(parents=True, exist_ok=True)
+                dst_db = dst_cache_dir / "index.db"
+                src_uri = f"{src_cache_db.resolve().as_uri()}?mode=ro"
+                with (
+                    contextlib.closing(sqlite3.connect(src_uri, uri=True)) as src_conn,
+                    contextlib.closing(sqlite3.connect(dst_db)) as dst_conn,
+                ):
+                    src_conn.backup(dst_conn)
+                    dst_conn.execute("UPDATE indexed_files SET mtime = -1.0;")
+                    dst_conn.commit()
     return tmp_dir
 
 
@@ -277,14 +399,16 @@ def _head_tree_has_symlink(git_root: Path, head_ref: str, sub_prefix: str, rel_t
             ["git", "-c", "core.quotePath=false", "ls-tree", "-z", "--end-of-options", head_ref, "--", *check_paths],
             cwd=git_root,
             capture_output=True,
-            text=True,
             check=False,
         )
     except OSError:
         return False
     if res.returncode != 0 or not res.stdout:
         return False
-    for record in res.stdout.split("\0"):
+    ls_out = (
+        res.stdout.decode("utf-8", errors="surrogateescape") if isinstance(res.stdout, bytes) else str(res.stdout or "")
+    )
+    for record in ls_out.split("\0"):
         if not record or "\t" not in record:
             continue
         meta, path = record.split("\t", 1)
@@ -428,7 +552,17 @@ def _validate_onboarding_governance(
     if not onboarding_files:
         return False
 
-    from eidos.plugin.managed_block import find_managed_block, read_managed_block
+    from eidos.plugin.managed_block import (
+        _mask_fenced_code_blocks,
+        _opt_out_re,
+        find_managed_block,
+        read_managed_block,
+    )
+
+    def _has_opt_out(text: str | None, name: str) -> bool:
+        if not text:
+            return False
+        return bool(_opt_out_re(name).search(_mask_fenced_code_blocks(text.removeprefix("\ufeff"))))
 
     onboarding_drift = False
     repo_has_onboarding = _has_eidos_onboarding(eval_root)
@@ -436,8 +570,9 @@ def _validate_onboarding_governance(
     for ob_raw in onboarding_files:
         ob_p = Path(ob_raw)
         if ob_p.is_absolute():
+            resolved_ob = _safe_resolve_or_none(ob_p)
             try:
-                ob_rel = ob_p.resolve().relative_to(repo_root).as_posix()
+                ob_rel = (resolved_ob or ob_p).relative_to(repo_root).as_posix()
             except ValueError:
                 ob_rel = ob_p.as_posix()
         else:
@@ -455,16 +590,24 @@ def _validate_onboarding_governance(
         low_rel = ob_rel.lower()
         if low_rel == "agents.md":
             had_managed_block = bool(old_ob and "<!-- eidos:begin agents-md" in old_ob)
-            if not (repo_has_onboarding or had_managed_block):
-                continue
             eff_text = new_ob if new_ob is not None else disk_text
-            if eff_text and "<!-- eidos:agents-md off -->" in eff_text:
+            has_agents_marker = bool(
+                eff_text
+                and (
+                    "eidos:begin agents-md" in eff_text
+                    or "eidos:end agents-md" in eff_text
+                    or _AGENTS_MD_MARKER_RE.search(eff_text)
+                )
+            )
+            if not (repo_has_onboarding or had_managed_block or has_agents_marker):
+                continue
+            if _has_opt_out(eff_text, "agents-md"):
                 continue
             try:
                 if disk_ob.is_file() and (new_ob is None or disk_text == new_ob):
                     block = read_managed_block(disk_ob, "agents-md")
                 elif eff_text is not None:
-                    block = find_managed_block(eff_text, "agents-md")
+                    block = find_managed_block(eff_text.removeprefix("\ufeff"), "agents-md")
                 else:
                     block = None
             except ValueError as exc:
@@ -473,7 +616,16 @@ def _validate_onboarding_governance(
                 )
                 onboarding_drift = True
                 continue
-            if block is None or not block.inner.strip():
+            if (
+                block is None
+                and eff_text is not None
+                and _AGENTS_MD_MARKER_RE.search(_mask_fenced_code_blocks(eff_text.removeprefix("\ufeff")))
+            ):
+                validation_report.schema_errors.setdefault(ob_rel, []).append(
+                    "Root AGENTS.md managed block is malformed (incomplete or unclosed '<!-- eidos:begin/end agents-md ... -->' marker). Run 'eidos plugin install <target>' or add '<!-- eidos:agents-md off -->'."
+                )
+                onboarding_drift = True
+            elif repo_has_onboarding and (block is None or not block.inner.strip()):
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
                     "Root AGENTS.md is missing a valid non-empty '<!-- eidos:begin agents-md ... -->' managed block. Restore via 'eidos plugin install <target>' or add '<!-- eidos:agents-md off -->'."
                 )
@@ -485,11 +637,15 @@ def _validate_onboarding_governance(
             eff_skill = new_ob if new_ob is not None else (disk_text if effective_uncommitted else None)
             if eff_skill is not None:
                 fm_sk, _, fm_err = extract_frontmatter(eff_skill)
+                sk_name = fm_sk.get("name") if isinstance(fm_sk, dict) else None
+                sk_desc = fm_sk.get("description") if isinstance(fm_sk, dict) else None
                 if (
                     fm_err
                     or not isinstance(fm_sk, dict)
-                    or not str(fm_sk.get("name", "")).strip()
-                    or not str(fm_sk.get("description", "")).strip()
+                    or not isinstance(sk_name, str)
+                    or not sk_name.strip()
+                    or not isinstance(sk_desc, str)
+                    or not sk_desc.strip()
                 ):
                     validation_report.schema_errors.setdefault(ob_rel, []).append(
                         "Modified Agent Skill file is missing valid YAML frontmatter ('name' and 'description')."
@@ -521,18 +677,28 @@ def _validate_onboarding_governance(
         elif low_rel == "claude.md":
             had_claude = bool(old_ob and "<!-- eidos:begin claude-import" in old_ob)
             claude_active = (eval_root / ".claude" / "skills" / "eidos").exists()
-            if not (had_claude or claude_active):
-                continue
             eff_claude = new_ob if new_ob is not None else disk_text
-            if eff_claude and (
-                "<!-- eidos:agents-md off -->" in eff_claude or "<!-- eidos:claude-import off -->" in eff_claude
-            ):
+            has_claude_marker = bool(
+                eff_claude
+                and (
+                    "eidos:begin claude-import" in eff_claude
+                    or "eidos:end claude-import" in eff_claude
+                    or _CLAUDE_IMPORT_MARKER_RE.search(eff_claude)
+                )
+            )
+            if not (had_claude or claude_active or has_claude_marker):
+                continue
+            if _has_opt_out(eff_claude, "agents-md") or _has_opt_out(eff_claude, "claude-import"):
                 continue
             try:
                 c_block = (
                     read_managed_block(disk_ob, "claude-import")
                     if disk_ob.is_file() and (new_ob is None or disk_text == new_ob)
-                    else (find_managed_block(eff_claude, "claude-import") if eff_claude is not None else None)
+                    else (
+                        find_managed_block(eff_claude.removeprefix("\ufeff"), "claude-import")
+                        if eff_claude is not None
+                        else None
+                    )
                 )
             except ValueError as exc:
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
@@ -540,7 +706,21 @@ def _validate_onboarding_governance(
                 )
                 onboarding_drift = True
                 continue
-            if had_claude and (c_block is None or not c_block.inner.strip()) and "@AGENTS.md" not in (eff_claude or ""):
+            if (
+                c_block is None
+                and eff_claude is not None
+                and _CLAUDE_IMPORT_MARKER_RE.search(_mask_fenced_code_blocks(eff_claude.removeprefix("\ufeff")))
+            ):
+                validation_report.schema_errors.setdefault(ob_rel, []).append(
+                    "Root CLAUDE.md managed block is malformed (incomplete or unclosed '<!-- eidos:begin/end claude-import ... -->' marker)."
+                )
+                onboarding_drift = True
+            elif (
+                had_claude
+                and claude_active
+                and (c_block is None or not c_block.inner.strip())
+                and "@AGENTS.md" not in (eff_claude or "")
+            ):
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
                     "Root CLAUDE.md wiped its 'claude-import' (@AGENTS.md) managed block while Claude skills are active."
                 )

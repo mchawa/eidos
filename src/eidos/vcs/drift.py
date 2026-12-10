@@ -5,10 +5,11 @@ from __future__ import annotations
 import contextlib
 import inspect
 import logging
+import os
 import re
 import sqlite3
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +23,15 @@ from eidos.core.index.storage import get_cached_spec_document, iter_sqlite_chunk
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator, ValidationReport
-from eidos.core.workspace.config import EidosConfig, load_repo_config_with_errors
+from eidos.core.workspace.config import (
+    CONFIG_FILENAME,
+    EidosConfig,
+    _find_symlink_parent_for_config,
+    load_repo_config_with_errors,
+)
 from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    _safe_resolve_or_none,
     discover_container_package_paths,
     expand_brace_globs,
     find_git_root,
@@ -69,6 +77,7 @@ from eidos.vcs.structural import (
     _collect_1hop_spec_targets,
     _collect_design_subgraph,
     _filter_sibling_relocated_symbols,
+    _has_effective_structural_diff,
     _is_system_level_spec,
     _pair_moved_files,
     _path_in,
@@ -338,29 +347,43 @@ def detect_drift(
 ) -> DriftCheckResult:
     """Run drift detection: evaluate spec-code synchronization, schema validation, and invariant check."""
     import eidos.core.index.graph_index as gi
-    from eidos.core.index.ast_diff import STYLE_EXTS, classify_design_changes, has_structural_changes
+    from eidos.core.index.ast_diff import DESIGN_EXTS, STYLE_EXTS, classify_design_changes, has_structural_changes
     from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, verify_delta_mutations
     from eidos.core.workspace.project import normalize_rel_path
 
     root = repo_root.resolve()
+    raw_root = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
     if eidos_dir is None:
-        target_eidos = (root / "eidos").resolve()
+        raw_eidos = raw_root / "eidos"
     elif not eidos_dir.is_absolute():
-        target_eidos = (root / eidos_dir).resolve()
+        raw_eidos = raw_root / eidos_dir
     else:
-        target_eidos = eidos_dir.resolve()
+        raw_eidos = eidos_dir
+    target_eidos = _safe_resolve_or_none(raw_eidos) or raw_eidos
 
-    try:
-        eidos_rel_prefix = str(target_eidos.relative_to(root)).replace("\\", "/").strip("/") or "eidos"
-    except ValueError:
-        eidos_rel_prefix = target_eidos.name or "eidos"
+    eidos_rel_prefix = ""
+    norm_raw_root = Path(os.path.normpath(str(raw_root)))
+    norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
+    for cand_eidos, cand_root in ((raw_eidos, raw_root), (norm_raw_eidos, norm_raw_root), (raw_eidos, root)):
+        try:
+            rel_cand = cand_eidos.relative_to(cand_root)
+            if rel_cand.parts and ".." not in rel_cand.parts:
+                eidos_rel_prefix = str(rel_cand).replace("\\", "/").strip("/")
+                break
+        except ValueError:
+            continue
+    if not eidos_rel_prefix:
+        try:
+            eidos_rel_prefix = str(target_eidos.relative_to(root)).replace("\\", "/").strip("/") or "eidos"
+        except ValueError:
+            eidos_rel_prefix = target_eidos.name or "eidos"
     system_spec_paths = get_system_level_spec_paths(eidos_rel_prefix)
 
     git_root: Path | None = find_git_root(root)
     if repo_config is not None:
         pre_config = repo_config
     elif uncommitted or git_root is None:
-        pre_config, _ = load_repo_config_with_errors(eidos_dir=target_eidos, repo_root=root)
+        pre_config, _ = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=raw_root)
     else:
         pre_config = _load_head_commit_config(git_root, root, eidos_rel_prefix, head_ref)
 
@@ -384,6 +407,8 @@ def detect_drift(
     git_sub_prefix = ""
     eval_root = root
     eval_eidos = target_eidos
+    eval_config_root = raw_root
+    eval_config_eidos = raw_eidos
     if not effective_uncommitted and git_root is not None:
         if root != git_root and root.is_relative_to(git_root):
             git_sub_prefix = str(root.relative_to(git_root)).replace("\\", "/").strip("/")
@@ -397,13 +422,64 @@ def detect_drift(
         if snap_tmpdir is not None:
             snap_root = Path(snap_tmpdir.name).resolve()
             eval_root = snap_root
-            eval_eidos = (snap_root / eidos_rel_prefix).resolve()
+            eval_config_root = snap_root
+            eval_config_eidos = snap_root / eidos_rel_prefix
+            eval_eidos = _safe_resolve_or_none(eval_config_eidos) or eval_config_eidos
 
     eval_config_errors: list[str] = []
     if repo_config is not None:
         eval_config = repo_config
     else:
-        eval_config, eval_config_errors = load_repo_config_with_errors(eidos_dir=eval_eidos, repo_root=eval_root)
+        eval_config, eval_config_errors = load_repo_config_with_errors(
+            eidos_dir=eval_config_eidos,
+            repo_root=eval_config_root,
+        )
+
+    # Fail closed on symlinked or escaping eidos_dir in both commit-range snapshots and zero-config uncommitted runs.
+    eidos_symlink_or_escape = False
+    eidos_dir_error = ""
+    norm_eval_config_eidos = Path(
+        os.path.normpath(
+            str(eval_config_eidos if eval_config_eidos.is_absolute() else (Path.cwd() / eval_config_eidos))
+        )
+    )
+    is_eidos_sym = False
+    with contextlib.suppress(OSError):
+        is_eidos_sym = eval_config_eidos.is_symlink() or norm_eval_config_eidos.is_symlink()
+    sym_parent = _find_symlink_parent_for_config(eval_config_eidos / CONFIG_FILENAME, repo_root=eval_config_root)
+    if is_eidos_sym:
+        eidos_symlink_or_escape = True
+        eidos_dir_error = (
+            f"Specifications directory '{eval_config_eidos}' is a symbolic link; "
+            "specifications must reside in a real directory inside the repository."
+        )
+    elif sym_parent is not None:
+        eidos_symlink_or_escape = True
+        eidos_dir_error = (
+            f"Parent directory '{sym_parent}' of '{eval_config_eidos}' is a symbolic link; "
+            "specifications must reside in a real directory inside the repository."
+        )
+    elif _has_symlink_loop(eval_config_eidos):
+        eidos_symlink_or_escape = True
+        eidos_dir_error = f"Specifications directory '{eval_config_eidos}' traverses a symbolic link loop."
+    else:
+        eval_root_res = _safe_resolve_or_none(eval_config_root)
+        eval_eidos_res = _safe_resolve_or_none(eval_config_eidos)
+        if eval_root_res is not None and (eval_eidos_res is None or not eval_eidos_res.is_relative_to(eval_root_res)):
+            eidos_symlink_or_escape = True
+            eidos_dir_error = (
+                f"Specifications directory '{eval_config_eidos}' resolves outside repository root '{eval_root_res}'; "
+                "specifications must reside in a real directory inside the repository."
+            )
+
+    if eidos_symlink_or_escape:
+        if not any(
+            ("symbolic link" in err.lower() or "outside repository root" in err.lower()) for err in eval_config_errors
+        ):
+            eval_config_errors.append(eidos_dir_error)
+        if eval_config.drift.warn_only:
+            eval_config = replace(eval_config, drift=replace(eval_config.drift, warn_only=False))
+
     effective_strict = strict if strict is not None else eval_config.drift.strict
 
     try:
@@ -428,7 +504,11 @@ def detect_drift(
                 uncommitted=effective_uncommitted,
                 merge_base=resolved_mb,
             )
-        head_pkg_paths = discover_container_package_paths(eval_eidos) if eval_eidos.exists() else None
+        head_pkg_paths = (
+            discover_container_package_paths(eval_eidos)
+            if (eval_eidos.exists() and not eidos_symlink_or_escape)
+            else None
+        )
         classification = classify_changed_files(
             changed_files,
             repo_root=eval_root,
@@ -495,7 +575,7 @@ def detect_drift(
                 if smap.supports(cf):
                     symbol_diff = smap.diff(cf)
                     symbol_diffs[cf] = symbol_diff
-                    is_structural = bool(symbol_diff)
+                    is_structural = _has_effective_structural_diff(cf, smap, symbol_diff)
                 else:
                     is_structural, _ = has_structural_changes(old_c, new_c, cf)
             else:
@@ -520,7 +600,11 @@ def detect_drift(
                 body_only_code_files.append(cf)
 
         # 1. Component Mapping across all modified code files (structural + body-only)
-        raw_comp_mappings = map_code_to_components(eval_eidos, classification.code_files, repo_root=eval_root)
+        raw_comp_mappings = (
+            map_code_to_components(eval_eidos, classification.code_files, repo_root=eval_root)
+            if not eidos_symlink_or_escape
+            else []
+        )
         all_comp_mappings = [
             (cf, cid, _remap_snapshot_str(str(spath), snap_root)) for cf, cid, spath in raw_comp_mappings
         ]
@@ -528,7 +612,11 @@ def detect_drift(
         structural_set = set(structural_code_files)
         comp_mappings = [m for m in all_comp_mappings if m[0] in structural_set]
         body_comp_mappings = [m for m in all_comp_mappings if m[0] not in structural_set]
-        idx = get_architectural_index(repo_root=eval_root, eidos_dir=eval_eidos) if eval_eidos.exists() else None
+        idx = (
+            get_architectural_index(repo_root=eval_root, eidos_dir=eval_eidos)
+            if (eval_eidos.exists() and not eidos_symlink_or_escape)
+            else None
+        )
         if idx is not None and snap_root is not None:
             idx.sync()
 
@@ -688,8 +776,9 @@ def detect_drift(
             design_entities = [e for e in idx.get_entities() if str(e.get("type", "")).startswith("design/")]
         owners_by_file: dict[str, set[str]] = {}
         owner_specs_by_file: dict[str, set[str]] = {}
-        design_owner_mappings = list(comp_mappings)
-        unowned_design_files = [f for f in design_changes if f not in {c for c, _, _ in comp_mappings}]
+        design_owner_mappings = list(all_comp_mappings)
+        mapped_design_files = {c for c, _, _ in design_owner_mappings}
+        unowned_design_files = [f for f in design_changes if f not in mapped_design_files]
         if unowned_design_files:
             extra_design_mappings = map_code_to_components(eval_eidos, unowned_design_files, repo_root=eval_root)
             design_owner_mappings += [
@@ -705,7 +794,7 @@ def detect_drift(
             if cf not in design_subgraph_cache:
                 bound = _resolve_bound_design_ids(idx, cf, owners_by_file.get(cf, set()))
                 if bound:
-                    d_paths, d_ids = _collect_design_subgraph(design_entities, bound)
+                    d_paths, d_ids = _collect_design_subgraph(design_entities, bound, repo_root=eval_root)
                     d_paths = {_remap_snapshot_str(dp, snap_root) for dp in d_paths}
                 else:
                     d_paths, d_ids = set(), set()
@@ -727,7 +816,7 @@ def detect_drift(
                     idx, cf, cid, spath, system_spec_paths=system_spec_paths
                 )
                 allowed_paths = {_remap_snapshot_str(ap, snap_root) for ap in allowed_paths}
-                if cf in design_changes or Path(cf).suffix.lower() in STYLE_EXTS:
+                if cf in design_changes or Path(cf).suffix.lower() in DESIGN_EXTS:
                     _, d_paths, d_ids = _design_subgraph_for(cf)
                     allowed_paths |= d_paths
                     allowed_ids |= {i.lower() for i in d_ids}
@@ -787,6 +876,10 @@ def detect_drift(
                     idx, cf, cid, spath, system_spec_paths=system_spec_paths
                 )
                 allowed_paths = {_remap_snapshot_str(ap, snap_root) for ap in allowed_paths}
+                if cf in design_changes or Path(cf).suffix.lower() in DESIGN_EXTS:
+                    _, d_paths, d_ids = _design_subgraph_for(cf)
+                    allowed_paths |= d_paths
+                    allowed_ids |= {i.lower() for i in d_ids}
                 if has_pre_apply_deltas and (
                     (declared_delta_targets & allowed_ids)
                     or (declared_delta_paths & allowed_paths)
@@ -892,16 +985,30 @@ def detect_drift(
         frontend_code_files = [cf for cf, _, _, _ in uncovered_design]
 
         # 4. Specification Schema & Link Integrity Validation + Applied Delta Verification + Onboarding Governance
-        validator = SpecValidator()
-        validation_report = validator.validate_directory(
-            eval_eidos,
-            check_import_boundaries=False,
-            repo_config=repo_config,
-        )
-        _remap_validation_report(validation_report, snap_root)
+        if eidos_symlink_or_escape:
+            validation_report = ValidationReport()
+        else:
+            validator = SpecValidator()
+            validation_report = validator.validate_directory(
+                eval_eidos,
+                check_import_boundaries=False,
+                repo_config=eval_config if (repo_config is None and eval_config_errors) else repo_config,
+            )
+            _remap_validation_report(validation_report, snap_root)
+        if eval_config_errors:
+            cfg_err_key = f"{eidos_rel_prefix}/eidos.yaml" if eidos_rel_prefix else "eidos.yaml"
+            existing_cfg_keys = [
+                k for k in validation_report.schema_errors if k == "eidos.yaml" or k.endswith("/eidos.yaml")
+            ]
+            target_cfg_key = existing_cfg_keys[0] if existing_cfg_keys else cfg_err_key
+            cfg_bucket = validation_report.schema_errors.setdefault(target_cfg_key, [])
+            for em in eval_config_errors:
+                remapped_em = _remap_snapshot_str(em, snap_root)
+                if remapped_em not in cfg_bucket:
+                    cfg_bucket.append(remapped_em)
 
         boundary_check_sev = eval_config.drift.checks.import_boundaries
-        if boundary_check_sev == "off" or not eval_eidos.exists():
+        if boundary_check_sev == "off" or not eval_eidos.exists() or eidos_symlink_or_escape:
             boundary_violations = []
             ratchet_shrink_candidates = []
             boundary_drift = False
@@ -961,6 +1068,8 @@ def detect_drift(
                     git_repo_root=git_root,
                     snapshot_root=snap_root,
                     git_sub_prefix=git_sub_prefix,
+                    head_ref=head_ref if not effective_uncommitted else "HEAD",
+                    base_ref=(resolved_mb or resolved_base_ref) if not effective_uncommitted else None,
                 )
             finally:
                 if temp_written:
@@ -1130,7 +1239,7 @@ def detect_drift(
                 seen_open_delta_keys.add(id_key)
             candidate_open_deltas.append((df_rel, delta_id_str, delta_status, new_dc_val))
 
-        if classification.spec_files and eval_eidos.exists():
+        if classification.spec_files and eval_eidos.exists() and not eidos_symlink_or_escape:
             pref_low = eidos_rel_prefix.lower().strip("/")
             touched_spec_keys: set[str] = set()
             for sf in classification.spec_files:
@@ -1219,6 +1328,8 @@ def detect_drift(
                     git_repo_root=git_root,
                     snapshot_root=snap_root,
                     git_sub_prefix=git_sub_prefix,
+                    head_ref=head_ref if not effective_uncommitted else "HEAD",
+                    base_ref=(resolved_mb or resolved_base_ref) if not effective_uncommitted else None,
                 )
             finally:
                 if temp_written:
@@ -1250,31 +1361,45 @@ def detect_drift(
             or applied_delta_drift
             or onboarding_drift
             or boundary_drift
+            or eidos_symlink_or_escape
         )
 
         # 5. Invariant Traceability & Orphan Invariant Detection (DLT-2026-027, DLT-2026-068)
-        cached_tests = _load_or_update_test_binding_cache(
-            eval_root,
-            eidos_dir=eval_eidos,
-            repo_config=eval_config,
-        )
-        invariants = extract_invariants_and_verify(
-            eval_eidos,
-            eval_root,
-            cached_tests=cached_tests,
-            repo_config=eval_config,
-        )
-        for inv in invariants:
-            inv.spec_path = _remap_snapshot_str(inv.spec_path, snap_root)
-        uncovered_invariants = [inv for inv in invariants if not inv.has_test_coverage]
-        raw_orphans = detect_orphan_invariants(
-            eval_root,
-            {inv.invariant_id for inv in invariants},
-            eidos_dir=eval_eidos,
-            cached_tests=cached_tests,
-            repo_config=eval_config,
-        )
-        orphan_invariants = [(oid, _remap_snapshot_str(loc, snap_root)) for oid, loc in raw_orphans]
+        if eidos_symlink_or_escape:
+            invariants = []
+            uncovered_invariants = []
+            orphan_invariants = []
+        else:
+            snap_git_root = root if snap_root is not None else None
+            snap_source_ref = head_ref if snap_root is not None else None
+            cached_tests = _load_or_update_test_binding_cache(
+                eval_root,
+                eidos_dir=eval_eidos,
+                repo_config=eval_config,
+                git_repo_root=snap_git_root,
+                source_ref=snap_source_ref,
+            )
+            invariants = extract_invariants_and_verify(
+                eval_eidos,
+                eval_root,
+                cached_tests=cached_tests,
+                repo_config=eval_config,
+                git_repo_root=snap_git_root,
+                source_ref=snap_source_ref,
+            )
+            for inv in invariants:
+                inv.spec_path = _remap_snapshot_str(inv.spec_path, snap_root)
+            uncovered_invariants = [inv for inv in invariants if not inv.has_test_coverage]
+            raw_orphans = detect_orphan_invariants(
+                eval_root,
+                {inv.invariant_id for inv in invariants},
+                eidos_dir=eval_eidos,
+                cached_tests=cached_tests,
+                repo_config=eval_config,
+                git_repo_root=snap_git_root,
+                source_ref=snap_source_ref,
+            )
+            orphan_invariants = [(oid, _remap_snapshot_str(loc, snap_root)) for oid, loc in raw_orphans]
 
         # Overall clean status
         is_clean = (
@@ -1311,17 +1436,21 @@ def detect_drift(
             )
         ]
         doc_catalog_ids = {str(d.doc_id) for d in validation_report.documents if d.doc_id}
-        affected_memories = find_affected_memories(
-            eval_root=eval_root,
-            eval_eidos=eval_eidos,
-            changed_non_memory_paths=non_memory_changed_paths,
-            touched_components=touched_components,
-            idx=idx,
-            catalog_ids=doc_catalog_ids or None,
-            git_repo_root=root,
-            head_ref=head_ref,
-            eval_config=eval_config,
-            snap_root=snap_root,
+        affected_memories = (
+            []
+            if eidos_symlink_or_escape
+            else find_affected_memories(
+                eval_root=eval_root,
+                eval_eidos=eval_eidos,
+                changed_non_memory_paths=non_memory_changed_paths,
+                touched_components=touched_components,
+                idx=idx,
+                catalog_ids=doc_catalog_ids or None,
+                git_repo_root=root,
+                head_ref=head_ref,
+                eval_config=eval_config,
+                snap_root=snap_root,
+            )
         )
 
         # 5d. Advisory Diff-Scoped Affected Test Selection (DLT-2026-196; strictly non-blocking)
@@ -1391,7 +1520,7 @@ def detect_drift(
         )
     finally:
         if snap_root is not None:
-            snap_key = eval_eidos.resolve()
+            snap_key = _safe_resolve_or_none(eval_eidos) or eval_eidos
             with gi._INDEX_LOCK:
                 snap_idx = gi._INDEX_INSTANCES.pop(snap_key, None)
                 if gi._INDEX_INSTANCE is not None and (

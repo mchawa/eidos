@@ -1,4 +1,6 @@
 import * as React from "react";
+import { resolveRelativeSpecPath, specPathSegmentsMatchResolved } from "@/lib/specNav";
+import { safeDecodeURIComponent } from "@/lib/utils";
 import type { PortalData, SpecInvariant } from "@/types";
 
 const ACRONYMS: Record<string, string> = {
@@ -51,6 +53,14 @@ const EMBEDDED_ENTITY_ID_RE =
 const EMBEDDED_ADOC_PATH_RE = /(?:\.?\/)?[A-Za-z0-9_.*{}\[\],/-]+\.adoc\b/gi;
 const EMBEDDED_TEST_PATH_RE = /(?:[A-Za-z0-9_.-]+\/)*tests\/[^\s,;)]+/gi;
 const EMBEDDED_SRC_PATH_RE = /(?:src|lib|app|packages)\/[^\s,;)]+\.[A-Za-z0-9]+/gi;
+
+const PLACEHOLDER_TEST_BINDINGS = new Set(["n/a", "tbd", "none"]);
+
+/** True when a test_binding points to a real test rather than an empty string or placeholder (N/A, TBD, none). */
+export function hasRealTestBinding(binding?: string | null): boolean {
+  const trimmed = String(binding ?? "").trim();
+  return Boolean(trimmed) && !PLACEHOLDER_TEST_BINDINGS.has(trimmed.toLowerCase());
+}
 
 export function looksLikeRawEntityId(value?: string | null): boolean {
   const trimmed = String(value || "").trim();
@@ -408,11 +418,69 @@ function normalizePathKey(path?: string | null): string {
     .trim();
 }
 
+function cleanSpecPathSegments(path: string): string[] {
+  const stack: string[] = [];
+  for (const seg of path
+    .replace(/\\/g, "/")
+    .split("#")[0]
+    .replace(/\.html$/i, ".adoc")
+    .split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack;
+}
+
+function suffixMatchLength(a: string[], b: string[]): number {
+  const minLen = Math.min(a.length, b.length);
+  if (minLen === 0) return 0;
+  for (let i = 1; i <= minLen; i += 1) {
+    if (a[a.length - i].toLowerCase() !== b[b.length - i].toLowerCase()) {
+      return 0;
+    }
+  }
+  return minLen;
+}
+
+type PathOwnerEntry = { path: string; label: string } | "AMBIGUOUS";
+
+interface LabelRegistryTracker {
+  baseOwners: Map<string, PathOwnerEntry>;
+  stemOwners: Map<string, PathOwnerEntry>;
+}
+
+function recordUnambiguousKey(
+  trackerMap: Map<string, PathOwnerEntry>,
+  key: string,
+  cleanPath: string,
+  label: string
+): void {
+  if (!key) return;
+  const prev = trackerMap.get(key);
+  if (!prev) {
+    trackerMap.set(key, { path: cleanPath, label });
+    return;
+  }
+  if (prev === "AMBIGUOUS") return;
+  if (prev.path === cleanPath) {
+    prev.label = label;
+    return;
+  }
+  if (prev.label !== label) {
+    trackerMap.set(key, "AMBIGUOUS");
+  }
+}
+
 function registerLabel(
   map: Map<string, string>,
   id?: string | null,
   title?: string | null,
-  path?: string | null
+  path?: string | null,
+  tracker?: LabelRegistryTracker
 ): void {
   const label = formatDisplayTitle(title, id);
   if (!label) return;
@@ -426,110 +494,283 @@ function registerLabel(
     map.set(cleanPath, label);
     const base = cleanPath.split("/").pop() || "";
     if (base) {
-      map.set(base, label);
-      const stem = base.replace(/\.adoc$/i, "");
-      if (stem) map.set(stem, label);
+      const stem = base.replace(/\.(?:adoc|html)$/i, "");
+      if (tracker) {
+        recordUnambiguousKey(tracker.baseOwners, base, cleanPath, label);
+        if (stem) recordUnambiguousKey(tracker.stemOwners, stem, cleanPath, label);
+      } else {
+        map.set(base, label);
+        if (stem) map.set(stem, label);
+      }
     }
   }
 }
 
-/** Build a lookup index mapping canonical IDs, repo-relative paths, and stems to human titles. */
+/** Build a lookup index mapping canonical IDs, repo-relative paths, and unambiguous stems to human titles. */
 export function buildEntityLabelIndex(data?: PortalData | null): Map<string, string> {
   const map = new Map<string, string>();
   if (!data) return map;
 
+  const tracker: LabelRegistryTracker = {
+    baseOwners: new Map(),
+    stemOwners: new Map(),
+  };
+
   if (data.overview?.system_id) {
-    registerLabel(map, data.overview.system_id, data.overview.system_title);
+    registerLabel(map, data.overview.system_id, data.overview.system_title, undefined, tracker);
   }
   for (const s of data.specs || []) {
-    registerLabel(map, s.id, s.title, s.path);
+    registerLabel(map, s.id, s.title, s.path, tracker);
   }
   for (const c of data.components || []) {
-    registerLabel(map, c.id, c.title);
+    registerLabel(map, c.id, c.title, undefined, tracker);
     for (const ic of c.internal_components || []) {
-      registerLabel(map, ic.id, ic.title, ic.spec_path);
+      registerLabel(map, ic.id, ic.title, ic.spec_path, tracker);
     }
   }
   for (const ct of data.contracts || []) {
-    registerLabel(map, ct.id, ct.title);
+    registerLabel(map, ct.id, ct.title, undefined, tracker);
   }
   for (const d of data.domains || []) {
-    registerLabel(map, d.id, d.title, d.path);
+    registerLabel(map, d.id, d.title, d.path, tracker);
   }
   for (const cap of data.capabilities || []) {
-    registerLabel(map, cap.id, cap.title, cap.path);
+    registerLabel(map, cap.id, cap.title, cap.path, tracker);
   }
   for (const per of data.personas || []) {
-    registerLabel(map, per.id, per.title, per.path);
+    registerLabel(map, per.id, per.title, per.path, tracker);
   }
   for (const pol of data.policies || []) {
-    registerLabel(map, pol.id, pol.title, pol.path);
+    registerLabel(map, pol.id, pol.title, pol.path, tracker);
   }
   for (const inv of data.invariants || []) {
-    registerLabel(map, inv.id, humanizeInvariantTitle(inv));
+    registerLabel(map, inv.id, humanizeInvariantTitle(inv), undefined, tracker);
   }
   for (const dec of data.decisions || []) {
-    registerLabel(map, dec.id, dec.title);
+    registerLabel(map, dec.id, dec.title, undefined, tracker);
   }
   for (const ds of data.design_systems || []) {
-    registerLabel(map, ds.id, ds.title || ds.brand_name);
+    registerLabel(map, ds.id, ds.title || ds.brand_name, undefined, tracker);
   }
   for (const clt of data.clients || []) {
-    registerLabel(map, clt.id, clt.title);
+    registerLabel(map, clt.id, clt.title, undefined, tracker);
   }
   for (const scr of data.screens || []) {
-    registerLabel(map, scr.id, scr.title, scr.path);
+    registerLabel(map, scr.id, scr.title, scr.path, tracker);
   }
   for (const uic of data.ui_components || []) {
-    registerLabel(map, uic.id, uic.title);
+    registerLabel(map, uic.id, uic.title, undefined, tracker);
   }
   for (const fl of data.flows || []) {
-    registerLabel(map, fl.id, fl.title);
+    registerLabel(map, fl.id, fl.title, undefined, tracker);
   }
   for (const exp of data.explorations || []) {
-    registerLabel(map, exp.id, exp.title, exp.path);
+    registerLabel(map, exp.id, exp.title, exp.path, tracker);
   }
   for (const mem of data.memories || []) {
-    registerLabel(map, mem.id, mem.title, mem.relative_path || mem.path);
+    registerLabel(map, mem.id, mem.title, mem.relative_path || mem.path, tracker);
   }
   for (const list of Object.values(data.deltas || {})) {
     if (!Array.isArray(list)) continue;
     for (const d of list) {
-      registerLabel(map, d.id, d.title, d.path);
+      registerLabel(map, d.id, d.title, d.path, tracker);
+    }
+  }
+
+  for (const [base, owner] of tracker.baseOwners.entries()) {
+    if (owner !== "AMBIGUOUS" && !map.has(base)) {
+      map.set(base, owner.label);
+    }
+  }
+  for (const [stem, owner] of tracker.stemOwners.entries()) {
+    if (owner !== "AMBIGUOUS" && !map.has(stem)) {
+      map.set(stem, owner.label);
     }
   }
   return map;
+}
+
+function lookupSourceRelativeTitle(
+  index: Map<string, string>,
+  rawTarget: string,
+  sourcePath: string
+): string | undefined {
+  const resolved = resolveRelativeSpecPath(rawTarget, sourcePath);
+  if (!resolved) return undefined;
+  const resolvedSegs = resolved.split("/");
+  const cleanSource = safeDecodeURIComponent(sourcePath)
+    .trim()
+    .split("#")[0]
+    .replace(/\\/g, "/");
+  const sourceEidosIdx = cleanSource.startsWith("/") ? cleanSource.lastIndexOf("/eidos/") : -1;
+  const normSource =
+    sourceEidosIdx >= 0 ? cleanSource.slice(sourceEidosIdx + 1) : cleanSource.replace(/^\/+/, "");
+  const sourceDirSegs = cleanSpecPathSegments(normSource).slice(0, -1);
+  const sourceHasEidos = sourceDirSegs[0]?.toLowerCase() === "eidos";
+
+  if (!sourceHasEidos) {
+    const withEidos = index.get(`eidos/${resolved}`);
+    if (withEidos) return withEidos;
+  }
+  if (resolvedSegs.length > 1) {
+    const direct = index.get(resolved);
+    if (direct) return direct;
+    if (sourceHasEidos && resolvedSegs[0]?.toLowerCase() === "eidos") {
+      const withoutEidos = resolvedSegs.slice(1).join("/");
+      if (withoutEidos.includes("/")) {
+        const strippedDirect = index.get(withoutEidos);
+        if (strippedDirect) return strippedDirect;
+      }
+    }
+  }
+
+  let ciMatch: string | undefined;
+  let singleSegExact: string | undefined;
+  let singleSegCi: string | undefined;
+  const singleTargetLower =
+    resolvedSegs.length === 1
+      ? resolvedSegs[0].toLowerCase()
+      : sourceHasEidos && resolvedSegs.length === 2 && resolvedSegs[0]?.toLowerCase() === "eidos"
+      ? resolvedSegs[1].toLowerCase()
+      : null;
+  const nestedSameBasenameLabels = new Set<string>();
+
+  for (const [key, val] of index.entries()) {
+    if (!/\.(?:adoc|html)$/i.test(key)) continue;
+    const keySegs = cleanSpecPathSegments(key);
+    if (keySegs.length === 0) continue;
+
+    if (
+      singleTargetLower &&
+      keySegs.length > 1 &&
+      keySegs[keySegs.length - 1].toLowerCase() === singleTargetLower
+    ) {
+      const isRootEidosFile = keySegs.length === 2 && keySegs[0].toLowerCase() === "eidos";
+      if (!isRootEidosFile) {
+        nestedSameBasenameLabels.add(val);
+      }
+    }
+
+    if (keySegs.length === 1) {
+      if (specPathSegmentsMatchResolved(keySegs, resolvedSegs, sourceHasEidos, false)) {
+        singleSegExact = val;
+      } else if (
+        singleSegCi === undefined &&
+        specPathSegmentsMatchResolved(keySegs, resolvedSegs, sourceHasEidos, true)
+      ) {
+        singleSegCi = val;
+      }
+      continue;
+    }
+
+    if (specPathSegmentsMatchResolved(keySegs, resolvedSegs, sourceHasEidos, false)) {
+      return val;
+    }
+    if (
+      ciMatch === undefined &&
+      specPathSegmentsMatchResolved(keySegs, resolvedSegs, sourceHasEidos, true)
+    ) {
+      ciMatch = val;
+    }
+  }
+
+  if (ciMatch) return ciMatch;
+  if (singleSegExact && !nestedSameBasenameLabels.has(singleSegExact)) {
+    return singleSegExact;
+  }
+  if (singleSegCi && !nestedSameBasenameLabels.has(singleSegCi)) {
+    return singleSegCi;
+  }
+  return undefined;
 }
 
 /** Resolve any entity ID, repo-relative path, or stem to its human-readable title. */
 export function resolveEntityTitle(
   ref?: string | null,
   index?: Map<string, string>,
-  fallback?: string
+  fallback?: string,
+  sourcePath?: string | null
 ): string {
   const raw = String(ref || "").trim();
   if (!raw || raw.toUpperCase() === "N/A") return fallback || "";
 
   const stripped = raw.split("(")[0].trim();
-  const normPath = normalizePathKey(stripped);
-  const base = normPath.split("/").pop() || "";
-  const stem = base.replace(/\.adoc$/i, "");
+  const withoutFragment = stripped.startsWith("#")
+    ? stripped.slice(1).trim()
+    : stripped.split("#")[0].trim();
+  const decodedWithoutFragment = safeDecodeURIComponent(withoutFragment);
+  const slashTarget = decodedWithoutFragment.replace(/\\/g, "/").trim();
+  const rawNormPath = normalizePathKey(decodedWithoutFragment);
+  const adocNormPath = rawNormPath.replace(/\.html$/i, ".adoc");
+  const base = adocNormPath.split("/").pop() || "";
+  const stem = base.replace(/\.(?:adoc|html)$/i, "");
 
   if (index) {
+    const isPathRef =
+      adocNormPath.includes("/") || /\.(?:adoc|html)$/i.test(decodedWithoutFragment);
+    const hasSourcePath = Boolean(sourcePath && sourcePath.trim());
+    const isExplicitRelative =
+      slashTarget.startsWith("./") || slashTarget.startsWith("../");
+
+    if (isPathRef && hasSourcePath && !slashTarget.startsWith("/")) {
+      const relTitle = lookupSourceRelativeTitle(index, withoutFragment, sourcePath!);
+      if (relTitle) return relTitle;
+      if (isExplicitRelative) {
+        return humanizeToken(stem || decodedWithoutFragment) || fallback || "";
+      }
+    }
+
     const direct =
       index.get(raw) ||
       index.get(stripped) ||
-      index.get(stripped.toUpperCase()) ||
-      index.get(normPath) ||
-      index.get(base) ||
-      index.get(stem);
+      index.get(withoutFragment) ||
+      index.get(withoutFragment.toUpperCase()) ||
+      index.get(rawNormPath) ||
+      index.get(adocNormPath);
     if (direct) return direct;
+
+    let hadAmbiguousPathMatch = false;
+    if (isPathRef) {
+      const wantedSegs = cleanSpecPathSegments(adocNormPath);
+      if (wantedSegs.length > 0) {
+        let bestLen = 0;
+        const bestLabels = new Set<string>();
+        for (const [key, val] of index.entries()) {
+          if (!/\.(?:adoc|html)$/i.test(key)) continue;
+          const haveSegs = cleanSpecPathSegments(key);
+          const mLen = suffixMatchLength(haveSegs, wantedSegs);
+          if (mLen <= 0) continue;
+          if (mLen > bestLen) {
+            bestLen = mLen;
+            bestLabels.clear();
+            bestLabels.add(val);
+          } else if (mLen === bestLen) {
+            bestLabels.add(val);
+          }
+        }
+        if (bestLen > 0) {
+          if (bestLabels.size === 1) {
+            return Array.from(bestLabels)[0];
+          }
+          hadAmbiguousPathMatch = true;
+        }
+      }
+    }
+
+    if (!hadAmbiguousPathMatch) {
+      const baseDirect = index.get(base) || index.get(stem);
+      if (baseDirect) return baseDirect;
+    }
   }
 
-  if (looksLikeRawEntityId(stripped) || stripped.endsWith(".adoc") || stripped.includes("/")) {
-    return humanizeToken(stem || stripped) || fallback || "";
+  if (
+    looksLikeRawEntityId(withoutFragment) ||
+    /\.(?:adoc|html)$/i.test(decodedWithoutFragment) ||
+    decodedWithoutFragment.includes("/")
+  ) {
+    return humanizeToken(stem || decodedWithoutFragment) || fallback || "";
   }
-  return formatDisplayTitle(stripped, stripped) || fallback || "";
+  return formatDisplayTitle(withoutFragment, withoutFragment) || fallback || "";
 }
 
 export interface ArchivableItemLike {

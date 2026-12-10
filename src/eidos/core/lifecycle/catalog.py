@@ -22,7 +22,7 @@ from eidos.core.spec.parser import (
     split_frontmatter_and_body,
     split_yaml_inline_comment,
 )
-from eidos.core.workspace.project import _safe_resolve_or_none
+from eidos.core.workspace.project import _safe_is_file, _safe_resolve_or_none
 
 
 def normalize_id(doc_type_key: str, raw_id: str) -> str:
@@ -517,8 +517,10 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
     """Find other specification documents that reference target_id or target_path using word-bounded matching."""
     referencing_files: list[Path] = []
     seen_resolved: set[Path] = set()
-    target_resolved = target_path.resolve()
-    eidos_resolved = eidos_dir.resolve()
+    target_resolved = _safe_resolve_or_none(target_path)
+    eidos_resolved = _safe_resolve_or_none(eidos_dir)
+    if target_resolved is None or eidos_resolved is None:
+        return referencing_files
     rel_path_str = (
         str(target_resolved.relative_to(eidos_resolved)).replace("\\", "/")
         if target_resolved.is_relative_to(eidos_resolved)
@@ -527,6 +529,42 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
     id_pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(target_id)}(?![A-Za-z0-9_-])", re.IGNORECASE)
     eidos_prefix = rf"(?:{re.escape(eidos_resolved.name)}/|eidos/)?" if eidos_resolved.name else r"(?:eidos/)?"
     path_pattern = re.compile(rf"(?<![A-Za-z0-9_./-]){eidos_prefix}{re.escape(rel_path_str)}(?![A-Za-z0-9_./-])")
+    adoc_ref_pattern = re.compile(
+        r"(?<![A-Za-z0-9_./-])((?:(?:\.\.?|[A-Za-z0-9_.-]+)/)*[A-Za-z0-9_.-]+\.adoc)(?![A-Za-z0-9_./-])"
+    )
+
+    def _matches_doc_relative_ref(cand_parent: Path, text: str) -> bool:
+        if ".adoc" not in text:
+            return False
+        for m in adoc_ref_pattern.finditer(text):
+            ref_str = m.group(1)
+            if ref_str.startswith("/") or "\x00" in ref_str:
+                continue
+            cur = cand_parent
+            unsafe = False
+            for seg in ref_str.split("/"):
+                if seg in ("", "."):
+                    continue
+                if seg == "..":
+                    cur = cur.parent
+                    if cur != eidos_resolved and not cur.is_relative_to(eidos_resolved):
+                        unsafe = True
+                        break
+                    continue
+                cur = cur / seg
+                try:
+                    if cur.is_symlink():
+                        unsafe = True
+                        break
+                except OSError:
+                    unsafe = True
+                    break
+            if unsafe:
+                continue
+            ref_res = _safe_resolve_or_none(cur)
+            if ref_res is not None and ref_res == target_resolved and ref_res.is_relative_to(eidos_resolved):
+                return True
+        return False
 
     status_re = re.compile(
         r"^status[ \t]*:[ \t]*['\"]?(applied|rejected)['\"]?[ \t]*(?:#.*)?$",
@@ -535,7 +573,9 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
     for p in sorted(eidos_dir.rglob("*.adoc")):
         if p.is_symlink():
             continue
-        resolved_p = p.resolve()
+        resolved_p = _safe_resolve_or_none(p)
+        if resolved_p is None or not resolved_p.is_relative_to(eidos_resolved):
+            continue
         if resolved_p == target_resolved or resolved_p in seen_resolved:
             continue
         try:
@@ -555,7 +595,11 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
                     raw_yaml, _ = split_frontmatter_and_body(content)
                     if raw_yaml and status_re.search(raw_yaml):
                         continue
-            if id_pattern.search(content) or path_pattern.search(content):
+            if (
+                id_pattern.search(content)
+                or path_pattern.search(content)
+                or _matches_doc_relative_ref(resolved_p.parent, content)
+            ):
                 referencing_files.append(resolved_p)
                 seen_resolved.add(resolved_p)
         except OSError:
@@ -606,9 +650,14 @@ def resolve_safe_archive_dest(
             return cand_res if create_dir else cand
         if not cand.exists() and not cand_res.exists():
             return cand_res if (src_path is not None and create_dir) else cand
-        if doc_id_upper:
+        if doc_id_upper and not cand.is_symlink() and _safe_is_file(cand):
             existing_doc = parse_spec_file(cand)
-            if str(existing_doc.doc_id or "").strip().upper() == doc_id_upper:
+            existing_fm_id = (
+                str(existing_doc.frontmatter.get("id") or "").strip().upper()
+                if isinstance(existing_doc.frontmatter, dict)
+                else ""
+            )
+            if not existing_doc.errors and existing_fm_id == doc_id_upper:
                 return cand
         return None
 

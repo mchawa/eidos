@@ -80,7 +80,7 @@ _RECOGNIZED_MERMAID_HEADERS: tuple[str, ...] = (
     "info",
 )
 
-_QUICKJS_DOM_SHIM = """
+_QUICKJS_DOM_SHIM = r"""
 globalThis.window = globalThis;
 globalThis.self = globalThis;
 globalThis.addEventListener = function() {};
@@ -88,12 +88,240 @@ globalThis.removeEventListener = function() {};
 globalThis.navigator = { userAgent: "eidos-quickjs" };
 globalThis.location = {
   href: "http://localhost/",
+  origin: "http://localhost",
   protocol: "http:",
   host: "localhost",
   hostname: "localhost",
+  port: "",
   pathname: "/",
   search: "",
   hash: "",
+};
+globalThis.URL = function URL(input, base) {
+  if (!(this instanceof globalThis.URL)) {
+    throw new TypeError("Class constructor URL cannot be invoked without 'new'");
+  }
+  const raw = String(input);
+  let baseObj = null;
+  if (base !== undefined && base !== null) {
+    baseObj = (base instanceof globalThis.URL) ? base : new globalThis.URL(String(base));
+  }
+  const trimmed = raw.trim();
+  if (!trimmed && !baseObj) {
+    throw new TypeError("Invalid URL");
+  }
+  const splitQueryHash = (s) => {
+    let h = "";
+    let q = "";
+    const hi = s.indexOf("#");
+    if (hi !== -1) {
+      h = s.slice(hi);
+      s = s.slice(0, hi);
+    }
+    const qi = s.indexOf("?");
+    if (qi !== -1) {
+      q = s.slice(qi);
+      s = s.slice(0, qi);
+    }
+    return [s, q, h];
+  };
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*):(\/\/)?(.*)$/.exec(trimmed);
+  let protocol = "";
+  let host = "";
+  let hostname = "";
+  let port = "";
+  let username = "";
+  let password = "";
+  let pathname = "";
+  let search = "";
+  let hash = "";
+  let hasAuthority = false;
+  if (m) {
+    protocol = m[1].toLowerCase() + ":";
+    const hasSlashes = Boolean(m[2]);
+    const rest = m[3];
+    const isSpecial =
+      protocol === "http:" ||
+      protocol === "https:" ||
+      protocol === "ws:" ||
+      protocol === "wss:" ||
+      protocol === "ftp:";
+    if (isSpecial && !hasSlashes) {
+      if (baseObj && baseObj.protocol === protocol) {
+        return new globalThis.URL(rest, baseObj);
+      }
+      throw new TypeError("Invalid URL");
+    }
+    if (hasSlashes) {
+      hasAuthority = true;
+      const parts = splitQueryHash(rest);
+      const authAndPath = parts[0];
+      search = parts[1];
+      hash = parts[2];
+      const slashIdx = authAndPath.indexOf("/");
+      let authority = slashIdx === -1 ? authAndPath : authAndPath.slice(0, slashIdx);
+      pathname = slashIdx === -1 ? "/" : authAndPath.slice(slashIdx);
+      const atIdx = authority.lastIndexOf("@");
+      if (atIdx !== -1) {
+        const userInfo = authority.slice(0, atIdx);
+        authority = authority.slice(atIdx + 1);
+        const colonU = userInfo.indexOf(":");
+        if (colonU !== -1) {
+          username = userInfo.slice(0, colonU);
+          password = userInfo.slice(colonU + 1);
+        } else {
+          username = userInfo;
+        }
+      }
+      if (authority.startsWith("[")) {
+        const closeB = authority.indexOf("]");
+        if (closeB === -1) {
+          throw new TypeError("Invalid URL");
+        }
+        hostname = authority.slice(0, closeB + 1).toLowerCase();
+        const afterB = authority.slice(closeB + 1);
+        if (afterB) {
+          if (!afterB.startsWith(":")) {
+            throw new TypeError("Invalid URL");
+          }
+          port = afterB.slice(1);
+        }
+      } else {
+        const colonP = authority.lastIndexOf(":");
+        if (colonP !== -1) {
+          hostname = authority.slice(0, colonP).toLowerCase();
+          port = authority.slice(colonP + 1);
+        } else {
+          hostname = authority.toLowerCase();
+        }
+        if (hostname.includes(":") || hostname.includes("[") || hostname.includes("]")) {
+          throw new TypeError("Invalid URL");
+        }
+      }
+      if (port && !/^\d+$/.test(port)) {
+        throw new TypeError("Invalid URL");
+      }
+      if (port && Number(port) > 65535) {
+        throw new TypeError("Invalid URL");
+      }
+      if (isSpecial && !hostname) {
+        throw new TypeError("Invalid URL");
+      }
+      if (/[\s<>"{}|\\^`]/.test(hostname)) {
+        throw new TypeError("Invalid URL");
+      }
+      if (
+        (protocol === "http:" && port === "80") ||
+        (protocol === "https:" && port === "443") ||
+        (protocol === "ws:" && port === "80") ||
+        (protocol === "wss:" && port === "443") ||
+        (protocol === "ftp:" && port === "21")
+      ) {
+        port = "";
+      }
+      host = port ? (hostname + ":" + port) : hostname;
+    } else {
+      const parts = splitQueryHash(rest);
+      pathname = parts[0];
+      search = parts[1];
+      hash = parts[2];
+    }
+  } else if (baseObj) {
+    protocol = baseObj.protocol;
+    host = baseObj.host;
+    hostname = baseObj.hostname;
+    port = baseObj.port;
+    username = baseObj.username;
+    password = baseObj.password;
+    hasAuthority = baseObj.href.startsWith(protocol + "//");
+    if (!hasAuthority) {
+      if (trimmed.startsWith("#")) {
+        pathname = baseObj.pathname;
+        search = baseObj.search;
+        hash = trimmed;
+      } else {
+        throw new TypeError("Invalid URL");
+      }
+    } else if (trimmed.startsWith("//")) {
+      return new globalThis.URL(protocol + trimmed);
+    } else {
+      const parts = splitQueryHash(trimmed);
+      const relPath = parts[0];
+      search = parts[1];
+      hash = parts[2];
+      if (!relPath) {
+        pathname = baseObj.pathname || "/";
+        if (!search) {
+          search = baseObj.search;
+        }
+      } else if (relPath.startsWith("/")) {
+        pathname = relPath;
+      } else {
+        const basePath = baseObj.pathname || "/";
+        const dir = basePath.slice(0, basePath.lastIndexOf("/") + 1);
+        pathname = dir + relPath;
+      }
+    }
+  } else {
+    throw new TypeError("Invalid URL");
+  }
+  if (hasAuthority && pathname.startsWith("/")) {
+    const segs = pathname.slice(1).split("/");
+    const norm = [];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const isLast = i === segs.length - 1;
+      if (seg === "..") {
+        if (norm.length > 0) {
+          norm.pop();
+        }
+        if (isLast) {
+          norm.push("");
+        }
+      } else if (seg === ".") {
+        if (isLast) {
+          norm.push("");
+        }
+      } else {
+        norm.push(seg);
+      }
+    }
+    pathname = "/" + norm.join("/");
+  }
+  const isOriginScheme =
+    protocol === "http:" ||
+    protocol === "https:" ||
+    protocol === "ws:" ||
+    protocol === "wss:" ||
+    protocol === "ftp:";
+  const origin = isOriginScheme ? (protocol + "//" + host) : "null";
+  const authPrefix = (username || password)
+    ? (password ? (username + ":" + password + "@") : (username + "@"))
+    : "";
+  const href = hasAuthority
+    ? (protocol + "//" + authPrefix + host + pathname + search + hash)
+    : (protocol + pathname + search + hash);
+  this.protocol = protocol;
+  this.host = host;
+  this.hostname = hostname;
+  this.port = port;
+  this.username = username;
+  this.password = password;
+  this.pathname = pathname;
+  this.search = search;
+  this.hash = hash;
+  this.origin = origin;
+  this.href = href;
+};
+globalThis.URL.prototype.toString = function() { return this.href; };
+globalThis.URL.prototype.toJSON = function() { return this.href; };
+globalThis.URL.canParse = function(input, base) {
+  try {
+    new globalThis.URL(input, base);
+    return true;
+  } catch (_) {
+    return false;
+  }
 };
 function _mkEl(tag) {
   const attrs = {};
@@ -373,7 +601,8 @@ def get_mermaid_engine_version() -> str:
     """Return the canonical cache key version for the active Mermaid validation backend."""
     if not _is_quickjs_available():
         return STRUCTURAL_FALLBACK_ENGINE_VERSION
-    return f"quickjs-mermaid-{MERMAID_BUNDLE_VERSION}-{_bundle_digest_hex()[:12]}"
+    shim_digest = hashlib.sha256((_QUICKJS_DOM_SHIM + "\n" + _QUICKJS_PARSE_HARNESS).encode("utf-8")).hexdigest()[:8]
+    return f"quickjs-mermaid-{MERMAID_BUNDLE_VERSION}-{_bundle_digest_hex()[:12]}-{shim_digest}"
 
 
 def _normalize_js_directive_json(raw_payload: str) -> str:

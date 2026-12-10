@@ -10,6 +10,7 @@ from eidos.core.index.ast_preprocess import (
     _evaluate_boundary_export,
     _evaluate_symbol_visibility,
     _extract_sg_node_name,
+    _is_rust_test_or_private_mod_item,
     classify_python_module_constant_or_type,
 )
 
@@ -49,7 +50,6 @@ def extract_polyglot_constants_and_types(
         key = (parent_symbol or "", clean)
         if not clean or key in seen_top:
             return
-        seen_top.add(key)
         rng = target_node.range()
         sym = CodeSymbol(
             name=clean,
@@ -68,6 +68,7 @@ def extract_polyglot_constants_and_types(
         )
         if not sym.is_public:
             return
+        seen_top.add(key)
         sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
         symbols.append(sym)
 
@@ -160,39 +161,9 @@ def extract_polyglot_constants_and_types(
         forbidden = all_fn_kinds | frozenset(
             {"impl_item", "trait_item", "struct_item", "enum_item", "block", "closure_expression"}
         )
-        cfg_test_re = re.compile(r"\bcfg\s*\(\s*test\s*\)")
-
-        def _has_rust_cfg_test_attr(target: Any) -> bool:
-            sib = target.prev()
-            while sib is not None:
-                sk = sib.kind()
-                if sk in ("line_comment", "block_comment"):
-                    sib = sib.prev()
-                    continue
-                if sk == "attribute_item":
-                    if cfg_test_re.search(sib.text()):
-                        return True
-                    sib = sib.prev()
-                    continue
-                break
-            return False
-
-        def _in_private_or_test_rust_mod(target: Any) -> bool:
-            if _has_rust_cfg_test_attr(target):
-                return True
-            anc = target.parent()
-            while anc is not None:
-                if anc.kind() == "mod_item":
-                    if _has_rust_cfg_test_attr(anc):
-                        return True
-                    if not any(c.kind() == "visibility_modifier" for c in anc.children()):
-                        return True
-                anc = anc.parent()
-            return False
-
         for rkind, sym_kind in (("const_item", "constant"), ("static_item", "constant"), ("type_item", "type")):
             for item in node.find_all(kind=rkind):
-                if _is_nested_inside(item, forbidden) or _in_private_or_test_rust_mod(item):
+                if _is_nested_inside(item, forbidden) or _is_rust_test_or_private_mod_item(item):
                     continue
                 rname = _extract_sg_node_name(item, lang)
                 if rname and rname != "_":

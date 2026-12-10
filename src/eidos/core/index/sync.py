@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -36,9 +37,17 @@ from eidos.core.index.code_graph import (
 )
 from eidos.core.index.fts_query import compound_identifier_subtokens, expand_architectural_synonyms
 from eidos.core.index.spec_edges import (
+    _is_allowed_test_binding_for_repo,
+    _is_under_nested_prefixes,
     _iter_id_chunks,
+    _load_contained_spec_updates,
     _project_ast_code_symbols_into_fts,
+    _project_design_client_edges,
     _reconcile_invariant_coverage,
+    _resolve_and_prune_dangling_spec_edges,
+    _resolve_contained_code_file,
+    _resolve_contained_spec_file,
+    _validate_contained_spec_path,
     index_test_bindings,
     prune_stale_test_binding_edges,
     rebuild_spec_edges,
@@ -53,7 +62,6 @@ from eidos.core.index.storage import (
     get_cached_spec_document,
     json_dumps,
     parse_json_dict,
-    upsert_edge,
 )
 from eidos.core.index.storage import (
     build_spec_path_resolver as build_spec_path_resolver,
@@ -104,10 +112,26 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
     is_excluded_by_config,
     is_polyglot_test_file,
+    parse_test_binding,
 )
 
 _ASCIIDOC_ATTR_LINE_RE = re.compile(r"^:[A-Za-z0-9_-]+:.*$", re.MULTILINE)
 _json_dumps = json_dumps
+_FORCE_RESET_TABLES: tuple[str, ...] = (
+    "indexed_files",
+    "entities",
+    "edges",
+    "code_couplings",
+    "symbol_mappings",
+    "code_symbols",
+    "symbol_references",
+    "specs_fts",
+    "file_tokens_fts",
+    "memory_freshness_cache",
+    "git_cochange_state",
+    "git_file_commits",
+    "git_cochange_pairs",
+)
 
 
 def sync_index(
@@ -173,86 +197,115 @@ def _sync_index_locked(
         or (stored_cfg_sha is not None and stored_cfg_sha != current_cfg_sha)
     )
 
-    if force:
-        with _immediate_write_transaction(conn):
-            conn.execute("DELETE FROM indexed_files;")
-            conn.execute("DELETE FROM entities;")
-            conn.execute("DELETE FROM edges;")
-            conn.execute("DELETE FROM code_couplings;")
-            conn.execute("DELETE FROM symbol_mappings;")
-            conn.execute("DELETE FROM code_symbols;")
-            conn.execute("DELETE FROM symbol_references;")
-            conn.execute("DELETE FROM specs_fts;")
-            conn.execute("DELETE FROM file_tokens_fts;")
-            conn.execute("DELETE FROM memory_freshness_cache;")
-            conn.execute("DELETE FROM git_cochange_state;")
-            conn.execute("DELETE FROM git_file_commits;")
-            conn.execute("DELETE FROM git_cochange_pairs;")
+    with contextlib.ExitStack() as force_tx:
+        if force:
+            # Keep wipe + dirty scan + full rebuild inside ONE atomic BEGIN IMMEDIATE transaction so
+            # WAL readers never observe an empty DB and strict=True errors roll back preserving prior state.
+            force_tx.enter_context(_immediate_write_transaction(conn))
+            for table_name in _FORCE_RESET_TABLES:
+                conn.execute(f"DELETE FROM {table_name};")
             # Content-addressed caches (spec_validation_cache, test_binding_cache, spec_embeddings)
             # are intentionally preserved across force rebuilds; orphaned spec_embeddings rows are
             # pruned after entity reconciliation.
 
-    if force or dirty_state is None or contended:
-        dirty, to_update, deleted = index.is_dirty()
-    elif _pre_data_version is not None:
-        post_dv_row = conn.execute("PRAGMA data_version;").fetchone()
-        post_dv = int(post_dv_row[0]) if post_dv_row else _pre_data_version
-        if post_dv != _pre_data_version:
+        if force or dirty_state is None or contended:
             dirty, to_update, deleted = index.is_dirty()
+        elif _pre_data_version is not None:
+            post_dv_row = conn.execute("PRAGMA data_version;").fetchone()
+            post_dv = int(post_dv_row[0]) if post_dv_row else _pre_data_version
+            if post_dv != _pre_data_version:
+                dirty, to_update, deleted = index.is_dirty()
+            else:
+                dirty, to_update, deleted = dirty_state
         else:
             dirty, to_update, deleted = dirty_state
-    else:
-        dirty, to_update, deleted = dirty_state
-    if not dirty and not force:
-        stats.was_clean = True
-        return
+        if not dirty and not force:
+            stats.was_clean = True
+            return
 
-    stats.was_clean = False
+        stats.was_clean = False
 
-    if not force and not to_update and not deleted and not config_changed:
-        ti_row = conn.execute("SELECT value FROM metadata WHERE key = 'test_imports_indexed';").fetchone()
-        needs_ti = (ti_row is None or ti_row[0] != "1") and conn.execute(
-            "SELECT 1 FROM indexed_files WHERE doc_type = 'code/test' LIMIT 1;"
-        ).fetchone() is not None
-        fts_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
-        needs_fts_fast = (fts_fast_row is None or fts_fast_row[0] != "1") and conn.execute(
-            "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
-        ).fetchone() is not None
-        const_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
-        needs_const_fast = (const_fast_row is None or const_fast_row[0] != "1") and conn.execute(
-            "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
-        ).fetchone() is not None
-        composer_dirty, _ = _check_php_composer_dirty(conn, index.root, ws_exclude, repo_config=cfg)
-        cc_cfg = cfg.context.cochange
-        if (
-            not needs_ti
-            and not needs_fts_fast
-            and not needs_const_fast
-            and not composer_dirty
-            and is_cochange_dirty(
-                conn,
-                index.root,
-                enabled=cc_cfg.enabled,
-                window_commits=cc_cfg.window_commits,
-                max_files_per_commit=cc_cfg.max_files_per_commit,
-                half_life_days=cc_cfg.half_life_days,
-            )
-        ):
-            with _immediate_write_transaction(conn):
-                sync_git_cochange(
+        if not force and not to_update and not deleted and not config_changed:
+            ti_row = conn.execute("SELECT value FROM metadata WHERE key = 'test_imports_indexed';").fetchone()
+            needs_ti = (ti_row is None or ti_row[0] != "1") and conn.execute(
+                "SELECT 1 FROM indexed_files WHERE doc_type = 'code/test' LIMIT 1;"
+            ).fetchone() is not None
+            fts_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
+            needs_fts_fast = (fts_fast_row is None or fts_fast_row[0] != "1") and conn.execute(
+                "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
+            ).fetchone() is not None
+            const_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
+            needs_const_fast = (const_fast_row is None or const_fast_row[0] != "1") and conn.execute(
+                "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
+            ).fetchone() is not None
+            composer_dirty, _ = _check_php_composer_dirty(conn, index.root, ws_exclude, repo_config=cfg)
+            cc_cfg = cfg.context.cochange
+            if (
+                not needs_ti
+                and not needs_fts_fast
+                and not needs_const_fast
+                and not composer_dirty
+                and is_cochange_dirty(
                     conn,
                     index.root,
-                    eidos_dir=index.eidos_dir,
                     enabled=cc_cfg.enabled,
                     window_commits=cc_cfg.window_commits,
                     max_files_per_commit=cc_cfg.max_files_per_commit,
                     half_life_days=cc_cfg.half_life_days,
-                    ws_exclude=ws_exclude,
-                    repo_config=cfg,
                 )
-            return
+            ):
+                with _immediate_write_transaction(conn):
+                    sync_git_cochange(
+                        conn,
+                        index.root,
+                        eidos_dir=index.eidos_dir,
+                        enabled=cc_cfg.enabled,
+                        window_commits=cc_cfg.window_commits,
+                        max_files_per_commit=cc_cfg.max_files_per_commit,
+                        half_life_days=cc_cfg.half_life_days,
+                        ws_exclude=ws_exclude,
+                        repo_config=cfg,
+                    )
+                return
 
-    with _immediate_write_transaction(conn):
+        _apply_sync_write_transaction(
+            index,
+            conn,
+            stats,
+            cfg=cfg,
+            ws_exclude=ws_exclude,
+            current_cfg_sha=current_cfg_sha,
+            config_changed=config_changed,
+            to_update=to_update,
+            deleted=deleted,
+            force=force,
+            strict=strict,
+        )
+
+
+def _apply_sync_write_transaction(
+    index: Any,
+    conn: sqlite3.Connection,
+    stats: IndexSyncStats,
+    *,
+    cfg: EidosConfig,
+    ws_exclude: tuple[str, ...],
+    current_cfg_sha: str,
+    config_changed: bool,
+    to_update: list[Path],
+    deleted: list[Path],
+    force: bool,
+    strict: bool,
+) -> None:
+    """Apply all deletions, spec updates, code/test indexing, edges, and co-change inside one write transaction."""
+    root_res = index.root.resolve()
+    eidos_res = _safe_resolve_or_none(index.eidos_dir)
+    nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
+    nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
+    nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
+    deleted_rel_paths = {str(d).replace("\\", "/") for d in deleted}
+
+    with contextlib.nullcontext() if force else _immediate_write_transaction(conn):
         specs_deleted = False
         code_deleted = False
         for d in deleted:
@@ -273,12 +326,21 @@ def _sync_index_locked(
                 specs_deleted = True
                 if _evict_spec_entity_cascade(conn, doc_id, d_rel, evict_code_and_edges=True):
                     surviving_rows = conn.execute(
-                        "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
+                        """
+                        SELECT rel_path FROM indexed_files
+                        WHERE doc_id = ?
+                          AND rel_path != ?
+                          AND doc_type NOT IN ('code/source', 'code/test')
+                        ORDER BY rel_path;
+                        """,
                         (doc_id, d_rel),
                     ).fetchall()
                     for (surv_rel,) in surviving_rows:
-                        surv_path = index.root / surv_rel
-                        if surv_path.is_file() and surv_path not in to_update:
+                        norm_surv = str(surv_rel).replace("\\", "/")
+                        if norm_surv in deleted_rel_paths or not norm_surv.lower().endswith(".adoc"):
+                            continue
+                        surv_path = index.root / norm_surv
+                        if _safe_is_file(surv_path) and surv_path not in to_update:
                             to_update.append(surv_path)
                 conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
             else:
@@ -311,40 +373,20 @@ def _sync_index_locked(
         code_updates = [p for p in to_update if p.suffix != ".adoc"]
 
         stats.total_specs_scanned = len(spec_updates)
-        cached_rows: dict[str, sqlite3.Row] = {}
-        if spec_updates:
-            try:
-                for row in conn.execute("SELECT file_path, mtime_ns, sha256, doc_json FROM spec_validation_cache"):
-                    cached_rows[row["file_path"]] = row
-            except sqlite3.Error:
-                pass
-        parsed_specs: list[tuple[Path, str, float, str, Any]] = []
-        for p in spec_updates:
-            try:
-                rel_p = str(p.relative_to(index.root)).replace("\\", "/")
-            except ValueError:
-                rel_p = str(p).replace("\\", "/")
-
-            try:
-                st = p.stat()
-                mtime = st.st_mtime
-            except OSError:
-                continue
-            doc, sha, _ = get_cached_spec_document(
-                p,
-                mtime_ns=st.st_mtime_ns,
-                st_size=st.st_size,
-                cached_row=cached_rows.get(rel_p),
-            )
-            if doc is None or not sha:
-                continue
-            parsed_specs.append((p, rel_p, mtime, sha, doc))
+        cached_rows, parsed_specs = _load_contained_spec_updates(
+            conn,
+            spec_updates,
+            index.root,
+            root_res,
+            index.eidos_dir,
+            eidos_res,
+            get_cached_spec_document,
+        )
 
         updated_rel_paths: set[str] = set()
         updated_spec_doc_ids: set[str] = set()
         any_doc_id_renamed = False
         queued_spec_rel_paths = {rel_p for _, rel_p, _, _, _ in parsed_specs}
-        deleted_rel_paths = {str(d).replace("\\", "/") for d in deleted}
         requeued_specs: list[tuple[Path, str, float, str, Any]] = []
         for _p, rel_p, _mtime, _sha, doc in parsed_specs:
             new_doc_id = doc.doc_id or _p.stem
@@ -369,14 +411,25 @@ def _sync_index_locked(
                     )
                     if was_sole_old and renamed_from_old:
                         surviving_dup_rows = conn.execute(
-                            "SELECT rel_path FROM indexed_files WHERE doc_id = ? AND rel_path != ? ORDER BY rel_path;",
+                            """
+                            SELECT rel_path FROM indexed_files
+                            WHERE doc_id = ?
+                              AND rel_path != ?
+                              AND doc_type NOT IN ('code/source', 'code/test')
+                            ORDER BY rel_path;
+                            """,
                             (old_doc_id, rel_p),
                         ).fetchall()
                         for (surv_rel,) in surviving_dup_rows:
                             if surv_rel in queued_spec_rel_paths or surv_rel in deleted_rel_paths:
                                 continue
                             surv_p = index.root / surv_rel
-                            if not surv_p.is_file() or surv_p.suffix != ".adoc":
+                            if (
+                                surv_p.suffix != ".adoc"
+                                or eidos_res is None
+                                or _resolve_contained_spec_file(surv_p, eidos_res, root_res, eidos_dir=index.eidos_dir)
+                                is None
+                            ):
                                 continue
                             try:
                                 surv_st = surv_p.stat()
@@ -468,10 +521,19 @@ def _sync_index_locked(
             if doc_type == "tech/contract":
                 spec_file = model.specification_file
                 if spec_file:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'specification_file');",
-                        (spec_file, doc_id),
+                    norm_spec = _validate_contained_spec_path(
+                        spec_file,
+                        root_res,
+                        allow_glob=False,
+                        ws_exclude=ws_exclude,
+                        nested_prefixes=nested_prefixes,
+                        preserve_symlink=True,
                     )
+                    if norm_spec:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'specification_file');",
+                            (norm_spec, doc_id),
+                        )
                 conn.execute("INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'contract_path');", (rel_p, doc_id))
 
             invariants_to_index = []
@@ -501,7 +563,7 @@ def _sync_index_locked(
                         continue
                     rule = inv_model.rule or ""
                     test = inv_model.effective_test_binding()
-                    test_file = test.split("::")[0] if test else ""
+                    parsed_tb = parse_test_binding(test, allow_bare_file=True) if test else None
                     inv_data = {
                         "id": iid,
                         "rule": rule,
@@ -551,25 +613,65 @@ def _sync_index_locked(
                         ),
                     )
 
-                    if test:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');",
-                            (test_file, iid),
+                    if parsed_tb is not None and test:
+                        tb_allowed, _, norm_tb_file = _is_allowed_test_binding_for_repo(
+                            parsed_tb[0],
+                            index.root,
+                            root_res,
+                            eidos_dir=index.eidos_dir,
+                            repo_config=cfg,
+                            nested_prefixes=nested_prefixes,
                         )
+                        if tb_allowed and norm_tb_file:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');",
+                                (norm_tb_file, iid),
+                            )
 
             for pkg_entry in pkg_list:
-                conn.execute(
-                    "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'package_path');", (pkg_entry, doc_id)
+                norm_pkg = _validate_contained_spec_path(
+                    pkg_entry,
+                    root_res,
+                    allow_glob=True,
+                    ws_exclude=ws_exclude,
+                    nested_prefixes=nested_prefixes,
                 )
+                if norm_pkg:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'package_path');", (norm_pkg, doc_id)
+                    )
             for owned_pat in extract_entity_paths(fm):
-                conn.execute("INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'owned_path');", (owned_pat, doc_id))
+                norm_owned = _validate_contained_spec_path(
+                    owned_pat,
+                    root_res,
+                    allow_glob=True,
+                    ws_exclude=ws_exclude,
+                    nested_prefixes=nested_prefixes,
+                )
+                if norm_owned:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'owned_path');", (norm_owned, doc_id)
+                    )
 
             for pkg_item in pkg_list:
                 for exp_pkg in expand_brace_globs(pkg_item):
-                    if any(ch in exp_pkg for ch in "*?") or not (index.root / exp_pkg).is_file():
+                    if any(ch in exp_pkg for ch in "*?"):
+                        continue
+                    norm_src = _validate_contained_spec_path(
+                        exp_pkg,
+                        root_res,
+                        allow_glob=False,
+                        ws_exclude=ws_exclude,
+                        nested_prefixes=nested_prefixes,
+                        preserve_symlink=True,
+                    )
+                    if not norm_src:
+                        continue
+                    abs_src = _safe_resolve_or_none(root_res / norm_src)
+                    if abs_src is None or not abs_src.is_relative_to(root_res) or not _safe_is_file(abs_src):
                         continue
                     conn.execute(
-                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'source_path');", (exp_pkg, doc_id)
+                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'source_path');", (norm_src, doc_id)
                     )
 
             restore_code_mappings(conn, doc_id)
@@ -677,14 +779,25 @@ def _sync_index_locked(
         ownership_changed_ids: set[str] = set()
         if config_changed:
             conn.execute("DELETE FROM test_binding_cache;")
-        explicit_test_bindings = _declared_invariant_test_binding_files(conn)
+        explicit_test_bindings = _declared_invariant_test_binding_files(
+            conn, index.root, eidos_dir=index.eidos_dir, repo_config=cfg, nested_prefixes=nested_prefixes
+        )
         for p in code_updates:
-            if not p.is_file():
+            contained = _resolve_contained_code_file(
+                p, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+            )
+            if contained is None:
                 continue
-            try:
-                rel_p = str(p.relative_to(index.root)).replace("\\", "/")
-            except ValueError:
-                rel_p = str(p).replace("\\", "/")
+            res_p, rel_p = contained
+            if (p.is_symlink() or res_p != p) and ".." not in p.parts:
+                for base in (root_res, index.root):
+                    if p.is_relative_to(base):
+                        rel_p = p.relative_to(base).as_posix()
+                        break
+            if nested_prefixes and rel_p.startswith(nested_prefixes):
+                continue
+            if ws_exclude and is_excluded_by_config(rel_p, ws_exclude):
+                continue
 
             st = p.stat()
             mtime = st.st_mtime
@@ -768,61 +881,7 @@ def _sync_index_locked(
             _derive_ast_import_edges(conn, resolver, repo_root=index.root, repo_config=cfg)
 
         if force or spec_updates or specs_deleted or processed_code or code_deleted or config_changed:
-            conn.execute("DELETE FROM symbol_mappings WHERE kind = 'inferred_path';")
-            conn.execute(
-                """
-                DELETE FROM edges
-                WHERE rel_type = 'styles_container'
-                   OR (
-                       rel_type = 'styled_by'
-                       AND source_id NOT LIKE 'CLT-%'
-                       AND source_id NOT LIKE 'UIC-%'
-                       AND source_id NOT IN (SELECT id FROM entities WHERE type IN ('design/client', 'design/ui-component'))
-                   );
-                """
-            )
-            client_cnt_rows = conn.execute(
-                "SELECT source_id, target_id FROM edges WHERE rel_type = 'implemented_by' AND source_id LIKE 'CLT-%';"
-            ).fetchall()
-            for clt_id, cnt_id in client_cnt_rows:
-                cnt_paths = [
-                    r[0]
-                    for r in conn.execute(
-                        """
-                        SELECT DISTINCT symbol FROM symbol_mappings
-                        WHERE kind IN ('owned_path', 'package_path', 'source_path')
-                          AND (entity_id = ? OR entity_id IN (
-                              SELECT target_id FROM edges WHERE source_id = ? AND rel_type = 'contains_component'
-                          ));
-                        """,
-                        (cnt_id, cnt_id),
-                    ).fetchall()
-                ]
-                for pat in cnt_paths:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'inferred_path');",
-                        (pat, clt_id),
-                    )
-                ds_rows = conn.execute(
-                    """
-                    WITH RECURSIVE ds_tree(ds_id) AS (
-                        SELECT target_id FROM edges WHERE source_id = ? AND rel_type = 'styled_by'
-                        UNION
-                        SELECT e.target_id FROM edges e JOIN ds_tree d ON e.source_id = d.ds_id
-                        WHERE e.rel_type = 'extends'
-                    )
-                    SELECT DISTINCT ds_id FROM ds_tree;
-                    """,
-                    (clt_id,),
-                ).fetchall()
-                for (ds_id,) in ds_rows:
-                    upsert_edge(conn, cnt_id, ds_id, "styled_by", "declared_spec", f"client:{clt_id}")
-                    upsert_edge(conn, ds_id, cnt_id, "styles_container", "declared_spec", f"client:{clt_id}")
-                    for pat in cnt_paths:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'inferred_path');",
-                            (pat, ds_id),
-                        )
+            _project_design_client_edges(conn)
 
         fts_enrich_meta = conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
         needs_fts_backfill = fts_enrich_meta is None or fts_enrich_meta[0] != "1"
@@ -910,11 +969,12 @@ def _sync_index_locked(
                         needs_unindexed_test_scan = True
                         break
 
-        nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
-        nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
-        nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
         candidate_test_files: dict[str, Path] = {}
-        pkg_abs_dirs = [(index.root / pd).resolve() for pd in sorted(pkg_dirs)]
+        pkg_abs_dirs = [
+            r
+            for pd in sorted(pkg_dirs)
+            if (r := _safe_resolve_or_none(index.root / pd)) is not None and r.is_relative_to(root_res)
+        ]
         sibling_test_dirs = _discover_sibling_test_dirs(
             index.root,
             pkg_abs_dirs,
@@ -926,6 +986,7 @@ def _sync_index_locked(
             cfg.workspace.tests.include,
             nested_dir_strs,
             ws_exclude,
+            nested_prefixes=nested_prefixes,
         )
         test_scan_roots: list[Path] = []
         seen_scan_roots: set[Path] = set()
@@ -934,37 +995,33 @@ def _sync_index_locked(
             *(Path(sd) for sd in sibling_test_dirs),
             *(Path(id_) for id_ in inc_test_dirs),
         ]:
-            res_cand = cand_root.resolve()
-            if res_cand not in seen_scan_roots and res_cand.is_dir() and res_cand not in nested_roots:
-                if ws_exclude:
-                    try:
-                        rel_cand = res_cand.relative_to(index.root.resolve()).as_posix()
-                    except ValueError:
-                        rel_cand = ""
-                    if rel_cand and _is_dir_excluded_by_patterns(rel_cand, ws_exclude):
-                        continue
+            res_cand = _safe_resolve_or_none(cand_root)
+            if (
+                res_cand is not None
+                and res_cand.is_relative_to(root_res)
+                and res_cand not in seen_scan_roots
+                and res_cand.is_dir()
+                and res_cand not in nested_roots
+            ):
+                rel_cand = res_cand.relative_to(root_res).as_posix() if res_cand != root_res else ""
+                if _is_under_nested_prefixes(rel_cand, nested_prefixes):
+                    continue
+                if ws_exclude and rel_cand and _is_dir_excluded_by_patterns(rel_cand, ws_exclude):
+                    continue
                 seen_scan_roots.add(res_cand)
                 test_scan_roots.append(res_cand)
 
         for inc_f in inc_test_files:
-            tp = Path(inc_f)
-            if tp.suffix.lower() in _CODE_EXTS and tp.is_file():
-                try:
-                    rel_t = str(tp.relative_to(index.root)).replace("\\", "/")
-                except ValueError:
-                    rel_t = str(tp).replace("\\", "/")
-                if nested_prefixes and rel_t.startswith(nested_prefixes):
-                    continue
-                if ws_exclude and is_excluded_by_config(rel_t, ws_exclude):
-                    continue
-                if is_polyglot_test_file(
-                    rel_t,
-                    repo_root=index.root,
-                    eidos_dir=index.eidos_dir,
-                    package_paths=pkg_dirs,
-                    repo_config=cfg,
-                ):
-                    candidate_test_files.setdefault(rel_t, tp)
+            contained_inc = _resolve_contained_code_file(
+                Path(inc_f), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+            )
+            if contained_inc is None:
+                continue
+            tp, rel_t = contained_inc
+            if tp.suffix.lower() in _CODE_EXTS and is_polyglot_test_file(
+                rel_t, repo_root=index.root, eidos_dir=index.eidos_dir, package_paths=pkg_dirs, repo_config=cfg
+            ):
+                candidate_test_files.setdefault(rel_t, tp)
 
         for tests_dir in test_scan_roots:
             for dirpath, dirnames, filenames in os.walk(str(tests_dir)):
@@ -974,13 +1031,14 @@ def _sync_index_locked(
                     if (
                         d in STANDARD_EXCLUDED_DIRS
                         or d.startswith(".")
-                        or child.resolve() in nested_roots
+                        or (res_child := _safe_resolve_or_none(child)) is None
+                        or res_child in nested_roots
                         or is_dotnet_bin_dir(child)
                     ):
                         continue
                     if ws_exclude:
                         try:
-                            rel_td = child.relative_to(index.root).as_posix()
+                            rel_td = child.relative_to(root_res).as_posix()
                         except ValueError:
                             rel_td = d
                         if _is_dir_excluded_by_patterns(rel_td, ws_exclude):
@@ -991,40 +1049,36 @@ def _sync_index_locked(
                     tp = Path(dirpath) / fn
                     if tp.suffix.lower() not in _CODE_EXTS:
                         continue
-                    try:
-                        rel_t = str(tp.relative_to(index.root)).replace("\\", "/")
-                    except ValueError:
-                        rel_t = str(tp).replace("\\", "/")
-                    if nested_prefixes and rel_t.startswith(nested_prefixes):
+                    if (
+                        _resolve_contained_code_file(
+                            tp, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+                        )
+                        is None
+                    ):
                         continue
-                    if ws_exclude and is_excluded_by_config(rel_t, ws_exclude):
+                    try:
+                        rel_t = tp.relative_to(root_res).as_posix()
+                    except ValueError:
                         continue
                     if is_polyglot_test_file(
-                        rel_t,
-                        repo_root=index.root,
-                        eidos_dir=index.eidos_dir,
-                        package_paths=pkg_dirs,
-                        repo_config=cfg,
+                        rel_t, repo_root=index.root, eidos_dir=index.eidos_dir, package_paths=pkg_dirs, repo_config=cfg
                     ):
                         candidate_test_files.setdefault(rel_t, tp)
 
-        root_res = index.root.resolve()
         for (tb_sym,) in conn.execute(
             "SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'test_binding';"
         ).fetchall():
             if not tb_sym:
                 continue
-            abs_tb = _safe_resolve_or_none(index.root / str(tb_sym).strip())
-            if abs_tb is None or not abs_tb.is_relative_to(root_res):
+            contained_tb = _resolve_contained_code_file(
+                index.root / str(tb_sym).strip(), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+            )
+            if contained_tb is None:
                 continue
-            rel_tb = abs_tb.relative_to(root_res).as_posix()
-            if _safe_is_file(abs_tb) and abs_tb.suffix.lower() in _CODE_EXTS:
-                if nested_prefixes and rel_tb.startswith(nested_prefixes):
-                    continue
-                if ws_exclude and is_excluded_by_config(rel_tb, ws_exclude):
-                    continue
-                if cfg.workspace.tests.exclude and is_excluded_by_config(rel_tb, cfg.workspace.tests.exclude):
-                    continue
+            abs_tb, rel_tb = contained_tb
+            if abs_tb.suffix.lower() in _CODE_EXTS and not (
+                cfg.workspace.tests.exclude and is_excluded_by_config(rel_tb, cfg.workspace.tests.exclude)
+            ):
                 candidate_test_files.setdefault(rel_tb, abs_tb)
 
         for rel_t, tp in sorted(candidate_test_files.items()):
@@ -1088,63 +1142,7 @@ def _sync_index_locked(
             (current_composer_sha,),
         )
 
-        conn.execute(
-            """
-            UPDATE OR IGNORE edges
-            SET target_id = (
-                SELECT doc_id FROM indexed_files
-                WHERE doc_type NOT IN ('code/source', 'code/test')
-                  AND (
-                      rel_path = edges.target_id
-                      OR 'eidos/' || rel_path = edges.target_id
-                      OR rel_path = 'eidos/' || edges.target_id
-                      OR (
-                          length(rel_path) > length(edges.target_id)
-                          AND substr(rel_path, -(length(edges.target_id) + 1)) = '/' || edges.target_id
-                      )
-                  )
-                ORDER BY length(rel_path) ASC
-                LIMIT 1
-            )
-            WHERE target_id NOT IN (SELECT id FROM entities);
-            """
-        )
-        conn.execute(
-            """
-            DELETE FROM edges
-            WHERE target_id NOT IN (SELECT id FROM entities)
-              AND rel_type NOT IN ('consumes_api', 'promoted_to');
-            """
-        )
-        conn.execute(
-            """
-            UPDATE OR IGNORE edges
-            SET source_id = (
-                SELECT doc_id FROM indexed_files
-                WHERE doc_type NOT IN ('code/source', 'code/test')
-                  AND (
-                      rel_path = edges.source_id
-                      OR 'eidos/' || rel_path = edges.source_id
-                      OR rel_path = 'eidos/' || edges.source_id
-                      OR (
-                          length(rel_path) > length(edges.source_id)
-                          AND substr(rel_path, -(length(edges.source_id) + 1)) = '/' || edges.source_id
-                      )
-                  )
-                ORDER BY length(rel_path) ASC
-                LIMIT 1
-            )
-            WHERE source_id NOT IN (SELECT id FROM entities)
-              AND rel_type != 'asserts';
-            """
-        )
-        conn.execute(
-            """
-            DELETE FROM edges
-            WHERE source_id NOT IN (SELECT id FROM entities)
-              AND rel_type != 'asserts';
-            """
-        )
+        _resolve_and_prune_dangling_spec_edges(conn)
         conn.execute(
             """
             DELETE FROM spec_embeddings
@@ -1161,7 +1159,7 @@ def _sync_index_locked(
                 "DELETE FROM memory_freshness_cache WHERE memory_id NOT IN (SELECT id FROM entities WHERE type = 'agent/memory');"
             )
         prune_stale_test_binding_edges(conn)
-        _reconcile_invariant_coverage(index, conn, ast_idx, repo_config=cfg)
+        _reconcile_invariant_coverage(index, conn, ast_idx, repo_config=cfg, nested_prefixes=nested_prefixes)
         cc_cfg = cfg.context.cochange
         sync_git_cochange(
             conn,

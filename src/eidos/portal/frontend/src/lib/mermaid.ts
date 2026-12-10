@@ -83,32 +83,37 @@ function splitMermaidStatements(line: string): string[] {
 }
 
 export function sanitizeMermaidCode(rawCode: string): string {
-  // Iteratively strip Mermaid v12 YAML frontmatter and `%%{...}%%` directives to a fixed point
-  // to defeat stacked frontmatters, directive-before-frontmatter smuggling, and nested decoys.
-  let withoutDirectives = rawCode || "";
-  let prev = "";
-  while (withoutDirectives !== prev) {
-    prev = withoutDirectives;
-    withoutDirectives = withoutDirectives
-      .replace(/^\s*---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "")
-      .replace(/%%\{[\s\S]*?\}%%/g, "");
-  }
+  // Normalize CR / CRLF line endings first so bare `\r` cannot bypass frontmatter, directive, or click checks.
+  // Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter (without requiring symmetric fence
+  // indentation), closed/unclosed `%%{...` directives, and unsafe click statements to a fixed point.
   const unsafeClickStmtRe = /^\s*click\b.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)/i;
-  const cleanedLines: string[] = [];
-  for (const line of withoutDirectives.split("\n")) {
-    const stmts = splitMermaidStatements(line);
-    const kept = stmts.filter((stmt) => !unsafeClickStmtRe.test(stmt));
-    if (kept.length === stmts.length) {
-      cleanedLines.push(line);
-      continue;
+  let cleaned = (rawCode || "").replace(/\r\n?/g, "\n");
+  while (true) {
+    const withoutDirectives = cleaned
+      .replace(/^[\s\uFEFF]+/, "")
+      .replace(/^---[^\S\n]*\n(?:[\s\S]*?\n)?[^\S\n]*---[^\S\n]*(?:\n|$)/, "")
+      .replace(/%%\{[\s\S]*?(?:\}%%|$)/g, "");
+    const cleanedLines: string[] = [];
+    for (const line of withoutDirectives.split("\n")) {
+      const stmts = splitMermaidStatements(line);
+      const kept = stmts.filter((stmt) => !unsafeClickStmtRe.test(stmt));
+      if (kept.length === stmts.length) {
+        cleanedLines.push(line);
+        continue;
+      }
+      const nonEmpty = kept.map((s) => s.trim()).filter(Boolean);
+      if (nonEmpty.length > 0) {
+        const indent = (line.match(/^(\s*)/) || ["", ""])[1];
+        cleanedLines.push(`${indent}${nonEmpty.join("; ")}`);
+      }
     }
-    const nonEmpty = kept.map((s) => s.trim()).filter(Boolean);
-    if (nonEmpty.length > 0) {
-      const indent = (line.match(/^(\s*)/) || ["", ""])[1];
-      cleanedLines.push(`${indent}${nonEmpty.join("; ")}`);
+    const nextCleaned = cleanedLines.join("\n");
+    if (nextCleaned === cleaned) {
+      break;
     }
+    cleaned = nextCleaned;
   }
-  return cleanedLines.join("\n").trim();
+  return cleaned.trim();
 }
 
 export function buildMermaidConfig(dark: boolean): MermaidConfig {

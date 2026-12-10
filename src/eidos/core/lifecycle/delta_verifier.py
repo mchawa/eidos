@@ -23,10 +23,14 @@ from eidos.core.spec.parser import (
     strip_asciidoc_comments,
 )
 from eidos.core.workspace.project import (
+    _safe_is_file,
+    _safe_resolve_or_none,
     find_git_root,
+    find_repo_root,
     is_safe_git_ref,
     is_shallow_git_repository,
     read_git_head_sha,
+    resolve_spec_and_repo_roots,
 )
 
 _logger = logging.getLogger(__name__)
@@ -157,10 +161,14 @@ def _inspect_delta_git_creation(
     rel_delta: str,
     *,
     check_in_head: bool,
-    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] | None = None,
+    head_ref: str = "HEAD",
+    creation_cache: dict[tuple[Path, str, bool, str], tuple[bool, str | None, bool]] | None = None,
 ) -> tuple[bool, str | None, bool]:
-    """Return cached ``(delta_in_head, earliest_commit, has_parent)`` for ``rel_delta``."""
-    cache_key = (repo_root, rel_delta, check_in_head)
+    """Return cached ``(delta_in_head, earliest_commit, has_parent)`` for ``rel_delta`` at ``head_ref``."""
+    eff_head = (head_ref or "HEAD").strip() or "HEAD"
+    if not is_safe_git_ref(eff_head) or any(ch in rel_delta for ch in ("\x00", "\r", "\n")):
+        return False, None, False
+    cache_key = (repo_root, rel_delta, check_in_head, eff_head)
     if creation_cache is not None and cache_key in creation_cache:
         return creation_cache[cache_key]
 
@@ -170,21 +178,32 @@ def _inspect_delta_git_creation(
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         if check_in_head:
             cat_res = subprocess.run(
-                ["git", "-C", str(repo_root), "cat-file", "-e", f"HEAD:{rel_delta}"],
+                ["git", "-C", str(repo_root), "cat-file", "-e", f"{eff_head}:{rel_delta}"],
                 capture_output=True,
                 timeout=5,
                 check=False,
             )
             delta_in_head = cat_res.returncode == 0
         log_res = subprocess.run(
-            ["git", "-C", str(repo_root), "log", "--diff-filter=A", "--format=%H", "--", rel_delta],
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "log",
+                "--diff-filter=A",
+                "--format=%H",
+                "--end-of-options",
+                eff_head,
+                "--",
+                rel_delta,
+            ],
             capture_output=True,
             text=True,
             timeout=5,
             check=False,
         )
         commits = [ln.strip() for ln in log_res.stdout.splitlines() if ln.strip()]
-        probe_commit = commits[-1] if commits else ("HEAD" if check_in_head and delta_in_head else None)
+        probe_commit = commits[-1] if commits else (eff_head if check_in_head and delta_in_head else None)
         earliest_commit = commits[-1] if commits else None
         if probe_commit is not None:
             parent_res = subprocess.run(
@@ -230,10 +249,12 @@ def _resolve_git_baseline_sha(
     *,
     rev_cache: dict[Path, list[str]] | None = None,
     blob_cache: dict[tuple[str, str], tuple[bytes | None, dict[str, Any] | None]] | None = None,
-    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] | None = None,
+    creation_cache: dict[tuple[Path, str, bool, str], tuple[bool, str | None, bool]] | None = None,
     git_repo_root: Path | None = None,
     snapshot_root: Path | None = None,
     git_sub_prefix: str = "",
+    head_ref: str = "HEAD",
+    base_ref: str | None = None,
 ) -> str | None:
     """Recover the pre-delta baseline SHA-256 of target_key from vcs.base_commit or Git history."""
     if target_file is None or not target_file.exists():
@@ -247,13 +268,28 @@ def _resolve_git_baseline_sha(
     if rel_target is None:
         return None
 
-    def _compute_fallback_revs() -> list[str]:
+    eff_head_ref = (head_ref or "HEAD").strip() or "HEAD"
+    eff_base_ref = base_ref.strip() if isinstance(base_ref, str) and base_ref.strip() else None
+    if eff_base_ref is not None and not is_safe_git_ref(eff_base_ref):
+        eff_base_ref = None
+
+    def _compute_fallback_revs(
+        *,
+        head_ref: str = eff_head_ref,
+        base_ref: str | None = eff_base_ref,
+    ) -> list[str]:
         fb_revs: list[str] = []
         is_shallow = _is_shallow_git_repo(repo_root)
         delta_in_head = False
+        safe_head = (head_ref or "HEAD").strip() or "HEAD"
+        if not is_safe_git_ref(safe_head):
+            return fb_revs
+        safe_base = base_ref.strip() if isinstance(base_ref, str) and base_ref.strip() else None
+        if safe_base is not None and not is_safe_git_ref(safe_base):
+            safe_base = None
 
         def _add_fb(cand: str | None) -> None:
-            if cand and cand not in fb_revs:
+            if cand and is_safe_git_ref(cand) and cand not in fb_revs:
                 fb_revs.append(cand)
 
         rel_delta = _git_rel_path(delta_file, repo_root, snapshot_root=snapshot_root, git_sub_prefix=git_sub_prefix)
@@ -262,6 +298,7 @@ def _resolve_git_baseline_sha(
                 repo_root,
                 rel_delta,
                 check_in_head=is_shallow,
+                head_ref=safe_head,
                 creation_cache=creation_cache,
             )
             if first_commit is not None:
@@ -271,23 +308,41 @@ def _resolve_git_baseline_sha(
                 elif not (is_shallow and delta_in_head):
                     _add_fb(first_commit)
 
-        if not fb_revs and not (is_shallow and delta_in_head):
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                for base_branch in ("origin/main", "main", "origin/master", "master"):
-                    mb_res = subprocess.run(
-                        ["git", "-C", str(repo_root), "merge-base", "HEAD", base_branch],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=False,
-                    )
-                    if mb_res.returncode == 0 and mb_res.stdout.strip():
-                        _add_fb(mb_res.stdout.strip())
-            _add_fb("HEAD")
+        if not (is_shallow and delta_in_head):
+            if not fb_revs:
+                _add_fb(safe_base)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    for base_branch in ("origin/main", "main", "origin/master", "master"):
+                        mb_res = subprocess.run(
+                            ["git", "-C", str(repo_root), "merge-base", "--end-of-options", safe_head, base_branch],
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                            check=False,
+                        )
+                        if mb_res.returncode == 0 and mb_res.stdout.strip():
+                            _add_fb(mb_res.stdout.strip())
+                if safe_head == "HEAD" and snapshot_root is None:
+                    _add_fb("HEAD")
+                else:
+                    with contextlib.suppress(OSError, subprocess.SubprocessError):
+                        parent_res = subprocess.run(
+                            ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{safe_head}~1"],
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                            check=False,
+                        )
+                        if parent_res.returncode == 0 and parent_res.stdout.strip():
+                            _add_fb(parent_res.stdout.strip())
+            elif safe_base is not None:
+                _add_fb(safe_base)
         return fb_revs
 
+    tried_fallback = False
     if rev_cache is not None and delta_file in rev_cache:
         revs = list(rev_cache[delta_file])
+        tried_fallback = len(revs) > 1 or (bool(revs) and revs[0] == "HEAD")
     else:
         revs = []
         if delta_file.exists():
@@ -301,10 +356,9 @@ def _resolve_git_baseline_sha(
                             revs.append(base_commit.strip())
         if not revs:
             revs = _compute_fallback_revs()
+            tried_fallback = True
         if rev_cache is not None:
             rev_cache[delta_file] = list(revs)
-
-    tried_fallback = len(revs) > 1 or (revs and revs[0] == "HEAD")
 
     def _digest_from_rev(rev: str) -> tuple[bool, str | None]:
         """Return (blob_found, digest_or_none) for (rev, rel_target)."""
@@ -371,32 +425,175 @@ def _resolve_git_baseline_sha(
     return None
 
 
+def _resolve_safe_spec_candidate(
+    base_dir: Path,
+    raw_rel: str,
+    walk_bound: Path,
+    resolved_eidos: Path,
+) -> Path | None:
+    """Resolve ``raw_rel`` from ``base_dir`` strictly within ``resolved_eidos``, rejecting symlinks and escapes."""
+    cleaned = raw_rel.strip().replace("\\", "/")
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or cleaned.startswith("/")
+        or Path(cleaned).is_absolute()
+        or (len(cleaned) >= 2 and cleaned[1] == ":")
+    ):
+        return None
+    base_res = _safe_resolve_or_none(base_dir)
+    bound_res = _safe_resolve_or_none(walk_bound)
+    if base_res is None or bound_res is None or not base_res.is_relative_to(bound_res):
+        return None
+    cur = base_res
+    for seg in cleaned.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if cur == bound_res:
+                return None
+            cur = cur.parent
+            if cur != bound_res and not cur.is_relative_to(bound_res):
+                return None
+            continue
+        cur = cur / seg
+        try:
+            if cur.is_symlink():
+                return None
+        except OSError:
+            return None
+    if not _safe_is_file(cur) or not _safe_is_file(base_res / cleaned):
+        return None
+    resolved_cand = _safe_resolve_or_none(cur)
+    if resolved_cand is None or not resolved_cand.is_relative_to(resolved_eidos):
+        return None
+    return resolved_cand
+
+
+_EIDOS_TOP_DIRS: frozenset[str] = frozenset(
+    {
+        "architecture",
+        "domains",
+        "policies",
+        "personas",
+        "design",
+        "deltas",
+        "explorations",
+        "memory",
+    }
+)
+_EIDOS_ROOT_SPEC_FILES: frozenset[str] = frozenset({"system.adoc", "architecture.adoc"})
+
+
+def _lexical_eidos_rel_path(
+    target: str,
+    eidos_dir: Path,
+    delta_file: Path | None = None,
+) -> str | None:
+    """Return canonical eidos-relative POSIX path for a non-existent relative ``.adoc`` target if contained in ``eidos_dir``."""
+    clean_p = target.strip().strip("'\"").strip().replace("\\", "/")
+    if (
+        not clean_p
+        or "\x00" in clean_p
+        or clean_p.startswith("/")
+        or Path(clean_p).is_absolute()
+        or (len(clean_p) >= 2 and clean_p[1] == ":")
+    ):
+        return None
+    resolved_eidos = _safe_resolve_or_none(eidos_dir)
+    if resolved_eidos is None:
+        return None
+    eidos_name_prefix = f"{resolved_eidos.name}/"
+    clean_rel = clean_p.removeprefix(eidos_name_prefix)
+    if clean_rel == clean_p:
+        clean_rel = clean_p.removeprefix("eidos/")
+    has_eidos_prefix = clean_rel != clean_p
+    raw_parts = clean_p.split("/")
+    first_seg_low = next((seg.lower() for seg in raw_parts if seg and seg != "."), "")
+    is_standard_eidos_rel = first_seg_low in _EIDOS_TOP_DIRS
+    is_bare_non_root = "/" not in clean_p and clean_p.lower() not in _EIDOS_ROOT_SPEC_FILES
+    is_explicit_doc_rel = (
+        clean_p.startswith(("../", "./")) or clean_p in ("..", ".") or (".." in raw_parts) or is_bare_non_root
+    )
+
+    bases: list[tuple[Path, str]] = []
+    if has_eidos_prefix:
+        bases.append((resolved_eidos, clean_rel))
+    elif is_standard_eidos_rel and not clean_p.startswith(("../", "./")):
+        bases.append((resolved_eidos, clean_p))
+    elif is_explicit_doc_rel:
+        if delta_file is not None:
+            delta_parent_res = _safe_resolve_or_none(delta_file.parent)
+            if delta_parent_res is not None and delta_parent_res.is_relative_to(resolved_eidos):
+                bases.append((delta_parent_res, clean_p))
+        elif not clean_rel.startswith(".."):
+            bases.append((resolved_eidos, clean_rel))
+    else:
+        bases.append((resolved_eidos, clean_rel))
+    for base_d, rel_s in bases:
+        cur = base_d
+        ok = True
+        for seg in rel_s.split("/"):
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                if cur == resolved_eidos:
+                    ok = False
+                    break
+                cur = cur.parent
+                if cur != resolved_eidos and not cur.is_relative_to(resolved_eidos):
+                    ok = False
+                    break
+                continue
+            cur = cur / seg
+            try:
+                if cur.is_symlink():
+                    ok = False
+                    break
+            except OSError:
+                ok = False
+                break
+        if ok and cur != resolved_eidos and cur.is_relative_to(resolved_eidos):
+            return cur.relative_to(resolved_eidos).as_posix()
+    return None
+
+
 def _resolve_target_path_and_id(
     target: str,
     eidos_dir: Path,
     specs_by_id: dict[str, tuple[Path, str, dict[str, Any]]],
+    delta_file: Path | None = None,
 ) -> tuple[str, Path | None, bool]:
-    """Resolve a mutation target (entity ID or relative/eidos-prefixed .adoc path) to (catalog_id, resolved_path, exists)."""
+    """Resolve a mutation target (entity ID or relative/eidos-prefixed/doc-relative .adoc path) to (catalog_id, resolved_path, exists)."""
     if target in specs_by_id:
         p = specs_by_id[target][0]
-        return target, p.resolve() if p.exists() else p, p.exists()
-    if "/" in target or target.endswith(".adoc"):
+        exists = _safe_is_file(p)
+        resolved_p = _safe_resolve_or_none(p)
+        return target, (resolved_p if (exists and resolved_p is not None) else p), exists
+    if "/" in target or "\\" in target or target.endswith(".adoc"):
         clean_p = target.strip("'\"").replace("\\", "/")
-        resolved_eidos = eidos_dir.resolve()
+        resolved_eidos = _safe_resolve_or_none(eidos_dir)
+        if resolved_eidos is None:
+            return target, None, False
         eidos_name_prefix = f"{resolved_eidos.name}/"
         clean_rel = clean_p.removeprefix(eidos_name_prefix)
         if clean_rel == clean_p:
             clean_rel = clean_p.removeprefix("eidos/")
-        for cand in (resolved_eidos / clean_p, resolved_eidos / clean_rel, resolved_eidos.parent / clean_p):
-            try:
-                resolved_cand = cand.resolve()
-            except OSError:
-                continue
-            if not resolved_cand.is_relative_to(resolved_eidos):
-                continue
-            if resolved_cand.exists() and resolved_cand.is_file():
+        candidate_specs: list[tuple[Path, str, Path]] = []
+        if delta_file is not None:
+            delta_parent_res = _safe_resolve_or_none(delta_file.parent)
+            if delta_parent_res is not None and delta_parent_res.is_relative_to(resolved_eidos):
+                candidate_specs.append((delta_parent_res, clean_p, resolved_eidos))
+        candidate_specs.append((resolved_eidos, clean_p, resolved_eidos))
+        if clean_rel != clean_p:
+            candidate_specs.append((resolved_eidos, clean_rel, resolved_eidos))
+        candidate_specs.append((resolved_eidos.parent, clean_p, resolved_eidos.parent))
+        for base_d, rel_s, walk_bound in candidate_specs:
+            resolved_cand = _resolve_safe_spec_candidate(base_d, rel_s, walk_bound, resolved_eidos)
+            if resolved_cand is not None:
                 for sid, (spath, _, _) in specs_by_id.items():
-                    if spath.resolve() == resolved_cand:
+                    spath_res = _safe_resolve_or_none(spath)
+                    if spath_res is not None and spath_res == resolved_cand:
                         return sid, resolved_cand, True
                 return target, resolved_cand, True
     return target, None, False
@@ -654,10 +851,11 @@ def _is_shallow_committed_delta(
     eidos_dir: Path,
     delta_file: Path,
     *,
-    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] | None = None,
+    creation_cache: dict[tuple[Path, str, bool, str], tuple[bool, str | None, bool]] | None = None,
     git_repo_root: Path | None = None,
     snapshot_root: Path | None = None,
     git_sub_prefix: str = "",
+    head_ref: str = "HEAD",
 ) -> bool:
     """Return True if delta_file is committed in a shallow Git clone whose pre-delta parent commit is grafted away."""
     repo_root = git_repo_root.resolve() if git_repo_root is not None else _resolve_git_repo_root(eidos_dir)
@@ -670,6 +868,7 @@ def _is_shallow_committed_delta(
         repo_root,
         rel_delta,
         check_in_head=True,
+        head_ref=head_ref,
         creation_cache=creation_cache,
     )
     return bool(delta_in_head and not has_parent)
@@ -722,10 +921,12 @@ def _verify_modify_target_digest(
     target_file: Path,
     rev_cache: dict[Path, list[str]],
     blob_cache: dict[tuple[str, str], tuple[bytes | None, dict[str, Any] | None]],
-    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]],
+    creation_cache: dict[tuple[Path, str, bool, str], tuple[bool, str | None, bool]],
     git_repo_root: Path | None,
     snapshot_root: Path | None,
     git_sub_prefix: str,
+    head_ref: str = "HEAD",
+    base_ref: str | None = None,
 ) -> tuple[bool, str, str | None]:
     """Evaluate post-condition + pre-delta Git baseline digest comparison for ``op == 'modify'``."""
     unchanged_msg = f"{target_label} '{lookup_target}' digest matches pre-delta baseline (no modification detected)."
@@ -745,6 +946,8 @@ def _verify_modify_target_digest(
             git_repo_root=git_repo_root,
             snapshot_root=snapshot_root,
             git_sub_prefix=git_sub_prefix,
+            head_ref=head_ref,
+            base_ref=base_ref,
         )
         if base_sha is not None and cur_sha == base_sha:
             return False, "UNMODIFIED", unchanged_msg
@@ -761,6 +964,8 @@ def _verify_modify_target_digest(
         git_repo_root=git_repo_root,
         snapshot_root=snapshot_root,
         git_sub_prefix=git_sub_prefix,
+        head_ref=head_ref,
+        base_ref=base_ref,
     )
     mod_ok = (cur_sha != base_sha) if base_sha is not None else (delta_status == "applied" or shallow_committed)
     status = ("FOUND" if delta_status == "applied" else "MODIFIED") if mod_ok else "UNMODIFIED"
@@ -774,6 +979,8 @@ def verify_delta_mutations(
     git_repo_root: Path | None = None,
     snapshot_root: Path | None = None,
     git_sub_prefix: str = "",
+    head_ref: str = "HEAD",
+    base_ref: str | None = None,
 ) -> tuple[bool, str, DeltaVerificationReport | None]:
     """Verify that all composable semantic mutations declared in a SpecDelta are fulfilled in living specifications."""
     file_path, amb_err = _resolve_delta_lookup(eidos_dir, delta_id_or_path)
@@ -802,7 +1009,7 @@ def verify_delta_mutations(
         return False, f"SpecDelta '{doc.doc_id}' declares zero mutations (mutations: []).", empty_report
 
     delta_status = str(doc.frontmatter.get("status", "proposed")).strip().lower()
-    creation_cache: dict[tuple[Path, str, bool], tuple[bool, str | None, bool]] = {}
+    creation_cache: dict[tuple[Path, str, bool, str], tuple[bool, str | None, bool]] = {}
     shallow_committed = _is_shallow_committed_delta(
         eidos_dir,
         file_path,
@@ -810,6 +1017,7 @@ def verify_delta_mutations(
         git_repo_root=git_repo_root,
         snapshot_root=snapshot_root,
         git_sub_prefix=git_sub_prefix,
+        head_ref=head_ref,
     )
     specs_by_id, invariant_map = _build_spec_catalog_with_invariants(eidos_dir)
     invariants = set(invariant_map.keys())
@@ -831,7 +1039,7 @@ def verify_delta_mutations(
         diag: list[str] = []
 
         lookup_target, target_path_resolved, target_path_exists = _resolve_target_path_and_id(
-            target, eidos_dir, specs_by_id
+            target, eidos_dir, specs_by_id, delta_file=file_path
         )
         t_meta = resolve_entity_prefix_meta(lookup_target) or resolve_entity_prefix_meta(target)
         entity_kind = t_meta[1] if t_meta else None
@@ -1000,6 +1208,8 @@ def verify_delta_mutations(
                     git_repo_root=git_repo_root,
                     snapshot_root=snapshot_root,
                     git_sub_prefix=git_sub_prefix,
+                    head_ref=head_ref,
+                    base_ref=base_ref,
                 )
 
         elif op == "modify":
@@ -1051,6 +1261,8 @@ def verify_delta_mutations(
                     git_repo_root=git_repo_root,
                     snapshot_root=snapshot_root,
                     git_sub_prefix=git_sub_prefix,
+                    head_ref=head_ref,
+                    base_ref=base_ref,
                 )
 
         items.append(
@@ -1095,6 +1307,8 @@ def is_delta_ready_to_apply(
     git_repo_root: Path | None = None,
     snapshot_root: Path | None = None,
     git_sub_prefix: str = "",
+    head_ref: str = "HEAD",
+    base_ref: str | None = None,
 ) -> dict[str, Any] | None:
     """Return ready-to-apply metadata when an open SpecDelta satisfies all apply_delta preconditions, else None.
 
@@ -1108,7 +1322,7 @@ def is_delta_ready_to_apply(
     if norm_status not in ("proposed", "in_review", "approved"):
         return None
     check_rel = delta_rel_path or str(delta_id_or_path)
-    if "archive" in Path(check_rel).parts:
+    if not Path(check_rel).is_absolute() and "archive" in Path(check_rel).parts:
         return None
 
     if schema_error_paths is not None:
@@ -1118,14 +1332,13 @@ def is_delta_ready_to_apply(
             cand_keys.add(normalize_rel_path(str(delta_id_or_path)).lower())
             p_cand = Path(str(delta_id_or_path))
             if p_cand.is_absolute():
-                with contextlib.suppress(ValueError):
-                    cand_keys.add(
-                        normalize_rel_path(p_cand.resolve().relative_to(eidos_dir.resolve().parent).as_posix()).lower()
-                    )
-                with contextlib.suppress(ValueError):
-                    cand_keys.add(
-                        normalize_rel_path(p_cand.resolve().relative_to(eidos_dir.resolve()).as_posix()).lower()
-                    )
+                p_cand_res = _safe_resolve_or_none(p_cand)
+                eidos_res = _safe_resolve_or_none(eidos_dir)
+                if p_cand_res is not None and eidos_res is not None:
+                    with contextlib.suppress(ValueError):
+                        cand_keys.add(normalize_rel_path(p_cand_res.relative_to(eidos_res.parent).as_posix()).lower())
+                    with contextlib.suppress(ValueError):
+                        cand_keys.add(normalize_rel_path(p_cand_res.relative_to(eidos_res).as_posix()).lower())
         if cand_keys & err_keys:
             return None
 
@@ -1135,19 +1348,84 @@ def is_delta_ready_to_apply(
         git_repo_root=git_repo_root,
         snapshot_root=snapshot_root,
         git_sub_prefix=git_sub_prefix,
+        head_ref=head_ref,
+        base_ref=base_ref,
     )
     if not ok_ver or ver_rep is None or ver_rep.total_mutations <= 0 or not ver_rep.is_verified:
         return None
 
-    if schema_error_paths is None and ver_rep.delta_file.is_file():
-        doc = parse_spec_file(ver_rep.delta_file)
-        if SpecValidator().validate_document(doc):
+    resolved_eidos = _safe_resolve_or_none(eidos_dir) or eidos_dir
+    resolved_delta = _safe_resolve_or_none(ver_rep.delta_file) or ver_rep.delta_file
+    try:
+        rel_delta_to_eidos = resolved_delta.relative_to(resolved_eidos)
+        rel_delta_parts = rel_delta_to_eidos.parts
+    except ValueError:
+        rel_delta_to_eidos = None
+        rel_delta_parts = resolved_delta.parts
+    if any(pt.lower() == "archive" for pt in rel_delta_parts[:-1]):
+        return None
+
+    actual_doc = parse_spec_file(ver_rep.delta_file) if _safe_is_file(ver_rep.delta_file) else None
+    effective_status = norm_status
+    if actual_doc is not None and isinstance(actual_doc.frontmatter, dict):
+        raw_actual_status = actual_doc.frontmatter.get("status")
+        if raw_actual_status is not None and str(raw_actual_status).strip():
+            effective_status = str(raw_actual_status).strip().lower()
+            if effective_status not in ("proposed", "in_review", "approved"):
+                return None
+
+    if schema_error_paths is not None:
+        err_entries = [str(k) for k in schema_error_paths if str(k).strip()]
+        err_keys = {normalize_rel_path(e).lower() for e in err_entries}
+        base_roots: list[Path] = [resolved_eidos, resolved_eidos.parent]
+        with contextlib.suppress(OSError, ValueError):
+            _, spec_repo_root = resolve_spec_and_repo_roots(resolved_eidos)
+            base_roots.append(spec_repo_root)
+        with contextlib.suppress(OSError, ValueError):
+            base_roots.append(find_repo_root(resolved_eidos))
+        git_root_found = find_git_root(resolved_eidos)
+        if git_root_found is not None:
+            base_roots.append(git_root_found)
+        for extra_root in (git_repo_root, snapshot_root, Path.cwd()):
+            if extra_root is not None:
+                base_roots.append(extra_root)
+
+        resolved_cand_keys = {
+            normalize_rel_path(resolved_delta.as_posix()).lower(),
+            normalize_rel_path(ver_rep.delta_file.as_posix()).lower(),
+        }
+        for b_root in base_roots:
+            b_res = _safe_resolve_or_none(b_root)
+            if b_res is not None and resolved_delta.is_relative_to(b_res):
+                resolved_cand_keys.add(normalize_rel_path(resolved_delta.relative_to(b_res).as_posix()).lower())
+        if resolved_cand_keys & err_keys:
             return None
+
+        delta_parts_low = tuple(p.lower() for p in resolved_delta.parts)
+        min_suffix_len = len(rel_delta_to_eidos.parts) if rel_delta_to_eidos is not None else 2
+        for raw_err in err_entries:
+            err_p = Path(raw_err)
+            if err_p.is_absolute():
+                err_res = _safe_resolve_or_none(err_p)
+                if err_res is not None and err_res == resolved_delta:
+                    return None
+                continue
+            norm_err = normalize_rel_path(raw_err)
+            err_parts_low = tuple(p.lower() for p in Path(norm_err).parts)
+            if (
+                len(err_parts_low) >= max(2, min_suffix_len)
+                and len(delta_parts_low) >= len(err_parts_low)
+                and delta_parts_low[-len(err_parts_low) :] == err_parts_low
+            ):
+                return None
+
+    if schema_error_paths is None and actual_doc is not None and SpecValidator().validate_document(actual_doc):
+        return None
 
     return {
         "id": ver_rep.delta_id or str(delta_id_or_path),
         "path": delta_rel_path or str(ver_rep.delta_file),
-        "status": norm_status,
+        "status": effective_status,
         "verified_mutations": ver_rep.verified_count,
         "total_mutations": ver_rep.total_mutations,
     }
@@ -1188,7 +1466,15 @@ def detect_delta_conflicts(
                 raw_t = _extract_mutation_target(m)
                 if not raw_t:
                     continue
-                canon_t, _, _ = _resolve_target_path_and_id(raw_t, eidos_dir, specs_by_id)
+                canon_t, _, target_exists = _resolve_target_path_and_id(raw_t, eidos_dir, specs_by_id, delta_file=fp)
+                if (
+                    not target_exists
+                    and canon_t == raw_t
+                    and ("/" in raw_t or "\\" in raw_t or raw_t.endswith(".adoc"))
+                ):
+                    lex_rel = _lexical_eidos_rel_path(raw_t, eidos_dir, delta_file=fp)
+                    if lex_rel is not None:
+                        canon_t = lex_rel
                 targets_ops.setdefault(canon_t, set()).add(op or "modify")
             active_records.append(
                 {
@@ -1205,7 +1491,6 @@ def detect_delta_conflicts(
 
     if include_blast_radius and len(active_records) >= 2:
         from eidos.core.index.graph_index import get_architectural_index
-        from eidos.core.workspace.project import resolve_spec_and_repo_roots
 
         spec_root, repo_root = resolve_spec_and_repo_roots(eidos_dir)
         idx = get_architectural_index(repo_root=repo_root, eidos_dir=spec_root)
@@ -1266,7 +1551,9 @@ def detect_delta_conflicts(
                 )
 
             if include_blast_radius:
-                shared_neighbors = sorted((rec_a["neighbors"] & rec_b["neighbors"]) - set(shared_targets))
+                shared_neighbors = sorted(
+                    ((rec_a["neighbors"] | targets_a) & (rec_b["neighbors"] | targets_b)) - set(shared_targets)
+                )
                 if shared_neighbors:
                     blast_overlaps.append(
                         {

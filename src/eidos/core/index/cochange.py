@@ -13,6 +13,7 @@ from typing import Any
 from eidos.core.index.code_graph import _CodeOwnershipResolver, _normalize_rel_path
 from eidos.core.index.storage import iter_sqlite_chunks, upsert_edge
 from eidos.core.workspace.project import (
+    _safe_resolve_or_none,
     discover_nested_subproject_prefixes,
     find_git_root,
     is_excluded_by_config,
@@ -100,6 +101,21 @@ def _cochange_config_signature(
     return f"enabled={int(bool(enabled))};window={int(window_commits)};cap={int(max_files_per_commit)};hl={int(half_life_days)}"
 
 
+def _resolve_eidos_rel_prefix(repo_root: Path, eidos_dir: Path | None) -> str | None:
+    """Return lowercased repo-relative POSIX prefix (ending with ``/``) when ``eidos_dir`` resides inside ``repo_root``."""
+    if eidos_dir is None:
+        return None
+    root_res = _safe_resolve_or_none(repo_root)
+    if root_res is None:
+        return None
+    cand = eidos_dir if eidos_dir.is_absolute() else (root_res / eidos_dir)
+    eidos_res = _safe_resolve_or_none(cand)
+    if eidos_res is None or eidos_res == root_res or not eidos_res.is_relative_to(root_res):
+        return None
+    rel = eidos_res.relative_to(root_res).as_posix().strip("/")
+    return f"{rel.lower()}/" if rel else None
+
+
 def _is_static_ignored_cochange_path(
     rel_path: str,
     repo_root: Path,
@@ -108,6 +124,7 @@ def _is_static_ignored_cochange_path(
     repo_config: Any,
     ws_exclude: tuple[str, ...],
     nested_prefixes: tuple[str, ...],
+    eidos_rel_prefix: str | None = None,
 ) -> bool:
     norm = _normalize_rel_path(rel_path)
     if not norm:
@@ -119,6 +136,11 @@ def _is_static_ignored_cochange_path(
     if any(lower.endswith(ext) for ext in _IGNORED_EXTENSIONS):
         return True
     if any(lower.startswith(pref) for pref in _IGNORED_PREFIXES):
+        return True
+    eff_eidos_prefix = (
+        eidos_rel_prefix if eidos_rel_prefix is not None else _resolve_eidos_rel_prefix(repo_root, eidos_dir)
+    )
+    if eff_eidos_prefix and lower.startswith(eff_eidos_prefix):
         return True
     if any(
         norm == pref.rstrip("/") or norm.startswith(f"{pref.rstrip('/')}/")
@@ -534,6 +556,7 @@ def sync_git_cochange(
         nested_prefixes=nested_prefixes_t,
         repo_config=repo_config,
     )
+    eidos_rel_prefix = _resolve_eidos_rel_prefix(resolved_root, eidos_dir) or ""
     non_ignored_candidates = [
         f
         for f in unique_raw_files
@@ -544,6 +567,7 @@ def sync_git_cochange(
             repo_config=repo_config,
             ws_exclude=ws_exclude,
             nested_prefixes=nested_prefixes_t,
+            eidos_rel_prefix=eidos_rel_prefix,
         )
     ]
     generated_set = is_generated_or_vendored(resolved_root, non_ignored_candidates) if non_ignored_candidates else set()

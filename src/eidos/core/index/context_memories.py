@@ -15,9 +15,11 @@ import orjson
 
 from eidos.core.index.context_globs import (
     _GLOB_EXCLUDED_DIRS,
+    _escape_literal_bracket_segments,
     _glob_with_literal_brackets,
     _has_glob_magic,
     _has_wildcard_glob,
+    _is_char_class_bracket_segment,
     expand_brace_globs,
 )
 from eidos.core.index.fts_query import execute_fts_query
@@ -175,7 +177,7 @@ def _check_target_paths(repo_root: Path, raw_paths: list[str]) -> tuple[list[str
                     seen_specs.add(sp)
                     git_pathspecs.append(sp)
                 continue
-            if _has_glob_magic(var):
+            if _has_wildcard_glob(var) or any(_is_char_class_bracket_segment(seg) for seg in var.split("/")):
                 matched_any = False
                 glob_candidates, eff_glob = _glob_with_literal_brackets(resolved_root, var)
                 for candidate in glob_candidates:
@@ -409,8 +411,17 @@ def _best_path_anchor_score(target_paths: list[str], candidate_files: list[str])
         if not isinstance(raw_pat, str) or not raw_pat.strip():
             continue
         for var in expand_brace_globs(_normalize_target_path(raw_pat)):
+            has_bracket = "[" in var
+            is_literal_bracket_only = (
+                has_bracket
+                and not _has_wildcard_glob(var)
+                and not any(_is_char_class_bracket_segment(seg) for seg in var.split("/"))
+            )
+            eff_pat = _escape_literal_bracket_segments(var) if (has_bracket and not is_literal_bracket_only) else var
             for fpath in candidate_files:
-                score = match_path_pattern(fpath, var)
+                if is_literal_bracket_only and fpath != var and not fpath.startswith(f"{var}/"):
+                    continue
+                score = match_path_pattern(fpath, eff_pat)
                 if score > best:
                     best = score
     return best

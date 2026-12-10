@@ -14,40 +14,74 @@ from rich.table import Table
 import eidos
 from eidos.cli._shared import (
     PANEL_SETUP,
+    _resolve_cli_config_roots,
     console,
     echo_json,
     get_global_cli_path,
     has_eidos_markers,
     resolve_cli_eidos_dir,
-    resolve_cli_repo_root,
 )
 from eidos.core.index.graph_index import get_architectural_index
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_deltas
 from eidos.core.lifecycle.memory_engine import list_memories
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.config import CONFIG_FILENAME, find_config_file, load_repo_config_with_errors
-from eidos.core.workspace.project import find_git_root
+from eidos.core.workspace.config import (
+    CONFIG_FILENAME,
+    _find_symlink_parent_for_config,
+    find_config_file,
+    load_repo_config_with_errors,
+)
+from eidos.core.workspace.project import _has_symlink_loop, _safe_is_file, _safe_resolve_or_none, find_git_root
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
-from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
+from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
 from eidos.plugin.version import (
+    _has_symlink_segment,
+    _is_canonical_skill_symlink_path,
     check_cli_update_status,
     check_plugin_version_status,
 )
 
 
+def _has_contained_installed_eidos_skill(plugin_root: Path) -> bool:
+    """Return True strictly when an in-repo non-symlinked Eidos SKILL.md exists under ``plugin_root``."""
+    root_res = _safe_resolve_or_none(plugin_root)
+    skill_dirs = list(dict.fromkeys([".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values()]))
+    for skills_rel in skill_dirs:
+        if _has_symlink_segment(plugin_root, skills_rel):
+            continue
+        skill_dir = plugin_root / skills_rel / EIDOS_SKILL_NAME
+        if skills_rel == ".agents/skills":
+            if skill_dir.is_symlink():
+                continue
+        elif skill_dir.is_symlink() and not _is_canonical_skill_symlink_path(skill_dir, plugin_root, EIDOS_SKILL_NAME):
+            continue
+        skill_md = skill_dir / "SKILL.md"
+        if skill_md.is_symlink() or not _safe_is_file(skill_md):
+            continue
+        if root_res is not None:
+            md_res = _safe_resolve_or_none(skill_md)
+            if md_res is None or not md_res.is_relative_to(root_res):
+                continue
+        return True
+    return False
+
+
 def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
     """Verify root AGENTS.md managed-block integrity when Agent Skills or skills-lock.json are present."""
     agents_path = plugin_root / "AGENTS.md"
-    skill_dirs = list(dict.fromkeys([".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values()]))
-    onboarding_expected = has_eidos_skills_lock_entry(plugin_root) or any(
-        not (plugin_root / skills_rel).is_symlink() and (plugin_root / skills_rel / "eidos" / "SKILL.md").is_file()
-        for skills_rel in skill_dirs
-    )
+    onboarding_expected = has_eidos_skills_lock_entry(plugin_root) or _has_contained_installed_eidos_skill(plugin_root)
 
     if not onboarding_expected:
         agents_md_ok = True
         agents_md_status = "not_installed"
         detail = "No Agent Skills installed"
+    elif agents_path.is_symlink():
+        agents_md_ok = False
+        agents_md_status = "symlink"
+        detail = (
+            f"Root AGENTS.md ({agents_path}) is a symbolic link; "
+            "replace it with a regular file and run 'eidos plugin install <target>'"
+        )
     elif is_managed_block_opted_out(agents_path, "agents-md"):
         agents_md_ok = True
         agents_md_status = "opted_out"
@@ -307,8 +341,15 @@ def doctor_cmd(
     ),
 ):
     """Run health checks on the Eidos CLI installation, Git repository, living specs, index, and agent plugin."""
-    eidos_dir = resolve_cli_eidos_dir(path).resolve()
-    repo_root = resolve_cli_repo_root(eidos_dir, fallback_start=path or get_global_cli_path() or Path.cwd())
+    raw_eidos_dir = resolve_cli_eidos_dir(path)
+    raw_eidos, config_repo_root, eidos_dir, repo_root = _resolve_cli_config_roots(
+        raw_eidos_dir,
+        fallback_start=path or get_global_cli_path() or Path.cwd(),
+    )
+    has_eidos_symlink_issue = (
+        _has_symlink_loop(raw_eidos)
+        or _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root) is not None
+    )
 
     path_bin = shutil.which("eidos")
     venv_bin = Path(sys.executable).resolve().parent / ("eidos.exe" if sys.platform == "win32" else "eidos")
@@ -329,8 +370,8 @@ def doctor_cmd(
     except OSError:
         git_ok = False
 
-    cfg_path = find_config_file(eidos_dir=eidos_dir, repo_root=repo_root)
-    repo_cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=eidos_dir, repo_root=repo_root)
+    cfg_path = find_config_file(eidos_dir=raw_eidos, repo_root=config_repo_root)
+    repo_cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_repo_root)
     if cfg_errors:
         cfg_status = "invalid"
         cfg_ok = False
@@ -352,7 +393,8 @@ def doctor_cmd(
         "detail": cfg_detail,
     }
 
-    specs_exist = has_eidos_markers(eidos_dir)
+    specs_exist = (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
+    safe_specs_exist = specs_exist and not has_eidos_symlink_issue
     specs_valid = False
     total_specs = 0
     valid_specs = 0
@@ -361,7 +403,7 @@ def doctor_cmd(
     broken_reference_count = 0
     warning_count = 0
     schema_error_paths: tuple[str, ...] | None = None
-    if specs_exist:
+    if safe_specs_exist:
         val_report = SpecValidator().validate_directory(eidos_dir)
         specs_valid = val_report.is_clean
         total_specs = val_report.total_docs
@@ -394,7 +436,7 @@ def doctor_cmd(
     index_ok = False
     index_entities = 0
     semantic_info: dict[str, Any] | None = None
-    if specs_exist:
+    if safe_specs_exist:
         try:
             idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
             st = idx.get_index_status()
@@ -417,8 +459,8 @@ def doctor_cmd(
     agent_plugin_ok = not plugin_installed or plugin_up_to_date
     agent_plugin_status = plugin_status.get("status")
     agents_md_check = _check_onboarding_governance(plugin_root)
-    open_deltas_check = _check_open_deltas(eidos_dir, specs_exist, schema_error_paths=schema_error_paths)
-    team_memories_check = _check_team_memories(eidos_dir, specs_exist)
+    open_deltas_check = _check_open_deltas(eidos_dir, safe_specs_exist, schema_error_paths=schema_error_paths)
+    team_memories_check = _check_team_memories(eidos_dir, safe_specs_exist)
     semantic_index_check = _check_semantic_index(semantic_info, repo_root)
     cli_update = (
         check_cli_update_status() if repo_cfg.plugin.updates_check else check_cli_update_status(allow_network=False)

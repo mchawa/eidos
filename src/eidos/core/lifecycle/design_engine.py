@@ -1,5 +1,8 @@
 """Design engine: scaffolds Multi-Design Systems, W3C DTCG tokens, UI components, screens, clients, and flows."""
 
+from __future__ import annotations
+
+import contextlib
 import logging
 import re
 from pathlib import Path
@@ -8,6 +11,7 @@ from typing import Any
 import orjson
 
 from eidos.core.workspace.assets import render_spec_template
+from eidos.core.workspace.project import _safe_resolve_or_none
 
 _logger = logging.getLogger(__name__)
 
@@ -23,6 +27,7 @@ def _resolve_design_entity_ref(
     """Resolve a design entity ID, slug, or .adoc path into (resolved_ref_id, clean_slug)."""
     raw_clean = raw_val.strip()
     prefix_lower = prefix.lower()
+    parent_bucket = "systems" if prefix == "DS-" else ("clients" if prefix == "CLT-" else "")
     if "/" in raw_clean or "\\" in raw_clean or raw_clean.lower().endswith(".adoc"):
         rel_path = Path(raw_clean.replace("\\", "/"))
         candidate_files = [
@@ -31,11 +36,13 @@ def _resolve_design_entity_ref(
             rel_path,
         ]
         parsed_id = ""
+        matched_file: Path | None = None
         eidos_resolved = eidos_dir.resolve()
         for cf in candidate_files:
-            if not cf.is_symlink() and cf.exists() and cf.is_file():
+            if not cf.is_symlink() and not cf.parent.is_symlink() and cf.exists() and cf.is_file():
                 try:
-                    if not cf.resolve().is_relative_to(eidos_resolved):
+                    cf_resolved = _safe_resolve_or_none(cf)
+                    if cf_resolved is None or not cf_resolved.is_relative_to(eidos_resolved):
                         continue
                     from eidos.core.spec.parser import parse_spec_file
 
@@ -43,16 +50,27 @@ def _resolve_design_entity_ref(
                     doc_id = str(doc.frontmatter.get("id") or "").strip()
                     if doc_id:
                         parsed_id = doc_id
+                        matched_file = cf_resolved
                         break
                 except (OSError, ValueError) as exc:
                     _logger.debug("Skipping unreadable design spec %s: %s", cf, exc)
-        if rel_path.name.lower() == default_filename and rel_path.parent.name:
+        if (
+            matched_file is not None
+            and matched_file.parent.name
+            and (
+                matched_file.name.lower() == default_filename
+                or (parent_bucket and matched_file.parent.parent == (eidos_resolved / "design" / parent_bucket))
+            )
+        ):
+            clean_slug = matched_file.parent.name
+        elif rel_path.name.lower() == default_filename and rel_path.parent.name:
             clean_slug = rel_path.parent.name.lower().removeprefix(prefix_lower)
         elif parsed_id:
             clean_slug = parsed_id.lower().removeprefix(prefix_lower)
         else:
             clean_slug = rel_path.stem.lower().removeprefix(prefix_lower)
-        resolved_id = parsed_id or f"{prefix}{clean_slug.upper()}"
+        id_tail = clean_slug.lower().removeprefix(prefix_lower).upper()
+        resolved_id = parsed_id or f"{prefix}{id_tail}"
         return resolved_id, clean_slug
 
     clean_slug = raw_clean.lower().removeprefix(prefix_lower).replace("_", "-")
@@ -62,21 +80,30 @@ def _resolve_design_entity_ref(
         else f"{prefix}{raw_clean.lower().removeprefix(prefix_lower).upper()}"
     )
     # Prefer the existing parent spec's actual directory slug when it already exists on disk
-    parent_bucket = "systems" if prefix == "DS-" else ("clients" if prefix == "CLT-" else "")
     if parent_bucket and eidos_dir is not None:
         search_root = eidos_dir / "design" / parent_bucket
         if search_root.is_dir():
             from eidos.core.spec.parser import parse_spec_file
 
+            folder_fallback: tuple[str, str] | None = None
             for cand_file in sorted(search_root.glob(f"*/{default_filename}")):
-                if not cand_file.is_file() or cand_file.is_symlink():
+                if not cand_file.is_file() or cand_file.is_symlink() or cand_file.parent.is_symlink():
                     continue
                 try:
                     parsed_doc = parse_spec_file(cand_file)
                     if isinstance(parsed_doc.doc_id, str) and parsed_doc.doc_id.strip().upper() == resolved_id:
                         return parsed_doc.doc_id.strip(), cand_file.parent.name
+                    if (
+                        folder_fallback is None
+                        and cand_file.parent.name == raw_clean
+                        and isinstance(parsed_doc.doc_id, str)
+                        and parsed_doc.doc_id.strip()
+                    ):
+                        folder_fallback = (parsed_doc.doc_id.strip(), cand_file.parent.name)
                 except (OSError, ValueError) as exc:
                     _logger.debug("Skipping unreadable design spec %s: %s", cand_file, exc)
+            if folder_fallback is not None:
+                return folder_fallback
     return resolved_id, clean_slug
 
 
@@ -112,14 +139,32 @@ def _default_tokens_payload(heading: str) -> dict[str, Any]:
     }
 
 
+def _normalize_design_parent_slug(raw_slug: str, bucket_dir: Path) -> str:
+    """Preserve exact existing parent directory name under ``bucket_dir``; otherwise slugify lowercase."""
+    if (
+        raw_slug
+        and not any(sep in raw_slug for sep in ("/", "\\", "\x00"))
+        and ".." not in raw_slug
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_slug)
+    ):
+        existing_dir = bucket_dir / raw_slug
+        if existing_dir.is_dir() and not existing_dir.is_symlink():
+            with contextlib.suppress(OSError):
+                for child in bucket_dir.iterdir():
+                    if child.name == raw_slug and child.is_dir() and not child.is_symlink():
+                        return child.name
+            return raw_slug
+    return re.sub(r"[^a-z0-9_-]+", "-", raw_slug.lower()).strip("-_")
+
+
 def _resolve_and_validate_design_system(raw_ds: str, eidos_dir: Path) -> tuple[str, str]:
     """Resolve and validate a design system ID, slug, or .adoc path, rejecting path traversal and empty/malformed slugs."""
     cleaned = (raw_ds or "").strip()
     if not cleaned or ".." in cleaned or "\x00" in cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise ValueError("Invalid --design-system value: must be a safe non-empty DS-* ID, path, or slug.")
     resolved_ds_id, raw_sys_slug = _resolve_design_entity_ref(cleaned, "DS-", "system.adoc", eidos_dir)
-    sys_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_sys_slug.lower()).strip("-_")
-    if not sys_slug or not re.search(r"[a-z0-9]", sys_slug) or not _DS_ID_RE.fullmatch(resolved_ds_id):
+    sys_slug = _normalize_design_parent_slug(raw_sys_slug, eidos_dir / "design" / "systems")
+    if not sys_slug or not re.search(r"[A-Za-z0-9]", sys_slug) or not _DS_ID_RE.fullmatch(resolved_ds_id):
         raise ValueError(
             f"Invalid --design-system value '{raw_ds}': could not resolve a valid DS-* identifier and slug."
         )
@@ -201,8 +246,8 @@ def build_design_spec(
                 f"Invalid --client value '{raw_client}': path traversal and control characters are forbidden."
             )
         _, raw_client_slug = _resolve_design_entity_ref(raw_client, "CLT-", "client.adoc", eidos_dir)
-        client_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_client_slug.lower()).strip("-_")
-        if not client_slug or not re.search(r"[a-z0-9]", client_slug):
+        client_slug = _normalize_design_parent_slug(raw_client_slug, eidos_dir / "design" / "clients")
+        if not client_slug or not re.search(r"[A-Za-z0-9]", client_slug):
             raise ValueError(f"Invalid --client value '{raw_client}': could not resolve a valid client slug.")
         clean_screen = slug.removeprefix("scr-")
         dest_dir = eidos_dir / "design" / "clients" / client_slug / "screens"

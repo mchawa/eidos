@@ -20,10 +20,11 @@ import { Sheet } from "@/components/ui/sheet";
 import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
 import { FullscreenDialog } from "@/components/ui/FullscreenDialog";
 import { MermaidDiagram } from "@/components/ui/MermaidDiagram";
-import { hasSpecBodyOrChunk } from "@/lib/specChunks";
+import { getSpecPathById, hasSpecBodyOrChunk } from "@/lib/specChunks";
 import {
   formatDisplayTitle,
   formatFlowType,
+  hasRealTestBinding,
   humanizeToken,
   humanizeTokenPath,
   resolveEntityTitle,
@@ -268,6 +269,7 @@ export function DesignView({
   const [showFullscreenSteps, setShowFullscreenSteps] = React.useState<boolean>(true);
   const [inspectingItem, setInspectingItem] = React.useState<{
     id?: string;
+    path?: string;
     title: string;
     subtitle?: string;
     body?: string;
@@ -314,6 +316,7 @@ export function DesignView({
       if (hasSpecBodyOrChunk(uic.id, uic.body)) {
         setInspectingItem({
           id: uic.id,
+          path: getSpecPathById(uic.id, data.specs),
           title: formatDisplayTitle(uic.title, uic.id),
           subtitle: humanizeToken(uic.category || "UI Component"),
           body: uic.body,
@@ -328,13 +331,14 @@ export function DesignView({
       if (hasSpecBodyOrChunk(fl.id, fl.body)) {
         setInspectingItem({
           id: fl.id,
+          path: getSpecPathById(fl.id, data.specs),
           title: formatDisplayTitle(fl.title, fl.id),
           subtitle: formatFlowType(fl.flow_type),
           body: fl.body,
         });
       }
     }
-  }, [initialSelectedId, initialSelectedNonce, design_systems, clients, screens, ui_components, flows]);
+  }, [initialSelectedId, initialSelectedNonce, design_systems, clients, screens, ui_components, flows, data.specs]);
 
   const flattenedTokenTree = React.useMemo(() => {
     const out: Array<{ path: string; value: string; type?: string; description?: string }> = [];
@@ -887,7 +891,7 @@ export function DesignView({
                   const displayedClientScreens =
                     activeClient.screens && activeClient.screens.length > 0
                       ? activeClient.screens
-                      : screens.map((s) => s.id);
+                      : screens.filter((s) => s.client === activeClient.id).map((s) => s.id);
                   return (
                     <div className="space-y-1.5">
                       <span className="text-[11px] font-bold text-foreground uppercase tracking-wider block">
@@ -931,6 +935,7 @@ export function DesignView({
                     onClick={() =>
                       setInspectingItem({
                         id: activeClient.id,
+                        path: getSpecPathById(activeClient.id, data.specs),
                         title: formatDisplayTitle(activeClient.title, activeClient.id),
                         subtitle: humanizeToken(activeClient.platform || "Web"),
                         body: activeClient.body,
@@ -1065,14 +1070,21 @@ export function DesignView({
 
                   {/* Verification Footer */}
                   <div className="pt-2 border-t border-border/60 flex items-center justify-between text-[10px]">
-                    {typeof comp.invariants?.[0]?.test_binding === "string" && comp.invariants[0].test_binding ? (
+                    {comp.invariants?.some(
+                      (inv) => typeof inv?.test_binding === "string" && hasRealTestBinding(inv.test_binding)
+                    ) ? (
                       <span className="text-emerald-500 font-medium">
                         Test Verified
                       </span>
                     ) : (
                       <span className="text-muted-foreground">
                         {comp.design_system
-                          ? resolveEntityTitle(comp.design_system, labelIndex)
+                          ? resolveEntityTitle(
+                              comp.design_system,
+                              labelIndex,
+                              undefined,
+                              getSpecPathById(comp.id, data.specs)
+                            )
                           : activeDSTitle || "—"}
                       </span>
                     )}
@@ -1083,6 +1095,7 @@ export function DesignView({
                         onClick={() =>
                           setInspectingItem({
                             id: comp.id,
+                            path: getSpecPathById(comp.id, data.specs),
                             title: compTitle,
                             subtitle: humanizeToken(comp.category || "UI Component"),
                             body: comp.body,
@@ -1168,6 +1181,7 @@ export function DesignView({
                       onClick={() =>
                         setInspectingItem({
                           id: activeScreen.id,
+                          path: activeScreen.path || getSpecPathById(activeScreen.id, data.specs),
                           title: formatDisplayTitle(activeScreen.title, activeScreen.id),
                           subtitle: `Route: ${activeScreen.route || "/"}`,
                           body: activeScreen.body,
@@ -1426,6 +1440,7 @@ export function DesignView({
                     setFullscreenFlow(null);
                     setInspectingItem({
                       id: fl.id,
+                      path: getSpecPathById(fl.id, data.specs),
                       title: fsTitle,
                       subtitle: formatFlowType(fl.flow_type),
                       body: fl.body,
@@ -1496,6 +1511,9 @@ export function DesignView({
         <div className="space-y-3">
           <AsciiDocRenderer
             specId={inspectingItem?.id}
+            sourcePath={
+              inspectingItem?.path || getSpecPathById(inspectingItem?.id, data.specs)
+            }
             content={inspectingItem?.body || ""}
             title={inspectingItem?.title}
             measure="full"

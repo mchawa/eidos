@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 import posixpath
 import re
 import sqlite3
@@ -35,12 +36,639 @@ from eidos.core.index.storage import (
     parse_json_dict,
     upsert_edge,
 )
-from eidos.core.workspace.project import is_test_binding_path_allowed
+from eidos.core.workspace.config import load_repo_config_with_errors
+from eidos.core.workspace.project import (
+    _PLACEHOLDER_PATHS,
+    _is_dir_excluded_by_patterns,
+    _safe_is_dir,
+    _safe_is_file,
+    _safe_resolve_or_none,
+    discover_nested_subproject_prefixes,
+    expand_brace_globs,
+    has_brace_glob,
+    is_excluded_by_config,
+    is_test_binding_path_allowed,
+    normalize_rel_path,
+    parse_test_binding,
+)
 
 _SQLITE_ID_BATCH_SIZE = SQLITE_IN_CHUNK
 _SPEC_REF_TOKEN_RE = re.compile(r"\b[A-Z]{2,5}-[A-Z0-9_-]+\b")
 
 _iter_id_chunks = iter_sqlite_chunks
+
+
+def _is_absolute_or_drive_path(raw: str) -> bool:
+    """Return True when ``raw`` is empty, contains NUL, is absolute, or carries a drive/UNC anchor."""
+    if not raw or "\x00" in raw or raw.startswith(("/", "\\")):
+        return True
+    if len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":":
+        return True
+    p = Path(raw)
+    return p.is_absolute() or bool(p.anchor)
+
+
+def _is_under_nested_prefixes(rel_path: str, nested_prefixes: tuple[str, ...]) -> bool:
+    """Return True when ``rel_path`` equals or lies beneath any nested subproject prefix."""
+    if not rel_path or not nested_prefixes:
+        return False
+    return any(
+        rel_path == (np := pref.rstrip("/")) or rel_path.startswith(f"{np}/")
+        for pref in nested_prefixes
+        if pref.rstrip("/")
+    )
+
+
+def _read_file_stat_bytes(p_file: Path) -> tuple[os.stat_result, bytes] | None:
+    """Return ``(stat_result, raw_bytes)`` for ``p_file``, or ``None`` if unreadable or broken."""
+    try:
+        return p_file.stat(), p_file.read_bytes()
+    except OSError:
+        return None
+
+
+def _is_allowed_test_binding_for_repo(
+    tb_rel: str,
+    repo_root: Path,
+    root_res: Path,
+    *,
+    eidos_dir: Path | None = None,
+    repo_config: Any = None,
+    nested_prefixes: tuple[str, ...] = (),
+) -> tuple[bool, Path | None, str]:
+    """Validate ``tb_rel`` is repo-contained, non-excluded, and outside nested monorepo subprojects."""
+    allowed, abs_p = is_test_binding_path_allowed(
+        tb_rel,
+        repo_root,
+        eidos_dir=eidos_dir,
+        repo_config=repo_config,
+    )
+    if not allowed or abs_p is None:
+        return False, None, ""
+    norm_rel = abs_p.relative_to(root_res).as_posix()
+    norm_input = _normalize_rel_path(tb_rel)
+    if _is_under_nested_prefixes(norm_rel, nested_prefixes) or _is_under_nested_prefixes(norm_input, nested_prefixes):
+        return False, None, ""
+    return True, abs_p, norm_rel
+
+
+def _resolve_contained_spec_file(
+    p_file: Path,
+    eidos_res: Path,
+    root_res: Path,
+    *,
+    eidos_dir: Path | None = None,
+) -> Path | None:
+    """Resolve ``p_file`` strictly inside ``eidos_res`` (and ``root_res`` when nested), rejecting escapes/loops/broken symlinks."""
+    raw_p = Path(p_file)
+    if ".." in raw_p.parts:
+        return None
+    anchored_p = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
+    if ".." in anchored_p.parts:
+        return None
+    norm_p = Path(os.path.normpath(str(anchored_p)))
+
+    res_p = _safe_resolve_or_none(norm_p)
+    if res_p is None or res_p == eidos_res or not res_p.is_relative_to(eidos_res) or not _safe_is_file(res_p):
+        return None
+    if eidos_res.is_relative_to(root_res) and not res_p.is_relative_to(root_res):
+        return None
+
+    candidate_bases: list[Path] = []
+    for raw_base in (eidos_res, eidos_dir):
+        if raw_base is None:
+            continue
+        anc_base = raw_base if raw_base.is_absolute() else (Path.cwd() / raw_base)
+        norm_base = Path(os.path.normpath(str(anc_base)))
+        if norm_base not in candidate_bases:
+            candidate_bases.append(norm_base)
+
+    lexical_p_variants: list[Path] = [norm_p]
+    if not raw_p.is_absolute():
+        cwd_res = _safe_resolve_or_none(Path.cwd())
+        if cwd_res is not None:
+            alt_p = Path(os.path.normpath(str(cwd_res / raw_p)))
+            if alt_p not in lexical_p_variants:
+                lexical_p_variants.append(alt_p)
+
+    matched_rel_parts: tuple[str, ...] | None = None
+    for cand_p in lexical_p_variants:
+        for cand_base in candidate_bases:
+            if cand_p.is_relative_to(cand_base):
+                rel_parts = cand_p.relative_to(cand_base).parts
+                if rel_parts:
+                    matched_rel_parts = rel_parts
+                    break
+        if matched_rel_parts is not None:
+            break
+
+    if matched_rel_parts is None or ".." in matched_rel_parts:
+        return None
+
+    cur = eidos_res
+    for seg in matched_rel_parts[:-1]:
+        cur = cur / seg
+        step_res = _safe_resolve_or_none(cur)
+        if step_res is None or not step_res.is_relative_to(eidos_res):
+            return None
+        cur = step_res
+    return res_p
+
+
+def _iter_contained_eidos_spec_entries(eidos_dir: Path, root_res: Path) -> list[tuple[str, float]]:
+    """Return ``(full_path, st_mtime)`` for every contained ``.adoc`` spec under ``eidos_dir``, skipping broken/escaping symlinks."""
+    eidos_res = _safe_resolve_or_none(eidos_dir)
+    if eidos_res is None:
+        return []
+    eidos_in_root = eidos_res.is_relative_to(root_res)
+    entries: list[tuple[str, float]] = []
+
+    def _scan(dir_path: str) -> None:
+        try:
+            with os.scandir(dir_path) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    try:
+                        is_sym = entry.is_symlink()
+                        if not is_sym and entry.is_dir(follow_symlinks=False):
+                            res_sub = _safe_resolve_or_none(Path(entry.path))
+                            if (
+                                res_sub is not None
+                                and res_sub.is_relative_to(eidos_res)
+                                and (not eidos_in_root or res_sub.is_relative_to(root_res))
+                            ):
+                                _scan(entry.path)
+                            continue
+                    except OSError:
+                        continue
+                    if not name.endswith(".adoc") or name.startswith("_") or name.lower() == "readme.adoc":
+                        continue
+                    full_path = entry.path
+                    if is_sym:
+                        if (
+                            _resolve_contained_spec_file(Path(full_path), eidos_res, root_res, eidos_dir=eidos_dir)
+                            is None
+                        ):
+                            continue
+                    else:
+                        try:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    entries.append((full_path, st.st_mtime))
+        except OSError:
+            return
+
+    _scan(str(eidos_dir))
+    return entries
+
+
+def _load_contained_spec_updates(
+    conn: sqlite3.Connection,
+    spec_updates: list[Path],
+    repo_root: Path,
+    root_res: Path,
+    eidos_dir: Path,
+    eidos_res: Path | None,
+    parse_spec_fn: Any,
+) -> tuple[dict[str, sqlite3.Row], list[tuple[Path, str, float, str, Any]]]:
+    """Load and parse contained spec updates strictly inside ``eidos_res``, rejecting escaping/broken symlinks."""
+    cached_rows: dict[str, sqlite3.Row] = {}
+    if spec_updates:
+        with contextlib.suppress(sqlite3.Error):
+            for row in conn.execute("SELECT file_path, mtime_ns, sha256, doc_json FROM spec_validation_cache"):
+                cached_rows[row["file_path"]] = row
+    parsed_specs: list[tuple[Path, str, float, str, Any]] = []
+    if eidos_res is None:
+        return cached_rows, parsed_specs
+    for p in spec_updates:
+        if _resolve_contained_spec_file(p, eidos_res, root_res, eidos_dir=eidos_dir) is None:
+            continue
+        try:
+            rel_p = str(p.relative_to(repo_root)).replace("\\", "/")
+        except ValueError:
+            rel_p = str(p).replace("\\", "/")
+        try:
+            st = p.stat()
+            mtime = st.st_mtime
+        except OSError:
+            continue
+        doc, sha, _ = parse_spec_fn(
+            p,
+            mtime_ns=st.st_mtime_ns,
+            st_size=st.st_size,
+            cached_row=cached_rows.get(rel_p),
+        )
+        if doc is None or not sha:
+            continue
+        parsed_specs.append((p, rel_p, mtime, sha, doc))
+    return cached_rows, parsed_specs
+
+
+def _declared_invariant_test_binding_files(
+    conn: sqlite3.Connection,
+    repo_root: Path | None = None,
+    *,
+    eidos_dir: Path | None = None,
+    repo_config: Any = None,
+    nested_prefixes: tuple[str, ...] | None = None,
+) -> set[str]:
+    """Return normalized repo-relative paths explicitly targeted by active spec invariant ``test_binding`` fields."""
+    files: set[str] = set()
+    root_res = repo_root.resolve() if repo_root is not None else None
+    eff_cfg = repo_config
+    eff_nested: tuple[str, ...] = ()
+    if repo_root is not None and root_res is not None:
+        if eff_cfg is None and (eidos_dir is not None or (root_res / "eidos" / "eidos.yaml").exists()):
+            eff_cfg, _ = load_repo_config_with_errors(eidos_dir=eidos_dir, repo_root=root_res)
+        eff_nested = (
+            nested_prefixes
+            if nested_prefixes is not None
+            else discover_nested_subproject_prefixes(root_res, repo_config=eff_cfg)
+        )
+    for row in conn.execute("SELECT data_json FROM entities WHERE type = 'invariant';").fetchall():
+        tb_raw = str(parse_json_dict(row[0]).get("test_binding") or "").strip()
+        parsed = parse_test_binding(tb_raw, allow_bare_file=True) if tb_raw else None
+        if parsed is None or not parsed[0]:
+            continue
+        if repo_root is not None and root_res is not None:
+            ok, _, norm_rel = _is_allowed_test_binding_for_repo(
+                parsed[0],
+                repo_root,
+                root_res,
+                eidos_dir=eidos_dir,
+                repo_config=eff_cfg,
+                nested_prefixes=eff_nested,
+            )
+            if ok and norm_rel:
+                files.add(norm_rel)
+        elif ".." not in parsed[0].split("/"):
+            files.add(_normalize_rel_path(parsed[0]))
+    return files
+
+
+def _delete_test_binding_artifacts(conn: sqlite3.Connection, rel_path: str) -> None:
+    """Remove cached test-binding rows, ``test_binding`` mappings, and ``asserts`` edges for ``rel_path``."""
+    conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (rel_path,))
+    conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (rel_path,))
+    prefix_like = f"{escape_sql_like(rel_path)}::%"
+    conn.execute(
+        "DELETE FROM edges WHERE rel_type = 'asserts' AND (source_id = ? OR source_id LIKE ? ESCAPE '\\');",
+        (rel_path, prefix_like),
+    )
+
+
+def _resolve_contained_code_file(
+    p_file: Path,
+    root_res: Path,
+    *,
+    ws_exclude: tuple[str, ...] = (),
+    nested_prefixes: tuple[str, ...] = (),
+) -> tuple[Path, str] | None:
+    """Resolve ``p_file`` strictly inside ``root_res`` and reject broken, escaping, nested, or excluded targets."""
+    res_p = _safe_resolve_or_none(p_file)
+    if res_p is None or res_p == root_res or not res_p.is_relative_to(root_res) or not _safe_is_file(res_p):
+        return None
+    target_rel = res_p.relative_to(root_res).as_posix()
+    if _is_under_nested_prefixes(target_rel, nested_prefixes):
+        return None
+    if ws_exclude and is_excluded_by_config(target_rel, ws_exclude):
+        return None
+    if ".." not in p_file.parts and p_file.is_relative_to(root_res):
+        link_rel = p_file.relative_to(root_res).as_posix()
+        if link_rel != target_rel:
+            if _is_under_nested_prefixes(link_rel, nested_prefixes):
+                return None
+            if ws_exclude and is_excluded_by_config(link_rel, ws_exclude):
+                return None
+    return res_p, target_rel
+
+
+def _resolve_contained_prefix_steps(parts: list[str], root_res: Path) -> Path | None:
+    """Walk path segments step-by-step on disk, rejecting any intermediate symlink that escapes ``root_res``."""
+    cur = root_res
+    for seg in parts:
+        cur = cur / seg
+        res = _safe_resolve_or_none(cur)
+        if res is None or not res.is_relative_to(root_res):
+            return None
+        cur = res
+    return cur
+
+
+def _collapse_clean_rel_segments(raw_rel: str) -> str:
+    """Collapse empty and ``.`` segments without altering literal ``[segment]`` routes or wildcards."""
+    return "/".join(seg for seg in raw_rel.split("/") if seg and seg != ".")
+
+
+def _nested_prefixes_from_dir_strs(nested_dir_strs: set[str], root_res: Path) -> tuple[str, ...]:
+    """Derive normalized POSIX nested-subproject prefixes from resolved nested directory strings."""
+    prefixes: list[str] = []
+    for nd in sorted(nested_dir_strs):
+        p_nd = Path(os.path.normpath(nd))
+        try:
+            rel = p_nd.relative_to(root_res).as_posix().strip("/")
+        except ValueError:
+            res_nd = _safe_resolve_or_none(p_nd)
+            if res_nd is None or not res_nd.is_relative_to(root_res):
+                continue
+            rel = res_nd.relative_to(root_res).as_posix().strip("/")
+        if rel and rel != ".":
+            prefixes.append(f"{rel}/")
+    return tuple(prefixes)
+
+
+def _resolve_test_include_target(
+    rel_cand: str,
+    root_res: Path,
+    nested_dir_strs: set[str],
+    nested_prefixes: tuple[str, ...],
+    ws_exclude: tuple[str, ...],
+    *,
+    allow_file: bool = True,
+) -> tuple[str, bool] | None:
+    """Validate and canonicalize a ``workspace.tests.include`` dir or file target inside ``root_res``.
+
+    Rejects targets when either the lexical path or the resolved target path escapes ``root_res``,
+    matches ``ws_exclude``, or lies under a nested subproject. Returns ``(resolved_norm_path, is_dir)``.
+    """
+    parts = [seg for seg in rel_cand.split("/") if seg and seg != "."]
+    if not parts or any(seg == ".." for seg in parts):
+        return None
+    lex_rel = "/".join(parts)
+    lex_full = os.path.normpath(os.path.join(str(root_res), lex_rel))
+    resolved = _resolve_contained_prefix_steps(parts, root_res)
+    if resolved is None or resolved == root_res or not resolved.is_relative_to(root_res):
+        return None
+    is_dir = _safe_is_dir(resolved)
+    is_file = (not is_dir) and allow_file and _safe_is_file(resolved)
+    if not is_dir and not is_file:
+        return None
+    res_full = os.path.normpath(str(resolved))
+    res_rel = resolved.relative_to(root_res).as_posix()
+    if lex_full in nested_dir_strs or res_full in nested_dir_strs:
+        return None
+    if _is_under_nested_prefixes(lex_rel, nested_prefixes) or _is_under_nested_prefixes(res_rel, nested_prefixes):
+        return None
+    if ws_exclude:
+        if is_dir:
+            if _is_dir_excluded_by_patterns(lex_rel, ws_exclude) or _is_dir_excluded_by_patterns(res_rel, ws_exclude):
+                return None
+        elif is_excluded_by_config(lex_rel, ws_exclude) or is_excluded_by_config(res_rel, ws_exclude):
+            return None
+    return res_full, is_dir
+
+
+def _validate_contained_spec_path(
+    raw_path: str,
+    root_res: Path,
+    *,
+    allow_glob: bool = False,
+    ws_exclude: tuple[str, ...] = (),
+    nested_prefixes: tuple[str, ...] = (),
+    strip_trailing_slash: bool = True,
+    preserve_symlink: bool = False,
+) -> str | None:
+    """Validate and normalize a spec-declared repo-relative path or glob inside ``root_res``.
+
+    Rejects placeholders (``TBD``, ``N/A``, ``None``), absolute paths, parent-traversal escapes,
+    symlink escapes, nested subproject paths, and ``workspace.exclude`` paths while preserving
+    literal Next.js/SvelteKit bracketed route segments such as ``[locale]``.
+    """
+    raw = str(raw_path or "").strip()
+    if not raw or raw.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(raw):
+        return None
+    norm_keep = normalize_rel_path(raw, strip_leading_slash=False, strip_trailing_slash=False)
+    has_trailing_slash = norm_keep.endswith("/")
+    norm_stripped = norm_keep.rstrip("/")
+    if (
+        not norm_stripped
+        or norm_stripped == "."
+        or norm_stripped.upper() in _PLACEHOLDER_PATHS
+        or _is_absolute_or_drive_path(norm_stripped)
+    ):
+        return None
+
+    expanded_items = expand_brace_globs(norm_stripped) if has_brace_glob(norm_stripped) else [norm_stripped]
+    if not expanded_items or (
+        not allow_glob and (len(expanded_items) != 1 or any(ch in expanded_items[0] for ch in "*?"))
+    ):
+        return None
+
+    all_excluded = bool(ws_exclude or nested_prefixes)
+    for exp in expanded_items:
+        exp_s = exp.strip().rstrip("/")
+        if not exp_s or exp_s == "." or exp_s.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(exp_s):
+            return None
+        raw_parts = [seg for seg in exp_s.split("/") if seg]
+        if any(seg == ".." for seg in raw_parts):
+            return None
+        clean_parts = [seg for seg in raw_parts if seg != "."]
+        if not clean_parts:
+            return None
+        clean_exp = "/".join(clean_parts)
+        if any(ch in clean_exp for ch in "*?"):
+            if not allow_glob:
+                return None
+            lit_parts: list[str] = []
+            for part in clean_parts:
+                if any(ch in part for ch in "*?"):
+                    break
+                lit_parts.append(part)
+            if lit_parts:
+                lex_pref = "/".join(lit_parts)
+                pref_res = _resolve_contained_prefix_steps(lit_parts, root_res)
+                if pref_res is None:
+                    return None
+                rel_pref = pref_res.relative_to(root_res).as_posix() if pref_res != root_res else ""
+                if _is_under_nested_prefixes(lex_pref, nested_prefixes) or _is_under_nested_prefixes(
+                    rel_pref, nested_prefixes
+                ):
+                    continue
+                if ws_exclude and (
+                    _is_dir_excluded_by_patterns(lex_pref, ws_exclude)
+                    or (rel_pref and _is_dir_excluded_by_patterns(rel_pref, ws_exclude))
+                ):
+                    continue
+            all_excluded = False
+        else:
+            abs_cand = _resolve_contained_prefix_steps(clean_parts, root_res)
+            if abs_cand is None or abs_cand == root_res:
+                return None
+            rel_cand = abs_cand.relative_to(root_res).as_posix()
+            if _is_under_nested_prefixes(clean_exp, nested_prefixes) or _is_under_nested_prefixes(
+                rel_cand, nested_prefixes
+            ):
+                continue
+            is_cand_dir = _safe_is_dir(abs_cand)
+            if ws_exclude and (
+                is_excluded_by_config(clean_exp, ws_exclude)
+                or is_excluded_by_config(rel_cand, ws_exclude)
+                or (
+                    is_cand_dir
+                    and (
+                        _is_dir_excluded_by_patterns(clean_exp, ws_exclude)
+                        or _is_dir_excluded_by_patterns(rel_cand, ws_exclude)
+                    )
+                )
+            ):
+                continue
+            all_excluded = False
+
+    if all_excluded:
+        return None
+    if not allow_glob and len(expanded_items) == 1:
+        single_parts = [seg for seg in expanded_items[0].strip().rstrip("/").split("/") if seg and seg != "."]
+        abs_single = _resolve_contained_prefix_steps(single_parts, root_res)
+        if abs_single is None or abs_single == root_res:
+            return None
+        if preserve_symlink and _safe_is_file(abs_single):
+            lex_single = "/".join(single_parts)
+            p_cand = root_res / lex_single
+            if p_cand.is_symlink():
+                return lex_single
+        return abs_single.relative_to(root_res).as_posix()
+    collapsed = _collapse_clean_rel_segments(norm_stripped)
+    if not collapsed:
+        return None
+    return collapsed if (strip_trailing_slash or not has_trailing_slash) else f"{collapsed}/"
+
+
+def _project_design_client_edges(conn: sqlite3.Connection) -> None:
+    """Project inferred_path mappings and container styled_by / styles_container edges from design/client specs."""
+    conn.execute("DELETE FROM symbol_mappings WHERE kind = 'inferred_path';")
+    conn.execute(
+        """
+        DELETE FROM edges
+        WHERE rel_type = 'styles_container'
+           OR (
+               rel_type = 'styled_by'
+               AND source_id NOT LIKE 'CLT-%'
+               AND source_id NOT LIKE 'UIC-%'
+               AND source_id NOT IN (SELECT id FROM entities WHERE type IN ('design/client', 'design/ui-component'))
+           );
+        """
+    )
+    client_cnt_rows = conn.execute(
+        "SELECT source_id, target_id FROM edges WHERE rel_type = 'implemented_by' AND source_id LIKE 'CLT-%';"
+    ).fetchall()
+    for clt_id, cnt_id in client_cnt_rows:
+        cnt_paths = [
+            r[0]
+            for r in conn.execute(
+                """
+                SELECT DISTINCT symbol FROM symbol_mappings
+                WHERE kind IN ('owned_path', 'package_path', 'source_path')
+                  AND (entity_id = ? OR entity_id IN (
+                      SELECT target_id FROM edges WHERE source_id = ? AND rel_type = 'contains_component'
+                  ));
+                """,
+                (cnt_id, cnt_id),
+            ).fetchall()
+        ]
+        for pat in cnt_paths:
+            conn.execute("INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'inferred_path');", (pat, clt_id))
+        ds_rows = conn.execute(
+            """
+            WITH RECURSIVE ds_tree(ds_id) AS (
+                SELECT target_id FROM edges WHERE source_id = ? AND rel_type = 'styled_by'
+                UNION
+                SELECT e.target_id FROM edges e JOIN ds_tree d ON e.source_id = d.ds_id
+                WHERE e.rel_type = 'extends'
+            )
+            SELECT DISTINCT ds_id FROM ds_tree;
+            """,
+            (clt_id,),
+        ).fetchall()
+        for (ds_id,) in ds_rows:
+            upsert_edge(conn, cnt_id, ds_id, "styled_by", "declared_spec", f"client:{clt_id}")
+            upsert_edge(conn, ds_id, cnt_id, "styles_container", "declared_spec", f"client:{clt_id}")
+            for pat in cnt_paths:
+                conn.execute("INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'inferred_path');", (pat, ds_id))
+
+
+def _resolve_and_prune_dangling_spec_edges(conn: sqlite3.Connection) -> None:
+    """Resolve relative spec path endpoints on edges to entity IDs and prune remaining dangling spec edges."""
+    conn.execute(
+        """
+        UPDATE OR IGNORE edges
+        SET target_id = COALESCE(
+            (
+                SELECT CASE WHEN COUNT(DISTINCT doc_id) = 1 THEN MIN(doc_id) ELSE NULL END
+                FROM indexed_files
+                WHERE doc_type NOT IN ('code/source', 'code/test')
+                  AND doc_id IS NOT NULL AND doc_id != ''
+                  AND doc_id IN (SELECT id FROM entities)
+                  AND (
+                      rel_path = edges.target_id
+                      OR 'eidos/' || rel_path = edges.target_id
+                      OR rel_path = 'eidos/' || edges.target_id
+                  )
+            ),
+            (
+                SELECT CASE WHEN COUNT(DISTINCT doc_id) = 1 THEN MIN(doc_id) ELSE NULL END
+                FROM indexed_files
+                WHERE doc_type NOT IN ('code/source', 'code/test')
+                  AND doc_id IS NOT NULL AND doc_id != ''
+                  AND doc_id IN (SELECT id FROM entities)
+                  AND length(rel_path) > length(edges.target_id)
+                  AND substr(rel_path, -(length(edges.target_id) + 1)) = '/' || edges.target_id
+            )
+        )
+        WHERE target_id NOT IN (SELECT id FROM entities);
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM edges
+        WHERE target_id NOT IN (SELECT id FROM entities)
+          AND rel_type NOT IN ('consumes_api', 'promoted_to');
+        """
+    )
+    conn.execute(
+        """
+        UPDATE OR IGNORE edges
+        SET source_id = COALESCE(
+            (
+                SELECT CASE WHEN COUNT(DISTINCT doc_id) = 1 THEN MIN(doc_id) ELSE NULL END
+                FROM indexed_files
+                WHERE doc_type NOT IN ('code/source', 'code/test')
+                  AND doc_id IS NOT NULL AND doc_id != ''
+                  AND doc_id IN (SELECT id FROM entities)
+                  AND (
+                      rel_path = edges.source_id
+                      OR 'eidos/' || rel_path = edges.source_id
+                      OR rel_path = 'eidos/' || edges.source_id
+                  )
+            ),
+            (
+                SELECT CASE WHEN COUNT(DISTINCT doc_id) = 1 THEN MIN(doc_id) ELSE NULL END
+                FROM indexed_files
+                WHERE doc_type NOT IN ('code/source', 'code/test')
+                  AND doc_id IS NOT NULL AND doc_id != ''
+                  AND doc_id IN (SELECT id FROM entities)
+                  AND length(rel_path) > length(edges.source_id)
+                  AND substr(rel_path, -(length(edges.source_id) + 1)) = '/' || edges.source_id
+            )
+        )
+        WHERE source_id NOT IN (SELECT id FROM entities)
+          AND rel_type != 'asserts';
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM edges
+        WHERE source_id NOT IN (SELECT id FROM entities)
+          AND rel_type != 'asserts';
+        """
+    )
 
 
 def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | None = None) -> None:
@@ -180,9 +808,10 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                     continue
                 with contextlib.suppress(TypeError, ValueError):
                     exp_fm = orjson.loads(exp_entry[1])
+                    exp_fp = _normalize_rel_path(str(exp_entry[0] or exp_eid))
                     if isinstance(exp_fm, dict) and isinstance(exp_fm.get("decision"), dict):
                         for dlt_ref in exp_fm["decision"].get("resulting_deltas", []) or []:
-                            dlt_id = _resolve_ref(dlt_ref)
+                            dlt_id = _resolve_ref(dlt_ref, source_file_path=exp_fp)
                             if dlt_id and dlt_id in non_inv_id_set:
                                 scope_set.add(dlt_id)
 
@@ -253,13 +882,13 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
         if not isinstance(fm, dict):
             continue
 
-        domain = _resolve_ref(fm.get("domain", ""))
+        domain = _resolve_ref(fm.get("domain", ""), source_file_path=spec_fp)
         if domain:
             upsert_edge(conn, doc_id, domain, "realizes", "declared_spec", f"{spec_fp}:domain")
 
         for dec in fm.get("decisions", []) or []:
             if isinstance(dec, dict) and dec.get("graduated_from"):
-                grad_id = _resolve_ref(dec["graduated_from"])
+                grad_id = _resolve_ref(dec["graduated_from"], source_file_path=spec_fp)
                 if grad_id:
                     upsert_edge(conn, doc_id, grad_id, "graduated_from", "declared_spec", f"{spec_fp}:graduated_from")
 
@@ -267,7 +896,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
             c4_ctx = fm.get("c4_context")
             if isinstance(c4_ctx, dict):
                 for actor_ref in c4_ctx.get("actors", []) or []:
-                    actor_id = _resolve_ref(actor_ref)
+                    actor_id = _resolve_ref(actor_ref, source_file_path=spec_fp)
                     if actor_id:
                         upsert_edge(
                             conn, doc_id, actor_id, "serves_persona", "declared_spec", f"{spec_fp}:c4_context.actors"
@@ -281,7 +910,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
             exp_dec = fm.get("decision")
             if isinstance(exp_dec, dict):
                 for dlt_ref in exp_dec.get("resulting_deltas", []) or []:
-                    dlt_id = _resolve_ref(dlt_ref)
+                    dlt_id = _resolve_ref(dlt_ref, source_file_path=spec_fp)
                     if dlt_id:
                         upsert_edge(
                             conn,
@@ -295,48 +924,48 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
         contracts = fm.get("contracts", {})
         if isinstance(contracts, dict):
             for prov in contracts.get("provides", []) or []:
-                prov_id = _resolve_ref(prov)
+                prov_id = _resolve_ref(prov, source_file_path=spec_fp)
                 if prov_id:
                     upsert_edge(conn, doc_id, prov_id, "provides", "declared_spec", f"{spec_fp}:contracts.provides")
             for req in contracts.get("consumes") or []:
-                req_id = _resolve_ref(req)
+                req_id = _resolve_ref(req, source_file_path=spec_fp)
                 if req_id:
                     upsert_edge(conn, doc_id, req_id, "consumes", "declared_spec", f"{spec_fp}:contracts.consumes")
 
         if doc_type == "tech/contract":
-            owning = _resolve_ref(fm.get("container"))
+            owning = _resolve_ref(fm.get("container"), source_file_path=spec_fp)
             if owning:
                 upsert_edge(conn, owning, doc_id, "provides", "declared_spec", f"{spec_fp}:container")
                 upsert_edge(conn, doc_id, owning, "owned_by", "declared_spec", f"{spec_fp}:container")
 
         if doc_type == "design/client":
-            cnt_ref = _resolve_ref(fm.get("container"))
-            ds_ref = _resolve_ref(fm.get("design_system"))
+            cnt_ref = _resolve_ref(fm.get("container"), source_file_path=spec_fp)
+            ds_ref = _resolve_ref(fm.get("design_system"), source_file_path=spec_fp)
             if cnt_ref:
                 upsert_edge(conn, doc_id, cnt_ref, "implemented_by", "declared_spec", f"{spec_fp}:container")
             if ds_ref:
                 upsert_edge(conn, doc_id, ds_ref, "styled_by", "declared_spec", f"{spec_fp}:design_system")
             for scr_ref in fm.get("screens", []) or []:
-                scr_id = _resolve_ref(scr_ref)
+                scr_id = _resolve_ref(scr_ref, source_file_path=spec_fp)
                 if scr_id:
                     upsert_edge(conn, doc_id, scr_id, "has_screen", "declared_spec", f"{spec_fp}:screens")
             for flw_ref in fm.get("flows", []) or []:
-                flw_id = _resolve_ref(flw_ref)
+                flw_id = _resolve_ref(flw_ref, source_file_path=spec_fp)
                 if flw_id:
                     upsert_edge(conn, doc_id, flw_id, "has_flow", "declared_spec", f"{spec_fp}:flows")
 
         if doc_type == "design/system":
             for clt_ref in fm.get("clients", []) or []:
-                clt_id = _resolve_ref(clt_ref)
+                clt_id = _resolve_ref(clt_ref, source_file_path=spec_fp)
                 if clt_id:
                     upsert_edge(conn, clt_id, doc_id, "styled_by", "declared_spec", f"{spec_fp}:clients")
             if fm.get("extends"):
-                parent_ds = _resolve_ref(fm["extends"])
+                parent_ds = _resolve_ref(fm["extends"], source_file_path=spec_fp)
                 if parent_ds:
                     upsert_edge(conn, doc_id, parent_ds, "extends", "declared_spec", f"{spec_fp}:extends")
 
         if doc_type == "design/ui-component":
-            ds_ref = _resolve_ref(fm.get("design_system"))
+            ds_ref = _resolve_ref(fm.get("design_system"), source_file_path=spec_fp)
             if ds_ref:
                 upsert_edge(conn, doc_id, ds_ref, "styled_by", "declared_spec", f"{spec_fp}:design_system")
 
@@ -344,21 +973,21 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
             for step in fm.get("steps", []) or []:
                 if not isinstance(step, dict):
                     continue
-                step_clt = _resolve_ref(step.get("client"))
+                step_clt = _resolve_ref(step.get("client"), source_file_path=spec_fp)
                 if step_clt:
                     upsert_edge(conn, step_clt, doc_id, "has_flow", "declared_spec", f"{spec_fp}:steps.client")
-                step_scr = _resolve_ref(step.get("screen"))
+                step_scr = _resolve_ref(step.get("screen"), source_file_path=spec_fp)
                 if step_scr:
                     upsert_edge(conn, doc_id, step_scr, "uses_screen", "declared_spec", f"{spec_fp}:steps.screen")
 
         biz = fm.get("business", {})
         if isinstance(biz, dict):
             for pol in biz.get("policies", []) or []:
-                pol_ref = _resolve_ref(pol)
+                pol_ref = _resolve_ref(pol, source_file_path=spec_fp)
                 if pol_ref:
                     upsert_edge(conn, doc_id, pol_ref, "governed_by", "declared_spec", f"{spec_fp}:business.policies")
             for per in biz.get("personas", []) or []:
-                per_ref = _resolve_ref(per)
+                per_ref = _resolve_ref(per, source_file_path=spec_fp)
                 if per_ref:
                     upsert_edge(
                         conn, doc_id, per_ref, "serves_persona", "declared_spec", f"{spec_fp}:business.personas"
@@ -368,7 +997,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
         if isinstance(exp, dict):
             for exp_key in ("clients", "design_systems", "screens", "flows", "ui_components"):
                 for exp_ref in exp.get(exp_key, []) or []:
-                    exp_id = _resolve_ref(exp_ref)
+                    exp_id = _resolve_ref(exp_ref, source_file_path=spec_fp)
                     if exp_id:
                         upsert_edge(
                             conn, doc_id, exp_id, "delivered_by", "declared_spec", f"{spec_fp}:experience.{exp_key}"
@@ -383,13 +1012,13 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                 list(tech.get("containers", []) or []) + list(tech.get("components", []) or []) + list(ctr_list)
             )
             for comp_ref in tech_targets:
-                target_id = _resolve_ref(comp_ref)
+                target_id = _resolve_ref(comp_ref, source_file_path=spec_fp)
                 if target_id:
                     upsert_edge(conn, doc_id, target_id, "implements", "declared_spec", f"{spec_fp}:technical")
             invariants.extend(tech.get("invariants", []) or [])
 
         if doc_type == "tech/component":
-            cnt_id = _resolve_ref(fm.get("container"))
+            cnt_id = _resolve_ref(fm.get("container"), source_file_path=spec_fp)
             if cnt_id:
                 upsert_edge(conn, cnt_id, doc_id, "contains_component", "declared_spec", f"{spec_fp}:container")
                 upsert_edge(conn, doc_id, cnt_id, "part_of", "declared_spec", f"{spec_fp}:container")
@@ -402,7 +1031,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                     continue
                 v = m.get("target")
                 if isinstance(v, str) and v.strip():
-                    target_val = _resolve_ref(v)
+                    target_val = _resolve_ref(v, source_file_path=spec_fp)
                     if not is_archived_delta_edge:
                         upsert_edge(conn, doc_id, target_val, "affects", "declared_spec", f"{spec_fp}:mutations")
                     elif not str(target_val).startswith("DLT-"):
@@ -414,7 +1043,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
             if isinstance(mem_targets, dict):
                 raw_mem_entities = mem_targets.get("entities")
                 for ent_ref in raw_mem_entities if isinstance(raw_mem_entities, list) else []:
-                    ent_id = _resolve_ref(ent_ref)
+                    ent_id = _resolve_ref(ent_ref, source_file_path=spec_fp)
                     if ent_id:
                         upsert_edge(
                             conn,
@@ -426,7 +1055,7 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
                         )
             promoted_ref = fm.get("promoted_to")
             if isinstance(promoted_ref, str) and promoted_ref.strip():
-                prom_id = _resolve_ref(promoted_ref)
+                prom_id = _resolve_ref(promoted_ref, source_file_path=spec_fp)
                 if prom_id:
                     upsert_edge(
                         conn,
@@ -657,6 +1286,7 @@ def _reconcile_invariant_coverage(
     ast_idx: Any,
     *,
     repo_config: Any = None,
+    nested_prefixes: tuple[str, ...] | None = None,
 ) -> None:
     """Reconcile invariant entity has_test_coverage and matching_tests against AST-verified test bindings."""
     inv_rows = conn.execute("SELECT id, data_json FROM entities WHERE type = 'invariant';").fetchall()
@@ -664,25 +1294,39 @@ def _reconcile_invariant_coverage(
         return
 
     root_res = index.root.resolve()
+    eff_cfg = (
+        repo_config
+        if repo_config is not None
+        else load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=root_res)[0]
+    )
+    eff_nested = (
+        nested_prefixes
+        if nested_prefixes is not None
+        else discover_nested_subproject_prefixes(root_res, repo_config=eff_cfg)
+    )
 
     def _is_tb_allowed(tb_rel: str) -> tuple[bool, Path | None, str]:
-        allowed, abs_p = is_test_binding_path_allowed(
+        return _is_allowed_test_binding_for_repo(
             tb_rel,
             index.root,
+            root_res,
             eidos_dir=index.eidos_dir,
-            repo_config=repo_config,
+            repo_config=eff_cfg,
+            nested_prefixes=eff_nested,
         )
-        if not allowed or abs_p is None:
-            return False, None, ""
-        return True, abs_p, abs_p.relative_to(root_res).as_posix()
+
+    for (tb_sym,) in conn.execute(
+        "SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'test_binding';"
+    ).fetchall():
+        if not tb_sym or not _is_tb_allowed(str(tb_sym))[0]:
+            conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (tb_sym,))
 
     assert_edges: dict[str, list[str]] = {}
     for source_id, target_id in conn.execute(
         "SELECT source_id, target_id FROM edges WHERE rel_type = 'asserts' AND instr(source_id, '::') > 0;"
     ).fetchall():
-        src_file = source_id.split("::", 1)[0].replace("\\", "/")
-        allowed, _, _ = _is_tb_allowed(src_file)
-        if allowed:
+        parsed_edge = parse_test_binding(source_id)
+        if parsed_edge is not None and _is_tb_allowed(parsed_edge[0])[0]:
             assert_edges.setdefault(target_id, []).append(source_id)
 
     test_cache_by_file: dict[str, tuple[dict[str, list[str]], set[str]]] | None = None
@@ -723,45 +1367,50 @@ def _reconcile_invariant_coverage(
         test = str(inv_data.get("test_binding") or "").strip()
 
         if test:
-            parts = [p.strip() for p in test.split("::") if p.strip()]
-            tb_file = parts[0].replace("\\", "/") if parts else ""
-            tb_func = "::".join(parts[1:]) if len(parts) > 1 else ""
-            tb_allowed, abs_tb, norm_tb = _is_tb_allowed(tb_file)
-            tb_verified = False
-
-            if not tb_allowed:
+            parsed_tb = parse_test_binding(test, allow_bare_file=True)
+            if parsed_tb is None:
                 matching: list[str] = []
                 has_coverage = False
             else:
-                conn.execute(
-                    "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');",
-                    (norm_tb, iid),
-                )
+                tb_file, tb_func = parsed_tb
+                tb_allowed, abs_tb, norm_tb = _is_tb_allowed(tb_file)
+                tb_verified = False
 
-                if tb_func:
-                    target_ref = f"{norm_tb}::{tb_func}"
-                    if target_ref in ast_matches:
-                        tb_verified = True
-                    elif abs_tb is not None and abs_tb.is_file():
-                        funcs, _ = _get_cached_test_tokens(norm_tb, abs_tb)
-                        candidate_token_lists = (
-                            [funcs[tb_func]]
-                            if tb_func in funcs
-                            else [toks for k, toks in funcs.items() if matches_bound_test_symbol(k, tb_func, norm_tb)]
-                        )
-                        tb_verified = any(iid in toks for toks in candidate_token_lists)
-                        if tb_verified:
-                            upsert_edge(conn, target_ref, iid, "asserts", "ast_symbol", target_ref)
-                    matching = list(dict.fromkeys([target_ref, *ast_matches])) if tb_verified else []
-                    has_coverage = tb_verified
+                if not tb_allowed:
+                    matching = []
+                    has_coverage = False
                 else:
-                    if any(m.startswith(f"{norm_tb}::") for m in ast_matches):
-                        tb_verified = True
-                    elif abs_tb is not None and abs_tb.is_file():
-                        _, file_tokens = _get_cached_test_tokens(norm_tb, abs_tb)
-                        tb_verified = iid in file_tokens
-                    matching = list(dict.fromkeys([norm_tb, *ast_matches])) if tb_verified else []
-                    has_coverage = tb_verified
+                    conn.execute(
+                        "INSERT OR IGNORE INTO symbol_mappings VALUES (?, ?, 'test_binding');",
+                        (norm_tb, iid),
+                    )
+
+                    if tb_func:
+                        target_ref = f"{norm_tb}::{tb_func}"
+                        if target_ref in ast_matches:
+                            tb_verified = True
+                        elif abs_tb is not None and abs_tb.is_file():
+                            funcs, _ = _get_cached_test_tokens(norm_tb, abs_tb)
+                            candidate_token_lists = (
+                                [funcs[tb_func]]
+                                if tb_func in funcs
+                                else [
+                                    toks for k, toks in funcs.items() if matches_bound_test_symbol(k, tb_func, norm_tb)
+                                ]
+                            )
+                            tb_verified = any(iid in toks for toks in candidate_token_lists)
+                            if tb_verified:
+                                upsert_edge(conn, target_ref, iid, "asserts", "ast_symbol", target_ref)
+                        matching = list(dict.fromkeys([target_ref, *ast_matches])) if tb_verified else []
+                        has_coverage = tb_verified
+                    else:
+                        if any(m.startswith(f"{norm_tb}::") for m in ast_matches):
+                            tb_verified = True
+                        elif abs_tb is not None and abs_tb.is_file():
+                            _, file_tokens = _get_cached_test_tokens(norm_tb, abs_tb)
+                            tb_verified = iid in file_tokens
+                        matching = list(dict.fromkeys([norm_tb, *ast_matches])) if tb_verified else []
+                        has_coverage = tb_verified
         else:
             matching = ast_matches
             has_coverage = bool(matching)

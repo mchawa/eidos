@@ -16,19 +16,36 @@ INVARIANT_PATTERN = re.compile(r"(?<![A-Z0-9_-])(INV-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?
 POLICY_PATTERN = re.compile(r"(?<![A-Z0-9_-])(POL-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?![A-Z0-9_]|-[A-Z0-9])")
 INV_OR_POL_TOKEN_RE = re.compile(r"(?<![A-Z0-9_-])((?:INV|POL)-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?![A-Z0-9_]|-[A-Z0-9])")
 _RUST_TEST_ATTR_RE = re.compile(r"#\[\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*(?:test|rstest|test_case)\b")
-_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+_SCRIPT_BLOCK_RE = re.compile(
+    r"""<script\b(?:[^>"']|"[^"]*"|'[^']*')*>(.*?)</script>""",
+    re.DOTALL | re.IGNORECASE,
+)
 _RUST_LIFETIME_AT_START_RE = re.compile(r"^'[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_'-])")
 _CPP_EXPORT_MACRO_TOKEN_RE = re.compile(
     r"\b(?:"
     r"[A-Z_][A-Z0-9_]*_(?:API|EXPORT|EXPORTS|IMPORT|PUBLIC|LOCAL|DLL|VISIBLE|HIDDEN|CALL|CDECL|STDCALL|FASTCALL|VECTORCALL|FORCEINLINE|NOINLINE|INLINE|DEPRECATED|NODISCARD|NORETURN|ATTR)"
-    r"|(?:API|EXPORT|DLL|VKAPI)_[A-Z0-9_]+"
+    r"|(?:API|EXPORT|DLL|VKAPI)_(?:EXPORT|EXPORTS|IMPORT|PUBLIC|LOCAL|DLL|VISIBLE|HIDDEN|CALL|CDECL|STDCALL|FASTCALL|VECTORCALL|FORCEINLINE|NOINLINE|INLINE|DEPRECATED|NODISCARD|NORETURN|ATTR|DECL|DECLSPEC|ENTRY|EXTERN|SYMBOL|SPEC|PTR|C)"
     r"|DLL(?:EXPORT|IMPORT)|APIENTRY|WINGDIAPI|CALLBACK|WINAPI|FORCEINLINE|NOINLINE"
-    r")\b(?:[ \t]*\([^()\n]*\))?(?=\s+[A-Za-z_~*:&\[])"
+    r")\b(?:[ \t]*\([^()\n]*\))?(?=\s+(?!final\b)(?:[A-Za-z_~*&\[]|::))"
 )
+_CPP_TYPEDEF_PREFIX_RE = re.compile(r"\btypedef\s+(?:(?:const|volatile)\s+)*$")
+_CPP_TYPEDEF_TAG_PREFIX_RE = re.compile(
+    r"\btypedef\s+(?:(?:const|volatile)\s+)*(?:class|struct|union|enum(?:\s+(?:class|struct))?)\s+$"
+)
+_CPP_TYPEDEF_ALIAS_TAIL_RE = re.compile(
+    r"^(?:\s+(?:const|volatile|restrict)\b)*"
+    r"(?:(?:\s*[*&](?:\s*(?:const|volatile|restrict)\b)*)+\s*|\s+)"
+    r"[A-Za-z_][A-Za-z0-9_]*"
+    r"(?:\s*,\s*(?:[*&]\s*(?:(?:const|volatile|restrict)\b\s*)*)*[A-Za-z_][A-Za-z0-9_]*)*"
+    r"\s*;"
+)
+_CPP_PARAM_PREFIX_RE = re.compile(r"[(,]\s*(?:(?:const|volatile|restrict|struct|enum|union|class)\s+)*$")
+_CPP_PARAM_SOLE_TAIL_RE = re.compile(r"^\s+(?:(?:const|volatile|restrict)\s+)*[A-Za-z_][A-Za-z0-9_]*\s*[,\)=\[]")
+_CPP_PLAIN_TAG_MID_RE = re.compile(r"^\s+[A-Z_][A-Z0-9_]*$")
 _CPP_TYPE_MACRO_HEADER_RE = re.compile(
     r"\b(?P<kw>class|struct|union|enum(?:\s+(?:class|struct))?)"
     r"(?P<mid>(?:\s+(?:[A-Z_][A-Z0-9_]*(?:[ \t]*\([^()\n]*\))?|\[\[[^\]\n]*\]\]|__declspec[ \t]*\([^()\n]*\)|alignas[ \t]*\([^()\n]*\)))+)"
-    r"(?P<tail>\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:final\b|<|:|\{|;))"
+    r"(?P<tail>\s+(?!final\b)[A-Za-z_][A-Za-z0-9_]*\s*(?:final\b|<|:|\{|;))"
 )
 _CPP_UPPER_MACRO_IN_MID_RE = re.compile(r"\b[A-Z_][A-Z0-9_]*\b(?:[ \t]*\([^()\n]*\))?")
 
@@ -42,12 +59,36 @@ def _blank_span_preserving_newlines(m: re.Match[str]) -> str:
 
 def _blank_cpp_export_macros(content: str) -> str:
     """Blank C/C++ declaration export/visibility macros with equal-length spaces to preserve AST line/column offsets."""
-    res = _CPP_EXPORT_MACRO_TOKEN_RE.sub(_blank_span_preserving_newlines, content)
+
+    def _replace_export_tok(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if "(" not in tok:
+            before = content[: m.start()]
+            after = content[m.end() :]
+            # Preserve typedef tags/aliases (e.g. typedef struct API_CTX api_ctx_t; typedef MY_EXPORT alias_t;)
+            if (
+                _CPP_TYPEDEF_TAG_PREFIX_RE.search(before) or _CPP_TYPEDEF_PREFIX_RE.search(before)
+            ) and _CPP_TYPEDEF_ALIAS_TAIL_RE.match(after):
+                return tok
+            # Preserve sole pointer/reference return or parameter types (e.g. const MY_EXPORT *cfg, MY_EXPORT *make()),
+            # while still blanking calling conventions inside function pointers like `int (CALLBACK *fn)(int)`.
+            if after.lstrip().startswith(("*", "&")) and not before.rstrip().endswith("("):
+                return tok
+            # Preserve sole parameter types (e.g. void foo(const MY_EXPORT cfg))
+            if _CPP_PARAM_PREFIX_RE.search(before) and _CPP_PARAM_SOLE_TAIL_RE.match(after):
+                return tok
+        return _blank_span_preserving_newlines(m)
+
+    res = _CPP_EXPORT_MACRO_TOKEN_RE.sub(_replace_export_tok, content)
 
     def _replace_type_hdr(m: re.Match[str]) -> str:
         kw = m.group("kw")
         mid = m.group("mid")
         tail = m.group("tail")
+        if _CPP_TYPEDEF_PREFIX_RE.search(res[: m.start()]) and tail.rstrip().endswith(";"):
+            return m.group(0)
+        if tail.rstrip().endswith(";") and _CPP_PLAIN_TAG_MID_RE.match(mid):
+            return m.group(0)
         blanked_mid = _CPP_UPPER_MACRO_IN_MID_RE.sub(_blank_span_preserving_newlines, mid)
         return f"{kw}{blanked_mid}{tail}"
 
@@ -67,6 +108,25 @@ _JS_REGEX_PREV_KEYWORDS = frozenset(
 _JS_REGEX_PREV_PUNCT = frozenset("=([,{;:!?&|+-*~^%<>")
 
 
+def _has_non_lifetime_single_quote(rest: str) -> bool:
+    """Return True if ``rest`` contains a closing/non-lifetime ``'`` (not starting a Rust lifetime token)."""
+    i = 0
+    n = len(rest)
+    while i < n:
+        ch = rest[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            m_lt = _RUST_LIFETIME_AT_START_RE.match(rest[i : i + 64])
+            if m_lt is not None and not rest.startswith("://", i + m_lt.end()):
+                i += m_lt.end()
+                continue
+            return True
+        i += 1
+    return False
+
+
 def _looks_like_rust_lifetime_at(text: str, pos: int, *, strict_ext: bool = False) -> bool:
     """Return True when ``text[pos:]`` is a Rust lifetime (e.g. ``'a``, ``'static``) rather than a quoted string."""
     m = _RUST_LIFETIME_AT_START_RE.match(text[pos : pos + 64])
@@ -77,26 +137,39 @@ def _looks_like_rust_lifetime_at(text: str, pos: int, *, strict_ext: bool = Fals
         return False
     if strict_ext:
         return True
-    j = pos - 1
-    while j >= 0 and text[j] in (" ", "\t"):
-        j -= 1
-    if j >= 0:
-        prev_ch = text[j]
-        if prev_ch in ("&", "<", ",", "+"):
-            return True
-        if prev_ch.isalnum() or prev_ch == "_":
-            w_end = j + 1
-            while j >= 0 and (text[j].isalnum() or text[j] == "_"):
-                j -= 1
-            if text[j + 1 : w_end] in ("mut", "for", "where", "impl", "dyn"):
-                return True
-        elif prev_ch == ":":
-            nl = text.find("\n", after)
-            rest = text[after:] if nl == -1 else text[after:nl]
-            return "'" not in rest
     nl = text.find("\n", after)
     rest = text[after:] if nl == -1 else text[after:nl]
-    return "'" not in rest
+    return not _has_non_lifetime_single_quote(rest)
+
+
+def _skip_cpp_raw_string(text: str, pos: int) -> int:
+    """If ``text[pos:]`` starts a C++11 raw string (``[u8|u|U|L]R"delim(...)delim"``), return index past closing ``"``, else ``-1``."""
+    n = len(text)
+    if pos < 0 or pos >= n:
+        return -1
+    if pos > 0 and (text[pos - 1].isalnum() or text[pos - 1] == "_"):
+        return -1
+    j = pos
+    if text.startswith('u8R"', j):
+        j += 4
+    elif text.startswith(('uR"', 'UR"', 'LR"'), j):
+        j += 3
+    elif text.startswith('R"', j):
+        j += 2
+    else:
+        return -1
+    delim_start = j
+    while j < n and j - delim_start <= 16:
+        ch = text[j]
+        if ch == "(":
+            delim = text[delim_start:j]
+            closing = f'){delim}"'
+            end = text.find(closing, j + 1)
+            return n if end == -1 else end + len(closing)
+        if ch in (" ", "\t", "\r", "\n", ")", "\\"):
+            return -1
+        j += 1
+    return -1
 
 
 def _skip_rust_raw_string(text: str, pos: int) -> int:
@@ -192,7 +265,7 @@ def _find_body_brace_outside_parens(text: str, *, allow_rust_lifetimes: bool = F
             continue
         if ch in ("'", '"', "`"):
             # Do not treat Rust lifetime annotations (e.g. <'a>, &'a str) as opening a single-quoted string
-            if ch == "'" and _looks_like_rust_lifetime_at(text, idx, strict_ext=allow_rust_lifetimes):
+            if ch == "'" and allow_rust_lifetimes and _looks_like_rust_lifetime_at(text, idx, strict_ext=True):
                 continue
             in_quote = ch
             continue
@@ -224,39 +297,49 @@ def _is_inline_type_brace(before_brace: str) -> bool:
         return True
     if not before_brace.endswith("=>"):
         return False
-    pre_arrow = before_brace[:-2].rstrip()
-    if not pre_arrow.endswith(")"):
-        return False
-    depth = 0
-    for idx in range(len(pre_arrow) - 1, -1, -1):
-        ch = pre_arrow[idx]
-        if ch == ")":
-            depth += 1
-        elif ch == "(":
-            depth -= 1
-            if depth == 0:
-                before_params = pre_arrow[:idx].rstrip()
-                if before_params.endswith(">"):
-                    adepth = 0
-                    for gidx in range(len(before_params) - 1, -1, -1):
-                        gch = before_params[gidx]
-                        if gch == ">":
-                            adepth += 1
-                        elif gch == "<":
-                            adepth -= 1
-                            if adepth == 0:
-                                before_params = before_params[:gidx].rstrip()
-                                break
-                return before_params.endswith((":", "|", "&")) and ")" in before_params
+    cur = before_brace
+    while cur.endswith("=>"):
+        pre_arrow = cur[:-2].rstrip()
+        if not pre_arrow.endswith(")"):
+            return False
+        depth = 0
+        matched_open = -1
+        for idx in range(len(pre_arrow) - 1, -1, -1):
+            ch = pre_arrow[idx]
+            if ch == ")":
+                depth += 1
+            elif ch == "(":
+                depth -= 1
+                if depth == 0:
+                    matched_open = idx
+                    break
+        if matched_open == -1:
+            return False
+        before_params = pre_arrow[:matched_open].rstrip()
+        if before_params.endswith(">") and not before_params.endswith("=>"):
+            adepth = 0
+            for gidx in range(len(before_params) - 1, -1, -1):
+                gch = before_params[gidx]
+                if gch == ">":
+                    if gidx == 0 or before_params[gidx - 1] != "=":
+                        adepth += 1
+                elif gch == "<":
+                    adepth -= 1
+                    if adepth == 0:
+                        before_params = before_params[:gidx].rstrip()
+                        break
+        if before_params.endswith((":", "|", "&")):
+            return True
+        cur = before_params
     return False
 
 
-def _find_decl_body_brace(header: str) -> tuple[int, bool]:
+def _find_decl_body_brace(header: str, *, allow_rust_lifetimes: bool = False) -> tuple[int, bool]:
     """Locate the actual declaration body ``{`` in ``header``, skipping TS inline object return types ``): { ... }``.
 
     Returns ``(body_brace_idx, in_unclosed_type_brace)``.
     """
-    brace_idx = _find_body_brace_outside_parens(header)
+    brace_idx = _find_body_brace_outside_parens(header, allow_rust_lifetimes=allow_rust_lifetimes)
     while brace_idx != -1:
         before_brace = header[:brace_idx].rstrip()
         if _is_inline_type_brace(before_brace):
@@ -275,6 +358,9 @@ def _find_decl_body_brace(header: str) -> tuple[int, bool]:
                     elif ch == in_q:
                         in_q = None
                 elif ch in ("'", '"', "`"):
+                    if ch == "'" and allow_rust_lifetimes and _looks_like_rust_lifetime_at(header, j, strict_ext=True):
+                        j += 1
+                        continue
                     in_q = ch
                 elif ch == "{":
                     depth += 1
@@ -285,7 +371,11 @@ def _find_decl_body_brace(header: str) -> tuple[int, bool]:
                 j += 1
             if depth > 0:
                 return -1, True
-            rel_next = _find_body_brace_outside_parens(header[j + 1 :]) if j + 1 < n else -1
+            rel_next = (
+                _find_body_brace_outside_parens(header[j + 1 :], allow_rust_lifetimes=allow_rust_lifetimes)
+                if j + 1 < n
+                else -1
+            )
             if rel_next == -1:
                 return -1, False
             brace_idx = j + 1 + rel_next
@@ -360,7 +450,10 @@ def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
                 in_type_brace = False
                 if has_brace:
                     cur_header = " ".join(first_lines)
-                    body_brace_idx, in_type_brace = _find_decl_body_brace(cur_header)
+                    body_brace_idx, in_type_brace = _find_decl_body_brace(
+                        cur_header,
+                        allow_rust_lifetimes=(lang == "rust"),
+                    )
                     if body_brace_idx != -1:
                         break
                 if not in_type_brace:
@@ -378,7 +471,7 @@ def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
     header = " ".join(first_lines)
     # Strip trailing body start outside parentheses (keep TS object type aliases and inline object return types intact)
     if not is_ts_type_alias:
-        body_brace_idx = _find_decl_body_brace(header)[0] if has_brace else -1
+        body_brace_idx = _find_decl_body_brace(header, allow_rust_lifetimes=(lang == "rust"))[0] if has_brace else -1
         if body_brace_idx != -1:
             header = header[:body_brace_idx].rstrip()
         elif header.endswith(":") and (broke_on_python_colon or _looks_like_python_colon_header(header, [], lang)):
@@ -424,6 +517,7 @@ _RAW_TRIPLE_QUOTE_EXTS = frozenset({".cs", ".csx", ".java", ".kt", ".kts", ".sca
 _NO_ESCAPE_TRIPLE_QUOTE_EXTS = frozenset({".kt", ".kts", ".scala"})
 _NESTED_BLOCK_COMMENT_EXTS = frozenset({".rs", ".kt", ".kts", ".swift"})
 _CPP_DIGIT_SEP_EXTS = frozenset({".c", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"})
+_CPP_RAW_STRING_EXTS = frozenset({".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"})
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 
@@ -640,14 +734,30 @@ def _strip_commented_out_code_blocks(content: str, file_path: Path | str) -> str
             if rs_end != -1:
                 i = rs_end
                 continue
+        if ext in _CPP_RAW_STRING_EXTS and ch in ("R", "u", "U", "L"):
+            cpp_end = _skip_cpp_raw_string(content, i)
+            if cpp_end != -1:
+                i = cpp_end
+                continue
         if ext in _JS_REGEX_EXTS and ch == "/":
             rx_end = _skip_js_regex_literal(content, i)
             if rx_end != -1:
                 i = rx_end
                 continue
         if ext in _RAW_TRIPLE_QUOTE_EXTS and content.startswith('"""', i):
-            close = content.find('"""', i + 3)
-            i = n if close == -1 else close + 3
+            if ext in _NO_ESCAPE_TRIPLE_QUOTE_EXTS:
+                close = content.find('"""', i + 3)
+                i = n if close == -1 else close + 3
+            else:
+                i += 3
+                while i < n:
+                    if content[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if content.startswith('"""', i):
+                        i += 3
+                        break
+                    i += 1
             continue
         if ch == '"':
             i += 1
@@ -889,6 +999,12 @@ def blank_comments_outside_strings(
                 out.append(text[i:rs_end])
                 i = rs_end
                 continue
+        if (norm_ext in _CPP_RAW_STRING_EXTS or (not norm_ext and not use_hash)) and ch in ("R", "u", "U", "L"):
+            cpp_end = _skip_cpp_raw_string(text, i)
+            if cpp_end != -1:
+                out.append(text[i:cpp_end])
+                i = cpp_end
+                continue
         if norm_ext in _JS_REGEX_EXTS and ch == "/":
             rx_end = _skip_js_regex_literal(text, i)
             if rx_end != -1:
@@ -948,7 +1064,11 @@ def matches_bound_test_symbol(candidate_name: str, bound_func_part: str, rel_fil
     if _normalize_ext(rel_file) == ".php":
         return False
     if "::" not in bound and ("." not in bound or " " in bound):
+        if " " in cand:
+            return cand.endswith(f"::{bound}")
         return cand.endswith((f"::{bound}", f".{bound}"))
+    if " " in cand or " " in bound:
+        return cand.endswith(f"::{bound}")
     norm_cand = cand.replace(".", "::")
     norm_bound = bound.replace(".", "::")
     return norm_cand == norm_bound or norm_cand.endswith(f"::{norm_bound}")
@@ -1338,28 +1458,68 @@ def _unwrap_js_parens(val_node: Any) -> Any:
     return val_node
 
 
+def _collect_ts_pattern_names(pat: Any, out: list[str]) -> None:
+    """Recursively collect bound local identifier names from a JS/TS binding pattern AST node."""
+    if pat is None:
+        return
+    kind = pat.kind()
+    if kind in ("identifier", "shorthand_property_identifier_pattern"):
+        txt = pat.text().strip()
+        if txt:
+            out.append(txt)
+        return
+    if kind in ("assignment_pattern", "object_assignment_pattern"):
+        _collect_ts_pattern_names(pat.field("left"), out)
+        return
+    if kind == "pair_pattern":
+        _collect_ts_pattern_names(pat.field("value"), out)
+        return
+    if kind in ("object_pattern", "array_pattern", "rest_pattern"):
+        for child in pat.children():
+            if child.kind() not in ("{", "}", "[", "]", ",", "...", "comment"):
+                _collect_ts_pattern_names(child, out)
+
+
 def _ts_variable_binding_names(declarator: Any) -> list[str]:
-    """Extract bound local identifier names from a JS/TS variable_declarator (including shallow destructuring)."""
-    name = declarator.field("name")
-    if name is None:
-        return []
-    if name.kind() == "identifier":
-        return [name.text()]
-    if name.kind() not in ("object_pattern", "array_pattern"):
-        return []
+    """Extract bound local identifier names from a JS/TS variable_declarator (including nested/defaulted/rest destructuring)."""
     names: list[str] = []
-    for child in name.children():
-        if child.kind() in ("identifier", "shorthand_property_identifier_pattern"):
-            names.append(child.text())
-        elif child.kind() == "pair_pattern":
-            value = child.field("value")
-            if value is not None and value.kind() == "identifier":
-                names.append(value.text())
-    return names
+    _collect_ts_pattern_names(declarator.field("name"), names)
+    return list(dict.fromkeys(names))
 
 
-def _extract_ts_exported_names(content: str, ts_root: Any = None, lang: str = "tsx") -> set[str]:
-    """Return all identifier names exported via ESM export declarations/lists or CommonJS exports via SgRoot."""
+def _ts_export_spec_text(node: Any, *, allow_string: bool = False, allow_default: bool = False) -> str:
+    """Extract identifier (or optional unquoted ES2022 string / ``default``) text from an ``export_specifier`` node."""
+    if node is None:
+        return ""
+    kind = node.kind()
+    if kind in ("identifier", "type_identifier", "property_identifier"):
+        txt = node.text().strip()
+        return txt if (allow_default or txt != "default") else ""
+    if allow_default and kind == "default":
+        return "default"
+    if allow_string and kind == "string":
+        raw = node.text().strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+            return raw[1:-1].strip()
+    return ""
+
+
+def _extract_ts_exported_names(
+    content: str,
+    ts_root: Any = None,
+    lang: str = "tsx",
+    *,
+    include_local_names: bool = True,
+) -> set[str]:
+    """Return exported names via ESM export declarations/lists or CommonJS exports via SgRoot.
+
+    When ``include_local_names=True`` (default, used for symbol visibility in ``ast_indexer``), local aliased exports
+    such as ``export { AuthServiceImpl as AuthService }``, ``export { MyButton as default }``, and
+    ``export { foo as "bar-baz" }`` retain the local declaration name while re-exports
+    (``export { A as B } from "./other"``) emit only the exported alias ``B``.
+    When ``include_local_names=False`` (used for public boundary surfaces in ``ast_diff``), only the public exported
+    alias (including unquoted ES2022 string aliases) is emitted.
+    """
     if ts_root is None:
         if "export" not in content:
             return set()
@@ -1379,6 +1539,7 @@ def _extract_ts_exported_names(content: str, ts_root: Any = None, lang: str = "t
         "enum_declaration",
     )
     for exp in ts_root.find_all(kind="export_statement"):
+        has_source = exp.field("source") is not None or any(c.kind() == "from" for c in exp.children())
         for ch in exp.children():
             ck = ch.kind()
             if ck in decl_kinds:
@@ -1402,9 +1563,41 @@ def _extract_ts_exported_names(content: str, ts_root: Any = None, lang: str = "t
                         exports.update(_ts_variable_binding_names(vd))
             elif ck == "export_clause":
                 for spec in ch.find_all(kind="export_specifier"):
-                    for id_node in spec.children():
-                        if id_node.kind() in ("identifier", "type_identifier", "property_identifier"):
-                            exports.add(id_node.text().strip())
+                    name_node = spec.field("name")
+                    alias_node = spec.field("alias")
+                    if name_node is None and alias_node is None:
+                        spec_nodes = [
+                            n_ch
+                            for n_ch in spec.children()
+                            if n_ch.kind()
+                            in ("identifier", "type_identifier", "property_identifier", "default", "string")
+                        ]
+                        if spec_nodes:
+                            name_node = spec_nodes[0]
+                            alias_node = spec_nodes[-1] if len(spec_nodes) > 1 else None
+                    if not include_local_names:
+                        pub_txt = _ts_export_spec_text(
+                            alias_node if alias_node is not None else name_node,
+                            allow_string=True,
+                            allow_default=True,
+                        )
+                        if pub_txt:
+                            exports.add(pub_txt)
+                    elif has_source:
+                        reexp_txt = _ts_export_spec_text(
+                            alias_node if alias_node is not None else name_node,
+                            allow_string=False,
+                            allow_default=False,
+                        )
+                        if reexp_txt:
+                            exports.add(reexp_txt)
+                    else:
+                        local_txt = _ts_export_spec_text(name_node, allow_string=False, allow_default=False)
+                        if local_txt:
+                            exports.add(local_txt)
+                        alias_txt = _ts_export_spec_text(alias_node, allow_string=False, allow_default=False)
+                        if alias_txt:
+                            exports.add(alias_txt)
             elif ck == "namespace_export":
                 for id_node in ch.children():
                     if id_node.kind() in ("identifier", "type_identifier"):
@@ -1545,7 +1738,10 @@ def _evaluate_symbol_visibility(
         if parent_is_interface_or_trait or rust_is_trait_impl:
             return True
         if sig:
-            sig_head = re.sub(r"^pub\s*\([^)]*\)", "pub", sig)
+            sig_no_cmt = re.sub(r"/\*.*?\*/", " ", sig, flags=re.DOTALL).lstrip()
+            if _RUST_SELF_VIS_PREFIX_RE.match(sig_no_cmt):
+                return False
+            sig_head = re.sub(r"^pub\s*\([^)]*\)", "pub", sig_no_cmt)
             sig_prefix = re.split(r"[(=]", sig_head, maxsplit=1)[0]
             return bool(_RUST_PUB_RE.search(sig_prefix))
         return not sym.name.startswith("_")
@@ -1614,6 +1810,8 @@ def _evaluate_symbol_visibility(
 
     if suffix == ".swift":
         if sym.name.startswith("_"):
+            return False
+        if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, True):
             return False
         sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
         return not bool(re.search(r"\b(?:private|fileprivate|internal)\b", sig_prefix))
@@ -1939,3 +2137,623 @@ def is_valid_reference_name(name: str) -> bool:
     if name in _NOISY_REFERENCE_BUILTINS:
         return False
     return bool(_REF_IDENT_RE.match(name))
+
+
+def _is_nested_callable_node(node: Any, lang: str, all_fn_kinds: set[str] | frozenset[str] | tuple[str, ...]) -> bool:
+    """Return True if ``node`` is nested inside another callable, field initializer, anonymous class, or nested Python class."""
+    anc = node.parent()
+    enclosing_py_classes = 0
+    saw_ts_object = False
+    while anc is not None:
+        akind = anc.kind()
+        if akind in all_fn_kinds:
+            return True
+        if lang in ("typescript", "tsx", "javascript", "jsx"):
+            if akind in ("public_field_definition", "field_definition", "property_definition", "class_static_block"):
+                return True
+            if akind == "object":
+                saw_ts_object = True
+            elif saw_ts_object and akind in ("class_body", "class_declaration", "abstract_class_declaration", "class"):
+                return True
+        elif (lang == "java" and akind in ("object_creation_expression", "field_declaration")) or (
+            lang == "kotlin" and akind in ("object_literal", "property_declaration")
+        ):
+            return True
+        if lang == "python" and akind == "class_definition":
+            enclosing_py_classes += 1
+        anc = anc.parent()
+    return enclosing_py_classes > 1
+
+
+def _strip_nested_angle_brackets(text: str) -> str:
+    """Iteratively remove balanced ``<...>`` generic/template argument segments from ``text``."""
+    out = text
+    while "<" in out:
+        stripped = re.sub(r"<[^<>]*>", "", out)
+        if stripped == out:
+            break
+        out = stripped
+    return out
+
+
+def _has_csharp_xunit_skip_attr(dec: str) -> bool:
+    """Return True if a C# attribute list contains a Fact/Theory attribute with a top-level ``Skip =`` argument."""
+    for m in re.finditer(
+        r"(?:^|\[|,)\s*(?:method\s*:\s*)?(?:[\w.]+\.)?(?:Fact|Theory)(?:Attribute)?\s*\(",
+        dec,
+        re.IGNORECASE,
+    ):
+        open_p = m.end() - 1
+        depth = 0
+        i = open_p
+        n = len(dec)
+        outside_chars: list[str] = []
+        while i < n:
+            ch = dec[i]
+            cs_end = _skip_cs_special_string(dec, i)
+            if cs_end != -1:
+                outside_chars.append(" ")
+                i = cs_end
+                continue
+            if ch in ('"', "'"):
+                q = ch
+                i += 1
+                while i < n:
+                    if dec[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if dec[i] == q:
+                        i += 1
+                        break
+                    i += 1
+                outside_chars.append(" ")
+                continue
+            if ch == "(":
+                depth += 1
+                if depth > 1:
+                    outside_chars.append(" ")
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+                outside_chars.append(" ")
+            elif depth == 1:
+                outside_chars.append(ch)
+            i += 1
+        if re.search(r"\bSkip\s*=(?!=)", "".join(outside_chars), re.IGNORECASE):
+            return True
+    return False
+
+
+def _scan_triple_quoted_end(text: str, pos: int, quote3: str) -> int:
+    """Return index past closing ``quote3`` starting at ``pos`` honoring ``\\`` escapes, or ``-1``."""
+    i = pos + 3
+    n = len(text)
+    while i < n:
+        if text[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text.startswith(quote3, i):
+            return i + 3
+        i += 1
+    return -1
+
+
+def _scan_single_quoted_end(text: str, pos: int, quote: str) -> int:
+    """Return index past closing ``quote`` starting at ``pos`` (honoring escapes and nested JS ``${...}``), or ``-1``."""
+    n = len(text)
+    if pos < 0 or pos >= n or text[pos] != quote:
+        return -1
+    i = pos + 1
+    if quote != "`":
+        while i < n:
+            ch = text[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                return i + 1
+            i += 1
+        return -1
+    in_tmpl = True
+    brace_stack: list[int] = []
+    inner_q: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_tmpl:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and text[i + 1] == "{":
+                brace_stack.append(0)
+                in_tmpl = False
+                i += 2
+                continue
+            if ch == "`":
+                i += 1
+                if not brace_stack:
+                    return i
+                in_tmpl = False
+                continue
+            i += 1
+            continue
+        if inner_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == inner_q:
+                inner_q = None
+            i += 1
+            continue
+        if ch == "/":
+            rx_end = _skip_js_regex_literal(text, i)
+            if rx_end != -1:
+                i = rx_end
+                continue
+        if ch in ("'", '"'):
+            inner_q = ch
+        elif ch == "`":
+            in_tmpl = True
+        elif ch == "{":
+            brace_stack[-1] += 1
+        elif ch == "}":
+            if brace_stack[-1] > 0:
+                brace_stack[-1] -= 1
+            else:
+                brace_stack.pop()
+                in_tmpl = True
+        i += 1
+    return -1
+
+
+_RUST_CFG_TEST_SIMPLE_RE = re.compile(r"\bcfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)")
+_RUST_SELF_VIS_RE = re.compile(r"^pub\s*\(\s*(?:in\s+)?self\s*\)$")
+_RUST_SELF_VIS_PREFIX_RE = re.compile(r"^pub\s*\(\s*(?:in\s+)?self\s*\)(?:\s|$)")
+
+
+def _normalize_rust_visibility_text(vis_text: str) -> str:
+    """Strip comments and normalize whitespace inside a Rust ``visibility_modifier`` snippet."""
+    cleaned = re.sub(r"/\*.*?\*/|//[^\r\n]*", " ", vis_text, flags=re.DOTALL)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_rust_private_visibility_node(vis_node: Any) -> bool:
+    """Return True if a Rust ``visibility_modifier`` AST node is module-private (``pub(self)`` / ``pub(in self)``)."""
+    return bool(_RUST_SELF_VIS_RE.match(_normalize_rust_visibility_text(vis_node.text())))
+
+
+def _is_rust_plain_pub_visibility_node(vis_node: Any) -> bool:
+    """Return True if a Rust ``visibility_modifier`` AST node is unrestricted plain ``pub``."""
+    return _normalize_rust_visibility_text(vis_node.text()) == "pub"
+
+
+def _is_rust_cfg_test_attr_text(attr_text: str) -> bool:
+    """Return True if a Rust attribute snippet enables ``cfg(test)`` (excluding ``not(test)``)."""
+    scrubbed = re.sub(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\r\n]*', '""', attr_text, flags=re.DOTALL)
+    if "cfg" not in scrubbed or "test" not in scrubbed:
+        return False
+    # Reject negated `not(...test...)` segments before matching `cfg(test)` or `cfg(all(..., test, ...))`
+    cleaned = re.sub(r"\bnot\s*\([^()]*\)", "", scrubbed)
+    return bool(_RUST_CFG_TEST_SIMPLE_RE.search(cleaned))
+
+
+def _has_rust_cfg_test_attr(target: Any) -> bool:
+    """Return True if ``target`` has a preceding ``#[cfg(test)]`` attribute item."""
+    sib = target.prev()
+    while sib is not None:
+        sk = sib.kind()
+        if sk in ("line_comment", "block_comment"):
+            sib = sib.prev()
+            continue
+        if sk == "attribute_item":
+            if _is_rust_cfg_test_attr_text(sib.text()):
+                return True
+            sib = sib.prev()
+            continue
+        break
+    return False
+
+
+def _is_rust_test_or_private_mod_item(target: Any) -> bool:
+    """Return True if a Rust AST item is ``#[cfg(test)]``-gated, ``pub(self)``-private, or inside a private/test ``mod_item``."""
+    if _has_rust_cfg_test_attr(target):
+        return True
+    if any(c.kind() == "visibility_modifier" and _is_rust_private_visibility_node(c) for c in target.children()):
+        return True
+    anc = target.parent()
+    while anc is not None:
+        ak = anc.kind()
+        if ak == "mod_item":
+            if _has_rust_cfg_test_attr(anc):
+                return True
+            vis_nodes = [c for c in anc.children() if c.kind() == "visibility_modifier"]
+            if not vis_nodes or all(_is_rust_private_visibility_node(v) for v in vis_nodes):
+                return True
+            body = anc.field("body")
+            if body is not None and any(
+                c.kind() == "inner_attribute_item" and _is_rust_cfg_test_attr_text(c.text()) for c in body.children()
+            ):
+                return True
+        elif (ak in ("impl_item", "trait_item") and _has_rust_cfg_test_attr(anc)) or (
+            ak == "source_file"
+            and any(
+                c.kind() == "inner_attribute_item" and _is_rust_cfg_test_attr_text(c.text()) for c in anc.children()
+            )
+        ):
+            return True
+        anc = anc.parent()
+    return False
+
+
+_TS_NON_LHS_VAR_NAMES = frozenset(
+    {
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "delete",
+        "await",
+        "yield",
+        "new",
+        "in",
+        "of",
+        "instanceof",
+        "else",
+        "do",
+        "case",
+        "default",
+        "class",
+        "function",
+        "import",
+        "export",
+        "extends",
+        "implements",
+        "type",
+        "interface",
+        "enum",
+        "namespace",
+    }
+)
+_TS_LHS_HEAD_RE = re.compile(
+    r"(?:^|[;\n{},])\s*(?P<mods>(?:export\s+)?(?:(?:declare|const|let|var|public|private|protected|readonly|static|override|accessor)\s+)*)"
+    r"(?P<var>(?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)[?!]?\s*$"
+)
+_TS_ANNOTATED_LHS_START_RE = re.compile(
+    r"(?:^|[;\n{},])\s*(?P<mods>(?:export\s+)?(?:(?:declare|const|let|var|public|private|protected|readonly|static|override|accessor)\s+)*)"
+    r"(?P<var>(?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)[?!]?\s*:"
+)
+
+
+def _is_inside_ts_class_body(text: str, pos: int) -> bool:
+    """Return True if ``pos`` sits directly inside a TS/JS ``class { ... }`` body (not inside a method or object)."""
+    brace_stack: list[bool] = []
+    class_pending_depth: tuple[int, int] | None = None
+    paren_d = 0
+    bracket_d = 0
+    angle_d = 0
+    i = 0
+    n = min(pos, len(text))
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            q_end = _scan_single_quoted_end(text, i, ch)
+            i = q_end if q_end != -1 else n
+            continue
+        if ch == "/":
+            rx_end = _skip_js_regex_literal(text, i)
+            if rx_end != -1:
+                i = rx_end
+                continue
+        if ch == "(":
+            paren_d += 1
+        elif ch == ")" and paren_d > 0:
+            paren_d -= 1
+        elif ch == "[":
+            bracket_d += 1
+        elif ch == "]" and bracket_d > 0:
+            bracket_d -= 1
+        elif ch == "<" and class_pending_depth == (paren_d, bracket_d):
+            angle_d += 1
+        elif ch == ">" and angle_d > 0 and (i == 0 or text[i - 1] != "="):
+            angle_d -= 1
+        elif ch == ";" and class_pending_depth == (paren_d, bracket_d) and angle_d == 0:
+            class_pending_depth = None
+        elif ch == "{":
+            if class_pending_depth == (paren_d, bracket_d) and angle_d == 0:
+                brace_stack.append(True)
+                class_pending_depth = None
+            else:
+                brace_stack.append(False)
+        elif ch == "}":
+            if brace_stack:
+                brace_stack.pop()
+        elif ch == "c" and text.startswith("class", i):
+            before_ok = i == 0 or not (text[i - 1].isalnum() or text[i - 1] in ("_", "$"))
+            after_pos = i + 5
+            after_ok = after_pos >= n or not (text[after_pos].isalnum() or text[after_pos] in ("_", "$"))
+            if before_ok and after_ok and angle_d == 0:
+                p = i - 1
+                while p >= 0 and text[p] in " \t\r\n":
+                    p -= 1
+                q = after_pos
+                while q < n and text[q] in " \t\r\n":
+                    q += 1
+                if (p < 0 or text[p] != ".") and (q >= n or text[q] not in (":", ",", "}", ")", ";")):
+                    class_pending_depth = (paren_d, bracket_d)
+            i += 5
+            continue
+        i += 1
+    return bool(brace_stack) and brace_stack[-1]
+
+
+_TS_TYPE_FORBIDDEN_WORDS = frozenset(
+    {
+        "const",
+        "let",
+        "var",
+        "export",
+        "import",
+        "return",
+        "throw",
+        "if",
+        "else",
+        "for",
+        "while",
+        "switch",
+        "case",
+        "default",
+        "class",
+        "function",
+        "public",
+        "private",
+        "protected",
+        "static",
+        "override",
+        "accessor",
+    }
+)
+_TS_TYPE_CONT_LEFT_RE = re.compile(r"\b(?:keyof|typeof|readonly|unique|infer|extends|is|asserts|new|abstract)$")
+_TS_TYPE_CONT_RIGHT_RE = re.compile(r"^(?:extends|is|asserts)\b")
+
+
+def _is_valid_ts_type_annotation(type_txt: str) -> bool:
+    """Return True if ``type_txt`` (between ``:`` and ``=``) is a syntactically balanced TS type expression."""
+    if not type_txt or not type_txt.strip():
+        return False
+    paren_d = 0
+    bracket_d = 0
+    brace_d = 0
+    angle_d = 0
+    i = 0
+    n = len(type_txt)
+    while i < n:
+        ch = type_txt[i]
+        if ch in ("'", '"', "`"):
+            q_end = _scan_single_quoted_end(type_txt, i, ch)
+            if q_end == -1:
+                return False
+            i = q_end
+            continue
+        if ch == "(":
+            paren_d += 1
+        elif ch == ")":
+            if paren_d == 0:
+                return False
+            paren_d -= 1
+        elif ch == "[":
+            bracket_d += 1
+        elif ch == "]":
+            if bracket_d == 0:
+                return False
+            bracket_d -= 1
+        elif ch == "{":
+            brace_d += 1
+        elif ch == "}":
+            if brace_d == 0:
+                return False
+            brace_d -= 1
+        elif ch == "<":
+            angle_d += 1
+        elif ch == ">":
+            if i > 0 and type_txt[i - 1] == "=":
+                i += 1
+                continue
+            if angle_d == 0:
+                return False
+            angle_d -= 1
+        elif paren_d == 0 and bracket_d == 0 and brace_d == 0 and angle_d == 0:
+            if ch in (";", ","):
+                return False
+            if ch == "=" and (i + 1 >= n or type_txt[i + 1] != ">"):
+                return False
+            if ch == "\n":
+                left = type_txt[:i].rstrip()
+                right = type_txt[i + 1 :].lstrip()
+                if left and right:
+                    cont_left = left.endswith(("|", "&", "=>", "?", ":", ".")) or bool(
+                        _TS_TYPE_CONT_LEFT_RE.search(left)
+                    )
+                    cont_right = right.startswith(("|", "&", "=>", "?", ":", ".", "[", "<")) or bool(
+                        _TS_TYPE_CONT_RIGHT_RE.match(right)
+                    )
+                    if not (cont_left or cont_right):
+                        return False
+            elif ch.isalpha() or ch in ("_", "$"):
+                j = i + 1
+                while j < n and (type_txt[j].isalnum() or type_txt[j] in ("_", "$")):
+                    j += 1
+                prev_ch = type_txt[i - 1] if i > 0 else ""
+                if prev_ch != "." and type_txt[i:j] in _TS_TYPE_FORBIDDEN_WORDS:
+                    return False
+                i = j
+                continue
+        i += 1
+    return paren_d == 0 and bracket_d == 0 and brace_d == 0 and angle_d == 0
+
+
+def _extract_ts_assignment_lhs(text: str, rhs_start: int) -> tuple[str, bool] | None:
+    """Extract ``(raw_var, is_class_member)`` from the TS/JS assignment LHS ending before ``rhs_start``."""
+    eq_pos = rhs_start - 1
+    while eq_pos >= 0 and text[eq_pos] in " \t\r\n":
+        eq_pos -= 1
+    if eq_pos < 0 or text[eq_pos] != "=":
+        return None
+    if eq_pos > 0 and text[eq_pos - 1] in ("=", "!", "<", ">"):
+        return None
+
+    win_start = max(0, eq_pos - 2048)
+    win = text[win_start:eq_pos]
+
+    def _finish(m_lhs: re.Match[str]) -> tuple[str, bool] | None:
+        raw_var = m_lhs.group("var")
+        var_base = raw_var[5:] if raw_var.startswith("this.") else raw_var
+        if var_base in _TS_NON_LHS_VAR_NAMES:
+            return None
+        mods = m_lhs.group("mods") or ""
+        has_member_mod = bool(re.search(r"\b(?:public|private|protected|readonly|static|override|accessor)\b", mods))
+        has_var_kw = bool(re.search(r"\b(?:export|const|let|var)\b", mods))
+        lhs_abs_pos = win_start + m_lhs.start("var")
+        is_member = (
+            raw_var.startswith("this.")
+            or has_member_mod
+            or (not has_var_kw and _is_inside_ts_class_body(text, lhs_abs_pos))
+        )
+        return raw_var, is_member
+
+    ann_matches = list(_TS_ANNOTATED_LHS_START_RE.finditer(win))
+    for m_ann in reversed(ann_matches):
+        if _is_valid_ts_type_annotation(win[m_ann.end() :]):
+            res = _finish(m_ann)
+            if res is not None:
+                return res
+
+    m_plain = _TS_LHS_HEAD_RE.search(win)
+    if m_plain is not None:
+        res = _finish(m_plain)
+        if res is not None:
+            return res
+    return None
+
+
+def _mask_string_literals_preserving_offsets(text: str, *, is_js: bool = False) -> str:
+    """Replace string (and JS regex) literal interiors with spaces while preserving length and line offsets."""
+    if not text:
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if not is_js and text.startswith('"""', i):
+            tq_end = _scan_triple_quoted_end(text, i, '"""')
+            end = tq_end if tq_end != -1 else n
+            out.append('"""')
+            inner_end = end - 3 if tq_end != -1 else end
+            out.append(_blank_preserving_newlines(text[i + 3 : inner_end]))
+            if tq_end != -1:
+                out.append('"""')
+            i = end
+            continue
+        if ch in ("'", '"') or (is_js and ch == "`"):
+            q_end = _scan_single_quoted_end(text, i, ch)
+            end = q_end if q_end != -1 else n
+            out.append(ch)
+            inner_end = end - 1 if q_end != -1 else end
+            out.append(_blank_preserving_newlines(text[i + 1 : inner_end]))
+            if q_end != -1:
+                out.append(ch)
+            i = end
+            continue
+        if is_js and ch == "/":
+            rx_end = _skip_js_regex_literal(text, i)
+            if rx_end != -1:
+                out.append(_blank_preserving_newlines(text[i:rx_end]))
+                i = rx_end
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_interface_member_summary(iface_node: Any, ck_name: str, lang: str) -> str:
+    """Summarize interface/trait member signatures for structural contract diffing."""
+    member_sigs: list[str] = []
+    if lang in ("typescript", "tsx") and ck_name == "interface_declaration":
+        body = iface_node.field("body") or next(
+            (c for c in iface_node.children() if c.kind() in ("interface_body", "object_type")),
+            None,
+        )
+        if body is not None:
+            for ch in body.children():
+                if ch.kind() in (
+                    "method_signature",
+                    "property_signature",
+                    "call_signature",
+                    "construct_signature",
+                    "index_signature",
+                ):
+                    msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";,")
+                    if msig:
+                        member_sigs.append(msig)
+    elif lang == "go" and ck_name == "type_spec":
+        tnode = iface_node.field("type")
+        if tnode is not None and "interface" in tnode.kind():
+            for ch in tnode.children():
+                if ch.kind() not in ("interface", "{", "}", ";", ",", "comment"):
+                    msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
+                    if msig:
+                        member_sigs.append(msig)
+    elif lang == "rust" and ck_name == "trait_item":
+        body = iface_node.field("body") or next(
+            (c for c in iface_node.children() if c.kind() == "declaration_list"),
+            None,
+        )
+        if body is not None:
+            for ch in body.children():
+                ch_k = ch.kind()
+                if ch_k == "function_item":
+                    msig = _extract_header_signature(ch.text(), lang=lang).rstrip(";").strip()
+                    if msig:
+                        member_sigs.append(msig)
+                elif ch_k in ("function_signature_item", "associated_type", "const_item", "type_item"):
+                    msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
+                    if msig:
+                        member_sigs.append(msig)
+    elif lang == "java" and ck_name == "interface_declaration":
+        body = iface_node.field("body") or next(
+            (c for c in iface_node.children() if c.kind() == "interface_body"),
+            None,
+        )
+        if body is not None:
+            for ch in body.children():
+                ch_k = ch.kind()
+                if ch_k == "method_declaration":
+                    msig = _extract_header_signature(ch.text(), lang=lang).rstrip(";").strip()
+                    if msig:
+                        member_sigs.append(msig)
+                elif ch_k in ("constant_declaration", "field_declaration"):
+                    msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
+                    if msig:
+                        member_sigs.append(msig)
+    elif lang == "csharp" and ck_name == "interface_declaration":
+        body = iface_node.field("body") or next(
+            (c for c in iface_node.children() if c.kind() == "declaration_list"),
+            None,
+        )
+        if body is not None:
+            for ch in body.children():
+                ch_k = ch.kind()
+                if ch_k == "method_declaration":
+                    msig = _extract_header_signature(ch.text(), lang=lang).rstrip(";").strip()
+                    if msig:
+                        member_sigs.append(msig)
+                elif ch_k in (
+                    "property_declaration",
+                    "indexer_declaration",
+                    "event_field_declaration",
+                    "event_declaration",
+                ):
+                    msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
+                    if msig:
+                        member_sigs.append(msig)
+    return f" {{ {'; '.join(member_sigs)} }}" if member_sigs else ""

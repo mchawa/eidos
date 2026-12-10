@@ -9,6 +9,7 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
+    _resolve_cli_config_roots,
     console,
     discover_workspace_eidos_dirs,
     echo_json,
@@ -24,10 +25,88 @@ from eidos.cli._shared import (
     resolve_git_diff_workspace_eidos_dirs,
     resolve_param_from_config,
 )
-from eidos.core.workspace.config import load_repo_config_with_errors
-from eidos.core.workspace.project import find_git_root
+from eidos.core.workspace.config import (
+    CONFIG_FILENAME,
+    _find_symlink_parent_for_config,
+    load_repo_config_with_errors,
+)
+from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    _safe_is_dir,
+    _safe_resolve_or_none,
+    find_git_root,
+    is_safe_git_ref,
+)
 from eidos.vcs import GitResolutionError, detect_drift
 from eidos.vcs.snapshot import _load_head_commit_config
+
+_DEFAULT_DETECT_DRIFT = detect_drift
+
+
+def _head_tree_has_eidos_dir(eidos_dir: Path, head: str) -> bool:
+    """Return True when ``eidos_dir`` maps to a directory tree present in git ref ``head``."""
+    import subprocess
+
+    if not is_safe_git_ref(head):
+        return False
+    resolved_ed = _safe_resolve_or_none(eidos_dir)
+    if resolved_ed is None:
+        return False
+    repo_root = resolve_cli_repo_root(resolved_ed)
+    git_root = find_git_root(repo_root)
+    if git_root is None:
+        return False
+    git_root_res = _safe_resolve_or_none(git_root)
+    if git_root_res is None:
+        return False
+    try:
+        rel_in_git = resolved_ed.relative_to(git_root_res).as_posix().strip("/")
+    except ValueError:
+        return False
+    tree_spec = f"{head}:{rel_in_git}" if rel_in_git else f"{head}^{{tree}}"
+    try:
+        proc = subprocess.run(
+            ["git", "cat-file", "-t", tree_spec],
+            cwd=str(git_root_res),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == "tree"
+
+
+def _validate_drift_eidos_dir(
+    eidos_dir: Path,
+    *,
+    head: str,
+    uncommitted: bool,
+    json_output: bool,
+) -> None:
+    """Fail closed when ``eidos_dir`` is a non-directory or missing (unless present in a non-HEAD commit tree)."""
+    if _has_symlink_loop(eidos_dir):
+        fail_cli(
+            f"Path '{eidos_dir}' traverses a symbolic link loop.",
+            json_output=json_output,
+            extra_json={"is_clean": False},
+        )
+    if eidos_dir.exists() and not _safe_is_dir(eidos_dir):
+        fail_cli(
+            f"Path '{eidos_dir}' is not a directory.",
+            json_output=json_output,
+            extra_json={"is_clean": False},
+        )
+    if (
+        detect_drift is _DEFAULT_DETECT_DRIFT
+        and not eidos_dir.exists()
+        and (uncommitted or head == "HEAD" or not _head_tree_has_eidos_dir(eidos_dir, head))
+    ):
+        fail_cli(
+            f"Directory '{eidos_dir}' not found.",
+            json_output=json_output,
+            extra_json={"is_clean": False},
+        )
 
 
 def _build_drift_json_payload(result: Any) -> dict[str, Any]:
@@ -72,19 +151,20 @@ def _evaluate_project_drift(
     strict: bool,
 ) -> tuple[Any, bool, bool, Path, Path]:
     """Evaluate drift for one eidos_dir and return (result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos)."""
-    resolved_eidos = eidos_dir.resolve()
-    repo_root = resolve_cli_repo_root(resolved_eidos)
+    raw_eidos, config_repo_root, display_eidos, repo_root = _resolve_cli_config_roots(eidos_dir)
+    sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root)
+    has_eidos_symlink_issue = sym_parent is not None or _has_symlink_loop(raw_eidos)
 
     git_root = find_git_root(repo_root)
     eval_cfg_errors: list[str] = []
     if uncommitted or git_root is None:
-        eval_cfg, eval_cfg_errors = load_repo_config_with_errors(eidos_dir=resolved_eidos, repo_root=repo_root)
+        eval_cfg, eval_cfg_errors = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_repo_root)
     else:
-        eidos_rel_prefix = resolve_eidos_rel_prefix(resolved_eidos, repo_root) or "eidos"
+        eidos_rel_prefix = resolve_eidos_rel_prefix(raw_eidos, repo_root) or "eidos"
         eval_cfg = _load_head_commit_config(git_root, repo_root.resolve(), eidos_rel_prefix, head)
 
     cli_strict = resolve_param_from_config("strict", strict, None)
-    cfg_warn_only = False if eval_cfg_errors else eval_cfg.drift.warn_only
+    cfg_warn_only = False if (eval_cfg_errors or has_eidos_symlink_issue) else eval_cfg.drift.warn_only
     eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, cfg_warn_only))
     eff_fail_on_warnings = bool(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, eval_cfg.drift.fail_on_warnings)
@@ -94,23 +174,39 @@ def _evaluate_project_drift(
         repo_root=repo_root,
         base_ref=base,
         head_ref=head,
-        eidos_dir=resolved_eidos,
+        eidos_dir=raw_eidos if has_eidos_symlink_issue else display_eidos,
         uncommitted=uncommitted,
         strict=cli_strict,
     )
 
+    if has_eidos_symlink_issue:
+        sym_msg = (
+            f"Specifications directory '{raw_eidos}' traverses a symbolic link loop."
+            if _has_symlink_loop(raw_eidos)
+            else f"Specifications directory '{raw_eidos}' traverses a symbolic link ('{sym_parent}')."
+        )
+        if not any("symbolic link" in err.lower() for err in result.validation_errors):
+            err_key = resolve_eidos_rel_prefix(raw_eidos, repo_root) or "eidos"
+            result.validation_report.schema_errors.setdefault(err_key, []).append(sym_msg)
+        result.is_clean = False
+        if sym_msg not in result.eval_config_errors:
+            result.eval_config_errors.append(sym_msg)
+
     # Re-resolve warn_only / fail_on_warnings against the final evaluated config (handles fallback to uncommitted mode
     # and forces fail-closed exit code 1 whenever <eidos_dir>/eidos.yaml itself failed validation on eval_root).
     final_cfg = result.eval_config if result.eval_config is not None else eval_cfg
-    has_final_cfg_errors = bool(result.eval_config_errors) or any(
-        k == "eidos.yaml" or k.endswith("/eidos.yaml") for k in result.validation_report.schema_errors
+    has_final_cfg_errors = (
+        bool(eval_cfg_errors)
+        or has_eidos_symlink_issue
+        or bool(result.eval_config_errors)
+        or any(k == "eidos.yaml" or k.endswith("/eidos.yaml") for k in result.validation_report.schema_errors)
     )
     final_cfg_warn_only = False if has_final_cfg_errors else final_cfg.drift.warn_only
     eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, final_cfg_warn_only))
     eff_fail_on_warnings = bool(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, final_cfg.drift.fail_on_warnings)
     )
-    return result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos
+    return result, eff_warn_only, eff_fail_on_warnings, repo_root, display_eidos
 
 
 def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
@@ -346,7 +442,7 @@ def drift_cmd(
     target_eidos_dirs: list[Path] | None = None
     if not is_explicit_cli_path(path):
         all_projects = discover_workspace_eidos_dirs(cwd_res)
-        root_eidos = (cwd_res / "eidos").resolve()
+        root_eidos = cwd_res / "eidos"
         has_root = has_eidos_markers(root_eidos)
         nested_projects = [p for p in all_projects if p != root_eidos]
         if nested_projects:
@@ -524,7 +620,8 @@ def drift_cmd(
         return
 
     eidos_dir = target_eidos_dirs[0] if target_eidos_dirs else resolve_cli_eidos_dir(path)
-    routed_subproject = bool(target_eidos_dirs and target_eidos_dirs[0] != (cwd_res / "eidos").resolve())
+    _validate_drift_eidos_dir(eidos_dir, head=head, uncommitted=uncommitted, json_output=json_output)
+    routed_subproject = bool(target_eidos_dirs and target_eidos_dirs[0] != (cwd_res / "eidos"))
     try:
         result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos = _evaluate_project_drift(
             eidos_dir,

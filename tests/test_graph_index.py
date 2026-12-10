@@ -2970,7 +2970,10 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
         assert resolver(rel_cnt) == "CNT-API-104"
         assert resolver(f"eidos/{rel_cnt}") == "CNT-API-104"
         assert resolver(f"./{rel_cnt}") == "CNT-API-104"
-        assert resolver(cnt_path.name) == "CNT-API-104"
+        assert resolver(f"containers/{cnt_path.name}") == "CNT-API-104"
+        assert resolver(cnt_gw_path.name) == "CNT-GW-104"
+        # Ambiguous bare basename (shared by containers/api-104.adoc and contracts/api-104.adoc) stays unresolved
+        assert resolver(cnt_path.name) == cnt_path.name
 
         # 2. Verify path-to-ID canonicalization and complete edge coverage in edges table
         edge_set = {

@@ -466,6 +466,15 @@ def discover_container_package_paths(eidos_dir: Path) -> list[str]:
     return pkg_paths
 
 
+def _is_absolute_or_unc_path(raw: str) -> bool:
+    """Return True if ``raw`` is empty, contains NUL, or has a POSIX, Windows drive, or UNC root anchor."""
+    s = str(raw or "").strip()
+    if not s or "\x00" in s or s.startswith(("/", "\\")) or (len(s) >= 2 and s[0].isalpha() and s[1] == ":"):
+        return True
+    p = Path(s)
+    return p.is_absolute() or bool(p.anchor)
+
+
 def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tuple[str, str] | None:
     """Parse ``file::func`` or ``file::Class::method`` into ``(normalized_file, symbol)``, or ``None`` if invalid."""
     if not isinstance(raw_binding, str):
@@ -474,20 +483,29 @@ def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tu
     if not s or s.upper() in _PLACEHOLDER_PATHS:
         return None
     if "::" not in s:
-        if not allow_bare_file:
+        if not allow_bare_file or _is_absolute_or_unc_path(s):
             return None
-        norm_bare = normalize_rel_path(s)
-        if not norm_bare or norm_bare.upper() in _PLACEHOLDER_PATHS:
+        norm_bare = normalize_rel_path(s, strip_leading_slash=False)
+        if (
+            not norm_bare
+            or norm_bare == "."
+            or _is_absolute_or_unc_path(norm_bare)
+            or norm_bare.upper() in _PLACEHOLDER_PATHS
+            or ".." in norm_bare.split("/")
+        ):
             return None
         return norm_bare, ""
     raw_file, raw_sym = s.split("::", 1)
-    if not raw_file.strip():
+    if _is_absolute_or_unc_path(raw_file):
         return None
-    norm_file = normalize_rel_path(raw_file)
+    norm_file = normalize_rel_path(raw_file, strip_leading_slash=False)
     raw_sym_stripped = raw_sym.strip()
     if (
         not norm_file
+        or norm_file == "."
+        or _is_absolute_or_unc_path(norm_file)
         or norm_file.upper() in _PLACEHOLDER_PATHS
+        or ".." in norm_file.split("/")
         or not raw_sym_stripped
         or raw_sym_stripped.upper() in _PLACEHOLDER_PATHS
     ):
@@ -506,32 +524,106 @@ def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tu
     return norm_file, sym
 
 
+_NESTED_SUBPROJECT_SKIP_DIRS = STANDARD_EXCLUDED_DIRS | {"eidos", "assets", "docs", "tests", "test", "__tests__"}
+
+
+def _has_eidos_markers_local(cand: Path) -> bool:
+    """Return True if ``cand`` looks like an initialized Eidos specification directory."""
+    if not _safe_is_dir(cand):
+        return False
+    if _safe_is_file(cand / "system.adoc") or any(_safe_is_dir(cand / sub) for sub in _SPEC_SUBDIRS):
+        return True
+    with contextlib.suppress(OSError):
+        return any(
+            _safe_is_file(p) and not p.name.startswith("_") and p.name.lower() != "readme.adoc"
+            for p in cand.glob("*.adoc")
+        )
+    return False
+
+
+def _is_under_nested_subproject_on_disk(
+    rel_path: str,
+    root_res: Path,
+    sub_excl: tuple[str, ...],
+    *,
+    active_eidos_res: Path | None = None,
+) -> bool:
+    """Return True if any proper ancestor dir of ``rel_path`` under ``root_res`` is a nested Eidos subproject."""
+    parts = [seg for seg in rel_path.split("/") if seg and seg != "."]
+    if len(parts) < 2:
+        return False
+    cur = root_res
+    rel_parts_so_far: list[str] = []
+    for seg in parts[:-1]:
+        if seg in _NESTED_SUBPROJECT_SKIP_DIRS or seg.startswith("."):
+            return False
+        cur = cur / seg
+        rel_parts_so_far.append(seg)
+        rel_cur = "/".join(rel_parts_so_far)
+        if (
+            seg == "plugins"
+            and len(rel_parts_so_far) >= 2
+            and rel_parts_so_far[-2] in (".agents", ".claude", ".cursor")
+        ):
+            return False
+        if (
+            len(rel_parts_so_far) >= 2
+            and rel_parts_so_far[-2] == "assets"
+            and seg in ("plugin_reference", "schemas", "templates")
+        ):
+            return False
+        if sub_excl:
+            if _is_dir_excluded_by_patterns(rel_cur, sub_excl):
+                return False
+            if is_excluded_by_config(rel_cur, sub_excl) or is_excluded_by_config(f"{rel_cur}/eidos", sub_excl):
+                continue
+        eidos_cand = cur / "eidos"
+        if active_eidos_res is not None:
+            cand_res = _safe_resolve_or_none(eidos_cand)
+            if cand_res is not None and cand_res == active_eidos_res:
+                continue
+        if _has_eidos_markers_local(eidos_cand):
+            return True
+    return False
+
+
 def is_test_binding_path_allowed(
     rel_file: str,
     repo_root: Path,
     *,
     eidos_dir: Path | None = None,
     repo_config: EidosConfig | None = None,
+    nested_prefixes: tuple[str, ...] | None = None,
 ) -> tuple[bool, Path | None]:
-    """Verify ``rel_file`` stays strictly inside ``repo_root`` and is not excluded by ``eidos/eidos.yaml``."""
+    """Verify ``rel_file`` stays strictly inside ``repo_root``, outside nested subprojects, and not excluded."""
     raw_str = str(rel_file or "").strip()
+    if _is_absolute_or_unc_path(raw_str):
+        return False, None
+    norm_input = normalize_rel_path(raw_str, strip_leading_slash=False)
     if (
-        not raw_str
-        or "\x00" in raw_str
-        or Path(raw_str).is_absolute()
-        or bool(Path(raw_str).anchor)
-        or raw_str.startswith(("/", "\\"))
-        or (len(raw_str) >= 2 and raw_str[0].isalpha() and raw_str[1] == ":")
+        not norm_input
+        or norm_input == "."
+        or _is_absolute_or_unc_path(norm_input)
+        or norm_input.upper() in _PLACEHOLDER_PATHS
+        or ".." in norm_input.split("/")
     ):
         return False, None
-    norm_input = normalize_rel_path(raw_str)
-    if not norm_input or norm_input.upper() in _PLACEHOLDER_PATHS:
+    parts = [seg for seg in norm_input.split("/") if seg and seg != "."]
+    if not parts:
         return False, None
     root_res = repo_root.resolve()
-    abs_p = _safe_resolve_or_none(repo_root / norm_input)
-    if abs_p is None or not abs_p.is_relative_to(root_res) or abs_p == root_res:
+    cur = root_res
+    for seg in parts:
+        cur = cur / seg
+        step_res = _safe_resolve_or_none(cur)
+        if step_res is None or not step_res.is_relative_to(root_res):
+            return False, None
+        cur = step_res
+    abs_p = cur
+    if abs_p == root_res:
         return False, None
     norm_rel = abs_p.relative_to(root_res).as_posix()
+    clean_input = "/".join(parts)
 
     if repo_config is not None:
         cfg = repo_config
@@ -540,10 +632,29 @@ def is_test_binding_path_allowed(
     else:
         cfg = DEFAULT_CONFIG
 
-    for check_rel in dict.fromkeys((norm_input, norm_rel)):
+    active_eidos_res: Path | None = None
+    if eidos_dir is not None:
+        ed_p = Path(eidos_dir)
+        active_eidos_res = _safe_resolve_or_none(ed_p if ed_p.is_absolute() else (root_res / ed_p))
+
+    for check_rel in dict.fromkeys((clean_input, norm_rel)):
         if cfg.workspace.exclude and is_excluded_by_config(check_rel, cfg.workspace.exclude):
             return False, None
         if cfg.workspace.tests.exclude and is_excluded_by_config(check_rel, cfg.workspace.tests.exclude):
+            return False, None
+        if nested_prefixes is not None:
+            if nested_prefixes and any(
+                check_rel == (np := pref.rstrip("/")) or check_rel.startswith(f"{np}/")
+                for pref in nested_prefixes
+                if pref.rstrip("/")
+            ):
+                return False, None
+        elif _is_under_nested_subproject_on_disk(
+            check_rel,
+            root_res,
+            cfg.workspace.subprojects_exclude,
+            active_eidos_res=active_eidos_res,
+        ):
             return False, None
     return True, abs_p
 
@@ -683,6 +794,9 @@ def _glob_to_anchored_regex(glob_pat: str, *, literal_brackets: bool = False) ->
     return f"^{_glob_fragment_to_regex(glob_pat, literal_brackets=literal_brackets)}$"
 
 
+_MATCH_BRACE_EXPANSION_LIMIT = 256
+
+
 def match_path_pattern(rel_file: str, pattern: str) -> int:
     """Return specificity score (>0) if rel_file matches pattern, or 0 if no match.
 
@@ -695,6 +809,21 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
     norm_pat = _normalize_rel_path(pattern)
     if not norm_file or not norm_pat:
         return 0
+
+    # 0. Expand brace globs ('{a,b}') into individual branches so directory prefixes
+    #    (e.g. 'src/{auth,billing}') match descendants and specificity scores are never
+    #    inflated by non-matching sibling alternatives.
+    if has_brace_glob(norm_pat):
+        expanded = expand_brace_globs(norm_pat, max_expansions=_MATCH_BRACE_EXPANSION_LIMIT + 1)
+        if expanded and len(expanded) <= _MATCH_BRACE_EXPANSION_LIMIT:
+            best = 0
+            for branch in expanded:
+                if branch == norm_pat or has_brace_glob(branch):
+                    continue
+                score = match_path_pattern(norm_file, branch)
+                if score > best:
+                    best = score
+            return best
 
     # 1. Exact literal path or directory prefix (including Next.js/SvelteKit [id] route segments)
     if not any(ch in norm_pat for ch in "*?") and not has_brace_glob(norm_pat):
@@ -750,6 +879,17 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
     if matched:
         return _score_glob_segments(literal_brackets=False)
 
+    if has_brace_glob(norm_pat) and not any(ch in norm_pat for ch in "*?"):
+        dir_prefix_pat = f"{norm_pat.rstrip('/')}/**"
+        if dir_prefix_pat != "/**":
+            dir_regex_str = _glob_to_anchored_regex(dir_prefix_pat)
+            try:
+                dir_matched = bool(re.match(dir_regex_str, norm_file))
+            except re.error:
+                dir_matched = False
+            if dir_matched:
+                return _score_glob_segments(literal_brackets=False)
+
     if "[" in norm_pat and "[" in norm_file:
         lit_regex_str = _glob_to_anchored_regex(norm_pat, literal_brackets=True)
         try:
@@ -758,6 +898,16 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
             lit_matched = False
         if lit_matched:
             return _score_glob_segments(literal_brackets=True)
+        if has_brace_glob(norm_pat) and not any(ch in norm_pat for ch in "*?"):
+            dir_prefix_pat = f"{norm_pat.rstrip('/')}/**"
+            if dir_prefix_pat != "/**":
+                lit_dir_regex = _glob_to_anchored_regex(dir_prefix_pat, literal_brackets=True)
+                try:
+                    lit_dir_matched = bool(re.match(lit_dir_regex, norm_file))
+                except re.error:
+                    lit_dir_matched = False
+                if lit_dir_matched:
+                    return _score_glob_segments(literal_brackets=True)
 
     return 0
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,9 @@ from eidos.core.index.ast_http_expr import (
     _enclosing_parent_at_line,
     _eval_url_expr,
     _extract_balanced_call_args,
+    _extract_class_preamble,
     _extract_js_object_prop_value,
+    _extract_ts_http_method,
     _join_http_paths,
     _split_top_level_args,
     normalize_http_route_path,
@@ -94,11 +97,12 @@ from eidos.core.index.ast_http_frameworks import (
 from eidos.core.index.ast_preprocess import (
     CodeSymbol,
     _extract_sfc_script_blocks,
+    _skip_js_regex_literal,
     blank_comments_outside_strings,
 )
 
 _TS_HTTP_ENDPOINT_HINT_RE = re.compile(
-    r"@(?:Controller|Get|Post|Put|Patch|Delete|Options|Head)\b|\.(?:get|post|put|patch|delete|options|head)\s*\("
+    r"@(?:Controller|Get|Post|Put|Patch|Delete|Options|Head)\b|\.(?:get|post|put|patch|delete|options|head)\s*[<(]"
 )
 _TS_HTTP_REQUEST_HINT_RE = re.compile(r"\b(?:fetch|EventSource|axios|ky|http|httpClient)\b")
 _NAMED_ARG_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*(.+)$", re.DOTALL)
@@ -190,6 +194,97 @@ _GO_NON_ROUTER_RECEIVERS = frozenset(
 )
 
 
+def _blank_python_docstrings(text: str) -> str:
+    """Blank standalone Python docstring string-literal expressions while preserving exact line/column offsets."""
+    if not text or ('"' not in text and "'" not in text):
+        return text
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return text
+    lines = text.splitlines(keepends=True)
+    line_offsets: list[int] = [0]
+    for ln in lines:
+        line_offsets.append(line_offsets[-1] + len(ln))
+    spans: list[tuple[int, int]] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            and node.end_lineno is not None
+            and node.end_col_offset is not None
+        ):
+            s_ln = node.lineno - 1
+            e_ln = node.end_lineno - 1
+            if 0 <= s_ln < len(lines) and 0 <= e_ln < len(lines):
+                s_col = len(lines[s_ln].encode("utf-8")[: node.col_offset].decode("utf-8", errors="ignore"))
+                e_col = len(lines[e_ln].encode("utf-8")[: node.end_col_offset].decode("utf-8", errors="ignore"))
+                start_idx = line_offsets[s_ln] + s_col
+                end_idx = line_offsets[e_ln] + e_col
+                if start_idx < end_idx:
+                    spans.append((start_idx, end_idx))
+    if not spans:
+        return text
+    spans.sort()
+    chunks: list[str] = []
+    last = 0
+    for s_idx, e_idx in spans:
+        if s_idx < last:
+            continue
+        chunks.append(text[last:s_idx])
+        raw = text[s_idx:e_idx]
+        chunks.append("".join(ch if ch in ("\n", "\r") else " " for ch in raw))
+        last = e_idx
+    chunks.append(text[last:])
+    return "".join(chunks)
+
+
+def _find_js_regex_start_on_line(text: str, slash_idx: int) -> int:
+    """If ``text[slash_idx] == '/'`` is the closing slash of a JS regex literal on its line, return opening ``/`` index, else ``-1``."""
+    line_start = text.rfind("\n", 0, slash_idx) + 1
+    i = line_start
+    in_q: str | None = None
+    while i < slash_idx:
+        ch = text[i]
+        if in_q is not None:
+            if ch == "\\" and i + 1 <= slash_idx:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            i += 1
+            continue
+        if ch == "/":
+            rx_end = _skip_js_regex_literal(text, i)
+            if rx_end != -1:
+                close_slash = rx_end - 1
+                while close_slash > i and text[close_slash].isalpha():
+                    close_slash -= 1
+                if close_slash == slash_idx:
+                    return i
+                i = rx_end
+                continue
+        i += 1
+    if in_q is not None:
+        # Fallback when line starts mid-multiline-template literal (e.g. `don't ${x.replace(/"/g, "")}`):
+        # probe candidate opening '/' positions backward on the line.
+        for cand in range(slash_idx - 1, line_start - 1, -1):
+            if text[cand] == "/":
+                rx_end = _skip_js_regex_literal(text, cand)
+                if rx_end != -1:
+                    close_slash = rx_end - 1
+                    while close_slash > cand and text[close_slash].isalpha():
+                        close_slash -= 1
+                    if close_slash == slash_idx:
+                        return cand
+    return -1
+
+
 def _skip_parens_backward(text: str, close_paren_idx: int) -> int:
     """Return index of matching ``(`` scanning backward from ``text[close_paren_idx] == ')'``, or ``-1``."""
     depth = 0
@@ -208,6 +303,11 @@ def _skip_parens_backward(text: str, close_paren_idx: int) -> int:
                     in_q = None
             i -= 1
             continue
+        if ch == "/":
+            rx_start = _find_js_regex_start_on_line(text, i)
+            if rx_start != -1:
+                i = rx_start - 1
+                continue
         if ch in ("'", '"', "`"):
             in_q = ch
             i -= 1
@@ -222,10 +322,77 @@ def _skip_parens_backward(text: str, close_paren_idx: int) -> int:
     return -1
 
 
+def _skip_angles_backward(text: str, close_angle_idx: int) -> int:
+    """Return index of matching ``<`` scanning backward from ``text[close_angle_idx] == '>'``, or ``-1``."""
+    depth = 0
+    in_q: str | None = None
+    i = close_angle_idx
+    while i >= 0:
+        ch = text[i]
+        if in_q is not None:
+            if ch == in_q:
+                bs = 0
+                k = i - 1
+                while k >= 0 and text[k] == "\\":
+                    bs += 1
+                    k -= 1
+                if bs % 2 == 0:
+                    in_q = None
+            i -= 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_q = ch
+            i -= 1
+            continue
+        if ch == ">":
+            if i > 0 and text[i - 1] == "=":
+                i -= 2
+                continue
+            depth += 1
+        elif ch == "<":
+            depth -= 1
+            if depth == 0:
+                return i
+        i -= 1
+    return -1
+
+
+def _skip_ts_generic_args(text: str, pos: int) -> int:
+    """If ``text[pos] == '<'``, advance past balanced TS generic type arguments and trailing whitespace, else return ``pos`` (or ``-1`` if unclosed)."""
+    n = len(text)
+    if pos >= n or text[pos] != "<":
+        return pos
+    g_depth = 0
+    in_q: str | None = None
+    esc = False
+    while pos < n:
+        ch = text[pos]
+        if esc:
+            esc = False
+        elif in_q is not None:
+            if ch == "\\":
+                esc = True
+            elif ch == in_q:
+                in_q = None
+        elif ch in ("'", '"', "`"):
+            in_q = ch
+        elif ch == "<":
+            g_depth += 1
+        elif ch == ">" and (pos == 0 or text[pos - 1] != "="):
+            g_depth -= 1
+            if g_depth == 0:
+                pos += 1
+                while pos < n and text[pos].isspace():
+                    pos += 1
+                return pos
+        pos += 1
+    return -1
+
+
 def _resolve_ts_chain_receiver(cleaned: str, dot_pos: int) -> tuple[str, str] | None:
-    """Resolve ``(full_receiver, leaf_receiver)`` before ``cleaned[dot_pos] == '.'`` (supporting multiline, ``this.router``, and chains)."""
+    """Resolve ``(full_receiver, leaf_receiver)`` before ``cleaned[dot_pos] == '.'`` (supporting multiline, generics, ``this.router``, and arbitrarily long chains)."""
     j = dot_pos - 1
-    for _ in range(12):
+    while j >= 0:
         while j >= 0 and cleaned[j] in " \t\r\n":
             j -= 1
         if j < 0:
@@ -237,6 +404,13 @@ def _resolve_ts_chain_receiver(cleaned: str, dot_pos: int) -> tuple[str, str] | 
             k = open_p - 1
             while k >= 0 and cleaned[k] in " \t\r\n":
                 k -= 1
+            if k >= 0 and cleaned[k] == ">":
+                open_a = _skip_angles_backward(cleaned, k)
+                if open_a < 0:
+                    return None
+                k = open_a - 1
+                while k >= 0 and cleaned[k] in " \t\r\n":
+                    k -= 1
             if k < 0 or not (cleaned[k].isalnum() or cleaned[k] in "_$"):
                 return None
             ident_end = k + 1
@@ -247,7 +421,10 @@ def _resolve_ts_chain_receiver(cleaned: str, dot_pos: int) -> tuple[str, str] | 
             while p >= 0 and cleaned[p] in " \t\r\n":
                 p -= 1
             if p >= 0 and cleaned[p] == ".":
-                j = p - 1
+                next_j = p - 1
+                if next_j >= j:
+                    return None
+                j = next_j
                 continue
             return callee, callee
         if cleaned[j].isalnum() or cleaned[j] in "_$":
@@ -338,11 +515,15 @@ def _extract_polyglot_http_endpoints(
             and ".PUT(" not in content
             and ".PATCH(" not in content
             and ".DELETE(" not in content
+            and ".HEAD(" not in content
+            and ".OPTIONS(" not in content
             and ".Get(" not in content
             and ".Post(" not in content
             and ".Put(" not in content
             and ".Patch(" not in content
             and ".Delete(" not in content
+            and ".Head(" not in content
+            and ".Options(" not in content
         ):
             return []
         if suffix == ".rs" and ".route(" not in content and "#[" not in content:
@@ -353,6 +534,8 @@ def _extract_polyglot_http_endpoints(
             return []
 
     cleaned = blank_comments_outside_strings(content, suffix)
+    if suffix == ".py":
+        cleaned = _blank_python_docstrings(cleaned)
     consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
     struct_syms = _symbols if _symbols is not None else indexer.extract_symbols(p, content)
     results: list[CodeSymbol] = []
@@ -490,45 +673,67 @@ def _extract_polyglot_http_endpoints(
 
     # 3. TS/JS: NestJS Controllers + Express / Fastify / Hono / Koa
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
+
+        def _resolve_nest_str_expr(raw_expr: str) -> str:
+            expr = raw_expr.strip()
+            if not expr:
+                return ""
+            lit, is_t = _unquote_str_token(expr)
+            if lit is not None:
+                return _expand_template_text(lit, consts) if is_t else lit
+            if expr in consts:
+                return consts[expr]
+            if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", expr):
+                m_loc = re.search(
+                    rf"\b(?:const|let|var)\s+{re.escape(expr)}\s*(?::[^=\n]+)?=\s*(`[^`]*`|\"[^\n\"]*\"|'[^\n']*')",
+                    cleaned,
+                )
+                if m_loc:
+                    loc_lit, loc_is_t = _unquote_str_token(m_loc.group(1))
+                    if loc_lit is not None:
+                        return _expand_template_text(loc_lit, consts) if loc_is_t else loc_lit
+            return _eval_url_expr(expr, consts, helpers, "")
+
+        ts_class_syms = [s for s in struct_syms if s.kind == "class"]
         class_prefixes: dict[str, str] = {}
-        for cls_sym in [s for s in struct_syms if s.kind == "class"]:
-            cls_start_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
-            window = cleaned[max(0, cls_start_idx - 260) : cls_start_idx + 220]
+        for cls_sym in ts_class_syms:
+            window = _extract_class_preamble(cleaned, cls_sym, ts_class_syms, is_ts=True)
             m_ctrl = re.search(r"@Controller\s*\(", window)
             if m_ctrl is not None:
-                raw_arg, _ = _extract_balanced_call_args(window, m_ctrl.end() - 1)
+                raw_arg, _ = _extract_balanced_call_args(window, m_ctrl.end() - 1, is_js=True)
                 raw_arg = raw_arg.strip()
-                lit, is_t = _unquote_str_token(raw_arg) if raw_arg else ("", False)
-                if lit is not None and is_t:
-                    lit = _expand_template_text(lit, consts)
-                if lit is None and raw_arg.startswith("{"):
-                    inner_obj = raw_arg[1:-1] if raw_arg.endswith("}") else raw_arg[1:]
-                    path_expr = _extract_js_object_prop_value(inner_obj, "path")
+                lit: str | None = None
+                if not raw_arg:
+                    lit = ""
+                elif raw_arg.startswith("{"):
+                    path_expr = _extract_js_object_prop_value(raw_arg, "path")
                     if path_expr:
                         if path_expr.startswith("[") and path_expr.endswith("]"):
-                            arr_items = _split_top_level_args(path_expr[1:-1])
+                            arr_items = _split_top_level_args(path_expr[1:-1], is_js=True)
                             path_expr = arr_items[0].strip() if arr_items else ""
                         if path_expr:
-                            p_lit, p_is_t = _unquote_str_token(path_expr)
-                            if p_lit is not None:
-                                lit = _expand_template_text(p_lit, consts) if p_is_t else p_lit
-                            elif path_expr in consts:
-                                lit = consts[path_expr]
-                elif lit is None and raw_arg in consts:
-                    lit = consts[raw_arg]
+                            lit = _resolve_nest_str_expr(path_expr)
+                else:
+                    if raw_arg.startswith("[") and raw_arg.endswith("]"):
+                        arr_items = _split_top_level_args(raw_arg[1:-1], is_js=True)
+                        raw_arg = arr_items[0].strip() if arr_items else ""
+                    lit = _resolve_nest_str_expr(raw_arg)
                 class_prefixes[cls_sym.name] = lit or ""
 
-        for m_nest in re.finditer(r"@(Get|Post|Put|Patch|Delete|Options|Head)\s*\(\s*([^)]*)\)", cleaned):
+        for m_nest in re.finditer(r"@(Get|Post|Put|Patch|Delete|Options|Head)\s*\(", cleaned):
+            raw_sub_inner, close_idx = _extract_balanced_call_args(cleaned, m_nest.end() - 1, is_js=True)
+            if close_idx == -1:
+                continue
             line_no = cleaned.count("\n", 0, m_nest.start()) + 1
             parent_cls = _enclosing_parent_at_line(struct_syms, line_no)
             if parent_cls and parent_cls in class_prefixes:
-                raw_sub = m_nest.group(2).strip()
-                sub_lit, sub_is_t = _unquote_str_token(raw_sub) if raw_sub else ("", False)
-                if sub_lit is not None and sub_is_t:
-                    sub_lit = _expand_template_text(sub_lit, consts)
-                sub_path = sub_lit or ""
+                raw_sub = raw_sub_inner.strip()
+                if raw_sub.startswith("[") and raw_sub.endswith("]"):
+                    arr_items = _split_top_level_args(raw_sub[1:-1], is_js=True)
+                    raw_sub = arr_items[0].strip() if arr_items else ""
+                sub_path = _resolve_nest_str_expr(raw_sub) if raw_sub else ""
                 full_p = _join_http_paths(class_prefixes[parent_cls], sub_path)
-                _emit(m_nest.group(1), full_p, sub_path or "/", m_nest.start(), m_nest.end())
+                _emit(m_nest.group(1), full_p, sub_path or "/", m_nest.start(), close_idx)
 
         router_mounts: dict[str, str] = {}
         for m_hono in re.finditer(
@@ -543,10 +748,13 @@ def _extract_polyglot_http_endpoints(
             router_mounts[m_use.group(2)] = m_use.group(1).strip("\"'")
 
         for m_ex in re.finditer(
-            r"\.(get|post|put|patch|delete|options|head)\s*\(",
+            r"\.(get|post|put|patch|delete|options|head)\s*(?=[<(])",
             cleaned,
         ):
             verb = m_ex.group(1)
+            pos = _skip_ts_generic_args(cleaned, m_ex.end())
+            if pos < 0 or pos >= len(cleaned) or cleaned[pos] != "(":
+                continue
             recv = _resolve_ts_chain_receiver(cleaned, m_ex.start())
             if recv is None:
                 continue
@@ -558,8 +766,8 @@ def _extract_polyglot_http_endpoints(
                 or leaf_obj in _TS_NON_ROUTER_RECEIVERS
             ):
                 continue
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_ex.end() - 1)
-            args = _split_top_level_args(args_txt)
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, pos, is_js=True)
+            args = _split_top_level_args(args_txt, is_js=True)
             if len(args) < 2 or args[-1].lstrip().startswith("{"):
                 continue
             mount_pref = router_mounts.get(full_obj) or router_mounts.get(leaf_obj, "")
@@ -651,14 +859,10 @@ def _extract_polyglot_http_endpoints(
                     return _expand_template_text(lit, consts) if is_t else lit
             return ""
 
+        java_class_syms = [s for s in struct_syms if s.kind == "class"]
         cls_prefixes: dict[str, str] = {}
-        for cls_sym in [s for s in struct_syms if s.kind == "class"]:
-            cls_idx = sum(len(ln) for ln in cleaned.splitlines(keepends=True)[: max(0, cls_sym.line_start - 1)])
-            m_cls_decl = re.search(rf"\b(?:class|record|interface)\s+{re.escape(cls_sym.name)}\b", cleaned[cls_idx:])
-            brace_search_start = cls_idx + m_cls_decl.end() if m_cls_decl else cls_idx
-            cls_body_brace = cleaned.find("{", brace_search_start)
-            win_end = cls_body_brace if cls_body_brace != -1 else brace_search_start + 120
-            win = cleaned[max(0, cls_idx - 260) : win_end]
+        for cls_sym in java_class_syms:
+            win = _extract_class_preamble(cleaned, cls_sym, java_class_syms, is_ts=False)
             m_rm = re.search(r"@RequestMapping\s*\(", win)
             if m_rm:
                 rm_args, _ = _extract_balanced_call_args(win, m_rm.end() - 1)
@@ -753,6 +957,8 @@ def extract_http_endpoints_with_metadata(
     if not out:
         return out
     cleaned = blank_comments_outside_strings(content, suffix)
+    if suffix == ".py":
+        cleaned = _blank_python_docstrings(cleaned)
     if suffix in (".java", ".kt", ".kts"):
         return _enrich_spring_endpoint_auth(cleaned, struct_syms, out)
     if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
@@ -791,6 +997,8 @@ def _extract_polyglot_http_requests(
             suffix,
             rust_lifetimes=False,
         )
+        if suffix == ".py":
+            cleaned = _blank_python_docstrings(cleaned)
         consts, helpers, clients = _collect_intra_file_url_env(cleaned, suffix)
 
         def _emit_req(
@@ -838,15 +1046,33 @@ def _extract_polyglot_http_requests(
                 args = _split_top_level_args(args_txt)
                 if not args:
                     continue
+                pos_args: list[str] = []
+                kw_args: dict[str, str] = {}
+                for arg in args:
+                    m_kw = _NAMED_ARG_RE.match(arg.strip())
+                    if m_kw:
+                        kw_args[m_kw.group(1)] = m_kw.group(2).strip()
+                    else:
+                        pos_args.append(arg.strip())
                 if verb_or_req == "request":
-                    if len(args) < 2:
+                    meth_arg = kw_args.get("method") or (pos_args[0] if pos_args else "")
+                    if "url" in kw_args:
+                        url_arg = kw_args["url"]
+                    elif "method" in kw_args:
+                        url_arg = pos_args[0] if pos_args else ""
+                    else:
+                        url_arg = pos_args[1] if len(pos_args) >= 2 else ""
+                    if not meth_arg or not url_arg:
                         continue
-                    v_lit, _ = _unquote_str_token(args[0])
+                    v_lit, _ = _unquote_str_token(meth_arg)
                     if not v_lit:
                         continue
-                    verb, url_arg = v_lit, args[1]
+                    verb = v_lit
                 else:
-                    verb, url_arg = verb_or_req, args[0]
+                    verb = verb_or_req
+                    url_arg = kw_args.get("url") or (pos_args[0] if pos_args else "")
+                    if not url_arg:
+                        continue
                 norm_p = _eval_url_expr(url_arg, consts, helpers, client_names[obj])
                 if norm_p:
                     _emit_req(verb, norm_p, url_arg, m_py.start(), close_idx)
@@ -854,22 +1080,22 @@ def _extract_polyglot_http_requests(
 
         # TS / JS / Vue / Svelte
         for m_f in re.finditer(r"(?<![.\w$])(?:(?:window|globalThis)\.)?fetch\s*\(", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_f.end() - 1)
-            args = _split_top_level_args(args_txt)
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_f.end() - 1, is_js=True)
+            args = _split_top_level_args(args_txt, is_js=True)
             if not args:
                 continue
             verb = "GET"
             if len(args) >= 2:
-                m_meth = re.search(r"\bmethod\s*:\s*[\"']([A-Za-z]+)[\"']", args[1])
-                if m_meth:
-                    verb = m_meth.group(1)
+                raw_meth = _extract_js_object_prop_value(args[1], "method")
+                if raw_meth:
+                    verb = _extract_ts_http_method(raw_meth) or verb
             norm_p = _eval_url_expr(args[0], consts, helpers, "")
             if norm_p:
                 _emit_req(verb, norm_p, args[0], m_f.start(), close_idx)
 
         for m_es in re.finditer(r"\bnew\s+(?:(?:window|globalThis)\.)?EventSource\s*\(", cleaned):
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_es.end() - 1)
-            args = _split_top_level_args(args_txt)
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, m_es.end() - 1, is_js=True)
+            args = _split_top_level_args(args_txt, is_js=True)
             if args:
                 norm_p = _eval_url_expr(args[0], consts, helpers, "")
                 if norm_p:
@@ -877,12 +1103,16 @@ def _extract_polyglot_http_requests(
 
         for m_ax_cfg in re.finditer(r"(?<![.\w$])axios\s*\(\s*\{", cleaned):
             open_paren = cleaned.find("(", m_ax_cfg.start())
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, open_paren)
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, open_paren, is_js=True)
             raw_url = _extract_js_object_prop_value(args_txt, "url")
             if raw_url:
-                m_meth = re.search(r"\bmethod\s*:\s*[\"']([A-Za-z]+)[\"']", args_txt)
-                verb = m_meth.group(1) if m_meth else "GET"
-                norm_p = _eval_url_expr(raw_url, consts, helpers, "")
+                raw_meth = _extract_js_object_prop_value(args_txt, "method")
+                verb = "GET"
+                if raw_meth:
+                    verb = _extract_ts_http_method(raw_meth) or verb
+                raw_base = _extract_js_object_prop_value(args_txt, "baseURL")
+                base_pref = _eval_url_expr(raw_base, consts, helpers, "") if raw_base else ""
+                norm_p = _eval_url_expr(raw_url, consts, helpers, base_pref)
                 if norm_p:
                     _emit_req(verb, norm_p, raw_url, m_ax_cfg.start(), close_idx)
 
@@ -902,37 +1132,11 @@ def _extract_polyglot_http_requests(
             obj, verb = m_cl.group(1), m_cl.group(2)
             if obj not in ts_clients:
                 continue
-            pos = m_cl.end()
-            n_cl = len(cleaned)
-            if pos < n_cl and cleaned[pos] == "<":
-                g_depth = 0
-                in_q: str | None = None
-                esc = False
-                while pos < n_cl:
-                    ch = cleaned[pos]
-                    if esc:
-                        esc = False
-                    elif in_q is not None:
-                        if ch == "\\":
-                            esc = True
-                        elif ch == in_q:
-                            in_q = None
-                    elif ch in ("'", '"', "`"):
-                        in_q = ch
-                    elif ch == "<":
-                        g_depth += 1
-                    elif ch == ">" and (pos == 0 or cleaned[pos - 1] != "="):
-                        g_depth -= 1
-                        if g_depth == 0:
-                            pos += 1
-                            break
-                    pos += 1
-                while pos < n_cl and cleaned[pos].isspace():
-                    pos += 1
-            if pos >= n_cl or cleaned[pos] != "(":
+            pos = _skip_ts_generic_args(cleaned, m_cl.end())
+            if pos < 0 or pos >= len(cleaned) or cleaned[pos] != "(":
                 continue
-            args_txt, close_idx = _extract_balanced_call_args(cleaned, pos)
-            args = _split_top_level_args(args_txt)
+            args_txt, close_idx = _extract_balanced_call_args(cleaned, pos, is_js=True)
+            args = _split_top_level_args(args_txt, is_js=True)
             if not args:
                 continue
             norm_p = _eval_url_expr(args[0], consts, helpers, ts_clients[obj])

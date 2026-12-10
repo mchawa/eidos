@@ -23,11 +23,15 @@ from eidos.core.index.ast_preprocess import (
     _evaluate_symbol_visibility,
     _extract_c_declarator_name,
     _extract_header_signature,
+    _extract_interface_member_summary,
     _extract_python_docstring,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _extract_ts_exported_names,
+    _is_nested_callable_node,
+    _is_rust_test_or_private_mod_item,
     _is_ts_enclosing_object_exported,
+    _strip_nested_angle_brackets,
     _ts_variable_binding_names,
     _unwrap_js_parens,
 )
@@ -157,7 +161,7 @@ class AstGrepIndexer(BaseAstIndexer):
         parse_lines = parse_content.splitlines() if parse_content is not content else content_lines
         py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=node) if lang == "python" else None
         ts_exports = (
-            _extract_ts_exported_names(content, ts_root=node)
+            _extract_ts_exported_names(content, ts_root=node, lang=lang)
             if lang in ("typescript", "tsx", "javascript", "jsx")
             else None
         )
@@ -208,6 +212,8 @@ class AstGrepIndexer(BaseAstIndexer):
                 "function_signature",
                 "method_definition",
                 "method_signature",
+                "abstract_method_signature",
+                "protocol_function_declaration",
                 "function_item",
                 "function_signature_item",
                 "method_declaration",
@@ -218,88 +224,6 @@ class AstGrepIndexer(BaseAstIndexer):
                 "local_function_statement",
             }
         )
-
-        def _extract_interface_member_summary(iface_node: Any, ck_name: str) -> str:
-            member_sigs: list[str] = []
-            if lang in ("typescript", "tsx") and ck_name == "interface_declaration":
-                body = iface_node.field("body") or next(
-                    (c for c in iface_node.children() if c.kind() in ("interface_body", "object_type")),
-                    None,
-                )
-                if body is not None:
-                    for ch in body.children():
-                        if ch.kind() in (
-                            "method_signature",
-                            "property_signature",
-                            "call_signature",
-                            "construct_signature",
-                            "index_signature",
-                        ):
-                            msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";,")
-                            if msig:
-                                member_sigs.append(msig)
-            elif lang == "go" and ck_name == "type_spec":
-                tnode = iface_node.field("type")
-                if tnode is not None and "interface" in tnode.kind():
-                    for ch in tnode.children():
-                        if ch.kind() not in ("interface", "{", "}", ";", ",", "comment"):
-                            msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
-                            if msig:
-                                member_sigs.append(msig)
-            elif lang == "rust" and ck_name == "trait_item":
-                body = iface_node.field("body") or next(
-                    (c for c in iface_node.children() if c.kind() == "declaration_list"),
-                    None,
-                )
-                if body is not None:
-                    for ch in body.children():
-                        ch_k = ch.kind()
-                        if ch_k == "function_item":
-                            msig = _extract_header_signature(ch.text()).rstrip(";").strip()
-                            if msig:
-                                member_sigs.append(msig)
-                        elif ch_k in ("function_signature_item", "associated_type", "const_item", "type_item"):
-                            msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
-                            if msig:
-                                member_sigs.append(msig)
-            elif lang == "java" and ck_name == "interface_declaration":
-                body = iface_node.field("body") or next(
-                    (c for c in iface_node.children() if c.kind() == "interface_body"),
-                    None,
-                )
-                if body is not None:
-                    for ch in body.children():
-                        ch_k = ch.kind()
-                        if ch_k == "method_declaration":
-                            msig = _extract_header_signature(ch.text()).rstrip(";").strip()
-                            if msig:
-                                member_sigs.append(msig)
-                        elif ch_k in ("constant_declaration", "field_declaration"):
-                            msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
-                            if msig:
-                                member_sigs.append(msig)
-            elif lang == "csharp" and ck_name == "interface_declaration":
-                body = iface_node.field("body") or next(
-                    (c for c in iface_node.children() if c.kind() == "declaration_list"),
-                    None,
-                )
-                if body is not None:
-                    for ch in body.children():
-                        ch_k = ch.kind()
-                        if ch_k == "method_declaration":
-                            msig = _extract_header_signature(ch.text()).rstrip(";").strip()
-                            if msig:
-                                member_sigs.append(msig)
-                        elif ch_k in (
-                            "property_declaration",
-                            "indexer_declaration",
-                            "event_field_declaration",
-                            "event_declaration",
-                        ):
-                            msig = re.sub(r"\s+", " ", ch.text().strip()).rstrip(";")
-                            if msig:
-                                member_sigs.append(msig)
-            return f" {{ {'; '.join(member_sigs)} }}" if member_sigs else ""
 
         # 1. Classes, Structs & Interfaces
         class_kinds = {
@@ -428,7 +352,7 @@ class AstGrepIndexer(BaseAstIndexer):
                         sig = hdr_sig
                     if kind_label == "interface" and ck != "type_alias_declaration":
                         interface_or_trait_names.add(cname)
-                        sig = f"{sig}{_extract_interface_member_summary(m, ck)}"
+                        sig = f"{sig}{_extract_interface_member_summary(m, ck, lang)}"
                     if lang in ("typescript", "tsx", "javascript", "jsx"):
                         parent = m.parent()
                         if parent is not None and parent.kind() == "ambient_declaration":
@@ -451,13 +375,17 @@ class AstGrepIndexer(BaseAstIndexer):
                         docstring=doc,
                         signature=sig,
                     )
-                    sym.is_public = _evaluate_symbol_visibility(
-                        sym,
-                        py_dunder_all=py_dunder_all,
-                        ts_exports=ts_exports,
-                        class_is_public=class_is_public,
-                    )
-                    sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
+                    if lang == "rust" and _is_rust_test_or_private_mod_item(m):
+                        sym.is_public = False
+                        sym.is_boundary_export = False
+                    else:
+                        sym.is_public = _evaluate_symbol_visibility(
+                            sym,
+                            py_dunder_all=py_dunder_all,
+                            ts_exports=ts_exports,
+                            class_is_public=class_is_public,
+                        )
+                        sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
                     class_is_public[cname] = bool(class_is_public.get(cname, False) or sym.is_public)
                     symbols.append(sym)
                     class_nodes.setdefault(cname, m)
@@ -496,6 +424,7 @@ class AstGrepIndexer(BaseAstIndexer):
             "typescript": [
                 "function_signature",
                 "method_signature",
+                "abstract_method_signature",
                 "function_declaration",
                 "generator_function_declaration",
                 "method_definition",
@@ -503,6 +432,7 @@ class AstGrepIndexer(BaseAstIndexer):
             "tsx": [
                 "function_signature",
                 "method_signature",
+                "abstract_method_signature",
                 "function_declaration",
                 "generator_function_declaration",
                 "method_definition",
@@ -525,7 +455,7 @@ class AstGrepIndexer(BaseAstIndexer):
             ],
             "ruby": ["method", "singleton_method"],
             "php": ["function_definition", "method_declaration"],
-            "swift": ["function_declaration"],
+            "swift": ["function_declaration", "protocol_function_declaration"],
         }.get(lang, [])
 
         cpp_member_vis: dict[tuple[str, str], bool] = {}
@@ -543,18 +473,8 @@ class AstGrepIndexer(BaseAstIndexer):
                     mod_tokens = {ch.text().strip() for ch in m.children() if ch.kind() == "modifier"}
                     if not (mod_tokens & {"public", "internal"}) or "private" in mod_tokens:
                         continue
-                # Skip nested local helper functions defined inside another function or method
-                anc = m.parent()
-                nested_in_fn = False
-                enclosing_py_classes = 0
-                while anc is not None:
-                    if anc.kind() in all_fn_kinds:
-                        nested_in_fn = True
-                        break
-                    if lang == "python" and anc.kind() == "class_definition":
-                        enclosing_py_classes += 1
-                    anc = anc.parent()
-                if nested_in_fn or enclosing_py_classes > 1:
+                # Skip nested local helper functions and methods inside field initializers / anonymous classes / class-nested object literals
+                if _is_nested_callable_node(m, lang, all_fn_kinds):
                     continue
 
                 fname = self._node_name(m, lang)
@@ -614,7 +534,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     decl_name = _extract_c_declarator_name(m)
                     if decl_name and "::" in decl_name:
                         qual_prefix = decl_name.rsplit("::", 1)[0]
-                        qual_prefix_no_tpl = re.sub(r"<[^<>]*>", "", qual_prefix)
+                        qual_prefix_no_tpl = _strip_nested_angle_brackets(qual_prefix)
                         qual_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", qual_prefix_no_tpl)
                         for qtok in reversed(qual_tokens):
                             if qtok in class_nodes:
@@ -645,6 +565,7 @@ class AstGrepIndexer(BaseAstIndexer):
                 if fk in (
                     "function_signature",
                     "method_signature",
+                    "abstract_method_signature",
                     "function_signature_item",
                     "method_elem",
                     "method_spec",
@@ -736,17 +657,21 @@ class AstGrepIndexer(BaseAstIndexer):
                     and parent_cls is None
                     else None
                 )
-                sym.is_public = _evaluate_symbol_visibility(
-                    sym,
-                    py_dunder_all=py_dunder_all,
-                    ts_exports=ts_exports,
-                    class_is_public=class_is_public,
-                    cpp_member_is_private=cpp_member_is_private,
-                    parent_is_interface_or_trait=bool(parent_cls and parent_cls in interface_or_trait_names),
-                    rust_is_trait_impl=rust_is_trait_impl,
-                    ts_method_enclosing_exported=ts_obj_exp,
-                )
-                sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
+                if lang == "rust" and _is_rust_test_or_private_mod_item(m):
+                    sym.is_public = False
+                    sym.is_boundary_export = False
+                else:
+                    sym.is_public = _evaluate_symbol_visibility(
+                        sym,
+                        py_dunder_all=py_dunder_all,
+                        ts_exports=ts_exports,
+                        class_is_public=class_is_public,
+                        cpp_member_is_private=cpp_member_is_private,
+                        parent_is_interface_or_trait=bool(parent_cls and parent_cls in interface_or_trait_names),
+                        rust_is_trait_impl=rust_is_trait_impl,
+                        ts_method_enclosing_exported=ts_obj_exp,
+                    )
+                    sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
                 symbols.append(sym)
 
         if lang in ("typescript", "tsx", "javascript", "jsx"):
@@ -868,7 +793,16 @@ class AstGrepIndexer(BaseAstIndexer):
                                             pval.kind() in callable_val_kinds
                                             or (pval.kind() == "identifier" and pval.text().strip() in seen_fn_names)
                                         )
-                                        psig = _compact_variable_signature(prop.text())
+                                        cjs_body = (
+                                            pval.field("body")
+                                            if (is_fn and pval is not None and pval.kind() in callable_val_kinds)
+                                            else None
+                                        )
+                                        psig = (
+                                            _node_header_sig(prop, prop.range(), body_node_override=cjs_body)
+                                            if is_fn
+                                            else _compact_variable_signature(prop.text())
+                                        )
                                         cjs_entries.append((kname, is_fn, prop, psig))
                     else:
                         obj = left.field("object")
@@ -945,7 +879,14 @@ class AstGrepIndexer(BaseAstIndexer):
                         continue
                     erng = exp.range()
                     esig = _node_header_sig(exp, erng)
-                    for vd in exp.find_all(kind="variable_declarator"):
+                    direct_vds = [
+                        vd
+                        for decl_ch in exp.children()
+                        if decl_ch.kind() in ("lexical_declaration", "variable_declaration")
+                        for vd in decl_ch.children()
+                        if vd.kind() == "variable_declarator"
+                    ]
+                    for vd in direct_vds:
                         pname = self._node_name(vd, lang)
                         if pname:
                             sym = CodeSymbol(

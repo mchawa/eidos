@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 import sqlite3
 import time
@@ -87,7 +88,12 @@ from eidos.core.index.storage import (
 )
 from eidos.core.index.traversal import resolve_symbol_or_path_in_db
 from eidos.core.workspace.config import load_repo_config_with_errors
-from eidos.core.workspace.project import _safe_resolve_or_none
+from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    _safe_is_dir,
+    _safe_is_file,
+    _safe_resolve_or_none,
+)
 
 _TASK_COMPOUND_IDENT_RE = re.compile(
     r"\b(?:"
@@ -98,6 +104,7 @@ _TASK_COMPOUND_IDENT_RE = re.compile(
     r"|[A-Z]{2,}[a-z][A-Za-z0-9]*"  # AcronymPascalCase (HTTPServer, ASTIndexer)
     r")\b"
 )
+_TASK_PHP_FQCN_RE = re.compile(r"(?<![A-Za-z0-9_\\:])\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)+")
 _TASK_PATH_EXTS = sorted(
     {ext.lstrip(".").lower() for ext in _CODE_EXTS if ext.startswith(".")}
     | {"yaml", "yml", "json", "toml", "adoc", "md", "css", "html", "sql"}
@@ -126,7 +133,33 @@ def _resolve_task_symbol_path_and_ref_hits(
     max_ref_fanout: int = 4,
 ) -> list[tuple[str, str, str]]:
     """Resolve exact defined compound symbols, segment-anchored paths, and ICF-gated AST reference callers in ``task``."""
-    compound_toks = list(dict.fromkeys(tok for tok in _TASK_COMPOUND_IDENT_RE.findall(task) if len(tok) >= 5))[:24]
+    fqcn_spans: list[tuple[int, int]] = []
+    compound_toks: list[str] = []
+    seen_ctoks: set[str] = set()
+    seen_fqcn_lower: set[str] = set()
+    for m_fqcn in _TASK_PHP_FQCN_RE.finditer(task):
+        raw_fqcn = m_fqcn.group(0).lstrip("\\")
+        end_pos = m_fqcn.end()
+        if end_pos + 1 < len(task) and task[end_pos] == "." and task[end_pos + 1].isalnum():
+            continue
+        fqcn_low = raw_fqcn.lower()
+        if len(raw_fqcn) >= 5 and fqcn_low not in seen_fqcn_lower:
+            seen_fqcn_lower.add(fqcn_low)
+            seen_ctoks.add(raw_fqcn)
+            compound_toks.append(raw_fqcn)
+            fqcn_spans.append((m_fqcn.start(), m_fqcn.end()))
+            if len(compound_toks) >= 24:
+                break
+    for m_tok in _TASK_COMPOUND_IDENT_RE.finditer(task):
+        if len(compound_toks) >= 24:
+            break
+        tok = m_tok.group(0)
+        if len(tok) < 5 or tok in seen_ctoks:
+            continue
+        if any(s <= m_tok.start() and m_tok.end() <= e for s, e in fqcn_spans):
+            continue
+        seen_ctoks.add(tok)
+        compound_toks.append(tok)
     path_toks: list[str] = []
     seen_ptoks: set[str] = set()
     for raw in _TASK_PATH_TOKEN_RE.findall(task):
@@ -144,19 +177,24 @@ def _resolve_task_symbol_path_and_ref_hits(
     # entity_id -> (tier_priority, provenance, reason_tag); definitions/paths (tier 3) strictly outrank pure callers (tier 2)
     best_meta: dict[str, tuple[int, str, str]] = {}
     unambiguous_def_symbols: dict[str, set[str]] = {}
+    php_def_toks: set[str] = set()
+    php_canon_by_suffix: dict[str, set[str]] = defaultdict(set)
 
     if compound_toks:
-        sym_owners: dict[str, set[str]] = defaultdict(set)
+        sym_owners_exact: dict[str, set[str]] = defaultdict(set)
+        sym_owners_ci: dict[str, set[str]] = defaultdict(set)
         ph_c = ",".join("?" for _ in compound_toks)
+        suffix_clauses = " OR ".join("substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE" for _ in compound_toks)
+        suffix_params = [val for tok in compound_toks for val in (tok, f"\\{tok}")]
         try:
             sym_rows = cursor.execute(
                 f"""
                 SELECT symbol, entity_id FROM code_symbols
                 WHERE is_test = 0 AND kind != 'import'
                   AND (entity_id LIKE 'CMP-%' OR entity_id LIKE 'CNT-%')
-                  AND symbol IN ({ph_c});
+                  AND (symbol COLLATE NOCASE IN ({ph_c}) OR {suffix_clauses});
                 """,
-                tuple(compound_toks),
+                (*compound_toks, *suffix_params),
             ).fetchall()
         except sqlite3.Error:
             sym_rows = []
@@ -164,13 +202,25 @@ def _resolve_task_symbol_path_and_ref_hits(
             s_str = str(sym or "").strip()
             e_str = str(eid or "").strip()
             if s_str and e_str:
-                sym_owners[s_str].add(e_str)
+                sym_owners_exact[s_str].add(e_str)
+                if "\\" in s_str:
+                    parts = [p.strip() for p in s_str.split("\\") if p.strip()]
+                    for idx_p in range(len(parts)):
+                        suf = "\\".join(parts[idx_p:])
+                        if suf:
+                            suf_low = suf.lower()
+                            sym_owners_ci[suf_low].add(e_str)
+                            php_canon_by_suffix[suf_low].add(s_str)
         for tok in compound_toks:
-            owners = sym_owners.get(tok, set())
+            exact_owners = sym_owners_exact.get(tok, set())
+            ci_owners = sym_owners_ci.get(tok.lower(), set())
+            owners = exact_owners | ci_owners
             cmp_only = {c for c in owners if c.startswith("CMP-")}
             chosen = cmp_only or owners
             if 1 <= len(chosen) <= max_ambiguity:
                 unambiguous_def_symbols[tok] = set(chosen)
+                if ci_owners or "\\" in tok:
+                    php_def_toks.add(tok)
                 for cid in sorted(chosen):
                     scores[cid] += 3
                     prev = best_meta.get(cid)
@@ -178,31 +228,53 @@ def _resolve_task_symbol_path_and_ref_hits(
                         best_meta[cid] = (3, "ast_symbol", f"Defines symbol '{tok}' mentioned in task")
 
     if unambiguous_def_symbols and max_ref_fanout > 0:
-        ref_syms = sorted(unambiguous_def_symbols)
+        ref_lookup_map: dict[str, set[str]] = defaultdict(set)
+        ref_lookup_ci: dict[str, set[str]] = defaultdict(set)
+        for tok in unambiguous_def_symbols:
+            is_php_tok = tok in php_def_toks or "\\" in tok
+            ref_lookup_map[tok].add(tok)
+            if is_php_tok:
+                ref_lookup_ci[tok.lower()].add(tok)
+            sym_cands = (tok, *sorted(php_canon_by_suffix.get(tok.lower(), ()))) if is_php_tok else (tok,)
+            for sym_cand in sym_cands:
+                if sym_cand != tok:
+                    ref_lookup_map[sym_cand].add(tok)
+                    ref_lookup_ci[sym_cand.lower()].add(tok)
+                if "\\" in sym_cand:
+                    parts = [p.strip() for p in sym_cand.split("\\") if p.strip()]
+                    for idx_p in range(1, len(parts)):
+                        suf = "\\".join(parts[idx_p:])
+                        if suf:
+                            ref_lookup_map[suf].add(tok)
+                            ref_lookup_ci[suf.lower()].add(tok)
+        ref_syms = sorted(ref_lookup_map)
         ph_r = ",".join("?" for _ in ref_syms)
         try:
             ref_rows = cursor.execute(
                 f"""
-                SELECT DISTINCT sr.referenced_symbol, sr.entity_id, e.status
+                SELECT DISTINCT sr.referenced_symbol, sr.entity_id, e.status, sr.source_file
                 FROM symbol_references sr
                 JOIN entities e ON e.id = sr.entity_id
                 WHERE sr.is_test = 0
                   AND sr.referenced_symbol COLLATE NOCASE IN ({ph_r})
-                  AND sr.referenced_symbol IN ({ph_r})
                   AND e.type = 'tech/component';
                 """,
-                (*ref_syms, *ref_syms),
+                ref_syms,
             ).fetchall()
         except sqlite3.Error:
             ref_rows = []
         ref_callers: dict[str, set[str]] = defaultdict(set)
-        for rsym, eid, estatus in ref_rows:
+        for rsym, eid, estatus, src_file in ref_rows:
             if not is_active_entity_status(estatus):
                 continue
             r_str = str(rsym or "").strip()
             e_str = str(eid or "").strip()
             if r_str and e_str:
-                ref_callers[r_str].add(e_str)
+                matched_toks = set(ref_lookup_map.get(r_str, ()))
+                if str(src_file or "").lower().endswith(".php") or r_str.lower() in ref_lookup_ci:
+                    matched_toks |= ref_lookup_ci.get(r_str.lower(), set())
+                for orig_tok in matched_toks:
+                    ref_callers[orig_tok].add(e_str)
         for tok, def_eids in unambiguous_def_symbols.items():
             caller_cmps = ref_callers.get(tok, set()) - def_eids
             if 1 <= len(caller_cmps) <= max_ref_fanout:
@@ -745,17 +817,87 @@ def build_tiered_context_slice(
                 ).fetchall()
             )
             if not spec_rows and fpath.endswith(".json"):
+                norm_fpath = _normalize_rel_path(fpath).lstrip("/")
+                try:
+                    eidos_rel_prefix = index.eidos_dir.resolve().relative_to(resolved_root).as_posix().strip("/")
+                except ValueError:
+                    eidos_rel_prefix = "eidos"
                 for ds_row in cursor.execute(
                     "SELECT id, title, type, file_path, data_json FROM entities WHERE type = 'design/system';"
                 ).fetchall():
                     ds_data = orjson.loads(ds_row["data_json"])
                     tokens = ds_data.get("tokens") if isinstance(ds_data.get("tokens"), dict) else {}
                     tok = tokens.get("manifest")
-                    if isinstance(tok, str) and tok.strip():
-                        ds_fp = str(ds_row["file_path"] or "").replace("\\", "/")
-                        tok_path = tok.strip() if "/" in tok.strip() else f"{ds_fp.rsplit('/', 1)[0]}/{tok.strip()}"
-                        if tok_path.replace("\\", "/") == fpath:
-                            spec_rows.append(ds_row)
+                    if not isinstance(tok, str) or not tok.strip():
+                        continue
+                    raw_tok = tok.strip().replace("\\", "/")
+                    if (
+                        raw_tok.upper() in ("N/A", "TBD", "NONE")
+                        or "\x00" in raw_tok
+                        or raw_tok.startswith("/")
+                        or Path(raw_tok).is_absolute()
+                        or bool(Path(raw_tok).anchor)
+                        or (len(raw_tok) >= 2 and raw_tok[0].isalpha() and raw_tok[1] == ":")
+                        or ".." in raw_tok.split("/")
+                    ):
+                        continue
+                    norm_tok = _normalize_rel_path(raw_tok).lstrip("/")
+                    if not norm_tok:
+                        continue
+                    ds_fp = _normalize_rel_path(str(ds_row["file_path"] or "")).lstrip("/")
+                    ds_dir = posixpath.dirname(ds_fp)
+                    cand_bases: list[str] = []
+                    if ds_dir:
+                        cand_bases.append(ds_dir)
+                        if eidos_rel_prefix and not ds_fp.startswith(f"{eidos_rel_prefix}/"):
+                            cand_bases.append(f"{eidos_rel_prefix}/{ds_dir}")
+                    if eidos_rel_prefix:
+                        cand_bases.append(eidos_rel_prefix)
+                    cand_bases.append("")
+                    existing_resolved: str | None = None
+                    lexical_cands: list[str] = []
+                    for base in dict.fromkeys(cand_bases):
+                        cand_rel = (
+                            posixpath.normpath(posixpath.join(base, norm_tok)) if base else posixpath.normpath(norm_tok)
+                        )
+                        if cand_rel.startswith("..") or cand_rel == ".":
+                            continue
+                        cand_parts = [seg for seg in cand_rel.split("/") if seg and seg != "."]
+                        if not cand_parts or ".." in cand_parts:
+                            continue
+                        cur = resolved_root
+                        contained = True
+                        for idx_seg, seg in enumerate(cand_parts):
+                            cur = cur / seg
+                            step_res = _safe_resolve_or_none(cur)
+                            if step_res is None or not step_res.is_relative_to(resolved_root):
+                                contained = False
+                                break
+                            if idx_seg < len(cand_parts) - 1 and cur.is_symlink() and not _safe_is_dir(step_res):
+                                contained = False
+                                break
+                            cur = step_res
+                        if not contained or cur == resolved_root:
+                            continue
+                        cand_path = resolved_root / cand_rel
+                        if _has_symlink_loop(cand_path):
+                            continue
+                        if _safe_is_file(cur):
+                            existing_resolved = cur.relative_to(resolved_root).as_posix()
+                            break
+                        if not cand_path.is_symlink():
+                            try:
+                                cand_exists = cand_path.exists() or cur.exists()
+                            except OSError:
+                                cand_exists = True
+                            if not cand_exists:
+                                lexical_cands.append(cand_rel)
+                    if (
+                        (existing_resolved == norm_fpath)
+                        if existing_resolved is not None
+                        else (norm_fpath in lexical_cands)
+                    ):
+                        spec_rows.append(ds_row)
             matches = [
                 {
                     "entity_id": r["id"],

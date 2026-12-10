@@ -303,12 +303,14 @@ def test_commit_range_snapshot_export_ignore_sqlite_backup_and_gitattributes(tmp
                 assert os.readlink(snap_root / "docs" / "sibling_sym") == "portal_out"
                 assert (snap_root / "nested" / "escape_sym").is_symlink()
                 assert os.readlink(snap_root / "nested" / "escape_sym") == "__eidos_outside_symlink__"
-                # Multi-hop escape & ELOOP symlinks are replaced with safe sentinel files inside snap_root
-                assert not (snap_root / "a_link").is_symlink()
-                assert "__eidos_outside_symlink__" in (snap_root / "a_link").read_text(encoding="utf-8")
-                assert not (snap_root / "cyc_a").is_symlink()
-                assert not (snap_root / "cyc_b").is_symlink()
-                assert "__eidos_outside_symlink__" in (snap_root / "cyc_a").read_text(encoding="utf-8")
+                # Multi-hop escape & ELOOP symlinks are neutralized as dangling symlinks inside snap_root
+                # so downstream lstat / S_ISLNK containment checks still detect them and fail closed.
+                assert (snap_root / "a_link").is_symlink()
+                assert os.readlink(snap_root / "a_link") == "__eidos_outside_symlink__"
+                assert (snap_root / "cyc_a").is_symlink()
+                assert (snap_root / "cyc_b").is_symlink()
+                assert os.readlink(snap_root / "cyc_a") == "__eidos_outside_symlink__"
+                assert os.readlink(snap_root / "cyc_b") == "__eidos_outside_symlink__"
                 assert (snap_root / "a_link").resolve().is_relative_to(snap_root.resolve())
                 assert (snap_root / "cyc_a").resolve().is_relative_to(snap_root.resolve())
                 assert (snap_root / "cyc_b").resolve().is_relative_to(snap_root.resolve())

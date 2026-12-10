@@ -139,6 +139,7 @@ from eidos.core.lifecycle.memory_overlaps import (
 )
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.workspace.project import (
+    _safe_resolve_or_none,
     expand_brace_globs,
     read_git_head_sha,
 )
@@ -248,15 +249,36 @@ def find_memory_by_id_or_path(
         return resolved
 
     cand = Path(raw)
-    if cand.is_symlink() or cand.is_file():
-        return _validate_contained(cand)
-    bases: list[Path] = [repo_root, eidos_dir, mem_dir]
-    if include_archived:
-        bases.append(arch_dir)
-    for base in bases:
-        rel_cand = base / raw
-        if rel_cand.is_symlink() or rel_cand.is_file():
-            return _validate_contained(rel_cand)
+    if cand.is_absolute():
+        if cand.is_symlink() or cand.is_file():
+            return _validate_contained(cand)
+    else:
+        bases: list[Path] = [mem_dir]
+        if include_archived:
+            bases.append(arch_dir)
+        for base in (eidos_dir, repo_root, eidos_dir.parent):
+            if base not in bases:
+                bases.append(base)
+        outside_candidate: Path | None = None
+        for base in bases:
+            rel_cand = base / raw
+            if rel_cand.is_symlink() or rel_cand.is_file():
+                if rel_cand.is_symlink():
+                    parent_res = _safe_resolve_or_none(rel_cand.parent)
+                    if parent_res is not None and parent_res.is_relative_to(mem_root):
+                        return _validate_contained(rel_cand)
+                    if outside_candidate is None:
+                        outside_candidate = rel_cand
+                    continue
+                rel_res = _safe_resolve_or_none(rel_cand)
+                if rel_res is not None and rel_res.is_relative_to(mem_root):
+                    return _validate_contained(rel_cand)
+                if outside_candidate is None:
+                    outside_candidate = rel_cand
+        if cand.is_symlink() or cand.is_file():
+            return _validate_contained(cand)
+        if outside_candidate is not None:
+            return _validate_contained(outside_candidate)
 
     upper = raw.upper()
     id_exact_matches: list[Path] = []

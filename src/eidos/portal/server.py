@@ -26,8 +26,10 @@ from eidos.core.workspace.project import (
     _safe_is_file,
     _safe_resolve_or_none,
     discover_nested_subproject_roots,
+    expand_brace_globs,
     extract_entity_paths,
     is_dotnet_bin_dir,
+    resolve_git_dirs,
 )
 from eidos.portal.assets import _get_portal_html_bundle_bytes, get_portal_favicon_svg
 from eidos.portal.generator import _resolve_portal_roots, build_validation_summary, get_portal_data
@@ -57,26 +59,61 @@ def _resolve_governed_candidate_dirs(raw_pat: str, repo_root: Path) -> list[Path
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     cleaned = cleaned.lstrip("/")
-    if not cleaned or cleaned.upper() == "N/A":
+    if not cleaned or cleaned.upper() in ("N/A", "TBD", "NONE"):
         return []
 
-    wild_indices = [idx for ch in ("*", "?", "[", "{") if (idx := cleaned.find(ch)) != -1]
-    if wild_indices:
-        first_wild = min(wild_indices)
-        before_wild = cleaned[:first_wild]
-        if before_wild.endswith("/") or not before_wild:
-            cleaned = before_wild.rstrip("/")
-        elif "/" in before_wild:
-            cleaned = before_wild.rsplit("/", 1)[0]
-        else:
-            return []
-        if not cleaned:
-            return []
+    repo_root_resolved = _safe_resolve_or_none(repo_root)
+    if repo_root_resolved is None:
+        return []
 
-    cand_path = (repo_root / cleaned).resolve()
-    if cand_path.is_relative_to(repo_root) and cand_path.exists():
-        return [cand_path if cand_path.is_dir() else cand_path.parent]
-    return []
+    results: list[Path] = []
+    seen: set[Path] = set()
+    for expanded in expand_brace_globs(cleaned):
+        sub = expanded.strip().replace("\\", "/")
+        while sub.startswith("./"):
+            sub = sub[2:]
+        sub = sub.lstrip("/")
+        if not sub or sub.upper() in ("N/A", "TBD", "NONE"):
+            continue
+
+        segs = [s for s in sub.split("/") if s and s != "."]
+        if not segs:
+            continue
+
+        cur = repo_root_resolved
+        consumed = 0
+        for seg in segs:
+            if "*" in seg or "?" in seg or "{" in seg:
+                break
+            if "[" in seg:
+                lit_cand = _safe_resolve_or_none(cur / seg)
+                if lit_cand is None or not lit_cand.is_relative_to(repo_root_resolved):
+                    break
+                try:
+                    lit_exists = lit_cand.exists()
+                except OSError:
+                    lit_exists = False
+                if not lit_exists:
+                    break
+            cur = cur / seg
+            consumed += 1
+
+        if consumed == 0:
+            continue
+
+        cand_path = _safe_resolve_or_none(cur)
+        if cand_path is None or not cand_path.is_relative_to(repo_root_resolved):
+            continue
+        try:
+            if not cand_path.exists():
+                continue
+            target_dir = cand_path if cand_path.is_dir() else cand_path.parent
+        except OSError:
+            continue
+        if target_dir.is_relative_to(repo_root_resolved) and target_dir not in seen:
+            seen.add(target_dir)
+            results.append(target_dir)
+    return results
 
 
 def _discover_governed_roots(eidos_path: Path, repo_root: Path) -> list[Path]:
@@ -191,23 +228,34 @@ def _compute_eidos_mtime_snapshot_timed(eidos_dir: Path) -> tuple[tuple[int, int
                 if st.st_mtime_ns > max_mtime:
                     max_mtime = st.st_mtime_ns
                 total_size += st.st_size
-    git_dir = repo_root / ".git"
-    if git_dir.is_dir():
+    git_dirs = resolve_git_dirs(repo_root)
+    if git_dirs is not None:
+        git_dir, common_dir = git_dirs
+        git_meta_paths: list[Path] = [git_dir / "index", git_dir / "HEAD"]
         head_file = git_dir / "HEAD"
-        if head_file.is_file():
+        if _safe_is_file(head_file):
             with contextlib.suppress(OSError):
-                st_h = head_file.stat(follow_symlinks=False)
-                if st_h.st_mtime_ns > max_mtime:
-                    max_mtime = st_h.st_mtime_ns
                 head_txt = head_file.read_text(encoding="utf-8", errors="ignore").strip()
                 if head_txt.startswith("ref:"):
-                    ref_p = git_dir / head_txt[4:].strip()
-                    for git_meta in (ref_p, git_dir / "packed-refs"):
-                        if git_meta.is_file():
-                            st_r = git_meta.stat(follow_symlinks=False)
-                            if st_r.st_mtime_ns > max_mtime:
-                                max_mtime = st_r.st_mtime_ns
-                            total_size += st_r.st_size
+                    ref_rel = head_txt[4:].strip()
+                    if ref_rel and not ref_rel.startswith(("/", "\\")) and ".." not in Path(ref_rel).parts:
+                        git_meta_paths.append(git_dir / ref_rel)
+                        if common_dir != git_dir:
+                            git_meta_paths.append(common_dir / ref_rel)
+        git_meta_paths.append(common_dir / "packed-refs")
+        if git_dir != common_dir:
+            git_meta_paths.append(git_dir / "packed-refs")
+        seen_git_meta: set[Path] = set()
+        for git_meta in git_meta_paths:
+            if git_meta in seen_git_meta:
+                continue
+            seen_git_meta.add(git_meta)
+            if _safe_is_file(git_meta):
+                with contextlib.suppress(OSError):
+                    st_r = git_meta.stat(follow_symlinks=False)
+                    if st_r.st_mtime_ns > max_mtime:
+                        max_mtime = st_r.st_mtime_ns
+                    total_size += st_r.st_size
     return ((count, max_mtime, total_size), time.perf_counter() - t0)
 
 
@@ -279,7 +327,7 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         if not raw_host_header or not raw_host_header.strip():
             return False
         raw = raw_host_header.strip().lower()
-        if any(ch in raw for ch in ("/", "\\", "@", " ", "\t")):
+        if any(ch in raw for ch in ("/", "\\", "@", " ", "\t")) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
             return False
 
         req_host: str
@@ -292,16 +340,29 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
             rest = raw[end_bracket + 1 :]
             if rest == "":
                 req_port = None
-            elif rest.startswith(":") and rest[1:].isdigit():
-                req_port = int(rest[1:])
+            elif rest.startswith(":"):
+                port_str = rest[1:]
+                if not (port_str.isascii() and port_str.isdigit() and 1 <= len(port_str) <= 5):
+                    return False
+                try:
+                    req_port = int(port_str)
+                except ValueError:
+                    return False
+                if not (1 <= req_port <= 65535):
+                    return False
             else:
                 return False
         elif ":" in raw:
             host_part, port_part = raw.rsplit(":", 1)
-            if not host_part or not port_part.isdigit():
+            if not host_part or not (port_part.isascii() and port_part.isdigit() and 1 <= len(port_part) <= 5):
+                return False
+            try:
+                req_port = int(port_part)
+            except ValueError:
+                return False
+            if not (1 <= req_port <= 65535):
                 return False
             req_host = host_part
-            req_port = int(port_part)
         else:
             req_host = raw
             req_port = None
@@ -330,8 +391,12 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         return not (req_port is not None and bool(bound_port) and req_port != bound_port)
 
     def _safe_send_error(self, code: int, message: str | None = None) -> None:
+        safe_message: str | None = None
+        if message is not None:
+            ascii_msg = str(message).replace("\r", " ").replace("\n", " ").encode("ascii", "replace").decode("ascii")
+            safe_message = "".join(ch if 0x20 <= ord(ch) <= 0x7E else " " for ch in ascii_msg).strip() or None
         try:
-            self.send_error(code, message)
+            self.send_error(code, safe_message)
         except OSError as exc:
             if _is_client_disconnect_error(exc):
                 self.close_connection = True
@@ -426,6 +491,7 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                         cls.code_files
                         + cls.spec_files
                         + cls.delta_files
+                        + cls.memory_files
                         + cls.test_files
                         + cls.doc_files
                         + cls.other_files
@@ -480,7 +546,12 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(query)
         once = qs.get("once", ["0"])[0].strip().lower() in ("1", "true", "yes")
         max_events_raw = qs.get("max_events", [None])[0]
-        max_events = int(max_events_raw) if (max_events_raw and str(max_events_raw).isdigit()) else (1 if once else 0)
+        max_events = 1 if once else 0
+        if max_events_raw is not None:
+            raw_me = str(max_events_raw).strip()
+            if raw_me.isascii() and raw_me.isdigit() and len(raw_me) <= 6:
+                with contextlib.suppress(ValueError):
+                    max_events = int(raw_me)
 
         try:
             self.send_response(HTTPStatus.OK)
@@ -548,8 +619,8 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(parsed_url.path)
         if not self._check_request_isolation(path):
             return
-        if "\x00" in path or "\x00" in self.path:
-            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid request path.")
+        if any(ch in path or ch in self.path for ch in ("\x00", "\r", "\n")):
+            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Bad Request")
             return
 
         if path in ("/", "/index.html"):
@@ -596,21 +667,21 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
                 mime_type = mimetypes.guess_type(str(full_path))[0] or "application/octet-stream"
                 self._write_response(HTTPStatus.OK, mime_type, payload)
                 return
-            self._safe_send_error(HTTPStatus.NOT_FOUND, f"Path '{path}' not found.")
+            self._safe_send_error(HTTPStatus.NOT_FOUND, "Not Found")
         else:
-            self._safe_send_error(HTTPStatus.NOT_FOUND, f"Path '{path}' not found.")
+            self._safe_send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
     def do_POST(self) -> None:
         parsed_url = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed_url.path)
         if not self._check_request_isolation(path):
             return
-        if "\x00" in path or "\x00" in self.path:
-            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Invalid request path.")
+        if any(ch in path or ch in self.path for ch in ("\x00", "\r", "\n")):
+            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Bad Request")
             return
 
         if path != "/api/validate":
-            self._safe_send_error(HTTPStatus.NOT_FOUND, f"Path '{path}' not found.")
+            self._safe_send_error(HTTPStatus.NOT_FOUND, "Not Found")
             return
 
         try:

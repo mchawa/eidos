@@ -23,9 +23,77 @@ from eidos.core.index.sync import _FILE_TOKEN_RE
 from eidos.core.lifecycle.delta_verifier import _resolve_delta_lookup
 from eidos.core.spec.models import infer_entity_type_from_path
 from eidos.core.spec.parser import parse_spec_file
-from eidos.core.workspace.project import is_polyglot_test_file, normalize_rel_path
+from eidos.core.workspace.project import (
+    _safe_is_file,
+    _safe_resolve_or_none,
+    is_polyglot_test_file,
+    normalize_rel_path,
+)
 
 _logger = logging.getLogger(__name__)
+_REGEX_META_CHARS: frozenset[str] = frozenset(r".*+?()[]{}|^$\\")
+_ENTITY_PREFIX_ALT = r"SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM"
+_ENTITY_ID_RE = re.compile(
+    rf"(?<![A-Za-z0-9_-])(?:{_ENTITY_PREFIX_ALT})-[A-Z0-9_-]+(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+_EXACT_ENTITY_ID_RE = re.compile(
+    rf"^(?:{_ENTITY_PREFIX_ALT})-[A-Z0-9_-]+$",
+    re.IGNORECASE,
+)
+_ID_TARGETING_REGEX_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9_])|(?<=\\[bBsSwWdDAZz]))(?:{_ENTITY_PREFIX_ALT})(?:\)|\(\?:|\(){{0,4}}\\?-",
+    re.IGNORECASE,
+)
+_NON_ID_SENTINEL = "EIDOSNONIDTOKEN"
+
+
+def _tombstone_pattern_matches(pat_str: str, matched_term: str, line_text: str) -> bool:
+    """Evaluate a tombstone allowed_reasons[].pattern against matched_term and line_text with strict ID isolation."""
+    if not pat_str:
+        return True
+    ids_in_pat = {m.upper() for m in _ENTITY_ID_RE.findall(pat_str)}
+    term_is_id = bool(_EXACT_ENTITY_ID_RE.match(matched_term))
+    has_regex_meta = any(ch in _REGEX_META_CHARS for ch in pat_str)
+    if not has_regex_meta and ids_in_pat and term_is_id and matched_term.upper() not in ids_in_pat:
+        return False
+    is_id_targeting = bool(ids_in_pat or _ID_TARGETING_REGEX_RE.search(pat_str))
+    try:
+        pat_re = re.compile(pat_str, re.IGNORECASE)
+        if has_regex_meta and term_is_id and is_id_targeting:
+            if pat_re.fullmatch(matched_term):
+                return True
+            term_bound_re = re.compile(
+                rf"(?<![A-Za-z0-9_-]){re.escape(matched_term)}(?![A-Za-z0-9_-])",
+                re.IGNORECASE,
+            )
+            term_upper = matched_term.upper()
+            for m in pat_re.finditer(line_text):
+                span_text = m.group(0)
+                if not term_bound_re.search(span_text):
+                    continue
+                prefix = line_text[: m.start()]
+                suffix = line_text[m.end() :]
+                masked_term_span = term_bound_re.sub(_NON_ID_SENTINEL, span_text)
+                if pat_re.match(prefix + masked_term_span + suffix, m.start()) is None:
+                    return True
+                only_term_span = _ENTITY_ID_RE.sub(
+                    lambda em: em.group(0) if em.group(0).upper() == term_upper else _NON_ID_SENTINEL,
+                    span_text,
+                )
+                all_masked_span = _ENTITY_ID_RE.sub(_NON_ID_SENTINEL, span_text)
+                if (
+                    only_term_span != span_text
+                    and pat_re.match(prefix + only_term_span + suffix, m.start()) is not None
+                    and pat_re.match(prefix + all_masked_span + suffix, m.start()) is None
+                ):
+                    return True
+            return False
+        return bool(pat_re.search(matched_term) or pat_re.search(line_text))
+    except re.error:
+        if ids_in_pat and term_is_id and matched_term.upper() not in ids_in_pat:
+            return False
+        return pat_str.lower() in matched_term.lower() or pat_str.lower() in line_text.lower()
 
 
 @dataclass
@@ -172,7 +240,7 @@ class AuditEngine:
             )
 
         delta_id = delta_doc.frontmatter.get("id") or delta_file.stem.upper()
-        targets, search_tokens, tombstone = self._extract_targets_and_tokens(delta_doc)
+        targets, search_tokens, tombstone = self._extract_targets_and_tokens(delta_doc, delta_file=delta_file)
 
         if not targets and not search_tokens:
             return DeltaAuditResult(
@@ -234,7 +302,103 @@ class AuditEngine:
             summary=summary,
         )
 
-    def _extract_targets_and_tokens(self, delta_doc: Any) -> tuple[set[str], set[str], dict[str, Any]]:
+    @staticmethod
+    def _resolve_contained_non_symlink_file(
+        base_dir: Path,
+        raw_rel: str,
+        walk_boundary: Path,
+        *final_boundaries: Path,
+    ) -> Path | None:
+        """Resolve a relative file path under ``base_dir``, rejecting absolutes, symlinks, and boundary escapes."""
+        cleaned = str(raw_rel or "").strip().replace("\\", "/")
+        if (
+            not cleaned
+            or "\x00" in cleaned
+            or cleaned.startswith("/")
+            or Path(cleaned).is_absolute()
+            or (len(cleaned) >= 2 and cleaned[1] == ":")
+        ):
+            return None
+        base_res = _safe_resolve_or_none(base_dir)
+        walk_res = _safe_resolve_or_none(walk_boundary)
+        if base_res is None or walk_res is None or not base_res.is_relative_to(walk_res):
+            return None
+        resolved_bounds: list[Path] = []
+        for bound in final_boundaries:
+            b_res = _safe_resolve_or_none(bound)
+            if b_res is None:
+                return None
+            resolved_bounds.append(b_res)
+
+        cur = base_res
+        for seg in cleaned.split("/"):
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                if cur == walk_res:
+                    return None
+                cur = cur.parent
+                if cur != walk_res and not cur.is_relative_to(walk_res):
+                    return None
+                continue
+            cur = cur / seg
+            try:
+                if cur.is_symlink():
+                    return None
+            except OSError:
+                return None
+
+        if not _safe_is_file(cur) or not _safe_is_file(base_res / cleaned):
+            return None
+        resolved_cand = _safe_resolve_or_none(cur)
+        if resolved_cand is None:
+            return None
+        if any(not resolved_cand.is_relative_to(b_res) for b_res in resolved_bounds):
+            return None
+        return resolved_cand
+
+    @staticmethod
+    def _lexical_contained_rel_posix(base_dir: Path, raw_rel: str, boundary: Path) -> str | None:
+        """Lexically resolve a relative path from ``base_dir`` within ``boundary`` without following symlinks."""
+        cleaned = str(raw_rel or "").strip().replace("\\", "/")
+        if (
+            not cleaned
+            or "\x00" in cleaned
+            or cleaned.startswith("/")
+            or Path(cleaned).is_absolute()
+            or (len(cleaned) >= 2 and cleaned[1] == ":")
+        ):
+            return None
+        base_res = _safe_resolve_or_none(base_dir)
+        bound_res = _safe_resolve_or_none(boundary)
+        if base_res is None or bound_res is None or not base_res.is_relative_to(bound_res):
+            return None
+        cur = base_res
+        for seg in cleaned.split("/"):
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                if cur == bound_res:
+                    return None
+                cur = cur.parent
+                if cur != bound_res and not cur.is_relative_to(bound_res):
+                    return None
+                continue
+            cur = cur / seg
+            try:
+                if cur.is_symlink():
+                    return None
+            except OSError:
+                return None
+        if not cur.is_relative_to(bound_res) or cur == bound_res:
+            return None
+        return cur.relative_to(bound_res).as_posix()
+
+    def _extract_targets_and_tokens(
+        self,
+        delta_doc: Any,
+        delta_file: Path | None = None,
+    ) -> tuple[set[str], set[str], dict[str, Any]]:
         """Extract deleted or deprecated target entity IDs and associated search tokens."""
         fm = delta_doc.frontmatter
         mutations = fm.get("mutations", [])
@@ -280,28 +444,95 @@ class AuditEngine:
                 if has_concrete_primary:
                     targets.add(primary_target)
                 elif primary_target and primary_target != "unspecified_target":
-                    clean_p = primary_target.replace("\\", "/").lstrip("./")
-                    if clean_p.startswith("eidos/"):
-                        clean_p = clean_p[len("eidos/") :]
-                    search_tokens.add(clean_p)
-                    candidate_files = [
-                        self.eidos_dir / clean_p,
-                        self.repo_root / primary_target,
-                        self.eidos_dir / primary_target,
-                    ]
+                    raw_target = primary_target.strip().replace("\\", "/")
+                    is_abs_target = (
+                        not raw_target
+                        or "\x00" in raw_target
+                        or raw_target.startswith("/")
+                        or Path(raw_target).is_absolute()
+                        or (len(raw_target) >= 2 and raw_target[1] == ":")
+                    )
+                    clean_p = raw_target
+                    while clean_p.startswith("./"):
+                        clean_p = clean_p[2:]
+                    resolved_repo_root = _safe_resolve_or_none(self.repo_root)
+                    resolved_eidos_dir = _safe_resolve_or_none(self.eidos_dir)
+                    eidos_prefix = (
+                        f"{resolved_eidos_dir.name}/"
+                        if (resolved_eidos_dir is not None and resolved_eidos_dir.name)
+                        else "eidos/"
+                    )
+                    clean_no_prefix = clean_p.removeprefix(eidos_prefix)
+                    if clean_no_prefix == clean_p:
+                        clean_no_prefix = clean_p.removeprefix("eidos/")
+
+                    eff_delta_file = delta_file or getattr(delta_doc, "file_path", None)
+                    delta_parent_res = (
+                        _safe_resolve_or_none(Path(eff_delta_file).parent) if eff_delta_file is not None else None
+                    )
+                    resolved_cf: Path | None = None
+                    if not is_abs_target and resolved_repo_root is not None:
+                        is_adoc_target = raw_target.lower().endswith(".adoc")
+                        final_bounds: tuple[Path, ...] = (
+                            (resolved_repo_root, resolved_eidos_dir)
+                            if (
+                                is_adoc_target
+                                and resolved_eidos_dir is not None
+                                and resolved_eidos_dir.is_relative_to(resolved_repo_root)
+                            )
+                            else (resolved_repo_root,)
+                        )
+                        candidate_specs: list[tuple[Path, str, Path]] = []
+                        if (
+                            delta_parent_res is not None
+                            and resolved_eidos_dir is not None
+                            and delta_parent_res.is_relative_to(resolved_eidos_dir)
+                        ):
+                            candidate_specs.append((delta_parent_res, raw_target, resolved_eidos_dir))
+                        if resolved_eidos_dir is not None:
+                            if not clean_no_prefix.startswith(".."):
+                                candidate_specs.append((resolved_eidos_dir, clean_no_prefix, resolved_eidos_dir))
+                            candidate_specs.append((resolved_eidos_dir, raw_target, resolved_eidos_dir))
+                        candidate_specs.append((resolved_repo_root, raw_target, resolved_repo_root))
+                        for base_d, rel_s, walk_bound in candidate_specs:
+                            cf = self._resolve_contained_non_symlink_file(base_d, rel_s, walk_bound, *final_bounds)
+                            if cf is not None:
+                                resolved_cf = cf
+                                break
+
+                    token_p = ""
+                    if (
+                        resolved_cf is not None
+                        and resolved_eidos_dir is not None
+                        and resolved_cf.is_relative_to(resolved_eidos_dir)
+                    ):
+                        token_p = resolved_cf.relative_to(resolved_eidos_dir).as_posix()
+                    elif not is_abs_target and raw_target.startswith(".."):
+                        if (
+                            delta_parent_res is not None
+                            and resolved_eidos_dir is not None
+                            and delta_parent_res.is_relative_to(resolved_eidos_dir)
+                        ):
+                            token_p = (
+                                self._lexical_contained_rel_posix(delta_parent_res, raw_target, resolved_eidos_dir)
+                                or ""
+                            )
+                    elif not is_abs_target and clean_no_prefix and not clean_no_prefix.startswith(".."):
+                        token_p = clean_no_prefix
+                    if token_p:
+                        search_tokens.add(token_p)
+
                     resolved_id = ""
-                    for cf in candidate_files:
-                        if cf.exists() and cf.is_file():
-                            try:
-                                doc = parse_spec_file(cf)
-                                doc_id = str(doc.frontmatter.get("id") or "").strip()
-                                if doc_id:
-                                    resolved_id = doc_id
-                                    break
-                            except (OSError, ValueError) as exc:
-                                _logger.debug("Skipping unreadable candidate spec %s: %s", cf, exc)
-                    if not resolved_id:
-                        inferred = infer_entity_type_from_path(clean_p)
+                    if resolved_cf is not None:
+                        try:
+                            doc = parse_spec_file(resolved_cf)
+                            doc_id = str(doc.frontmatter.get("id") or "").strip()
+                            if doc_id:
+                                resolved_id = doc_id
+                        except (OSError, ValueError) as exc:
+                            _logger.debug("Skipping unreadable candidate spec %s: %s", resolved_cf, exc)
+                    if not resolved_id and token_p:
+                        inferred = infer_entity_type_from_path(token_p)
                         if inferred is not None and inferred[0] != "DLT-":
                             resolved_id = inferred[2]
                     if resolved_id:
@@ -448,7 +679,7 @@ class AuditEngine:
                 entity_meta_by_file[fp] = (str(row["type"] or ""), str(row["status"] or "").strip().lower())
 
         compiled_terms = [(term, self._compile_term_pattern(term)) for term in all_terms]
-        delta_resolved = delta_file.resolve()
+        delta_resolved = _safe_resolve_or_none(delta_file) or delta_file
         delta_rel = (
             delta_resolved.relative_to(self.repo_root)
             if delta_resolved.is_relative_to(self.repo_root)
@@ -477,21 +708,22 @@ class AuditEngine:
                 if rel_s:
                     candidate_map[rel_s] = str(row["doc_type"] or "code/source")
 
-        if delta_rel_str not in candidate_map and (self.repo_root / delta_rel).is_file():
+        if delta_rel_str not in candidate_map and _safe_is_file(self.repo_root / delta_rel):
             candidate_map[delta_rel_str] = "delta/mutation"
 
-        def _norm_allowed_path(raw_val: Any) -> str:
-            cleaned = str(raw_val or "").strip().replace("\\", "/")
-            while cleaned.startswith("./"):
-                cleaned = cleaned[2:]
-            return cleaned.rstrip("/")
-
+        resolved_repo_root = _safe_resolve_or_none(self.repo_root)
         for entry in allowed_reasons:
-            if isinstance(entry, dict):
-                allowed_p = _norm_allowed_path(entry.get("path"))
-                if allowed_p and allowed_p not in candidate_map:
-                    abs_allowed = self.repo_root / allowed_p
-                    if abs_allowed.is_file():
+            if isinstance(entry, dict) and resolved_repo_root is not None:
+                raw_allowed = str(entry.get("path") or "").strip().replace("\\", "/")
+                allowed_res = self._resolve_contained_non_symlink_file(
+                    resolved_repo_root,
+                    raw_allowed,
+                    resolved_repo_root,
+                    resolved_repo_root,
+                )
+                if allowed_res is not None:
+                    allowed_p = allowed_res.relative_to(resolved_repo_root).as_posix()
+                    if allowed_p and allowed_p not in candidate_map:
                         candidate_map[allowed_p] = (
                             "unknown"
                             if allowed_p.startswith("eidos/")
@@ -501,7 +733,16 @@ class AuditEngine:
         for rel_s in sorted(candidate_map):
             doc_type = candidate_map[rel_s]
             rel_p = Path(rel_s)
-            fpath = self.repo_root / rel_p
+            if resolved_repo_root is None:
+                continue
+            fpath = self._resolve_contained_non_symlink_file(
+                resolved_repo_root,
+                rel_s,
+                resolved_repo_root,
+                resolved_repo_root,
+            )
+            if fpath is None:
+                continue
             suffixes_lower = {s.lower() for s in fpath.suffixes}
             if fpath.suffix.lower() in self.IGNORE_EXTS or (suffixes_lower & self.IGNORE_EXTS):
                 continue
@@ -605,36 +846,7 @@ class AuditEngine:
                 pat = entry.get("pattern")
                 if allowed_p and (norm_rel == allowed_p or norm_rel.startswith(f"{allowed_p}/")):
                     pat_str = str(pat) if pat else ""
-                    if not pat_str:
-                        pat_matches = True
-                    else:
-                        ids_in_pat = {
-                            m.upper()
-                            for m in re.findall(
-                                r"\b(?:CNT|CMP|CTR|CAP|POL|DOM|PER|DS|SCR|UIC|CLT|FLOW|INV)-[A-Z0-9_-]+\b",
-                                pat_str,
-                                re.IGNORECASE,
-                            )
-                        }
-                        term_is_id = bool(
-                            re.match(
-                                r"^(?:CNT|CMP|CTR|CAP|POL|DOM|PER|DS|SCR|UIC|CLT|FLOW|INV)-[A-Z0-9_-]+$",
-                                matched_term,
-                                re.IGNORECASE,
-                            )
-                        )
-                        if ids_in_pat and term_is_id and matched_term.upper() not in ids_in_pat:
-                            pat_matches = False
-                        else:
-                            try:
-                                pat_matches = bool(
-                                    re.search(pat_str, matched_term, re.IGNORECASE)
-                                    or re.search(pat_str, line_text, re.IGNORECASE)
-                                )
-                            except re.error:
-                                pat_matches = (
-                                    pat_str.lower() in matched_term.lower() or pat_str.lower() in line_text.lower()
-                                )
+                    pat_matches = _tombstone_pattern_matches(pat_str, matched_term, line_text)
                     if pat_matches:
                         return AuditFinding(
                             file_path=rel_str,

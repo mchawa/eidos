@@ -56,8 +56,13 @@ def test_ts_and_js_exported_variable_bindings():
             "LOCAL": 4,
             "first": 6,
             "alias": 6,
+            "inner": 6,
+            "skip": 6,
+            "rest": 6,
             "one": 7,
             "two": 7,
+            "nested": 7,
+            "tail": 7,
         }
         for name, line in expected.items():
             sym = by_name[name]
@@ -66,7 +71,7 @@ def test_ts_and_js_exported_variable_bindings():
             assert ("variable", "", name) in boundary_symbol_map(source, path)
         assert not by_name["PRIVATE"].is_public
         assert not by_name["PRIVATE"].is_boundary_export
-        assert not ({"inner", "deep", "skip", "rest", "nested", "tail", "hidden", "blocked"} & by_name.keys())
+        assert not ({"deep", "hidden", "blocked"} & by_name.keys())
         assert all(by_name[name].kind == "function" for name in ("arrow", "expr", "declared"))
         if is_ts:
             assert by_name["Value"].kind == "interface"
@@ -90,10 +95,12 @@ def test_ts_and_js_callable_pattern_and_commonjs_visibility():
         assert not by_name["hidden"].is_public
         assert not by_name["hidden"].is_boundary_export
         assert by_name["arity"].kind == "variable" and by_name["arity"].is_public
+        assert by_name["ignored"].kind == "variable" and by_name["ignored"].is_public
+        assert by_name["rest"].kind == "variable" and by_name["rest"].is_public
         assert by_name["wrapped"].kind == "function" and by_name["wrapped"].is_public
         assert by_name["run"].kind == "function" and by_name["run"].is_public
         assert by_name["declared"].kind == "variable" and by_name["declared"].is_public
-        assert not ({"length", "ignored", "nested", "rest", "{length: arity}"} & by_name.keys())
+        assert not ({"length", "nested", "{length: arity}"} & by_name.keys())
 
     js_source = (
         "const hidden = 1;\n"

@@ -28,7 +28,7 @@ from eidos.core.index.code_graph import (
 from eidos.core.index.storage import iter_sqlite_chunks
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import normalize_rel_path
-from eidos.vcs.structural import _clean_symbol_name
+from eidos.vcs.structural import _boundary_removed_keys, _clean_symbol_name
 
 _MIN_SYMBOL_TOKEN_LEN = 3
 _NAMESPACE_EXTS = (".cs", ".java", ".kt", ".kts")
@@ -208,13 +208,42 @@ def _extract_file_change_summary(
         if smap.supports(cf):
             for key in smap.get(cf, 1):
                 parent = str(key[1]) if len(key) >= 3 and key[1] else ""
-                base = _clean_symbol_name(None, (key[0], "", key[2])) if len(key) >= 3 else str(key[-1])
+                base = (
+                    _clean_symbol_name(None, (key[0], "", key[2])) if len(key) >= 3 else _clean_symbol_name(None, key)
+                )
                 display, tok = _token_for_symbol(parent, base)
                 summary.add_symbol(display, tok, "symbol_added")
+            if hasattr(smap, "get_boundary"):
+                for key in smap.get_boundary(cf, 1):
+                    parent = str(key[1]) if len(key) >= 3 and key[1] else ""
+                    base = (
+                        _clean_symbol_name(None, (key[0], "", key[2]))
+                        if len(key) >= 3
+                        else _clean_symbol_name(None, key)
+                    )
+                    display, tok = _token_for_symbol(parent, base)
+                    if display not in summary.symbol_kinds:
+                        summary.add_symbol(display, tok, "symbol_added")
         return summary
 
     if old_c is None or new_c is None:
         return summary
+
+    still_present_boundary: set[str] = set()
+    still_present_reexports: set[str] = set()
+    old_boundary_names: set[str] = set()
+    old_reexports: set[str] = set()
+    if smap is not None and hasattr(smap, "get_boundary") and smap.supports(cf):
+        for bk in smap.get_boundary(cf, 1):
+            clean_new = _clean_symbol_name(symbol_diff, bk)
+            still_present_boundary.add(clean_new)
+            if bk and bk[0] == "export":
+                still_present_reexports.add(clean_new)
+        for bk in smap.get_boundary(cf, 0):
+            clean_old = _clean_symbol_name(symbol_diff, bk)
+            old_boundary_names.add(clean_old)
+            if bk and bk[0] == "export":
+                old_reexports.add(clean_old)
 
     if symbol_diff is not None:
         for attr, kind_label in (
@@ -223,10 +252,42 @@ def _extract_file_change_summary(
             ("added", "symbol_added"),
         ):
             for key in getattr(symbol_diff, attr, ()) or ():
+                clean_key = _clean_symbol_name(symbol_diff, key)
+                if kind_label == "symbol_removed" and clean_key in still_present_reexports:
+                    continue
+                if kind_label == "symbol_added" and clean_key in old_reexports:
+                    continue
                 parent = str(key[1]) if len(key) >= 3 and key[1] else ""
-                base_clean = _clean_symbol_name(symbol_diff, (key[0], "", key[2])) if len(key) >= 3 else str(key[-1])
+                base_clean = (
+                    _clean_symbol_name(symbol_diff, (key[0], "", key[2]))
+                    if len(key) >= 3
+                    else _clean_symbol_name(symbol_diff, key)
+                )
                 display, tok = _token_for_symbol(parent, base_clean)
                 summary.add_symbol(display, tok, kind_label)
+        boundary_removed = _boundary_removed_keys(symbol_diff, smap, cf)
+        boundary_added = list(getattr(symbol_diff, "boundary_added", ()) or ())
+        for keys, kind_label in (
+            (boundary_removed, "symbol_removed"),
+            (boundary_added, "symbol_added"),
+        ):
+            for key in keys:
+                clean_key = _clean_symbol_name(symbol_diff, key)
+                if kind_label == "symbol_removed" and clean_key in still_present_boundary:
+                    continue
+                if kind_label == "symbol_added" and (
+                    (key and key[0] == "export" and clean_key in old_boundary_names) or clean_key in old_reexports
+                ):
+                    continue
+                parent = str(key[1]) if len(key) >= 3 and key[1] else ""
+                base_clean = (
+                    _clean_symbol_name(symbol_diff, (key[0], "", key[2]))
+                    if len(key) >= 3
+                    else _clean_symbol_name(symbol_diff, key)
+                )
+                display, tok = _token_for_symbol(parent, base_clean)
+                if display not in summary.symbol_kinds:
+                    summary.add_symbol(display, tok, kind_label)
 
     if Path(cf).suffix.lower() not in AST_DIFF_EXTS:
         return summary
@@ -235,8 +296,12 @@ def _extract_file_change_summary(
     if not old_ranges and not new_ranges:
         return summary
 
-    new_symbols = indexer.extract_symbols(cf, new_c)
-    old_symbols = indexer.extract_symbols(cf, old_c)
+    if hasattr(smap, "get_raw_symbols") and smap.versions_of(cf) == (old_c, new_c):
+        new_symbols = smap.get_raw_symbols(cf, 1)
+        old_symbols = smap.get_raw_symbols(cf, 0)
+    else:
+        new_symbols = indexer.extract_symbols(cf, new_c)
+        old_symbols = indexer.extract_symbols(cf, old_c)
     new_symbol_keys = {(s.parent_symbol or "", s.name) for s in new_symbols}
     old_lines = old_c.splitlines()
     new_lines = new_c.splitlines()
@@ -245,14 +310,26 @@ def _extract_file_change_summary(
     for s in old_symbols:
         if (s.parent_symbol or "", s.name) not in new_symbol_keys:
             display, tok = _token_for_symbol(s.parent_symbol or "", s.name)
+            if display in still_present_reexports:
+                continue
             if display not in summary.symbol_kinds:
                 summary.add_symbol(display, tok, "symbol_removed")
 
     # Python AST module-level assignments handle multi-line constants accurately and ignore multiline strings.
+    # Skip AST parsing when every changed hunk sits strictly inside a function/method/class/interface span.
     is_py = cf.lower().endswith(".py")
-    py_old_assigns = _extract_python_top_level_assigns(old_c) if is_py else None
-    py_new_assigns = _extract_python_top_level_assigns(new_c) if is_py else None
-    py_assigns_ready = py_old_assigns is not None and py_new_assigns is not None
+    if is_py:
+        _non_var_kinds = ("function", "method", "class", "interface")
+        non_var_new = [s for s in new_symbols if s.kind in _non_var_kinds]
+        non_var_old = [s for s in old_symbols if s.kind in _non_var_kinds]
+        has_top_level_hunk = any(
+            not any(s.line_start <= rs and re_ <= s.line_end for s in non_var_new) for rs, re_ in new_ranges
+        ) or any(not any(s.line_start <= rs and re_ <= s.line_end for s in non_var_old) for rs, re_ in old_ranges)
+    else:
+        has_top_level_hunk = False
+    py_old_assigns = _extract_python_top_level_assigns(old_c) if has_top_level_hunk else None
+    py_new_assigns = _extract_python_top_level_assigns(new_c) if has_top_level_hunk else None
+    py_assigns_ready = (is_py and not has_top_level_hunk) or (py_old_assigns is not None and py_new_assigns is not None)
     if py_assigns_ready:
         new_assign_names = {name for name, _, _ in py_new_assigns or ()}
         for name, a_start, a_end in py_new_assigns or ():
@@ -264,6 +341,8 @@ def _extract_file_change_summary(
             if any(a_start <= r_end and a_end >= r_start for r_start, r_end in old_ranges) and (
                 name not in summary.symbol_kinds
             ):
+                if name not in new_assign_names and name in still_present_reexports:
+                    continue
                 kind = "body_changed" if name in new_assign_names else "symbol_removed"
                 summary.add_symbol(name, name, kind)
 
@@ -298,6 +377,8 @@ def _extract_file_change_summary(
         elif not py_assigns_ready:
             for ident in _extract_top_level_identifiers(old_lines, r_start, r_end):
                 if ident not in summary.symbol_kinds:
+                    if ident not in new_top_idents and ident in still_present_reexports:
+                        continue
                     kind = "body_changed" if ident in new_top_idents else "symbol_removed"
                     summary.add_symbol(ident, ident, kind)
 
@@ -438,6 +519,7 @@ def find_untouched_consumers(
 
     # Build reverse import adjacency: target_file -> {src_file: (earliest_line, owner_id, via_namespace)}.
     importers_by_target: dict[str, dict[str, tuple[int, str, bool]]] = {}
+    import_resolve_cache: dict[tuple[str, str, str], list[str]] = {}
     for row in conn.execute(
         """
         SELECT file_path, symbol, entity_id, line_start
@@ -454,17 +536,23 @@ def find_untouched_consumers(
             continue
 
         resolved_targets: list[tuple[str, bool]] = []
-        dst_files = resolve_import_target_files(
-            src_file,
-            imp,
-            poly_ctx.known_files,
-            poly_ctx.module_to_file,
-            repo_root=poly_ctx.repo_root,
-            go_modules=poly_ctx.go_modules,
-            go_files_by_dir=go_files_by_dir,
-            rust_crates=poly_ctx.rust_crates,
-            php_context=poly_ctx.php_context,
-        )
+        src_ext = posixpath.splitext(src_file)[1].lower()
+        cache_dir = "" if (src_ext in (".py", ".pyi") and not imp.startswith(".")) else posixpath.dirname(src_file)
+        imp_cache_key = (cache_dir, src_ext, imp)
+        dst_files = import_resolve_cache.get(imp_cache_key)
+        if dst_files is None:
+            dst_files = resolve_import_target_files(
+                src_file,
+                imp,
+                poly_ctx.known_files,
+                poly_ctx.module_to_file,
+                repo_root=poly_ctx.repo_root,
+                go_modules=poly_ctx.go_modules,
+                go_files_by_dir=go_files_by_dir,
+                rust_crates=poly_ctx.rust_crates,
+                php_context=poly_ctx.php_context,
+            )
+            import_resolve_cache[imp_cache_key] = dst_files
         if dst_files:
             is_pkg_import = src_file.endswith(".go")
             resolved_targets.extend((_norm_path(d), is_pkg_import) for d in dst_files)

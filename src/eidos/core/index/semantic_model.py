@@ -205,13 +205,35 @@ def resolve_semantic_model_dir(eidos_dir: Path) -> Path:
     return local_model_dir
 
 
-def _detect_installed_variant(model_dir: Path) -> str | None:
+def _detect_installed_variant(model_dir: Path, preferred_variant: str | None = None) -> str | None:
     """Return the preferred ONNX graph relative path present in ``model_dir``."""
+    order: list[str] = []
+    norm_pref = (preferred_variant or "").strip().lower()
+    if norm_pref in _VARIANT_FILES:
+        order.append(norm_pref)
     for variant_key in ("quantized", "fp32", "fp16"):
+        if variant_key not in order:
+            order.append(variant_key)
+    for variant_key in order:
         req_files = _VARIANT_FILES[variant_key]
         if all((model_dir / rel).is_file() and (model_dir / rel).stat().st_size > 0 for rel in req_files):
             return req_files[0]
     return None
+
+
+def _resolve_configured_semantic_variant(eidos_dir: Path) -> str | None:
+    """Resolve the configured Harrier ONNX variant from ``EIDOS_SEMANTIC_VARIANT`` or ``eidos.yaml``."""
+    try:
+        from eidos.core.workspace.config import load_repo_config_with_errors
+
+        cfg, _ = load_repo_config_with_errors(eidos_dir=Path(eidos_dir).resolve())
+        variant = str(cfg.context.semantic.variant or "").strip().lower()
+        if variant in _VARIANT_FILES:
+            return variant
+    except (OSError, ValueError) as exc:
+        _logger.debug("Unable to load configured semantic variant for %s: %s", eidos_dir, exc)
+    raw_env = str(os.environ.get("EIDOS_SEMANTIC_VARIANT") or "").strip().lower()
+    return raw_env if raw_env in _VARIANT_FILES else None
 
 
 def is_semantic_runtime_available() -> dict[str, bool]:
@@ -453,6 +475,7 @@ class SemanticEmbeddingEngine:
 def get_semantic_engine(
     eidos_dir: Path,
     *,
+    _preferred_variant: str | None = None,
     _runtime_available_fn: Callable[[], dict[str, bool]] | None = None,
     _resolve_model_dir_fn: Callable[[Path], Path] | None = None,
 ) -> SemanticEmbeddingEngine | None:
@@ -460,8 +483,11 @@ def get_semantic_engine(
     runtime = (_runtime_available_fn or is_semantic_runtime_available)()
     if not runtime["available"]:
         return None
+    preferred_variant = (
+        _preferred_variant if _preferred_variant is not None else _resolve_configured_semantic_variant(eidos_dir)
+    )
     model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir)
-    variant_rel = _detect_installed_variant(model_dir)
+    variant_rel = _detect_installed_variant(model_dir, preferred_variant=preferred_variant)
     if variant_rel is None or not (model_dir / "tokenizer.json").is_file():
         return None
     cache_key = (str(model_dir), variant_rel)

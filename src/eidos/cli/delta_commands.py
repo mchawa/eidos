@@ -53,7 +53,7 @@ def _resolve_delta_doc_or_fail(
         file_path = find_spec_by_id_or_path(eidos_dir / "deltas", delta_id, include_archived=include_archived) or (
             find_spec_by_id_or_path(eidos_dir, delta_id, include_archived=include_archived)
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
 
     if not file_path or not file_path.exists():
@@ -823,11 +823,14 @@ def delta_changelog_cmd(
         typer.echo(gen.generate_changelog(include_unreleased=unreleased))
         return
 
-    res = gen.update_changelog_files(
-        output_file=output,
-        update_docs=docs,
-        include_unreleased=unreleased,
-    )
+    try:
+        res = gen.update_changelog_files(
+            output_file=output,
+            update_docs=docs,
+            include_unreleased=unreleased,
+        )
+    except (ValueError, OSError) as exc:
+        fail_cli(str(exc))
 
     console.print(
         f"[bold green]✓ Changelog generated:[/bold green] {escape(str(res['output_file']))} ({res['bytes_written']} bytes)"
@@ -885,7 +888,7 @@ def delta_archive_cmd(
             include_explorations=eff_explorations,
             dry_run=dry_run,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
     if json_output:
         echo_json(res)

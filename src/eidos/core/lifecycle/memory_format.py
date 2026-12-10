@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import secrets
 from datetime import date
@@ -13,6 +14,7 @@ from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.parser import dump_spec_document, scan_asciidoc_h2_sections
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
+    _safe_resolve_or_none,
     atomic_write_bytes,
     check_not_symlink,
     find_repo_root,
@@ -41,8 +43,9 @@ _BULLET_RE = re.compile(r"^(\s*)([-*])\s+(.+)$")
 _ORDERED_LIST_RE = re.compile(r"^\s*\d+\.\s+(.+)$")
 _CALLOUT_LINE_RE = re.compile(r"^<(\d+)>\s+(.*)$")
 _VALID_LANG_RE = re.compile(r"^[A-Za-z0-9_+-]+$")
-_ADOC_DELIM_RE = re.compile(r"^(?:={4,}|\|={3,}|\+{4,}|/{4,}|\*{4,}|_{4,}|--)$")
+_ADOC_DELIM_RE = re.compile(r"^(?:={4,}|\|={3,}|\+{4,}|/{4,}|\*{4,}|_{4,}|\.{4,}|--)$")
 _DASH_RUN_RE = re.compile(r"^-{4,}$")
+_DOT_RUN_RE = re.compile(r"^\.{4,}$")
 
 
 _SUMMARY_MAX_LEN = 220
@@ -54,7 +57,13 @@ _ABBREV_END_RE = re.compile(r"(?:^|[\s(\[])(?:e\.g|i\.e|vs|etc|cf|fig|no|dr|mr|m
 
 def _resolve_repo_root(eidos_dir: Path) -> Path:
     resolved = eidos_dir.resolve()
-    return resolved.parent if resolved.name == "eidos" else find_repo_root(resolved)
+    if (resolved / ".git").exists() or (
+        resolved.name in ("eidos", ".spec", "specs", "spec") and (resolved / "eidos").is_dir()
+    ):
+        return resolved
+    if resolved.name in ("eidos", ".spec", "specs", "spec"):
+        return resolved.parent
+    return find_repo_root(resolved)
 
 
 def _memory_dirs(eidos_dir: Path) -> tuple[Path, Path]:
@@ -67,23 +76,97 @@ def _check_memory_write_dirs_not_symlink(eidos_dir: Path) -> None:
     import contextlib
     import tempfile
 
-    if eidos_dir.is_symlink():
+    raw_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    norm_abs = Path(os.path.normpath(str(raw_abs)))
+    if eidos_dir.is_symlink() or raw_abs.is_symlink() or norm_abs.is_symlink():
         raise ValueError(f"Specifications directory '{eidos_dir}' cannot be a symbolic link.")
+
     stop_ancestors: set[Path] = set()
-    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+    cwd_res = _safe_resolve_or_none(Path.cwd())
+    host_bases: list[Path] = [Path(tempfile.gettempdir()), Path.cwd()]
+    with contextlib.suppress(OSError, RuntimeError):
+        host_bases.append(Path.home())
+    for base in host_bases:
         stop_ancestors.add(base)
-        with contextlib.suppress(OSError):
-            stop_ancestors.add(base.resolve())
-    for anc in eidos_dir.parents:
-        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
-            break
-        if anc.is_symlink():
-            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
-        if anc in stop_ancestors or anc.absolute() in stop_ancestors or (anc / ".git").exists():
-            break
-    mem_dir, arch_dir = _memory_dirs(eidos_dir)
-    check_not_symlink(mem_dir, root=eidos_dir, error_cls=ValueError)
-    check_not_symlink(arch_dir, root=eidos_dir, error_cls=ValueError)
+        stop_ancestors.add(Path(os.path.normpath(str(base))))
+        resolved_base = _safe_resolve_or_none(base)
+        if resolved_base is not None:
+            stop_ancestors.add(resolved_base)
+    pwd_env = os.environ.get("PWD")
+    if pwd_env and cwd_res is not None:
+        pwd_p = Path(pwd_env)
+        if _safe_resolve_or_none(pwd_p) == cwd_res:
+            stop_ancestors.add(pwd_p)
+            stop_ancestors.add(Path(os.path.normpath(str(pwd_p))))
+
+    def _is_stop_ancestor(anc: Path) -> bool:
+        if anc in stop_ancestors or anc.absolute() in stop_ancestors:
+            return True
+        return anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
+
+    def _check_parents(target_path: Path) -> None:
+        for anc in target_path.parents:
+            if _is_stop_ancestor(anc):
+                break
+            if anc.is_symlink():
+                raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
+            if (anc / ".git").exists():
+                break
+
+    # Validate both uncollapsed raw_abs (catching sym_dir/../real_eidos) and collapsed norm_abs
+    # (catching nonexist/../sym_dir/eidos and nonexist/../eidos).
+    _check_parents(raw_abs)
+    if norm_abs != raw_abs:
+        _check_parents(norm_abs)
+
+    # Also walk uncollapsed lexical segments below the deepest host/.git stop ancestor to catch
+    # chained traversals such as nonexist/../sym_dir/../real_eidos before mkdir creates nonexist/.
+    raw_parts = raw_abs.parts
+    if raw_parts:
+        anchor = raw_abs.anchor
+        cur = Path(anchor) if anchor else Path(".")
+        start_idx = 1 if anchor else 0
+        deepest_stop_idx = start_idx - 1
+        deepest_stop_path = cur
+        found_git_stop = False
+        for idx in range(start_idx, len(raw_parts)):
+            part = raw_parts[idx]
+            if part == "..":
+                break
+            if part in ("", "."):
+                continue
+            cur = cur / part
+            is_sym = False
+            with contextlib.suppress(OSError):
+                is_sym = cur.is_symlink()
+            if _is_stop_ancestor(cur):
+                deepest_stop_idx = idx
+                deepest_stop_path = cur
+                found_git_stop = False
+            elif not is_sym and not found_git_stop and norm_abs.is_relative_to(cur) and (cur / ".git").exists():
+                deepest_stop_idx = idx
+                deepest_stop_path = cur
+                found_git_stop = True
+
+        walk_cur = deepest_stop_path
+        for part in raw_parts[deepest_stop_idx + 1 :]:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                walk_cur = walk_cur.parent
+                continue
+            walk_cur = walk_cur / part
+            if _is_stop_ancestor(walk_cur):
+                continue
+            if walk_cur.is_symlink():
+                raise ValueError(f"Parent directory '{walk_cur}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
+
+    if _safe_resolve_or_none(eidos_dir) is None or _safe_resolve_or_none(norm_abs) is None:
+        raise ValueError(f"Specifications directory '{eidos_dir}' cannot be resolved safely.")
+    for root_cand in dict.fromkeys((eidos_dir, raw_abs, norm_abs)):
+        mem_dir, arch_dir = _memory_dirs(root_cand)
+        check_not_symlink(mem_dir, root=root_cand, error_cls=ValueError)
+        check_not_symlink(arch_dir, root=root_cand, error_cls=ValueError)
 
 
 def _validate_iso_date(raw: str, field_name: str) -> str:
@@ -240,7 +323,8 @@ def sanitize_memory_asciidoc_body(raw_text: str) -> str:
                 out.append(stripped)
                 out.extend(inner_lines)
                 out.append(stripped)
-                out.append("")
+                if close_idx + 1 < total and lines[close_idx + 1].strip():
+                    out.append("")
                 idx = close_idx + 1
                 continue
             # Standalone ---- / Setext underline (no closing delimiter) -> safe horizontal rule
@@ -249,6 +333,28 @@ def sanitize_memory_asciidoc_body(raw_text: str) -> str:
             if delim_len >= 4:
                 out.append("'''")
                 out.append("")
+            idx += 1
+            continue
+
+        # 2b. Native AsciiDoc literal blocks (exact-length .... / ..... pairing)
+        if _DOT_RUN_RE.match(stripped):
+            prev_list_depth = 0
+            close_idx = None
+            for scan in range(idx + 1, total):
+                if lines[scan].strip() == stripped:
+                    close_idx = scan
+                    break
+            if close_idx is not None:
+                inner_lines = [_escape_code_line(lines[k]) for k in range(idx + 1, close_idx)]
+                out.append(stripped)
+                out.extend(inner_lines)
+                out.append(stripped)
+                if close_idx + 1 < total and lines[close_idx + 1].strip():
+                    out.append("")
+                idx = close_idx + 1
+                continue
+            # Standalone unpaired .... -> neutralize as inline literal code span so it cannot open a literal block
+            out.append(f"`{stripped}`")
             idx += 1
             continue
 
@@ -405,7 +511,11 @@ def _derive_memory_summary(title: str, guidance: str) -> str:
         if fence_open is not None:
             in_fence_char, in_fence_len, _raw_lang = fence_open
             continue
-        if _DASH_RUN_RE.match(stripped) or stripped in ("====", "****", "____", "////", "....", "++++"):
+        if (
+            _DASH_RUN_RE.match(stripped)
+            or _DOT_RUN_RE.match(stripped)
+            or stripped in ("====", "****", "____", "////", "++++")
+        ):
             if any(lines[scan].strip() == stripped for scan in range(idx + 1, total)):
                 in_adoc_delim = stripped
             continue
@@ -595,6 +705,12 @@ def _persist_validated_memory_doc(
     """Schema-validate, write ``target_file``, optionally unlink ``unlink_source``, sync index, and return ``(idx, repo_root, rel_path)``."""
     _check_memory_write_dirs_not_symlink(eidos_dir)
     check_not_symlink(target_file, root=eidos_dir, error_cls=ValueError)
+    raw_eidos_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    norm_eidos_abs = Path(os.path.normpath(str(raw_eidos_abs)))
+    raw_target_abs = target_file if target_file.is_absolute() else (Path.cwd() / target_file)
+    norm_target_abs = Path(os.path.normpath(str(raw_target_abs)))
+    if norm_target_abs != raw_target_abs or norm_eidos_abs != raw_eidos_abs:
+        check_not_symlink(norm_target_abs, root=norm_eidos_abs, error_cls=ValueError)
     doc = SpecDocument(
         file_path=target_file,
         frontmatter=fm,

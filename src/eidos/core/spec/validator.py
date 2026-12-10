@@ -1,8 +1,11 @@
 """Validator for Eidos specifications against JSON/YAML schemas."""
 
+from __future__ import annotations
+
 import ast
 import contextlib
 import hashlib
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -55,10 +58,15 @@ from eidos.core.workspace.config import (
     CONFIG_FILENAME,
     DriftChecksConfig,
     EidosConfig,
+    _find_symlink_parent_for_config,
     load_repo_config_with_errors,
     validate_config_file,
 )
-from eidos.core.workspace.project import resolve_spec_and_repo_roots
+from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    _safe_resolve_or_none,
+    resolve_spec_and_repo_roots,
+)
 
 _ID_PATTERN_PREFIX_RE = re.compile(r"^\^?([A-Z][A-Z0-9]*-)")
 _ENTITY_ID_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9]*-[A-Z0-9][A-Z0-9_-]*$")
@@ -254,32 +262,75 @@ class SpecValidator:
         )
         self.schema_hash = effective_schema_hash
 
-        resolved_root = root_dir.resolve()
+        resolved_root = _safe_resolve_or_none(root_dir) or root_dir
         spec_root, repo_root = resolve_spec_and_repo_roots(root_dir)
         eidos_cache_root = spec_root
         resolved_repo_root = repo_root
         db_path = eidos_cache_root / ".cache" / "index.db"
 
+        raw_spec_root, raw_repo_root = self._resolve_raw_config_roots(root_dir, spec_root, resolved_repo_root)
         if repo_config is None:
-            cfg, config_errors = load_repo_config_with_errors(eidos_dir=spec_root, repo_root=resolved_repo_root)
+            cfg, config_errors = load_repo_config_with_errors(eidos_dir=raw_spec_root, repo_root=raw_repo_root)
         else:
             cfg = repo_config
-            cfg_cand = spec_root / CONFIG_FILENAME
+            cfg_cand = raw_spec_root / CONFIG_FILENAME
             config_errors = (
-                validate_config_file(cfg_cand, repo_root=resolved_repo_root)
-                if (cfg_cand.exists() or cfg_cand.is_symlink())
+                validate_config_file(cfg_cand, repo_root=raw_repo_root)
+                if (cfg_cand.exists() or cfg_cand.is_symlink() or _has_symlink_loop(cfg_cand))
                 else []
             )
         if config_errors:
-            cfg_err_key = self._schema_error_key(
-                spec_root / CONFIG_FILENAME,
-                root_dir=root_dir,
-                repo_root=resolved_repo_root,
-            )
+            raw_cfg_path = raw_spec_root / CONFIG_FILENAME
+            try:
+                cfg_err_key = (
+                    Path(os.path.normpath(str(raw_cfg_path)))
+                    .relative_to(Path(os.path.normpath(str(raw_repo_root))))
+                    .as_posix()
+                )
+            except ValueError:
+                cfg_err_key = self._schema_error_key(
+                    raw_cfg_path,
+                    root_dir=root_dir,
+                    repo_root=raw_repo_root,
+                )
             cfg_bucket = report.schema_errors.setdefault(cfg_err_key, [])
             for err_msg in config_errors:
                 if err_msg not in cfg_bucket:
                     cfg_bucket.append(err_msg)
+        else:
+            # Fail closed on symlinked/looping specifications directories even under zero-config (no eidos.yaml),
+            # while still allowing valid symlinked mount parents above repo_root and symlinked git repo roots.
+            spec_sym_parent = _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=raw_repo_root)
+            if spec_sym_parent is None and raw_spec_root != raw_repo_root:
+                with contextlib.suppress(OSError):
+                    if raw_spec_root.is_symlink() or _has_symlink_loop(raw_spec_root):
+                        spec_sym_parent = raw_spec_root
+            if spec_sym_parent is not None:
+                try:
+                    spec_err_key = (
+                        Path(os.path.normpath(str(raw_spec_root)))
+                        .relative_to(Path(os.path.normpath(str(raw_repo_root))))
+                        .as_posix()
+                    )
+                except ValueError:
+                    spec_err_key = self._schema_error_key(
+                        raw_spec_root,
+                        root_dir=root_dir,
+                        repo_root=raw_repo_root,
+                    )
+                if not spec_err_key or spec_err_key == ".":
+                    spec_err_key = raw_spec_root.name or "eidos"
+                spec_err_msg = (
+                    f"Specifications directory '{raw_spec_root}' traverses a symbolic link loop."
+                    if _has_symlink_loop(raw_spec_root)
+                    else (
+                        f"Specifications directory '{raw_spec_root}' traverses symbolic link '{spec_sym_parent}'; "
+                        "specifications must reside inside a real directory inside the repository."
+                    )
+                )
+                spec_bucket = report.schema_errors.setdefault(spec_err_key, [])
+                if spec_err_msg not in spec_bucket:
+                    spec_bucket.append(spec_err_msg)
         checks = cfg.drift.checks
 
         cached_rows: dict[str, sqlite3.Row] = {}
@@ -864,37 +915,35 @@ class SpecValidator:
         if not val:
             return
         if val.endswith(".adoc"):
-            target_types = tuple(str(t) for t in (ref_meta.get("target_types") or ()))
-            if target_types and root_dir is not None:
-                from eidos.core.index.storage import get_cached_spec_document
+            if root_dir is not None:
+                resolved_cand, escaped_repo = self._resolve_contained_adoc_ref(val, doc.file_path, root_dir)
+                if escaped_repo:
+                    msg = f"Broken reference in {doc.file_path.name}: '{val}' resolves outside repository root"
+                    if msg not in report.broken_references:
+                        report.broken_references.append(msg)
+                    return
+                target_types = tuple(str(t) for t in (ref_meta.get("target_types") or ()))
+                if target_types and resolved_cand is not None:
+                    from eidos.core.index.storage import get_cached_spec_document
 
-                spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, doc.file_path)
-                for cand in (
-                    repo_root / val,
-                    spec_root / val,
-                    root_dir / val,
-                    doc.file_path.parent / val,
-                ):
-                    if cand.is_file():
-                        ref_doc, _, _ = get_cached_spec_document(cand)
-                        actual_type = ref_doc.doc_type if ref_doc is not None else None
-                        if actual_type and actual_type not in target_types:
-                            label = ref_meta.get("entity_label") or "entity"
-                            expected_types = ", ".join(target_types)
-                            report.broken_references.append(
-                                f"Invalid entity reference type in {doc.file_path.name}: "
-                                f"{label} '{val}' in {field_path} has type '{actual_type}', expected {expected_types}"
-                            )
-                        elif ref_doc is not None:
-                            self._warn_if_deprecated_dependency(
-                                doc,
-                                ref_doc,
-                                val,
-                                field_path,
-                                report,
-                                severity=deprecated_severity,
-                            )
-                        break
+                    ref_doc, _, _ = get_cached_spec_document(resolved_cand)
+                    actual_type = ref_doc.doc_type if ref_doc is not None else None
+                    if actual_type and actual_type not in target_types:
+                        label = ref_meta.get("entity_label") or "entity"
+                        expected_types = ", ".join(target_types)
+                        report.broken_references.append(
+                            f"Invalid entity reference type in {doc.file_path.name}: "
+                            f"{label} '{val}' in {field_path} has type '{actual_type}', expected {expected_types}"
+                        )
+                    elif ref_doc is not None:
+                        self._warn_if_deprecated_dependency(
+                            doc,
+                            ref_doc,
+                            val,
+                            field_path,
+                            report,
+                            severity=deprecated_severity,
+                        )
             return
 
         prefixes = tuple(str(p).upper() for p in (ref_meta.get("prefixes") or ()))
@@ -1028,6 +1077,208 @@ class SpecValidator:
         )
         if warn not in report.warnings:
             report.warnings.append(warn)
+
+    @staticmethod
+    def _resolve_raw_config_roots(
+        root_dir: Path,
+        spec_root: Path,
+        resolved_repo_root: Path,
+    ) -> tuple[Path, Path]:
+        """Map resolved ``(spec_root, resolved_repo_root)`` back to non-dereferenced paths for config symlink checks."""
+        import tempfile
+
+        raw_root = root_dir if root_dir.is_absolute() else (Path.cwd() / root_dir)
+        raw_spec_root = spec_root
+        if _has_symlink_loop(raw_root):
+            raw_spec_root = raw_root
+        elif _safe_resolve_or_none(raw_root) == spec_root:
+            if spec_root == resolved_repo_root:
+                eidos_child = raw_root / "eidos"
+                is_bad_eidos = False
+                with contextlib.suppress(OSError):
+                    is_bad_eidos = eidos_child.is_symlink() and (
+                        _has_symlink_loop(eidos_child) or not eidos_child.exists()
+                    )
+                raw_spec_root = eidos_child if is_bad_eidos else raw_root
+            else:
+                raw_spec_root = raw_root
+        else:
+            matched_child = False
+            for child_name in ("eidos", ".spec", "specs"):
+                child_cand = raw_root / child_name
+                if _safe_resolve_or_none(child_cand) == spec_root:
+                    raw_spec_root = child_cand
+                    matched_child = True
+                    break
+            if not matched_child:
+                for depth, anc in enumerate(raw_root.parents):
+                    if depth >= 8:
+                        break
+                    if _safe_resolve_or_none(anc) == spec_root:
+                        raw_spec_root = anc
+                        break
+
+        ambient_stops: set[Path] = set()
+        for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+            ambient_stops.add(base)
+            ambient_stops.add(Path(os.path.normpath(str(base))))
+            res_base = _safe_resolve_or_none(base)
+            if res_base is not None:
+                ambient_stops.add(res_base)
+
+        def _find_enclosing_git_root(path: Path) -> Path | None:
+            for anc in path.parents:
+                if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+                    break
+                with contextlib.suppress(OSError):
+                    if (anc / ".git").exists():
+                        return anc
+                if anc in ambient_stops:
+                    break
+            return None
+
+        # Derive cand_repo from raw_spec_root first so valid symlinked mount parents above non-git repos
+        # and valid symlinked git repo roots keep their repo_root boundary instead of walking above it.
+        cand_repo: Path | None = None
+        fallback_cand_repo: Path | None = None
+        if _has_symlink_loop(raw_spec_root):
+            is_direct_sym = False
+            with contextlib.suppress(OSError):
+                is_direct_sym = raw_spec_root.is_symlink()
+            if is_direct_sym:
+                cand_repo = raw_spec_root.parent
+        elif spec_root == resolved_repo_root:
+            if raw_spec_root != raw_root and _safe_resolve_or_none(raw_root) == resolved_repo_root:
+                cand_repo = raw_root
+            else:
+                raw_is_sym = False
+                raw_exists = False
+                raw_has_git = False
+                with contextlib.suppress(OSError):
+                    raw_is_sym = raw_spec_root.is_symlink()
+                    raw_exists = raw_spec_root.exists()
+                    raw_has_git = (raw_spec_root / ".git").exists()
+                if (
+                    raw_is_sym
+                    and not raw_has_git
+                    and (not raw_exists or raw_spec_root.name in ("eidos", ".spec", "specs", "spec"))
+                ):
+                    cand_repo = raw_spec_root.parent
+                else:
+                    cand_repo = raw_spec_root
+        elif spec_root.is_relative_to(resolved_repo_root):
+            rel_depth = len(spec_root.relative_to(resolved_repo_root).parts)
+            cand = raw_spec_root
+            for _ in range(rel_depth):
+                cand = cand.parent
+            fallback_cand_repo = cand
+            if _safe_resolve_or_none(cand) == resolved_repo_root:
+                cand_repo = cand
+        elif _safe_resolve_or_none(raw_root) == resolved_repo_root:
+            cand_repo = raw_root
+
+        if cand_repo is not None:
+            # If cand_repo is not itself a .git root but sits inside an enclosing .git repo via an in-repo
+            # symlinked ancestor (e.g. repo_anc/link_sub/eidos -> repo_anc/real_sub/eidos), anchor at enclosing .git.
+            has_own_git = False
+            with contextlib.suppress(OSError):
+                has_own_git = (cand_repo / ".git").exists()
+            if not has_own_git:
+                enclosing_git = _find_enclosing_git_root(cand_repo)
+                if (
+                    enclosing_git is not None
+                    and _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=enclosing_git)
+                    is not None
+                ):
+                    return raw_spec_root, enclosing_git
+            return raw_spec_root, cand_repo
+
+        # cand_repo did not resolve to resolved_repo_root (e.g. external symlink repo/eidos -> outside/eidos).
+        # Check enclosing git root or derived candidate parent first before falling back to repo_root=None.
+        enclosing_git = _find_enclosing_git_root(raw_spec_root)
+        if (
+            enclosing_git is not None
+            and _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=enclosing_git) is not None
+        ):
+            return raw_spec_root, enclosing_git
+        if (
+            fallback_cand_repo is not None
+            and _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=fallback_cand_repo)
+            is not None
+        ):
+            return raw_spec_root, fallback_cand_repo
+
+        sym_parent = _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=None)
+        if sym_parent is not None:
+            return raw_spec_root, sym_parent.parent
+
+        return raw_spec_root, resolved_repo_root
+
+    @staticmethod
+    def _resolve_contained_adoc_ref(
+        val: str,
+        source_file: Path,
+        root_dir: Path,
+    ) -> tuple[Path | None, bool]:
+        """Resolve an ``.adoc`` reference strictly inside ``repo_root`` without reading file contents.
+
+        Returns ``(resolved_file, escaped_repo)``.
+        """
+        if "\x00" in val:
+            return None, True
+
+        spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, source_file)
+        resolved_repo = _safe_resolve_or_none(repo_root)
+        if resolved_repo is None:
+            return None, True
+
+        raw_norm = val.replace("\\", "/")
+        is_abs_or_anchored = (
+            raw_norm.startswith("/")
+            or val.startswith(("/", "\\"))
+            or Path(val).is_absolute()
+            or Path(raw_norm).is_absolute()
+            or bool(Path(val).anchor)
+            or bool(Path(raw_norm).anchor)
+            or (len(raw_norm) >= 2 and raw_norm[0].isalpha() and raw_norm[1] == ":")
+        )
+        if is_abs_or_anchored:
+            cand = Path(val)
+            if not cand.is_absolute():
+                return None, True
+            resolved_cand = _safe_resolve_or_none(cand)
+            if resolved_cand is None or not resolved_cand.is_relative_to(resolved_repo):
+                return None, True
+            return (resolved_cand if resolved_cand.is_file() else None), False
+
+        bases = (source_file.parent, spec_root, root_dir, repo_root)
+        has_parent_traversal = ".." in Path(raw_norm).parts
+        escaped_existing = False
+        all_escaped = True
+        for base in bases:
+            cand = base / val
+            is_link = False
+            with contextlib.suppress(OSError):
+                is_link = cand.is_symlink()
+            is_loop = _has_symlink_loop(cand)
+            resolved_cand = None if is_loop else _safe_resolve_or_none(cand)
+            is_inside = resolved_cand is not None and resolved_cand.is_relative_to(resolved_repo)
+            if is_inside:
+                all_escaped = False
+                if resolved_cand.is_file():
+                    return resolved_cand, False
+            else:
+                cand_exists = False
+                with contextlib.suppress(OSError):
+                    cand_exists = cand.exists()
+                if is_link or is_loop or cand_exists:
+                    escaped_existing = True
+                    if not has_parent_traversal:
+                        return None, True
+
+        if escaped_existing or all_escaped:
+            return None, True
+        return None, False
 
     @staticmethod
     def _schema_error_key(doc_path: Path, root_dir: Path | None = None, repo_root: Path | None = None) -> str:
@@ -1239,17 +1490,12 @@ class SpecValidator:
             for item in val:
                 self._check_dict_references(item, source_file, root_dir, report, doc_type=eff_doc_type)
         elif isinstance(val, str) and val.endswith(".adoc") and not any(ch.isspace() for ch in val):
-            spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, source_file)
-            ref_path_from_repo = repo_root / val
-            ref_path_from_spec = spec_root / val
-            ref_path_from_root = root_dir / val
-            ref_path_from_doc = source_file.parent / val
-            if not (
-                ref_path_from_repo.exists()
-                or ref_path_from_spec.exists()
-                or ref_path_from_root.exists()
-                or ref_path_from_doc.exists()
-            ):
+            resolved_cand, escaped_repo = self._resolve_contained_adoc_ref(val, source_file, root_dir)
+            if escaped_repo:
+                msg = f"Broken reference in {source_file.name}: '{val}' resolves outside repository root"
+                if msg not in report.broken_references:
+                    report.broken_references.append(msg)
+            elif resolved_cand is None:
                 report.broken_references.append(f"Broken reference in {source_file.name}: cannot locate '{val}'")
 
     def _resolve_all_source_paths(self, repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]:
@@ -1271,36 +1517,80 @@ class SpecValidator:
         if cached is not None:
             return cached
 
+        unqualified_names: set[str] = set()
+        qualified_names: set[str] = set()
+
+        if test_file.suffix.lower() == ".py":
+            tree = _parse_python_ast(source)
+            if tree is not None:
+
+                def _walk_py_stmts(stmts: list[ast.stmt], class_stack: tuple[str, ...]) -> None:
+                    for stmt in stmts:
+                        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            unqualified_names.add(stmt.name)
+                            if class_stack:
+                                full_parent = "::".join(class_stack)
+                                qualified_names.add(f"{full_parent}::{stmt.name}")
+                                qualified_names.add(f"{full_parent}/{stmt.name}")
+                                if len(class_stack) > 1:
+                                    qualified_names.add(f"{class_stack[-1]}::{stmt.name}")
+                                    qualified_names.add(f"{class_stack[-1]}/{stmt.name}")
+                            _walk_py_stmts(stmt.body, ())
+                        elif isinstance(stmt, ast.ClassDef):
+                            unqualified_names.add(stmt.name)
+                            next_stack = (*class_stack, stmt.name)
+                            _walk_py_stmts(stmt.body, next_stack)
+                        elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                            _walk_py_stmts(stmt.body, class_stack)
+                            _walk_py_stmts(stmt.orelse, class_stack)
+                        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                            _walk_py_stmts(stmt.body, class_stack)
+                        elif isinstance(stmt, (ast.Try, ast.TryStar)):
+                            _walk_py_stmts(stmt.body, class_stack)
+                            _walk_py_stmts(stmt.orelse, class_stack)
+                            _walk_py_stmts(stmt.finalbody, class_stack)
+                            for handler in stmt.handlers:
+                                _walk_py_stmts(handler.body, class_stack)
+                        elif isinstance(stmt, ast.Match):
+                            for case in stmt.cases:
+                                _walk_py_stmts(case.body, class_stack)
+                        elif not class_stack and isinstance(stmt, ast.Assign):
+                            for tgt in stmt.targets:
+                                if isinstance(tgt, ast.Name):
+                                    unqualified_names.add(tgt.id)
+                        elif not class_stack and isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                            unqualified_names.add(stmt.target.id)
+
+                _walk_py_stmts(tree.body, ())
+                if len(cls._TEST_SYMBOL_CACHE) >= 512:
+                    cls._TEST_SYMBOL_CACHE.clear()
+                cls._TEST_SYMBOL_CACHE[cache_key] = (unqualified_names, qualified_names)
+                return unqualified_names, qualified_names
+
         indexer = get_ast_indexer()
         test_funcs = indexer.list_test_functions(test_file, content=source)
         symbols = indexer.extract_symbols(test_file, content=source)
 
-        unqualified_names: set[str] = {sym.name for sym in symbols if sym.name}
-        qualified_names: set[str] = set()
+        unqualified_names.update(sym.name for sym in symbols if sym.name)
         for k in test_funcs:
-            if "::" in k or "/" in k:
+            if "::" in k or "/" in k or ("." in k and " " not in k):
                 qualified_names.add(k)
-                qualified_names.add(k.replace("/", "::"))
-                qualified_names.add(k.replace("::", "/"))
-                unqualified_names.add(k.replace("/", "::").rsplit("::", 1)[-1])
+                norm_k = k.replace("/", "::")
+                if " " not in norm_k:
+                    norm_k = norm_k.replace(".", "::")
+                qualified_names.add(norm_k)
+                qualified_names.add(norm_k.replace("::", "/"))
+                unqualified_names.add(norm_k.rsplit("::", 1)[-1])
             else:
                 unqualified_names.add(k)
         for sym in symbols:
             if sym.parent_symbol and sym.name:
                 qualified_names.add(f"{sym.parent_symbol}::{sym.name}")
                 qualified_names.add(f"{sym.parent_symbol}/{sym.name}")
-
-        if test_file.suffix.lower() == ".py":
-            with contextlib.suppress(SyntaxError, ValueError):
-                tree = _parse_python_ast(source)
-                for node in ast.walk(tree):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        unqualified_names.add(node.name)
-                    elif isinstance(node, ast.ClassDef):
-                        for item in node.body:
-                            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                                qualified_names.add(f"{node.name}::{item.name}")
-                                qualified_names.add(f"{node.name}/{item.name}")
+                if "." in sym.parent_symbol and " " not in sym.parent_symbol:
+                    norm_parent = sym.parent_symbol.replace(".", "::")
+                    qualified_names.add(f"{norm_parent}::{sym.name}")
+                    qualified_names.add(f"{norm_parent}/{sym.name}")
 
         if len(cls._TEST_SYMBOL_CACHE) >= 512:
             cls._TEST_SYMBOL_CACHE.clear()
@@ -1323,15 +1613,21 @@ class SpecValidator:
         if suffix == ".php":
             return "::".join(symbol_parts) in get_ast_indexer().list_test_functions(test_file, source)
         if suffix in AST_DIFF_EXTS:
+            from eidos.core.index.ast_preprocess import matches_bound_test_symbol
+
             unqualified_names, qualified_names = cls._extract_cached_test_symbols(test_file, raw_bytes, source)
             joined_colons = "::".join(symbol_parts)
             joined_slashes = "/".join(symbol_parts)
-            if len(symbol_parts) >= 2:
+            has_dot_qualified = " " not in joined_colons and "." in joined_colons
+            norm_colons = joined_colons.replace(".", "::") if has_dot_qualified else joined_colons
+            if len(symbol_parts) >= 2 or has_dot_qualified:
                 return bool(
                     joined_colons in qualified_names
+                    or norm_colons in qualified_names
                     or joined_slashes in qualified_names
                     or joined_colons in unqualified_names
                     or joined_slashes in unqualified_names
+                    or any(matches_bound_test_symbol(q, joined_colons, test_file.name) for q in qualified_names)
                 )
             return bool(leaf_sym in unqualified_names or leaf_sym in qualified_names)
 

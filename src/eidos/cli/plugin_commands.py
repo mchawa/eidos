@@ -19,7 +19,9 @@ from eidos.cli._shared import (
     resolve_cli_repo_root,
 )
 from eidos.core.workspace.config import EidosConfig
+from eidos.core.workspace.project import _safe_resolve_or_none
 from eidos.plugin.installer import (
+    _validate_plugin_project_dir_not_symlink,
     install_plugin,
     list_supported_targets,
     locate_plugin_bundle,
@@ -42,19 +44,28 @@ plugin_app = typer.Typer(
 
 def _resolve_plugin_project_dir(project_dir: Path | None) -> Path | None:
     """Resolve effective project_dir from subcommand --project-dir or global root -p/--path (normalizing trailing eidos/)."""
-    if project_dir is not None:
-        return project_dir
-    global_path = get_global_cli_path()
-    if global_path is None:
+    target = project_dir if project_dir is not None else get_global_cli_path()
+    if target is None:
         return None
-    if global_path.name == "eidos" and not _is_repo_named_eidos(global_path.resolve()):
-        return global_path.parent if str(global_path.parent) != "" else Path(".")
-    return global_path
+    if target.name == "eidos" and not target.is_symlink():
+        resolved = _safe_resolve_or_none(target)
+        if resolved is not None and not _is_repo_named_eidos(resolved):
+            return target.parent if str(target.parent) != "" else Path(".")
+    return target
 
 
 def _load_plugin_repo_config(project_dir: Path | None) -> EidosConfig:
     if project_dir is not None:
-        base = project_dir.resolve()
+        try:
+            _validate_plugin_project_dir_not_symlink(project_dir)
+        except FileExistsError as exc:
+            fail_cli(str(exc), label="✗ Error")
+        base = _safe_resolve_or_none(project_dir)
+        if base is None:
+            fail_cli(
+                f"Project directory '{project_dir}' cannot be resolved safely (possible symlink loop).",
+                label="✗ Error",
+            )
         if base.name == "eidos" and not _is_repo_named_eidos(base):
             cfg_eidos = base
             cfg_root = base.parent
@@ -62,7 +73,18 @@ def _load_plugin_repo_config(project_dir: Path | None) -> EidosConfig:
             cfg_eidos = base / "eidos"
             cfg_root = base
     else:
-        cfg_eidos = resolve_cli_eidos_dir(None).resolve()
+        raw_eidos = resolve_cli_eidos_dir(None)
+        if raw_eidos.is_symlink():
+            fail_cli(
+                f"Specifications directory '{raw_eidos}' is a symlink; refusing to operate through symlink.",
+                label="✗ Error",
+            )
+        cfg_eidos = _safe_resolve_or_none(raw_eidos)
+        if cfg_eidos is None:
+            fail_cli(
+                f"Specifications directory '{raw_eidos}' cannot be resolved safely (possible symlink loop).",
+                label="✗ Error",
+            )
         cfg_root = resolve_cli_repo_root(cfg_eidos, fallback_start=Path.cwd())
     return load_cli_repo_config(cfg_eidos, repo_root=cfg_root)
 

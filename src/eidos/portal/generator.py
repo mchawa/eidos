@@ -299,21 +299,34 @@ def _extract_exploration_fields(
 
     if not exit_criteria:
         criteria_items: list[str] = []
-        # Inline bullet form: `* *Exit Criteria*: ...` possibly followed by nested `** ...` bullets
+        # Inline bullet or unbulleted bold header form: `* *Exit Criteria*: ...`, `**Exit Criteria**:`, etc.
         m_inline_ec = re.search(
-            r"^[ \t]*\*?[ \t]*\*Exit Criteria:?\*:?[ \t]*(.*)((?:\n[ \t]*\*{2,}[ \t]+.+|\n[ \t]+[-*][ \t]+.+)*)",
+            r"^[ \t]*((?:\*+|[-])[ \t]+)?\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*(.*)",
             prose_body,
             re.MULTILINE | re.IGNORECASE,
         )
         if m_inline_ec:
-            inline_head = " ".join(m_inline_ec.group(1).split()).strip()
-            nested_block = m_inline_ec.group(2) or ""
-            for line in nested_block.splitlines():
-                m_sub = re.match(r"^[ \t]*(?:\*+|[-.])[ \t]+(.+)$", line)
-                if m_sub:
-                    cleaned = " ".join(m_sub.group(1).split()).strip()
-                    if cleaned:
-                        criteria_items.append(cleaned)
+            header_was_bulleted = bool(m_inline_ec.group(1))
+            inline_head = " ".join(m_inline_ec.group(2).split()).strip()
+            rem = prose_body[m_inline_ec.end() :]
+            if rem.startswith("\n"):
+                rem = rem[1:]
+            for line in rem.splitlines():
+                if not line.strip():
+                    if not header_was_bulleted and not inline_head and not criteria_items:
+                        continue
+                    break
+                if header_was_bulleted:
+                    m_sub = re.match(r"^(?:[ \t]*\*{2,}|[ \t]+[-*])[ \t]+(.+)$", line)
+                else:
+                    if re.match(r"^[ \t]*[-*][ \t]+\*{1,2}[^*]+(?::\*{1,2}|\*{1,2}[ \t]*:)", line):
+                        break
+                    m_sub = re.match(r"^[ \t]*(?:\*+|[-])[ \t]+(.+)$", line)
+                if not m_sub:
+                    break
+                cleaned = " ".join(m_sub.group(1).split()).strip()
+                if cleaned:
+                    criteria_items.append(cleaned)
             if inline_head and not criteria_items:
                 criteria_items.append(inline_head)
 
@@ -359,7 +372,7 @@ def _extract_exploration_fields(
 
     if not explicit_rec:
         m_rec_inline = re.search(
-            r"^[ \t]*(?:\*+[ \t]+)?\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*([^\n]+)",
+            r"^[ \t]*(?:(?:\*+|[-])[ \t]+)?\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*([^\n]+)",
             prose_body,
             re.MULTILINE | re.IGNORECASE,
         )
@@ -503,13 +516,14 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     contracts: list[dict[str, Any]] = []
     for ct in raw_contracts:
         fm = ct["frontmatter"]
+        ct_path = str(ct.get("path") or "") or None
         contracts.append(
             {
                 "id": ct["id"],
                 "title": ct["title"],
                 "protocol": fm.get("protocol", "cli_args"),
                 "custom_protocol": str(fm.get("custom_protocol")).strip() if fm.get("custom_protocol") else None,
-                "container": _resolve_ref_id(fm.get("container", "N/A")) or "N/A",
+                "container": _resolve_ref_id(fm.get("container", "N/A"), source_file_path=ct_path) or "N/A",
                 "specification_file": fm.get("specification_file", "N/A"),
                 "description": ct["body"],
             }
@@ -523,7 +537,8 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     components_by_container: dict[str, list[dict[str, Any]]] = {}
     for pc in raw_components:
         p_fm = pc.get("frontmatter", {})
-        target_cnt = comp_to_cnt.get(pc["id"]) or _resolve_ref_id(p_fm.get("container", ""))
+        pc_path = str(pc.get("path") or "") or None
+        target_cnt = comp_to_cnt.get(pc["id"]) or _resolve_ref_id(p_fm.get("container", ""), source_file_path=pc_path)
         comp_resp = extract_asciidoc_section_summary(pc.get("body", ""), r"^Responsibility$")
         comp_item_dict = {
             "id": pc["id"],
@@ -532,7 +547,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "source_path": p_fm.get("source_path", ""),
             "file_path": pc.get("path", ""),
             "spec_path": pc.get("path", ""),
-            "domain": p_fm.get("domain", ""),
+            "domain": _resolve_ref_id(p_fm.get("domain", ""), source_file_path=pc_path) if p_fm.get("domain") else "",
             "dependencies": list(ast_consumes_by_comp.get(pc["id"], [])),
             "consumes_components": list(ast_consumes_by_comp.get(pc["id"], [])),
             "invariants": p_fm.get("invariants", []),
@@ -546,6 +561,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     components: list[dict[str, Any]] = []
     for c in raw_containers:
         fm = c["frontmatter"]
+        c_path = str(c.get("path") or "") or None
         raw_src = fm.get("source_path", "N/A")
         src_path_str = ", ".join(str(p) for p in raw_src) if isinstance(raw_src, list) else str(raw_src)
 
@@ -564,7 +580,10 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         if isinstance(raw_ctrs, dict):
             for ck, cv in raw_ctrs.items():
                 if ck in ("provides", "consumes") and isinstance(cv, list):
-                    norm_ctrs[ck] = [_resolve_ref_id(str(item)) if isinstance(item, str) else item for item in cv]
+                    norm_ctrs[ck] = [
+                        _resolve_ref_id(str(item), source_file_path=c_path) if isinstance(item, str) else item
+                        for item in cv
+                    ]
                 else:
                     norm_ctrs[ck] = cv
 
@@ -574,7 +593,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "container_type": fm.get("container_type", "library"),
             "runtime": fm.get("runtime", "N/A"),
             "source_path": src_path_str,
-            "domain": _resolve_ref_id(fm.get("domain", "N/A")) or "N/A",
+            "domain": _resolve_ref_id(fm.get("domain", "N/A"), source_file_path=c_path) or "N/A",
             "responsibility": resp,
             "summary": resp,
             "internal_components": internal_components,
@@ -612,18 +631,23 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     for s in specs_by_type.get("product/capability", []):
         c = dict(s["frontmatter"])
         c["id"] = str(c.get("id") or s.get("id") or "")
+        s_path = str(s.get("path") or "") or None
         if isinstance(c.get("domain"), str) and c["domain"].strip():
-            c["domain"] = _resolve_ref_id(c["domain"]) or c["domain"]
+            c["domain"] = _resolve_ref_id(c["domain"], source_file_path=s_path) or c["domain"]
         if isinstance(c.get("business"), dict):
             biz = dict(c["business"])
             if isinstance(biz.get("policies"), list):
                 biz["policies"] = [
-                    (_resolve_ref_id(str(p_ref)) or str(p_ref)) if isinstance(p_ref, str) else p_ref
+                    (_resolve_ref_id(str(p_ref), source_file_path=s_path) or str(p_ref))
+                    if isinstance(p_ref, str)
+                    else p_ref
                     for p_ref in biz["policies"]
                 ]
             if isinstance(biz.get("personas"), list):
                 biz["personas"] = [
-                    (_resolve_ref_id(str(per_ref)) or str(per_ref)) if isinstance(per_ref, str) else per_ref
+                    (_resolve_ref_id(str(per_ref), source_file_path=s_path) or str(per_ref))
+                    if isinstance(per_ref, str)
+                    else per_ref
                     for per_ref in biz["personas"]
                 ]
             c["business"] = biz
@@ -737,6 +761,8 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         )
     for pol in policies:
         _append_decisions(pol.get("decisions", []), pol.get("id", "POL"), "policy")
+    for per in personas:
+        _append_decisions(per.get("decisions", []), per.get("id", "PER"), "persona")
     for spec_type, src_label in (
         ("tech/contract", "contract"),
         ("design/system", "design_system"),
@@ -835,13 +861,18 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             fm.get("status") if fm.get("status") in ("adopted", "discarded", "pivoted") else ""
         )
 
+        exp_rel_path = str(exp.get("path") or "")
         raw_res_deltas = decision_dict.get("resulting_deltas") or []
         if isinstance(raw_res_deltas, str):
-            resulting_deltas = [raw_res_deltas]
+            raw_delta_refs = [raw_res_deltas] if raw_res_deltas.strip() else []
         elif isinstance(raw_res_deltas, list):
-            resulting_deltas = [str(d) for d in raw_res_deltas if d]
+            raw_delta_refs = [str(d) for d in raw_res_deltas if d]
         else:
-            resulting_deltas = []
+            raw_delta_refs = []
+        resulting_deltas: list[str] = []
+        for raw_d in raw_delta_refs:
+            resolved_d = _resolve_ref_id(raw_d, source_file_path=exp_rel_path) or str(raw_d).strip()
+            _add_unique(resulting_deltas, resolved_d)
 
         exit_criteria, findings, recommendation = _extract_exploration_fields(
             fm=fm,
@@ -1098,9 +1129,12 @@ def _extract_design_systems(
 ) -> dict[str, list[dict[str, Any]]]:
     """Scan and parse multi-design systems, W3C tokens.json, UI components, clients, flows, and screens."""
 
-    def _res(val: Any) -> str:
+    def _res(val: Any, source_file_path: str | None = None) -> str:
         if resolve_ref is not None:
-            return str(resolve_ref(val))
+            try:
+                return str(resolve_ref(val, source_file_path=source_file_path))
+            except TypeError:
+                return str(resolve_ref(val))
         return str(val or "").strip()
 
     # Reverse-map capabilities and clients from persisted knowledge graph edges
@@ -1209,9 +1243,21 @@ def _extract_design_systems(
     for clt in specs_by_type.get("design/client", []):
         fm = clt["frontmatter"]
         clt_id = clt["id"]
-        ds_ref = _res(fm.get("design_system", default_ds_id)) or default_ds_id
+        clt_path = str(clt.get("path") or "") or None
+        ds_ref = _res(fm.get("design_system", default_ds_id), source_file_path=clt_path) or default_ds_id
         clt_to_ds[clt_id] = ds_ref
         ds_to_client.setdefault(ds_ref, clt_id)
+
+        raw_clt_screens = fm.get("screens", []) or []
+        resolved_clt_screens = [
+            (_res(ref, source_file_path=clt_path) or str(ref).strip()) if isinstance(ref, str) else ref
+            for ref in (raw_clt_screens if isinstance(raw_clt_screens, list) else [])
+        ]
+        raw_clt_flows = fm.get("flows", []) or []
+        resolved_clt_flows = [
+            (_res(ref, source_file_path=clt_path) or str(ref).strip()) if isinstance(ref, str) else ref
+            for ref in (raw_clt_flows if isinstance(raw_clt_flows, list) else [])
+        ]
 
         clients.append(
             {
@@ -1219,10 +1265,10 @@ def _extract_design_systems(
                 "title": clt["title"],
                 "platform": fm.get("platform", "web"),
                 "design_system": ds_ref,
-                "container": _res(fm.get("container", "N/A")) or "N/A",
+                "container": _res(fm.get("container", "N/A"), source_file_path=clt_path) or "N/A",
                 "capabilities": clt_to_caps.get(clt_id, []),
-                "screens": fm.get("screens", []) or [],
-                "flows": fm.get("flows", []) or [],
+                "screens": resolved_clt_screens,
+                "flows": resolved_clt_flows,
                 "body": clt["body"],
             }
         )
@@ -1233,26 +1279,53 @@ def _extract_design_systems(
 
     clients_by_id: dict[str, str] = {c["id"]: str(c.get("title") or c["id"]) for c in clients if c.get("id")}
     screens_by_id: dict[str, str] = {}
+    screen_stem_counts: dict[str, int] = {}
+    screen_stem_titles: dict[str, str] = {}
     for scr in specs_by_type.get("design/screen", []):
         stitle = str(scr.get("title") or scr["id"])
         screens_by_id[scr["id"]] = stitle
-        spath = str(scr.get("path") or "")
+        spath = str(scr.get("path") or "").replace("\\", "/")
+        while spath.startswith("./"):
+            spath = spath[2:]
         if spath:
             screens_by_id[spath] = stitle
-            screens_by_id[Path(spath).stem] = stitle
+            if spath.startswith("eidos/"):
+                screens_by_id[spath[6:]] = stitle
+            stem = Path(spath).stem
+            if stem:
+                screen_stem_counts[stem] = screen_stem_counts.get(stem, 0) + 1
+                screen_stem_titles[stem] = stitle
+    for stem, cnt in screen_stem_counts.items():
+        if cnt == 1 and stem not in screens_by_id:
+            screens_by_id[stem] = screen_stem_titles[stem]
 
     # Flows
     flows: list[dict[str, Any]] = []
     for fl in specs_by_type.get("design/flow", []):
         fm = fl["frontmatter"]
         fl_id = fl["id"]
+        fl_path = str(fl.get("path") or "") or None
         flow_type = fm.get("flow_type", "client_internal")
-        steps = fm.get("steps", [])
+        raw_steps = fm.get("steps", [])
+        steps: list[Any] = []
+        for st in raw_steps if isinstance(raw_steps, list) else []:
+            if isinstance(st, dict):
+                st_copy = dict(st)
+                raw_scr = st_copy.get("screen")
+                if isinstance(raw_scr, str) and raw_scr.strip():
+                    st_copy["screen"] = _res(raw_scr, source_file_path=fl_path) or raw_scr.strip()
+                raw_clt = st_copy.get("client")
+                if isinstance(raw_clt, str) and raw_clt.strip():
+                    st_copy["client"] = _res(raw_clt, source_file_path=fl_path) or raw_clt.strip()
+                steps.append(st_copy)
+            else:
+                steps.append(st)
         body = fl.get("body", "")
+        mermaid_steps = [s for s in steps if isinstance(s, dict)]
         mermaid = _extract_or_generate_flow_mermaid(
             fl_id,
             flow_type,
-            steps,
+            mermaid_steps,
             body,
             clients_by_id=clients_by_id,
             screens_by_id=screens_by_id,
@@ -1277,11 +1350,13 @@ def _extract_design_systems(
     ui_components: list[dict[str, Any]] = []
     for uic in specs_by_type.get("design/ui-component", []):
         fm = uic["frontmatter"]
+        uic_path = str(uic.get("path") or "") or None
         ui_components.append(
             {
                 "id": uic["id"],
                 "title": uic["title"],
-                "design_system": _res(fm.get("design_system", default_ds_id)) or default_ds_id,
+                "design_system": _res(fm.get("design_system", default_ds_id), source_file_path=uic_path)
+                or default_ds_id,
                 "category": fm.get("category", "layouts"),
                 "status": fm.get("status", "active"),
                 "variants": fm.get("variants", []),

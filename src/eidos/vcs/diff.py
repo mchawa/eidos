@@ -572,14 +572,26 @@ def collect_polyglot_test_files(
     *,
     eidos_dir: Path | None = None,
     repo_config: EidosConfig | None = None,
+    git_repo_root: Path | None = None,
+    source_ref: str | None = None,
 ) -> dict[str, str]:
     """Scan the repository for test files across Python, TS/JS, Go, Rust, Java/Kotlin, and .NET/C#."""
     all_tests_content: dict[str, str] = {}
-    for rel, file_path in discover_polyglot_test_files(
+    discovered = discover_polyglot_test_files(
         repo_root,
         eidos_dir=eidos_dir,
         repo_config=repo_config,
-    ).items():
+    )
+    if discovered and (git_repo_root is not None or source_ref is not None):
+        ignored_attrs = is_generated_or_vendored(
+            repo_root,
+            list(discovered.keys()),
+            git_repo_root=git_repo_root,
+            source_ref=source_ref,
+        )
+        if ignored_attrs:
+            discovered = {rel: fp for rel, fp in discovered.items() if rel not in ignored_attrs}
+    for rel, file_path in discovered.items():
         with contextlib.suppress(OSError):
             all_tests_content[rel] = file_path.read_text(encoding="utf-8", errors="replace")
     return all_tests_content
@@ -692,8 +704,8 @@ def classify_changed_files(
         list(package_paths) if package_paths is not None else _discover_container_package_paths(resolved_eidos)
     )
 
-    candidate_code_paths: list[str] = []
-    parsed_files: list[tuple[str, Path, Path, list[str], bool, list[str], bool, bool, bool, bool]] = []
+    candidate_attr_paths: list[str] = []
+    parsed_files: list[tuple[str, Path, Path, list[str], bool, list[str], bool, bool, bool, bool, bool, bool]] = []
     for f_str in files:
         norm_f_str = f_str.replace("\\", "/")
         f = Path(norm_f_str)
@@ -717,9 +729,11 @@ def classify_changed_files(
         )
         is_eidos_spec = is_in_eidos and not is_repo_config and sfx in {".adoc", ".json", ".yaml", ".yml"}
         is_ws_excluded = bool(ws_exclude and not is_in_eidos and is_excluded_by_config(rel_str_norm, ws_exclude))
+        is_std_excluded = any(skip in STANDARD_EXCLUDED_DIRS for skip in parts[:-1])
+        is_drift_ignored = bool(ignore_paths and is_excluded_by_config(rel_str_norm, ignore_paths))
         is_test = (
             False
-            if is_ws_excluded
+            if (is_eidos_ignored or is_eidos_spec or is_ws_excluded or is_std_excluded)
             else is_polyglot_test_file(
                 rel_f,
                 repo_root=effective_root,
@@ -730,35 +744,58 @@ def classify_changed_files(
         )
         is_doc = sfx in {".md", ".rst"} or (bool(parts and parts[0] == "docs") and sfx in _DOCS_STATIC_EXTENSIONS)
         parsed_files.append(
-            (f_str, f, rel_f, parts, is_in_eidos, sub_parts, is_repo_config, is_ws_excluded, is_test, is_doc)
+            (
+                f_str,
+                f,
+                rel_f,
+                parts,
+                is_in_eidos,
+                sub_parts,
+                is_repo_config,
+                is_ws_excluded,
+                is_std_excluded,
+                is_drift_ignored,
+                is_test,
+                is_doc,
+            )
         )
 
         if (
             not is_eidos_ignored
             and not is_eidos_spec
             and not is_ws_excluded
-            and not is_test
-            and not is_doc
-            and sfx in code_extensions
-            and not any(skip in STANDARD_EXCLUDED_DIRS for skip in parts[:-1])
-            and not (ignore_paths and is_excluded_by_config(rel_str_norm, ignore_paths))
+            and not is_std_excluded
+            and (is_test or (not is_doc and not is_drift_ignored and sfx in code_extensions))
         ):
-            candidate_code_paths.append(rel_str_norm)
+            candidate_attr_paths.append(rel_str_norm)
 
-    if candidate_code_paths:
+    if candidate_attr_paths:
         if git_repo_root is not None or source_ref is not None:
             vendored_paths = is_generated_or_vendored(
                 effective_root,
-                candidate_code_paths,
+                candidate_attr_paths,
                 git_repo_root=git_repo_root,
                 source_ref=source_ref,
             )
         else:
-            vendored_paths = is_generated_or_vendored(effective_root, candidate_code_paths)
+            vendored_paths = is_generated_or_vendored(effective_root, candidate_attr_paths)
     else:
         vendored_paths = set()
 
-    for f_str, f, rel_f, parts, is_in_eidos, sub_parts, is_repo_config, is_ws_excluded, is_test, is_doc in parsed_files:
+    for (
+        f_str,
+        f,
+        rel_f,
+        _parts,
+        is_in_eidos,
+        sub_parts,
+        is_repo_config,
+        is_ws_excluded,
+        is_std_excluded,
+        is_drift_ignored,
+        is_test,
+        is_doc,
+    ) in parsed_files:
         sfx = f.suffix.lower()
         if is_repo_config or f.name == ".gitkeep" or (is_in_eidos and any(p.startswith(".") for p in sub_parts)):
             classification.other_files.append(f_str)
@@ -777,22 +814,21 @@ def classify_changed_files(
             classification.other_files.append(f_str)
             continue
 
+        rel_str_norm = str(rel_f).replace("\\", "/")
+        is_vendored = rel_str_norm in vendored_paths or str(rel_f) in vendored_paths
+
         if is_test:
-            classification.test_files.append(f_str)
+            if is_std_excluded or is_vendored:
+                classification.other_files.append(f_str)
+            else:
+                classification.test_files.append(f_str)
             continue
 
         if is_doc:
             classification.doc_files.append(f_str)
             continue
 
-        rel_str_norm = str(rel_f).replace("\\", "/")
-        if (
-            sfx in code_extensions
-            and not any(skip in STANDARD_EXCLUDED_DIRS for skip in parts[:-1])
-            and not (ignore_paths and is_excluded_by_config(rel_str_norm, ignore_paths))
-            and rel_str_norm not in vendored_paths
-            and str(rel_f) not in vendored_paths
-        ):
+        if sfx in code_extensions and not is_std_excluded and not is_drift_ignored and not is_vendored:
             classification.code_files.append(f_str)
             continue
 
@@ -809,14 +845,16 @@ def map_code_to_components(
         return []
 
     from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.traversal import resolve_symbol_or_path_in_db
 
     idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
     components = idx.get_components()
+    conn = idx._get_connection()
     comp_by_id = {str(c.get("id") or ""): c for c in components if c.get("id")}
 
     mappings: list[tuple[str, str, str]] = []
     for cf in code_files:
-        matches = idx.resolve_symbol_or_path(cf)
+        matches = resolve_symbol_or_path_in_db(conn, cf)
         c4_matches = [m for m in matches if m.get("type") in ("tech/container", "tech/component")]
         c4_matches = [
             m for m in c4_matches if is_active_entity_status((m.get("data") or {}).get("status", "active"))

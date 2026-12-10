@@ -30,7 +30,13 @@ from eidos.core.index.storage import (
 )
 from eidos.core.index.traversal import execute_k_hop_traversal
 from eidos.core.workspace.config import DEFAULT_CONFIG, load_repo_config_with_errors
-from eidos.core.workspace.project import is_polyglot_test_file, normalize_rel_path, parse_test_binding
+from eidos.core.workspace.project import (
+    discover_nested_subproject_prefixes,
+    is_polyglot_test_file,
+    is_test_binding_path_allowed,
+    normalize_rel_path,
+    parse_test_binding,
+)
 
 TIER_DIRECT_INVARIANT = "direct_invariant"
 TIER_AST_TEST_CONSUMER = "ast_test_consumer"
@@ -126,6 +132,18 @@ def compute_affected_tests(
         if cfg_errs:
             eff_cfg = DEFAULT_CONFIG
     ws_exclude = tuple(eff_cfg.workspace.exclude) if eff_cfg is not None else ()
+    nested_prefixes = discover_nested_subproject_prefixes(root_res, repo_config=eff_cfg)
+
+    def _is_allowed_binding(tb_file: str) -> bool:
+        allowed, _ = is_test_binding_path_allowed(
+            tb_file,
+            root_res,
+            eidos_dir=eidos_res,
+            repo_config=eff_cfg,
+            nested_prefixes=nested_prefixes,
+        )
+        return allowed
+
     try:
         eidos_prefix = eidos_res.relative_to(root_res).as_posix().strip("/")
     except ValueError:
@@ -227,13 +245,14 @@ def compute_affected_tests(
             parsed_bindings: list[tuple[str, str, str | None]] = []
             primary = _normalize_test_binding(idata.get("test_binding"))
             if primary is not None:
-                parsed_bindings.append(primary)
+                if _is_allowed_binding(primary[1]):
+                    parsed_bindings.append(primary)
             else:
                 raw_matching = idata.get("matching_tests")
                 if isinstance(raw_matching, list):
                     for mt in raw_matching:
                         pm = _normalize_test_binding(mt)
-                        if pm is not None and pm not in parsed_bindings:
+                        if pm is not None and _is_allowed_binding(pm[1]) and pm not in parsed_bindings:
                             parsed_bindings.append(pm)
             if not parsed_bindings:
                 continue
@@ -326,14 +345,14 @@ def compute_affected_tests(
             repo_config=eff_cfg,
         )
         if is_test:
-            # Exclude deleted test files so formatters never emit nonexistent runnable targets
-            if cf in indexed_test_files or (root_res / cf).is_file():
+            # Exclude deleted, excluded, or nested-subproject test files so formatters never emit forbidden targets
+            if (cf in indexed_test_files or (root_res / cf).is_file()) and _is_allowed_binding(cf):
                 changed_test_files.append(cf)
             continue
         changed_source_files.append(cf)
-        owner = resolver.resolve(cf)
-        if owner and owner in active_entities:
-            direct_seed_entities.setdefault(owner, set()).add(cf)
+        for owner in resolver.owners(cf):
+            if owner and owner in active_entities:
+                direct_seed_entities.setdefault(owner, set()).add(cf)
 
     # --- Tier 1: direct_invariant ---
     direct_entity_triggers: dict[str, set[str]] = {}
@@ -409,16 +428,24 @@ def compute_affected_tests(
                 """
             ).fetchall():
                 fp = normalize_rel_path(str(row["file_path"] or ""))
-                sym_low = str(row["symbol"] or "").strip().lower()
+                raw_sym = str(row["symbol"] or "").strip()
                 parent_sym = str(row["parent_symbol"] or "").strip()
-                if not fp or not sym_low or len(sym_low) < 3:
+                if not fp or not raw_sym:
                     continue
-                if fp in changed_set:
-                    sym_to_changed_files.setdefault(sym_low, set()).add(fp)
-                    if not parent_sym:
-                        sym_has_toplevel_in_changed.add(sym_low)
-                else:
-                    sym_to_other_files.setdefault(sym_low, set()).add(fp)
+                sym_keys = [raw_sym.lower()]
+                if "\\" in raw_sym:
+                    leaf_low = raw_sym.rsplit("\\", 1)[-1].strip().lower()
+                    if leaf_low and leaf_low not in sym_keys:
+                        sym_keys.append(leaf_low)
+                for sym_low in sym_keys:
+                    if len(sym_low) < 3:
+                        continue
+                    if fp in changed_set:
+                        sym_to_changed_files.setdefault(sym_low, set()).add(fp)
+                        if not parent_sym:
+                            sym_has_toplevel_in_changed.add(sym_low)
+                    else:
+                        sym_to_other_files.setdefault(sym_low, set()).add(fp)
         except sqlite3.OperationalError:
             sym_to_changed_files = {}
 
@@ -434,8 +461,8 @@ def compute_affected_tests(
                     ).fetchall():
                         tf = normalize_rel_path(str(r["source_file"] or ""))
                         raw_sym = str(r["referenced_symbol"] or "").strip()
-                        sym_low = raw_sym.lower()
-                        if not tf or not raw_sym:
+                        sym_low = raw_sym.lstrip("\\").lower()
+                        if not tf or not sym_low:
                             continue
                         defining_files = sym_to_changed_files.get(sym_low, set())
                         is_unique_toplevel = (
@@ -511,10 +538,11 @@ def compute_affected_tests(
             sib_file = normalize_rel_path(str(sib.get("file") or ""))
             if not sib_file or sib_file in seen_changed:
                 continue
-            # Step 2a: direct INV-* bindings on sibling's owning entity
-            sib_owner = resolver.resolve(sib_file)
-            if sib_owner and sib_owner in active_entities:
-                for gov_eid in sorted(_expand_owner_governance_entities({sib_owner})):
+            # Step 2a: direct INV-* bindings on all active owning entities of sibling (including co-located owners)
+            sib_owners = [o for o in resolver.owners(sib_file) if o and o in active_entities]
+            sib_owner = sib_owners[0] if sib_owners else resolver.resolve(sib_file)
+            for owner_id in sib_owners:
+                for gov_eid in sorted(_expand_owner_governance_entities({owner_id})):
                     for inv_id in sorted(entity_to_invs.get(gov_eid, ())):
                         for target, fp, tname in inv_bindings_by_id.get(inv_id, ()):
                             _add_record(

@@ -1,5 +1,7 @@
 """Core domain models for Eidos specifications."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,31 +95,85 @@ def _prefixed_entity_tuple(pfx: str, token: str) -> tuple[str, str, str]:
     return pfx, ENTITY_PREFIX_REGISTRY[pfx][1], token if token.startswith(pfx) else f"{pfx}{token}"
 
 
+_RECOGNIZED_SUBDIR_HEADS: frozenset[str] = frozenset(
+    {
+        "systems",
+        "clients",
+        "flows",
+        "screens",
+        "components",
+        "containers",
+        "contracts",
+        "capabilities",
+    }
+)
+
+
+def _infer_design_subdir(
+    segments: list[str],
+    stem_upper: str,
+    parent_upper: str,
+) -> tuple[str, str, str] | None:
+    """Infer design entity tuple anchored on the first child directory under ``design/``."""
+    if not segments:
+        return None
+    head = segments[0]
+    rest = segments[1:]
+    if head == "systems":
+        if "components" in rest[1:] or (rest == ["components"] and stem_upper != "SYSTEM"):
+            return _prefixed_entity_tuple("UIC-", stem_upper)
+        ds_tok = parent_upper if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS" else stem_upper
+        return _prefixed_entity_tuple("DS-", ds_tok)
+    if head == "clients":
+        if "screens" in rest[1:] or (rest == ["screens"] and stem_upper != "CLIENT"):
+            return _prefixed_entity_tuple("SCR-", stem_upper)
+        if "flows" in rest[1:] or (rest == ["flows"] and stem_upper != "CLIENT"):
+            return _prefixed_entity_tuple("FLOW-", stem_upper)
+        clt_tok = parent_upper if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS" else stem_upper
+        return _prefixed_entity_tuple("CLT-", clt_tok)
+    if head == "flows":
+        return _prefixed_entity_tuple("FLOW-", stem_upper)
+    if head == "screens":
+        return _prefixed_entity_tuple("SCR-", stem_upper)
+    return None
+
+
+def _infer_architecture_subdir(
+    segments: list[str],
+    stem_upper: str,
+) -> tuple[str, str, str] | None:
+    """Infer architecture entity tuple anchored on the first child directory under ``architecture/``."""
+    if not segments:
+        return None
+    head = segments[0]
+    if head == "components":
+        return _prefixed_entity_tuple("CMP-", stem_upper)
+    if head == "containers":
+        return _prefixed_entity_tuple("CNT-", stem_upper)
+    if head == "contracts":
+        return _prefixed_entity_tuple("CTR-", stem_upper)
+    return None
+
+
 def _infer_from_subdir_segments(
     segments: list[str],
     stem_upper: str,
     parent_upper: str,
 ) -> tuple[str, str, str] | None:
     """Infer ``(prefix, doc_type, inferred_entity_id)`` from normalized spec subdirectory segments."""
-    if "systems" in segments and "components" in segments:
-        return _prefixed_entity_tuple("UIC-", stem_upper)
-    if "systems" in segments:
-        ds_tok = parent_upper if stem_upper == "SYSTEM" and parent_upper and parent_upper != "SYSTEMS" else stem_upper
-        return _prefixed_entity_tuple("DS-", ds_tok)
-    if "screens" in segments:
-        return _prefixed_entity_tuple("SCR-", stem_upper)
-    if "flows" in segments:
-        return _prefixed_entity_tuple("FLOW-", stem_upper)
-    if "clients" in segments:
-        clt_tok = parent_upper if stem_upper == "CLIENT" and parent_upper and parent_upper != "CLIENTS" else stem_upper
-        return _prefixed_entity_tuple("CLT-", clt_tok)
-    if "components" in segments:
-        return _prefixed_entity_tuple("CMP-", stem_upper)
-    if "containers" in segments:
-        return _prefixed_entity_tuple("CNT-", stem_upper)
-    if "contracts" in segments:
-        return _prefixed_entity_tuple("CTR-", stem_upper)
-    if "capabilities" in segments:
+    if not segments:
+        return None
+    start_idx = next((idx for idx, seg in enumerate(segments) if seg in _RECOGNIZED_SUBDIR_HEADS), -1)
+    if start_idx == -1:
+        return None
+    anchored = segments[start_idx:]
+    design_hit = _infer_design_subdir(anchored, stem_upper, parent_upper)
+    if design_hit is not None:
+        return design_hit
+    arch_hit = _infer_architecture_subdir(anchored, stem_upper)
+    if arch_hit is not None:
+        return arch_hit
+    if anchored[0] == "capabilities":
         return _prefixed_entity_tuple("CAP-", stem_upper)
     return None
 
@@ -175,7 +231,7 @@ def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | 
         spec_parts = raw_parts
         if len(spec_parts) > 1 and spec_parts[0].lower() not in _TOP_SPEC_SECTION_DIRS:
             for idx in range(len(spec_parts) - 2, -1, -1):
-                if idx > 0 and spec_parts[idx - 1].lower() in ("domains", "systems", "clients", "memory"):
+                if idx > 0 and spec_parts[idx - 1].lower() in _SPEC_SLUG_PARENT_DIRS:
                     continue
                 if spec_parts[idx].lower() in _TOP_SPEC_SECTION_DIRS:
                     spec_parts = spec_parts[idx:]
@@ -195,23 +251,22 @@ def infer_entity_type_from_path(rel_path: str | Path) -> tuple[str, str, str] | 
         if direct_pfx is not None:
             return _prefixed_entity_tuple(direct_pfx, stem_upper)
         if top == "domains":
-            if "capabilities" in sub:
+            if "capabilities" in sub[1:] or (sub == ["capabilities"] and stem_upper != "DOMAIN"):
                 return _prefixed_entity_tuple("CAP-", stem_upper)
             dom_tok = (
                 parent_upper if stem_upper == "DOMAIN" and parent_upper and parent_upper != "DOMAINS" else stem_upper
             )
             return _prefixed_entity_tuple("DOM-", dom_tok)
         if top == "architecture":
-            return _infer_from_subdir_segments(sub, stem_upper, parent_upper) or _prefixed_entity_tuple(
-                "ARCH-", stem_upper
-            )
-        sub_hit = _infer_from_subdir_segments(sub if top == "design" else dir_parts, stem_upper, parent_upper)
-        if sub_hit is not None:
-            return sub_hit
+            return _infer_architecture_subdir(sub, stem_upper) or _prefixed_entity_tuple("ARCH-", stem_upper)
         if top == "design":
-            fallback_hit = _infer_from_subdir_segments(dir_parts, stem_upper, parent_upper)
-            if fallback_hit is not None:
-                return fallback_hit
+            design_hit = _infer_design_subdir(sub, stem_upper, parent_upper)
+            if design_hit is not None:
+                return design_hit
+        else:
+            sub_hit = _infer_from_subdir_segments(dir_parts, stem_upper, parent_upper)
+            if sub_hit is not None:
+                return sub_hit
 
     if stem_upper == "SYSTEM":
         return ("SYS-", "product/system", "SYS-SYSTEM")

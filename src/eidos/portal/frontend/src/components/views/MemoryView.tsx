@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
 import { MemoryFreshnessIcon } from "@/components/ui/EntityMemoriesStrip";
 import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
+import { getSpecPathById } from "@/lib/specChunks";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   formatDisplayTitle,
@@ -131,10 +132,15 @@ export function MemoryView({
     }
   }, [initialSelectedId, initialSelectedNonce]);
 
-  const selectedMem = React.useMemo(
-    () => (selectedMemId ? rawMemories.find((m) => m.id === selectedMemId) || null : null),
-    [rawMemories, selectedMemId]
-  );
+  const selectedMem = React.useMemo(() => {
+    if (!selectedMemId) return null;
+    const targetUpper = selectedMemId.toUpperCase();
+    return (
+      rawMemories.find((m) => m.id === selectedMemId) ??
+      rawMemories.find((m) => Boolean(m.id) && m.id.toUpperCase() === targetUpper) ??
+      null
+    );
+  }, [rawMemories, selectedMemId]);
 
   const openMemory = React.useCallback(
     (memId: string) => {
@@ -565,48 +571,60 @@ export function MemoryView({
                 )}
 
                 {/* Inline Targets & Promoted Cross-Links */}
-                {(targetEntities.length > 0 || targetPathsCount > 0 || (mem.promoted_to && promotedTitle)) && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    {mem.promoted_to && promotedTitle && (
-                      <button
-                        type="button"
-                        onClick={() => requestSpecNavigation(mem.promoted_to!)}
-                        className="font-medium px-2 py-0.5 rounded-md bg-primary/10 hover:bg-primary/20 text-primary inline-flex items-center gap-1 transition-colors cursor-pointer"
-                        title={`Open ${promotedTitle}`}
-                      >
-                        <Award aria-hidden="true" className="h-3 w-3 shrink-0" />
-                        <span className="truncate max-w-[240px]">Promoted to {promotedTitle}</span>
-                      </button>
-                    )}
-                    {targetEntities.slice(0, 4).map((entId) => {
-                      const entTitle = resolveEntityTitle(entId, labelIndex, "Target Area");
-                      return (
+                {(() => {
+                  const hasPrecedingPills = Boolean(
+                    targetEntities.length > 0 ||
+                      targetPathsCount > 0 ||
+                      (mem.promoted_to && promotedTitle)
+                  );
+                  const hasExpires = Boolean(mem.expires_at);
+                  if (!hasPrecedingPills && !hasExpires) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {mem.promoted_to && promotedTitle && (
                         <button
-                          key={entId}
                           type="button"
-                          onClick={() => requestSpecNavigation(entId)}
-                          title={`Open ${entTitle}`}
-                          className="font-medium px-2 py-0.5 rounded-md bg-muted/50 hover:bg-primary/15 text-foreground hover:text-primary transition-colors cursor-pointer max-w-[200px] truncate"
+                          onClick={() => requestSpecNavigation(mem.promoted_to!)}
+                          className="font-medium px-2 py-0.5 rounded-md bg-primary/10 hover:bg-primary/20 text-primary inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          title={`Open ${promotedTitle}`}
                         >
-                          {entTitle}
+                          <Award aria-hidden="true" className="h-3 w-3 shrink-0" />
+                          <span className="truncate max-w-[240px]">Promoted to {promotedTitle}</span>
                         </button>
-                      );
-                    })}
-                    {targetEntities.length > 4 && (
-                      <span className="text-muted-foreground">
-                        +{targetEntities.length - 4} more
-                      </span>
-                    )}
-                    {targetPathsCount > 0 && (
-                      <span className="text-muted-foreground">
-                        • {targetPathsCount} {targetPathsCount === 1 ? "scoped path" : "scoped paths"}
-                      </span>
-                    )}
-                    {mem.expires_at && (
-                      <span className="text-muted-foreground">• Expires {mem.expires_at}</span>
-                    )}
-                  </div>
-                )}
+                      )}
+                      {targetEntities.slice(0, 4).map((entId) => {
+                        const entTitle = resolveEntityTitle(entId, labelIndex, "Target Area");
+                        return (
+                          <button
+                            key={entId}
+                            type="button"
+                            onClick={() => requestSpecNavigation(entId)}
+                            title={`Open ${entTitle}`}
+                            className="font-medium px-2 py-0.5 rounded-md bg-muted/50 hover:bg-primary/15 text-foreground hover:text-primary transition-colors cursor-pointer max-w-[200px] truncate"
+                          >
+                            {entTitle}
+                          </button>
+                        );
+                      })}
+                      {targetEntities.length > 4 && (
+                        <span className="text-muted-foreground">
+                          +{targetEntities.length - 4} more
+                        </span>
+                      )}
+                      {targetPathsCount > 0 && (
+                        <span className="text-muted-foreground">
+                          {targetEntities.length > 0 || (mem.promoted_to && promotedTitle) ? "• " : ""}
+                          {targetPathsCount} {targetPathsCount === 1 ? "scoped path" : "scoped paths"}
+                        </span>
+                      )}
+                      {hasExpires && (
+                        <span className="text-muted-foreground">
+                          {hasPrecedingPills ? "• " : ""}Expires {mem.expires_at}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </article>
             );
           })}
@@ -747,6 +765,11 @@ export function MemoryView({
               {/* Full Rendered AsciiDoc Note */}
               <DrawerSpecDocumentSection
                 specId={selectedMem.id}
+                sourcePath={
+                  selectedMem.relative_path ||
+                  selectedMem.path ||
+                  getSpecPathById(selectedMem.id, data.specs)
+                }
                 content={selectedMem.body}
                 heading="Full Operational Note"
                 iconClassName="text-teal-500"

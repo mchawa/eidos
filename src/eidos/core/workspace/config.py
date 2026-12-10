@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import functools
 import math
 import os
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -544,6 +547,155 @@ def _get_config_validator() -> JsonSchemaValidator:
     )
 
 
+def _has_symlink_loop_local(path: Path) -> bool:
+    """Return True if ``path`` (or an ancestor) hits an ``ELOOP`` symlink cycle across Python 3.11-3.15."""
+    try:
+        path.stat()
+    except OSError as exc:
+        return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+    return False
+
+
+def _safe_resolve_path(path: Path) -> Path | None:
+    """Resolve ``path`` safely across Python 3.11-3.15, returning None on symlink loops or OS errors."""
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        if not _has_symlink_loop_local(path):
+            return path.resolve()
+    return None
+
+
+def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = None) -> Path | None:
+    """Return the first symlinked ancestor directory of ``raw_path`` under ``repo_root`` (or cwd/temp/home/.git bounds)."""
+    raw_p = Path(raw_path)
+    uncollapsed = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
+    raw_abs = Path(os.path.normpath(str(uncollapsed)))
+
+    stop_ancestors: set[Path] = set()
+    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+        stop_ancestors.add(base)
+        stop_ancestors.add(Path(os.path.normpath(str(base))))
+        resolved_base = _safe_resolve_path(base)
+        if resolved_base is not None:
+            stop_ancestors.add(resolved_base)
+
+    def _is_ambient_stop(anc: Path) -> bool:
+        if anc in stop_ancestors:
+            return True
+        return anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
+
+    def _walk_uncollapsed_from(start_dir: Path, rel_dir_parts: tuple[str, ...]) -> Path | None:
+        cur = start_dir
+        for part in rel_dir_parts:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                cur = cur.parent
+                continue
+            cur = cur / part
+            if _is_ambient_stop(cur):
+                continue
+            with contextlib.suppress(OSError):
+                if cur.is_symlink():
+                    return cur
+        return None
+
+    uncollapsed_dir_parts = uncollapsed.parts[:-1]
+    if repo_root is not None:
+        rr = Path(repo_root)
+        root_raw = Path(os.path.normpath(str(rr if rr.is_absolute() else (Path.cwd() / rr))))
+        root_res = _safe_resolve_path(root_raw)
+        for base_root in dict.fromkeys(p for p in (root_raw, root_res) if p is not None):
+            base_parts = base_root.parts
+            if len(uncollapsed_dir_parts) >= len(base_parts) and uncollapsed_dir_parts[: len(base_parts)] == base_parts:
+                sym = _walk_uncollapsed_from(base_root, uncollapsed_dir_parts[len(base_parts) :])
+                if sym is not None:
+                    return sym
+                try:
+                    rel_parts = raw_abs.relative_to(base_root).parts
+                except ValueError:
+                    return None
+                cur = base_root
+                for part in rel_parts[:-1]:
+                    cur = cur / part
+                    with contextlib.suppress(OSError):
+                        if cur.is_symlink():
+                            return cur
+                return None
+
+        stop_ancestors.add(rr)
+        stop_ancestors.add(root_raw)
+        if root_res is not None:
+            stop_ancestors.add(root_res)
+
+    if uncollapsed_dir_parts:
+        anchor = uncollapsed.anchor
+        cur = Path(anchor) if anchor else Path(".")
+        start_idx = 1 if anchor else 0
+        deepest_stop_idx = start_idx - 1
+        deepest_stop_path = cur
+        found_git_stop = False
+        for idx in range(start_idx, len(uncollapsed_dir_parts)):
+            part = uncollapsed_dir_parts[idx]
+            if part == "..":
+                break
+            if part in ("", "."):
+                continue
+            cur = cur / part
+            is_sym = False
+            with contextlib.suppress(OSError):
+                is_sym = cur.is_symlink()
+            if _is_ambient_stop(cur):
+                deepest_stop_idx = idx
+                deepest_stop_path = cur
+                found_git_stop = False
+            elif not is_sym and not found_git_stop and raw_abs.is_relative_to(cur) and (cur / ".git").exists():
+                deepest_stop_idx = idx
+                deepest_stop_path = cur
+                found_git_stop = True
+        sym = _walk_uncollapsed_from(deepest_stop_path, uncollapsed_dir_parts[deepest_stop_idx + 1 :])
+        if sym is not None:
+            return sym
+
+    for anc in raw_abs.parents:
+        if _is_ambient_stop(anc):
+            break
+        with contextlib.suppress(OSError):
+            if anc.is_symlink():
+                return anc
+        if (anc / ".git").exists():
+            break
+    return None
+
+
+def _check_config_symlink_and_containment(config_path: Path, *, repo_root: Path | None = None) -> str | None:
+    """Return an error message if ``config_path`` or an ancestor dir is a symlink or resolves outside ``repo_root``."""
+    p = Path(config_path)
+    sym_parent = _find_symlink_parent_for_config(p, repo_root=repo_root)
+    if sym_parent is not None:
+        return (
+            f"Parent directory '{sym_parent}' of '{p}' is a symbolic link; "
+            "eidos/eidos.yaml must reside inside a real directory inside the repository."
+        )
+    if p.is_symlink():
+        if not p.exists():
+            return f"Configuration file '{p}' is a broken symbolic link."
+        return (
+            f"Configuration file '{p}' is a symbolic link; "
+            "eidos/eidos.yaml must be a regular file inside the repository."
+        )
+    if _has_symlink_loop_local(p):
+        return f"Configuration file '{p}' traverses a symbolic link loop."
+    if repo_root is not None:
+        root_res = _safe_resolve_path(Path(repo_root))
+        p_res = _safe_resolve_path(p)
+        if root_res is not None and (p_res is None or not p_res.is_relative_to(root_res)):
+            return (
+                f"Configuration file '{p}' resolves outside repository root '{root_res}'; "
+                "eidos/eidos.yaml must be a regular file inside the repository."
+            )
+    return None
+
+
 def _resolve_config_candidate_and_root(
     eidos_dir: Path | None = None,
     *,
@@ -553,18 +705,34 @@ def _resolve_config_candidate_and_root(
     if eidos_dir is not None:
         ed = Path(eidos_dir)
         if repo_root is not None:
-            inferred_root = Path(repo_root).resolve()
-            anchored_ed = ed if ed.is_absolute() else (inferred_root / ed)
-            if not anchored_ed.is_symlink():
-                anchored_ed = anchored_ed.resolve()
+            rr = Path(repo_root)
+            inferred_root = _safe_resolve_path(rr) or Path(os.path.normpath(str(rr)))
+            raw_anchored_ed = ed if ed.is_absolute() else (rr / ed)
+            if _find_symlink_parent_for_config(raw_anchored_ed / CONFIG_FILENAME, repo_root=rr) is None:
+                anchored_ed = Path(os.path.normpath(str(raw_anchored_ed)))
+                resolved_ed = _safe_resolve_path(anchored_ed)
+                if resolved_ed is not None:
+                    anchored_ed = resolved_ed
+            else:
+                anchored_ed = raw_anchored_ed
         else:
-            anchored_ed = ed
-            inferred_root = ed.resolve().parent
+            raw_anchored_ed = ed if ed.is_absolute() else (Path.cwd() / ed)
+            sym_parent = _find_symlink_parent_for_config(raw_anchored_ed / CONFIG_FILENAME, repo_root=None)
+            if sym_parent is None:
+                anchored_ed = Path(os.path.normpath(str(raw_anchored_ed)))
+                resolved_ed = _safe_resolve_path(anchored_ed)
+                if resolved_ed is not None:
+                    anchored_ed = resolved_ed
+                inferred_root = _safe_resolve_path(anchored_ed.parent) or anchored_ed.parent
+            else:
+                anchored_ed = raw_anchored_ed
+                inferred_root = _safe_resolve_path(sym_parent.parent) or sym_parent.parent
         return anchored_ed / CONFIG_FILENAME, inferred_root
     if repo_root is not None:
-        root = Path(repo_root).resolve()
+        rr = Path(repo_root)
+        root = _safe_resolve_path(rr) or Path(os.path.normpath(str(rr)))
         return root / "eidos" / CONFIG_FILENAME, root
-    cwd = Path.cwd().resolve()
+    cwd = _safe_resolve_path(Path.cwd()) or Path.cwd()
     return cwd / "eidos" / CONFIG_FILENAME, cwd
 
 
@@ -574,11 +742,31 @@ def find_config_file(
     repo_root: Path | None = None,
 ) -> Path | None:
     """Locate the optional repository configuration file strictly at ``<eidos_dir>/eidos.yaml``."""
-    candidate, _ = _resolve_config_candidate_and_root(eidos_dir=eidos_dir, repo_root=repo_root)
-    if candidate.is_symlink():
-        return candidate
-    if candidate.is_file():
-        return candidate.resolve()
+    candidate, inferred_root = _resolve_config_candidate_and_root(eidos_dir=eidos_dir, repo_root=repo_root)
+    check_root = Path(repo_root) if repo_root is not None else inferred_root
+    sym_parent = _find_symlink_parent_for_config(candidate, repo_root=check_root)
+    with contextlib.suppress(OSError):
+        if candidate.is_symlink():
+            return candidate
+    if sym_parent is not None:
+        if _has_symlink_loop_local(candidate):
+            return candidate
+        with contextlib.suppress(OSError):
+            if candidate.exists() or candidate.is_symlink():
+                return candidate
+        norm_cand = Path(os.path.normpath(str(candidate)))
+        if _has_symlink_loop_local(norm_cand):
+            return candidate
+        with contextlib.suppress(OSError):
+            if norm_cand.exists() or norm_cand.is_symlink():
+                return candidate
+        return None
+    with contextlib.suppress(OSError):
+        if candidate.is_file():
+            resolved = _safe_resolve_path(candidate)
+            if resolved is None or not resolved.is_relative_to(inferred_root):
+                return candidate
+            return resolved
     return None
 
 
@@ -874,13 +1062,9 @@ def _read_and_validate_config_file(
 ) -> tuple[Any, list[str]]:
     """Read, YAML-parse, and schema-validate ``config_path`` on disk without raising."""
     p = Path(config_path)
-    if p.is_symlink():
-        if not p.exists():
-            return None, [f"Configuration file '{p}' is a broken symbolic link."]
-        return None, [
-            f"Configuration file '{p}' is a symbolic link; "
-            "eidos/eidos.yaml must be a regular file inside the repository."
-        ]
+    symlink_or_containment_err = _check_config_symlink_and_containment(p, repo_root=repo_root)
+    if symlink_or_containment_err is not None:
+        return None, [symlink_or_containment_err]
     if non_regular_entry or not p.is_file():
         return None, [f"Configuration file '{p}' does not exist or is not a regular file."]
     try:
@@ -892,7 +1076,7 @@ def _read_and_validate_config_file(
     except YamlError as exc:
         return None, [f"Invalid YAML syntax: {exc}"]
 
-    effective_root = repo_root if repo_root is not None else p.parent.resolve().parent
+    effective_root = repo_root if repo_root is not None else (_safe_resolve_path(p.parent) or p.parent).parent
     file_errs = validate_config_data(parsed, repo_root=effective_root)
     return (None if file_errs else parsed), file_errs
 
@@ -1180,15 +1364,44 @@ def _resolve_repo_config_internal(
     """Core non-raising config resolver returning (config, config_path, sources, errors)."""
     eff_env = os.environ if env is None else env
     candidate, inferred_root = _resolve_config_candidate_and_root(eidos_dir=eidos_dir, repo_root=repo_root)
+    check_root = Path(repo_root) if repo_root is not None else inferred_root
+    sym_parent = _find_symlink_parent_for_config(candidate, repo_root=check_root)
     config_path: Path | None = None
     non_regular_entry = False
-    if candidate.is_symlink():
+    cand_is_symlink = False
+    cand_is_file = False
+    cand_exists = False
+    with contextlib.suppress(OSError):
+        cand_is_symlink = candidate.is_symlink()
+    with contextlib.suppress(OSError):
+        cand_is_file = candidate.is_file()
+    with contextlib.suppress(OSError):
+        cand_exists = candidate.exists()
+
+    norm_cand_present = False
+    if sym_parent is not None:
+        norm_cand = Path(os.path.normpath(str(candidate)))
+        norm_cand_present = _has_symlink_loop_local(norm_cand)
+        if not norm_cand_present:
+            with contextlib.suppress(OSError):
+                norm_cand_present = norm_cand.exists() or norm_cand.is_symlink()
+
+    if cand_is_symlink or (
+        sym_parent is not None
+        and (cand_is_file or cand_exists or norm_cand_present or _has_symlink_loop_local(candidate))
+    ):
         config_path = candidate
-    elif candidate.is_file():
-        config_path = candidate.resolve()
-    elif candidate.exists():
-        config_path = candidate.resolve()
+    elif cand_is_file:
+        resolved_cand = _safe_resolve_path(candidate)
+        if resolved_cand is None or not resolved_cand.is_relative_to(inferred_root):
+            config_path = candidate
+        else:
+            config_path = resolved_cand
+    elif cand_exists:
+        config_path = _safe_resolve_path(candidate) or candidate
         non_regular_entry = True
+    elif _has_symlink_loop_local(candidate):
+        config_path = candidate
 
     # Zero-config fast path: no file and no relevant EIDOS_* env vars set
     if config_path is None and not any(eff_env.get(k, "").strip() for k in _ENV_VAR_NAMES):
@@ -1201,7 +1414,7 @@ def _resolve_repo_config_internal(
     if config_path is not None:
         parsed, file_errs = _read_and_validate_config_file(
             config_path,
-            repo_root=inferred_root,
+            repo_root=check_root,
             non_regular_entry=non_regular_entry,
         )
         if file_errs:
@@ -1281,7 +1494,7 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
         Path.home(),
     }
     for anc in raw_dir.parents:
-        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
             break
         if anc.is_symlink():
             raise FileExistsError(

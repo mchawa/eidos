@@ -20,6 +20,19 @@ from eidos.core.index.code_graph import (
     store_code_symbols,
 )
 from eidos.core.index.spec_edges import (
+    _declared_invariant_test_binding_files as _declared_invariant_test_binding_files,
+)
+from eidos.core.index.spec_edges import (
+    _delete_test_binding_artifacts as _delete_test_binding_artifacts,
+)
+from eidos.core.index.spec_edges import (
+    _is_absolute_or_drive_path,
+    _is_under_nested_prefixes,
+    _iter_contained_eidos_spec_entries,
+    _nested_prefixes_from_dir_strs,
+    _read_file_stat_bytes,
+    _resolve_contained_code_file,
+    _resolve_test_include_target,
     delete_spec_fts_rows,
     index_test_bindings,
 )
@@ -27,15 +40,16 @@ from eidos.core.index.storage import (
     _advisory_db_lock,
     _immediate_write_transaction,
     _resolve_conn_db_path,
-    escape_sql_like,
     json_dumps,
-    parse_json_dict,
 )
 from eidos.core.workspace.config import EidosConfig, find_config_file, load_repo_config_with_errors
 from eidos.core.workspace.project import (
+    _PLACEHOLDER_PATHS,
     STANDARD_EXCLUDED_DIRS,
     _is_dir_excluded_by_patterns,
     _is_test_dir_segment,
+    _safe_is_dir,
+    _safe_is_file,
     _safe_resolve_or_none,
     discover_nested_subproject_prefixes,
     discover_nested_subproject_roots,
@@ -43,7 +57,6 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
     is_excluded_by_config,
     is_polyglot_test_file,
-    parse_test_binding,
 )
 
 _GOVERNED_TEXT_EXTS = _CODE_EXTS | frozenset({".md", ".toml", ".json", ".yaml", ".yml"})
@@ -190,31 +203,6 @@ def _check_php_composer_dirty(
     return is_dirty, current_sha
 
 
-def _declared_invariant_test_binding_files(conn: sqlite3.Connection) -> set[str]:
-    """Return normalized repo-relative paths explicitly targeted by active spec invariant ``test_binding`` fields."""
-    files: set[str] = set()
-    for row in conn.execute("SELECT data_json FROM entities WHERE type = 'invariant';").fetchall():
-        idata = parse_json_dict(row[0])
-        tb_raw = str(idata.get("test_binding") or "").strip()
-        if not tb_raw or tb_raw.upper() == "TBD":
-            continue
-        parsed = parse_test_binding(tb_raw, allow_bare_file=True)
-        if parsed is not None and parsed[0]:
-            files.add(_normalize_rel_path(parsed[0]))
-    return files
-
-
-def _delete_test_binding_artifacts(conn: sqlite3.Connection, rel_path: str) -> None:
-    """Remove cached test-binding rows, ``test_binding`` mappings, and ``asserts`` edges for ``rel_path``."""
-    conn.execute("DELETE FROM test_binding_cache WHERE file_path = ?;", (rel_path,))
-    conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'test_binding';", (rel_path,))
-    prefix_like = f"{escape_sql_like(rel_path)}::%"
-    conn.execute(
-        "DELETE FROM edges WHERE rel_type = 'asserts' AND (source_id = ? OR source_id LIKE ? ESCAPE '\\');",
-        (rel_path, prefix_like),
-    )
-
-
 def _evict_spec_entity_cascade(
     conn: sqlite3.Connection,
     doc_id: str,
@@ -240,6 +228,22 @@ def _evict_spec_entity_cascade(
                 "OR (target_id IN (SELECT id FROM entities WHERE file_path = ? AND type = 'invariant') "
                 "    AND source_id IN (SELECT id FROM entities));",
                 (doc_id, doc_id, rel_path, rel_path),
+            )
+            # Clear cached code/source ownership attribution on files whose code_symbols /
+            # symbol_references are evicted so reconcile_code_ownership deterministically re-indexes
+            # them even when a renamed or surviving-duplicate spec reclaims the same entity_id.
+            conn.execute(
+                """
+                UPDATE indexed_files
+                SET doc_id = ''
+                WHERE doc_type = 'code/source'
+                  AND (
+                      doc_id = ?
+                      OR rel_path IN (SELECT DISTINCT file_path FROM code_symbols WHERE entity_id = ? AND is_test = 0)
+                      OR rel_path IN (SELECT DISTINCT source_file FROM symbol_references WHERE entity_id = ? AND is_test = 0)
+                  );
+                """,
+                (doc_id, doc_id, doc_id),
             )
             conn.execute("DELETE FROM code_symbols WHERE entity_id = ?;", (doc_id,))
             conn.execute("DELETE FROM symbol_references WHERE entity_id = ?;", (doc_id,))
@@ -279,6 +283,8 @@ def _extract_test_include_targets(
     patterns: tuple[str, ...],
     nested_dir_strs: set[str],
     ws_exclude: tuple[str, ...],
+    *,
+    nested_prefixes: tuple[str, ...] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Resolve root directories and files referenced by workspace.tests.include globs (including braces & leading wildcards)."""
     dirs: list[str] = []
@@ -288,6 +294,18 @@ def _extract_test_include_targets(
     leading_wildcard_pats: list[str] = []
     root_res = root.resolve()
     root_str = str(root_res)
+    eff_nested_prefixes = (
+        nested_prefixes if nested_prefixes is not None else _nested_prefixes_from_dir_strs(nested_dir_strs, root_res)
+    )
+
+    def _record_target(res_full: str, is_dir: bool) -> None:
+        if is_dir:
+            if res_full not in seen_dirs:
+                seen_dirs.add(res_full)
+                dirs.append(res_full)
+        elif res_full not in seen_files:
+            seen_files.add(res_full)
+            files.append(res_full)
 
     for raw_pat in patterns:
         for expanded in expand_brace_globs(raw_pat):
@@ -300,53 +318,32 @@ def _extract_test_include_targets(
                 continue
             has_star_q = any(ch in pat for ch in "*?")
             has_bracket = "[" in pat
-            handled_literal = False
             if not has_star_q and has_bracket:
                 lit_full = os.path.normpath(os.path.join(root_str, pat))
-                resolved_lit = _safe_resolve_or_none(Path(lit_full))
-                if (
-                    resolved_lit is not None
-                    and resolved_lit.is_relative_to(root_res)
-                    and lit_full not in nested_dir_strs
-                    and os.path.exists(lit_full)
-                ):
-                    handled_literal = True
-                    if not (ws_exclude and is_excluded_by_config(pat, ws_exclude)):
-                        if os.path.isdir(lit_full):
-                            if lit_full not in seen_dirs:
-                                seen_dirs.add(lit_full)
-                                dirs.append(lit_full)
-                        elif os.path.isfile(lit_full) and lit_full not in seen_files:
-                            seen_files.add(lit_full)
-                            files.append(lit_full)
-            if handled_literal:
-                continue
+                if os.path.lexists(lit_full):
+                    target = _resolve_test_include_target(
+                        pat, root_res, nested_dir_strs, eff_nested_prefixes, ws_exclude, allow_file=True
+                    )
+                    if target is not None:
+                        _record_target(*target)
+                    continue
             if has_star_q or has_bracket:
                 if has_star_q and has_bracket:
-                    lit_parts: list[str] = []
+                    lit_parts = []
                     for part in pat.split("/"):
                         if any(ch in part for ch in "*?"):
                             break
                         if part:
                             lit_parts.append(part)
                     lit_prefix = "/".join(lit_parts)
-                    if lit_prefix and "[" in lit_prefix:
-                        lit_full = os.path.normpath(os.path.join(root_str, lit_prefix))
-                        resolved_lit = _safe_resolve_or_none(Path(lit_full))
-                        if (
-                            resolved_lit is not None
-                            and resolved_lit.is_relative_to(root_res)
-                            and lit_full not in nested_dir_strs
-                            and os.path.isdir(lit_full)
-                        ):
-                            if (
-                                not (ws_exclude and _is_dir_excluded_by_patterns(lit_prefix, ws_exclude))
-                                and lit_full not in seen_dirs
-                            ):
-                                seen_dirs.add(lit_full)
-                                dirs.append(lit_full)
-                            continue
-                prefix_parts: list[str] = []
+                    if lit_prefix and "[" in lit_prefix and os.path.lexists(os.path.join(root_str, lit_prefix)):
+                        target = _resolve_test_include_target(
+                            lit_prefix, root_res, nested_dir_strs, eff_nested_prefixes, ws_exclude, allow_file=False
+                        )
+                        if target is not None:
+                            _record_target(*target)
+                        continue
+                prefix_parts = []
                 for part in pat.split("/"):
                     if any(ch in part for ch in "*?["):
                         break
@@ -356,31 +353,17 @@ def _extract_test_include_targets(
                 if not prefix:
                     leading_wildcard_pats.append(f"{pat}/" if has_trailing_slash else pat)
                     continue
-                if ws_exclude and _is_dir_excluded_by_patterns(prefix, ws_exclude):
-                    continue
-                full_p = os.path.normpath(os.path.join(root_str, prefix))
-                resolved_full = _safe_resolve_or_none(Path(full_p))
-                if resolved_full is None or not resolved_full.is_relative_to(root_res):
-                    continue
-                if full_p not in nested_dir_strs and full_p not in seen_dirs and os.path.isdir(full_p):
-                    seen_dirs.add(full_p)
-                    dirs.append(full_p)
+                target = _resolve_test_include_target(
+                    prefix, root_res, nested_dir_strs, eff_nested_prefixes, ws_exclude, allow_file=False
+                )
+                if target is not None:
+                    _record_target(*target)
             else:
-                if ws_exclude and is_excluded_by_config(pat, ws_exclude):
-                    continue
-                full_p = os.path.normpath(os.path.join(root_str, pat))
-                resolved_full = _safe_resolve_or_none(Path(full_p))
-                if resolved_full is None or not resolved_full.is_relative_to(root_res):
-                    continue
-                if full_p in nested_dir_strs:
-                    continue
-                if os.path.isdir(full_p):
-                    if full_p not in seen_dirs:
-                        seen_dirs.add(full_p)
-                        dirs.append(full_p)
-                elif os.path.isfile(full_p) and full_p not in seen_files:
-                    seen_files.add(full_p)
-                    files.append(full_p)
+                target = _resolve_test_include_target(
+                    pat, root_res, nested_dir_strs, eff_nested_prefixes, ws_exclude, allow_file=True
+                )
+                if target is not None:
+                    _record_target(*target)
 
     if leading_wildcard_pats and root_res.is_dir():
         for dirpath, dirnames, filenames in os.walk(root_str):
@@ -389,12 +372,13 @@ def _extract_test_include_targets(
                 if d in STANDARD_EXCLUDED_DIRS or d.startswith("."):
                     continue
                 child_str = os.path.normpath(os.path.join(dirpath, d))
-                if child_str in nested_dir_strs or is_dotnet_bin_dir(Path(child_str)):
+                if os.path.islink(child_str) or child_str in nested_dir_strs or is_dotnet_bin_dir(Path(child_str)):
                     continue
-                if ws_exclude:
-                    rel_d = os.path.relpath(child_str, root_str).replace("\\", "/")
-                    if _is_dir_excluded_by_patterns(rel_d, ws_exclude):
-                        continue
+                rel_d = os.path.relpath(child_str, root_str).replace("\\", "/")
+                if _is_under_nested_prefixes(rel_d, eff_nested_prefixes):
+                    continue
+                if ws_exclude and _is_dir_excluded_by_patterns(rel_d, ws_exclude):
+                    continue
                 next_dirs.append(d)
             dirnames[:] = next_dirs
             for fn in filenames:
@@ -410,6 +394,8 @@ def _extract_test_include_targets(
                 if resolved_full is None or not resolved_full.is_relative_to(root_res):
                     continue
                 rel_f = os.path.relpath(full_f, root_str).replace("\\", "/")
+                if _is_under_nested_prefixes(rel_f, eff_nested_prefixes):
+                    continue
                 if ws_exclude and is_excluded_by_config(rel_f, ws_exclude):
                     continue
                 if is_excluded_by_config(rel_f, leading_wildcard_pats):
@@ -477,22 +463,23 @@ def reconcile_code_ownership(
         if repo_config is not None
         else load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=index.root)[0]
     )
+    root_res = index.root.resolve()
     ws_exclude = cfg.workspace.exclude
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
     nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
     candidates: dict[str, Path] = {}
     pkg_dirs = resolver.package_dirs()
     for pkg in sorted(pkg_dirs):
-        abs_pkg = (index.root / pkg).resolve()
-        if not abs_pkg.is_dir() or abs_pkg in nested_roots:
+        if _is_absolute_or_drive_path(pkg) or pkg.upper() in _PLACEHOLDER_PATHS:
             continue
-        if ws_exclude:
-            try:
-                rel_pkg = abs_pkg.relative_to(index.root).as_posix()
-            except ValueError:
-                rel_pkg = pkg
-            if _is_dir_excluded_by_patterns(rel_pkg, ws_exclude):
-                continue
+        abs_pkg = _safe_resolve_or_none(root_res / pkg)
+        if abs_pkg is None or not abs_pkg.is_relative_to(root_res) or abs_pkg == root_res:
+            continue
+        rel_pkg = abs_pkg.relative_to(root_res).as_posix()
+        if not _safe_is_dir(abs_pkg) or abs_pkg in nested_roots or _is_under_nested_prefixes(rel_pkg, nested_prefixes):
+            continue
+        if ws_exclude and _is_dir_excluded_by_patterns(rel_pkg, ws_exclude):
+            continue
         for dirpath, dirnames, filenames in os.walk(str(abs_pkg)):
             next_dirs: list[str] = []
             for d in sorted(dirnames):
@@ -500,13 +487,14 @@ def reconcile_code_ownership(
                 if (
                     d in STANDARD_EXCLUDED_DIRS
                     or d.startswith(".")
-                    or child.resolve() in nested_roots
+                    or (res_child := _safe_resolve_or_none(child)) is None
+                    or res_child in nested_roots
                     or is_dotnet_bin_dir(child)
                 ):
                     continue
                 if ws_exclude:
                     try:
-                        rel_dir = child.relative_to(index.root).as_posix()
+                        rel_dir = child.relative_to(root_res).as_posix()
                     except ValueError:
                         rel_dir = d
                     if _is_dir_excluded_by_patterns(rel_dir, ws_exclude):
@@ -517,15 +505,15 @@ def reconcile_code_ownership(
                 p_file = Path(dirpath) / fn
                 if not _is_governed_source_file(fn):
                     continue
-                try:
-                    rel_code = str(p_file.relative_to(index.root)).replace("\\", "/")
-                except ValueError:
+                if (
+                    _resolve_contained_code_file(
+                        p_file, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+                    )
+                    is None
+                ):
                     continue
-                if nested_prefixes and rel_code.startswith(nested_prefixes):
-                    continue
-                if ws_exclude and is_excluded_by_config(rel_code, ws_exclude):
-                    continue
-                candidates.setdefault(rel_code, p_file)
+                with contextlib.suppress(ValueError):
+                    candidates.setdefault(p_file.relative_to(root_res).as_posix(), p_file)
 
     manifest = {
         r["rel_path"]: r["doc_id"]
@@ -539,18 +527,27 @@ def reconcile_code_ownership(
         if not any(ch in exp_s for ch in "*?")
     }
     for rel_code in sorted(set(manifest) | resolver.declared_files() | spec_files):
-        if nested_prefixes and rel_code.startswith(nested_prefixes):
+        if not rel_code or rel_code.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(rel_code):
             continue
-        if ws_exclude and is_excluded_by_config(rel_code, ws_exclude):
+        p_known = root_res / rel_code
+        resolved_known = _resolve_contained_code_file(
+            p_known, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+        )
+        if resolved_known is None:
             continue
-        if rel_code not in candidates:
-            abs_known = (index.root / rel_code).resolve()
-            if abs_known.is_file() and _is_governed_source_file(abs_known.name):
-                candidates[rel_code] = abs_known
+        abs_known, norm_rel = resolved_known
+        if p_known.is_symlink() and ".." not in Path(rel_code).parts:
+            cand_rel, cand_path = _normalize_rel_path(rel_code), p_known
+        else:
+            cand_rel, cand_path = norm_rel, abs_known
+        if cand_rel not in candidates and _is_governed_source_file(cand_path.name):
+            candidates[cand_rel] = cand_path
 
     # Bidirectional reclassification: demote code/test rows back to code/source when workspace.tests config excludes them,
     # while preserving files explicitly targeted by active spec invariant test_binding declarations.
-    explicit_test_bindings = _declared_invariant_test_binding_files(conn)
+    explicit_test_bindings = _declared_invariant_test_binding_files(
+        conn, index.root, eidos_dir=index.eidos_dir, repo_config=cfg, nested_prefixes=nested_prefixes
+    )
     existing_tests = [
         r["rel_path"]
         for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/test';").fetchall()
@@ -574,14 +571,16 @@ def reconcile_code_ownership(
         ):
             store_code_symbols(conn, rel_test, [], [])
             _delete_test_binding_artifacts(conn, rel_test)
-            abs_test = (index.root / rel_test).resolve()
+            abs_test = _safe_resolve_or_none(root_res / rel_test) if not _is_absolute_or_drive_path(rel_test) else None
             if (
-                abs_test.is_file()
+                abs_test is not None
+                and abs_test.is_relative_to(root_res)
+                and _safe_is_file(abs_test)
                 and _is_governed_source_file(abs_test.name)
                 and (rel_test in candidates or bool(resolver.owners(rel_test)))
+                and (loaded_demote := _read_file_stat_bytes(abs_test)) is not None
             ):
-                stat = abs_test.stat()
-                raw_bytes = abs_test.read_bytes()
+                stat, raw_bytes = loaded_demote
                 index_source_file(
                     conn,
                     ast_idx,
@@ -621,8 +620,10 @@ def reconcile_code_ownership(
                     _record_owner(prev_eid)
                 store_code_symbols(conn, rel_code, [], [])
                 conn.execute("DELETE FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_code,))
-                stat = p_file.stat()
-                raw_bytes = p_file.read_bytes()
+                loaded_t = _read_file_stat_bytes(p_file)
+                if loaded_t is None:
+                    continue
+                stat, raw_bytes = loaded_t
                 t_sha = hashlib.sha256(raw_bytes).hexdigest()
                 conn.execute(
                     """
@@ -660,8 +661,10 @@ def reconcile_code_ownership(
             _record_owner(prev_eid)
         for new_eid in owners:
             _record_owner(new_eid)
-        stat = p_file.stat()
-        raw_bytes = p_file.read_bytes()
+        loaded_s = _read_file_stat_bytes(p_file)
+        if loaded_s is None:
+            continue
+        stat, raw_bytes = loaded_s
         index_source_file(
             conn,
             ast_idx,
@@ -726,8 +729,13 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     """Perform sub-5ms dirty checking comparing filesystem mtime with indexed state."""
     conn = index._get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT rel_path, mtime, sha256 FROM indexed_files;")
-    db_files = {row["rel_path"]: (row["mtime"], row["sha256"]) for row in cursor.fetchall()}
+    cursor.execute("SELECT rel_path, mtime, sha256, doc_type FROM indexed_files;")
+    db_files: dict[str, tuple[float, str]] = {}
+    db_doc_types: dict[str, str] = {}
+    for row in cursor.fetchall():
+        rp = row["rel_path"]
+        db_files[rp] = (row["mtime"], row["sha256"])
+        db_doc_types[rp] = str(row["doc_type"] or "")
 
     disk_files: set[str] = set()
     to_update: list[Path] = []
@@ -740,7 +748,8 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     cfg, _ = load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=index.root)
     ws_exclude = cfg.workspace.exclude
 
-    root_str = str(index.root)
+    root_res = index.root.resolve()
+    root_str = str(root_res)
     root_prefix = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
     root_len = len(root_prefix)
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
@@ -772,65 +781,58 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 db_files[rel_key] = (st_mtime, cached[1])
 
     # 1. Living specifications in eidos/ (.adoc)
-    def _scan_eidos_dir(dir_path: str) -> None:
-        try:
-            with os.scandir(dir_path) as it:
-                for entry in it:
-                    name = entry.name
-                    if name.startswith("."):
-                        continue
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            _scan_eidos_dir(entry.path)
-                            continue
-                    except OSError:
-                        continue
-                    if not name.endswith(".adoc") or name.startswith("_") or name.lower() == "readme.adoc":
-                        continue
-                    full_path = entry.path
-                    rel_p = _rel_path(full_path)
-                    disk_files.add(rel_p)
-                    try:
-                        st = entry.stat()
-                    except OSError:
-                        continue
-                    _check_file_str(full_path, rel_p, st.st_mtime)
-        except OSError:
-            return
-
-    _scan_eidos_dir(str(index.eidos_dir))
+    for full_path, st_mtime in _iter_contained_eidos_spec_entries(index.eidos_dir, root_res):
+        rel_p = _rel_path(full_path)
+        disk_files.add(rel_p)
+        _check_file_str(full_path, rel_p, st_mtime)
 
     # 2. Tracked code, test, and governed text files
     excluded_dirs = STANDARD_EXCLUDED_DIRS
     tracked_code_dirs: set[str] = set()
+    test_only_dirs: set[str] = set()
     explicit_code_files: list[str] = []
 
-    for std_dir in ("src", "tests", "test"):
-        cand = os.path.normpath(os.path.join(root_str, std_dir))
-        if os.path.isdir(cand) and cand not in nested_dir_strs:
-            if ws_exclude and _is_dir_excluded_by_patterns(std_dir, ws_exclude):
-                continue
-            tracked_code_dirs.add(cand)
+    for std_dir, is_test_dir in (("src", False), ("tests", True), ("test", True)):
+        res_std = _safe_resolve_or_none(root_res / std_dir)
+        if res_std is None or res_std == root_res or not res_std.is_relative_to(root_res) or not _safe_is_dir(res_std):
+            continue
+        cand = os.path.normpath(str(res_std))
+        rel_std = res_std.relative_to(root_res).as_posix()
+        if cand in nested_dir_strs or (
+            ws_exclude
+            and (_is_dir_excluded_by_patterns(std_dir, ws_exclude) or _is_dir_excluded_by_patterns(rel_std, ws_exclude))
+        ):
+            continue
+        (test_only_dirs if is_test_dir else tracked_code_dirs).add(cand)
 
     inc_dirs, inc_files = _extract_test_include_targets(
         index.root,
         cfg.workspace.tests.include,
         nested_dir_strs,
         ws_exclude,
+        nested_prefixes=nested_prefixes,
     )
-    explicit_code_files.extend(inc_files)
+    for inc_dir in inc_dirs:
+        test_only_dirs.add(inc_dir)
 
-    package_paths: set[str] = set()
+    source_mapping_paths: set[str] = set()
+    test_binding_paths: set[str] = set()
     cursor.execute(
-        "SELECT DISTINCT symbol FROM symbol_mappings WHERE kind IN ('package_path', 'source_path', 'owned_path', 'test_binding', 'specification_file');"
+        "SELECT DISTINCT symbol, kind FROM symbol_mappings WHERE kind IN ('package_path', 'source_path', 'owned_path', 'test_binding', 'specification_file');"
     )
-    package_paths.update(row[0].strip() for row in cursor.fetchall())
-    for raw_pp in sorted(package_paths):
-        if not raw_pp:
+    for sym_val, sm_kind in cursor.fetchall():
+        cleaned_sym = str(sym_val or "").strip()
+        if not cleaned_sym or cleaned_sym.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(cleaned_sym):
             continue
+        if sm_kind == "test_binding":
+            test_binding_paths.add(cleaned_sym)
+        else:
+            source_mapping_paths.add(cleaned_sym)
+
+    for raw_pp in sorted(source_mapping_paths):
         for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/")):
             pp = exp_pp.strip()
-            if not pp:
+            if not pp or pp.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(pp):
                 continue
             if any(ch in pp for ch in "*?["):
                 candidates_pp: list[str] = []
@@ -866,15 +868,38 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             else:
                 candidates_pp = [pp]
             for cand_pp in candidates_pp:
-                full_pp = os.path.normpath(os.path.join(root_str, cand_pp))
+                if _is_absolute_or_drive_path(cand_pp):
+                    continue
+                cand_path = root_res / cand_pp
+                resolved_cand = _safe_resolve_or_none(cand_path)
+                if resolved_cand is None or not resolved_cand.is_relative_to(root_res) or resolved_cand == root_res:
+                    continue
+                full_pp = os.path.normpath(str(resolved_cand))
                 if full_pp in nested_dir_strs:
                     continue
+                rel_cand = resolved_cand.relative_to(root_res).as_posix()
+                if nested_prefixes and (
+                    rel_cand.startswith(nested_prefixes) or f"{rel_cand}/".startswith(nested_prefixes)
+                ):
+                    continue
                 if os.path.isdir(full_pp):
-                    if ws_exclude and _is_dir_excluded_by_patterns(_rel_path(full_pp), ws_exclude):
+                    if ws_exclude and _is_dir_excluded_by_patterns(rel_cand, ws_exclude):
                         continue
                     tracked_code_dirs.add(full_pp)
                 else:
-                    explicit_code_files.append(full_pp)
+                    use_sym = cand_path.is_symlink() and ".." not in Path(cand_pp).parts
+                    explicit_code_files.append(os.path.normpath(str(cand_path)) if use_sym else full_pp)
+
+    for raw_tb in sorted(test_binding_paths):
+        resolved_tb = _resolve_contained_code_file(
+            root_res / raw_tb.replace("\\", "/"), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+        )
+        if resolved_tb is None:
+            continue
+        abs_tb, rel_tb = resolved_tb
+        if cfg.workspace.tests.exclude and is_excluded_by_config(rel_tb, cfg.workspace.tests.exclude):
+            continue
+        explicit_code_files.append(os.path.normpath(str(abs_tb)))
 
     for sibling_test_dir in _discover_sibling_test_dirs(
         index.root,
@@ -882,13 +907,26 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         nested_dir_strs,
         ws_exclude=ws_exclude,
     ):
-        tracked_code_dirs.add(sibling_test_dir)
+        test_only_dirs.add(sibling_test_dir)
 
     # Deduplicate child directories whose parent directory is already in tracked_code_dirs
     top_code_dirs: list[str] = []
     for d in sorted(tracked_code_dirs):
         if not any(d == parent or d.startswith(parent + os.sep) for parent in top_code_dirs):
             top_code_dirs.append(d)
+
+    rel_pkg_dirs = {_rel_path(d) for d in tracked_code_dirs if _rel_path(d) not in ("", ".")}
+    for inc_f in inc_files:
+        resolved_inc = _resolve_contained_code_file(
+            Path(inc_f), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+        )
+        if resolved_inc is None:
+            continue
+        res_inc, rel_inc = resolved_inc
+        if is_polyglot_test_file(
+            rel_inc, repo_root=index.root, eidos_dir=index.eidos_dir, package_paths=rel_pkg_dirs, repo_config=cfg
+        ):
+            explicit_code_files.append(os.path.normpath(str(res_inc)))
 
     top_code_prefixes = tuple(d + os.sep for d in top_code_dirs if os.path.isdir(d))
 
@@ -902,15 +940,26 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                     return True
         return False
 
-    def _scan_code_dir(dir_path: str, *, test_only: bool = False) -> None:
-        if os.path.normpath(dir_path) in nested_dir_strs:
+    def _scan_code_dir(dir_path: str, *, test_only: bool = False, _resolved: bool = False) -> None:
+        norm_dir = os.path.normpath(dir_path)
+        if norm_dir in nested_dir_strs or os.path.islink(norm_dir):
             return
-        if ws_exclude:
-            rel_d = _rel_path(dir_path)
-            if rel_d and rel_d != "." and _is_dir_excluded_by_patterns(rel_d, ws_exclude):
+        if not _resolved:
+            res_dir = _safe_resolve_or_none(Path(norm_dir))
+            if (
+                res_dir is None
+                or res_dir == root_res
+                or not res_dir.is_relative_to(root_res)
+                or os.path.normpath(str(res_dir)) != norm_dir
+            ):
                 return
+        rel_d = _rel_path(norm_dir)
+        if _is_under_nested_prefixes(rel_d, nested_prefixes):
+            return
+        if ws_exclude and rel_d and rel_d != "." and _is_dir_excluded_by_patterns(rel_d, ws_exclude):
+            return
         try:
-            with os.scandir(dir_path) as it:
+            with os.scandir(norm_dir) as it:
                 for entry in it:
                     name = entry.name
                     if name.startswith(".") or name in excluded_dirs:
@@ -921,13 +970,28 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                                 continue
                             if ws_exclude and _is_dir_excluded_by_patterns(_rel_path(entry.path), ws_exclude):
                                 continue
-                            _scan_code_dir(entry.path, test_only=test_only)
+                            _scan_code_dir(entry.path, test_only=test_only, _resolved=True)
                             continue
                     except OSError:
                         continue
                     if not _is_governed_source_file(name):
                         continue
                     full_file = entry.path
+                    try:
+                        is_sym = entry.is_symlink()
+                        is_reg = False if is_sym else entry.is_file(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if is_sym:
+                        if (
+                            _resolve_contained_code_file(
+                                Path(full_file), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+                            )
+                            is None
+                        ):
+                            continue
+                    elif not is_reg:
+                        continue
                     rel_code = _rel_path(full_file)
                     if nested_prefixes and rel_code.startswith(nested_prefixes):
                         continue
@@ -937,16 +1001,17 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                         rel_code,
                         repo_root=index.root,
                         eidos_dir=index.eidos_dir,
+                        package_paths=rel_pkg_dirs,
                         repo_config=cfg,
                     ):
                         continue
                     if rel_code in disk_files:
                         continue
-                    disk_files.add(rel_code)
                     try:
                         st = entry.stat()
                     except OSError:
                         continue
+                    disk_files.add(rel_code)
                     _check_file_str(full_file, rel_code, st.st_mtime)
         except OSError:
             return
@@ -955,44 +1020,73 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         if os.path.isdir(code_dir):
             _scan_code_dir(code_dir)
 
-    for inc_dir in inc_dirs:
-        if os.path.isdir(inc_dir) and not any(
-            inc_dir == parent or inc_dir.startswith(parent + os.sep) for parent in top_code_dirs
-        ):
-            _scan_code_dir(inc_dir, test_only=True)
+    top_test_only_dirs: list[str] = []
+    for t_dir in sorted(test_only_dirs):
+        if any(t_dir == parent or t_dir.startswith(parent + os.sep) for parent in top_code_dirs):
+            continue
+        if not any(t_dir == parent or t_dir.startswith(parent + os.sep) for parent in top_test_only_dirs):
+            top_test_only_dirs.append(t_dir)
+    for t_dir in top_test_only_dirs:
+        if os.path.isdir(t_dir):
+            _scan_code_dir(t_dir, test_only=True)
 
     for full_pp in explicit_code_files:
-        rel_code = _rel_path(full_pp)
-        if nested_prefixes and rel_code.startswith(nested_prefixes):
+        p_full = Path(full_pp)
+        resolved_f = _resolve_contained_code_file(
+            p_full, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+        )
+        if resolved_f is None:
             continue
-        if ws_exclude and is_excluded_by_config(rel_code, ws_exclude):
-            continue
+        res_f, norm_rel = resolved_f
+        use_sym = p_full.is_symlink() and ".." not in p_full.parts
+        rel_code = _rel_path(full_pp) if use_sym else norm_rel
         if rel_code in disk_files:
             continue
-        if not _is_covered_by_top_code_dirs(full_pp) and _is_governed_source_file(full_pp) and os.path.isfile(full_pp):
-            disk_files.add(rel_code)
+        norm_full = os.path.normpath(full_pp if use_sym else str(res_f))
+        if (
+            not _is_covered_by_top_code_dirs(norm_full)
+            and _is_governed_source_file(norm_full)
+            and os.path.isfile(norm_full)
+        ):
             try:
-                stat = os.stat(full_pp)
+                stat = os.stat(norm_full)
             except OSError:
                 continue
-            _check_file_str(full_pp, rel_code, stat.st_mtime)
+            disk_files.add(rel_code)
+            _check_file_str(norm_full, rel_code, stat.st_mtime)
 
     for rel_tracked in db_files:
         if nested_prefixes and rel_tracked.startswith(nested_prefixes):
             continue
         if not rel_tracked.endswith(".adoc") and rel_tracked not in disk_files:
+            if _is_absolute_or_drive_path(rel_tracked) or rel_tracked.upper() in _PLACEHOLDER_PATHS:
+                continue
             if ws_exclude and is_excluded_by_config(rel_tracked, ws_exclude):
                 continue
-            abs_tracked = os.path.normpath(os.path.join(root_str, rel_tracked))
-            if _is_covered_by_top_code_dirs(abs_tracked):
+            if (
+                db_doc_types.get(rel_tracked) == "code/test"
+                and cfg.workspace.tests.exclude
+                and is_excluded_by_config(rel_tracked, cfg.workspace.tests.exclude)
+            ):
                 continue
-            if os.path.isfile(abs_tracked):
-                disk_files.add(rel_tracked)
+            orig_tracked_p = root_res / rel_tracked
+            if (
+                _resolve_contained_code_file(
+                    orig_tracked_p, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+                )
+                is None
+            ):
+                continue
+            orig_tracked = os.path.normpath(str(orig_tracked_p))
+            if _is_covered_by_top_code_dirs(orig_tracked):
+                continue
+            if os.path.isfile(orig_tracked):
                 try:
-                    stat = os.stat(abs_tracked)
+                    stat = os.stat(orig_tracked)
                 except OSError:
                     continue
-                _check_file_str(abs_tracked, rel_tracked, stat.st_mtime)
+                disk_files.add(rel_tracked)
+                _check_file_str(orig_tracked, rel_tracked, stat.st_mtime)
 
     if mtime_refreshes:
         lock_db = _resolve_conn_db_path(conn, getattr(index, "db_path", None))

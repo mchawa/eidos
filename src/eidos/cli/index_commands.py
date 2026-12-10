@@ -1,5 +1,7 @@
 """Architectural knowledge graph commands (`eidos index ...`)."""
 
+import contextlib
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
@@ -42,6 +44,32 @@ from eidos.core.workspace.project import (
 )
 
 _T = TypeVar("_T")
+_PHP_FQCN_QUERY_RE = re.compile(
+    r"^(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)+(?:(?:::|->)\$?[A-Za-z_][A-Za-z0-9_]*)?|"
+    r"\\[A-Za-z_][A-Za-z0-9_]*(?:::|->)\$?[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+
+def _is_php_fqcn_query(raw: str, repo_root: Path | None = None) -> bool:
+    """Return True if ``raw`` is a PHP backslash-qualified class/member symbol rather than a filesystem path."""
+    cleaned = raw.strip()
+    if "\\" not in cleaned or "/" in cleaned:
+        return False
+    if (
+        cleaned.startswith(("\\\\", ".\\", "..\\"))
+        or (len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":")
+        or not _PHP_FQCN_QUERY_RE.match(cleaned)
+    ):
+        return False
+    as_posix = cleaned.lstrip("\\").replace("\\", "/")
+    if "::" not in as_posix and "->" not in as_posix:
+        for base in (repo_root, Path.cwd()):
+            if base is None:
+                continue
+            with contextlib.suppress(OSError):
+                if (base / as_posix).exists():
+                    return False
+    return True
 
 
 def _nested_subproject_hints(path: Path | None) -> list[str]:
@@ -553,17 +581,19 @@ def index_blast_radius_cmd(
     except ValueError as exc:
         fail_cli(str(exc), json_output=json_output)
 
-    is_path_target = _looks_like_path_hint(symbol_or_path)
+    is_php_fqcn = _is_php_fqcn_query(symbol_or_path)
+    is_path_target = (not is_php_fqcn) and _looks_like_path_hint(symbol_or_path)
     path_hints = [symbol_or_path] if (is_path_target and not is_explicit_cli_path(path)) else None
     eidos_dir = _require_existing_index_eidos_dir(path, hint_files=path_hints, json_output=json_output)
     load_cli_repo_config(eidos_dir, json_output=json_output)
     idx = get_architectural_index(eidos_dir=eidos_dir)
     effective_target = symbol_or_path
-    if is_path_target:
+    if is_path_target or is_php_fqcn:
         repo_root = resolve_cli_repo_root(eidos_dir).resolve()
-        norm_targets = normalize_cli_repo_paths([symbol_or_path], repo_root, allow_cwd_glob_fallback=True)
-        if norm_targets:
-            effective_target = norm_targets[0]
+        if not _is_php_fqcn_query(symbol_or_path, repo_root=repo_root):
+            norm_targets = normalize_cli_repo_paths([symbol_or_path], repo_root, allow_cwd_glob_fallback=True)
+            if norm_targets:
+                effective_target = norm_targets[0]
     resolved_ids = idx.resolve_blast_radius_targets(effective_target)
     neighbors = (
         idx.get_k_hop_neighborhood(effective_target, max_depth=depth, min_confidence=norm_confidence)

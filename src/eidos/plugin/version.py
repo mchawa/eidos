@@ -453,6 +453,7 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
     if not bundle_skills.is_dir():
         return sorted(flagged)
 
+    root_res = _safe_resolve_or_none(root)
     for skills_rel in (".agents/skills", *_all_known_custom_skill_dirs()):
         if _has_symlink_segment(root, skills_rel):
             continue
@@ -471,8 +472,13 @@ def _collect_diverged_or_skipped_skills(root: Path, *, check_disk: bool = True) 
                     continue
                 rel_in_skill = bundled_file.relative_to(bundled_skill_dir).as_posix()
                 installed_file = installed_skill_dir / rel_in_skill
+                if _has_symlink_segment(installed_skill_dir, rel_in_skill):
+                    flagged.add(f"{skills_rel}/{skill_name}/{rel_in_skill}")
+                    continue
+                installed_res = _safe_resolve_or_none(installed_file)
                 if (
-                    installed_file.is_symlink()
+                    installed_res is None
+                    or (root_res is not None and not installed_res.is_relative_to(root_res))
                     or not installed_file.is_file()
                     or _compute_sha256(installed_file) != _compute_sha256(bundled_file)
                 ):

@@ -190,20 +190,24 @@ def get_semantic_index_status(
     resolved_eidos = Path(eidos_dir).resolve()
     runtime = (_runtime_available_fn or is_semantic_runtime_available)()
     runtime_available = bool(runtime.get("available"))
-    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(resolved_eidos)
-    active_variant = _detect_installed_variant(model_dir)
-    tokenizer_ready = (model_dir / "tokenizer.json").is_file()
-    model_ready = bool(active_variant and tokenizer_ready)
 
     enabled = True
+    configured_variant: str | None = None
     try:
         from eidos.core.workspace.config import load_repo_config_with_errors
 
         cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_eidos)
         enabled = bool(cfg.context.semantic.enabled)
+        configured_variant = str(cfg.context.semantic.variant or "").strip().lower() or None
     except (OSError, ValueError) as exc:
         _logger.debug("Unable to load semantic config for %s; defaulting to enabled: %s", resolved_eidos, exc)
         enabled = True
+        configured_variant = str(os.environ.get("EIDOS_SEMANTIC_VARIANT") or "").strip().lower() or None
+
+    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(resolved_eidos)
+    active_variant = _detect_installed_variant(model_dir, preferred_variant=configured_variant)
+    tokenizer_ready = (model_dir / "tokenizer.json").is_file()
+    model_ready = bool(active_variant and tokenizer_ready)
 
     sync_in_progress = (_is_locked_fn or _is_semantic_sync_locked_by_other)(resolved_eidos)
     last_sync_error = _read_last_semantic_worker_error(resolved_eidos, sync_in_progress=sync_in_progress)
@@ -555,16 +559,14 @@ def sync_spec_embeddings(
                 pending.append(rec)
         return recs, pending, reused_cnt
 
-    records, to_encode, reused = _compute_pending()
-
     upserted = 0
+    pruned = 0
     progress_cb = _progress_cb
     with contextlib.ExitStack() as lock_stack:
-        if to_encode and needs_sync_lock:
+        if needs_sync_lock:
             lock_stack.enter_context(_semantic_sync_lock(eidos_dir))
-            if not force:
-                records, to_encode, reused = _compute_pending()
 
+        records, to_encode, reused = _compute_pending()
         total_to_encode = len(to_encode)
         if total_to_encode > 0:
             with conn:
@@ -606,24 +608,24 @@ def sync_spec_embeddings(
                     }
                 )
 
-    with conn:
-        cur = conn.execute(
-            """
-            DELETE FROM spec_embeddings
-            WHERE entity_id NOT IN (
-                SELECT id FROM entities WHERE type NOT IN ('delta/mutation', 'product/exploration')
+        with conn:
+            cur = conn.execute(
+                """
+                DELETE FROM spec_embeddings
+                WHERE entity_id NOT IN (
+                    SELECT id FROM entities WHERE type NOT IN ('delta/mutation', 'product/exploration')
+                )
+                   OR entity_id NOT IN (SELECT entity_id FROM specs_fts);
+                """
             )
-               OR entity_id NOT IN (SELECT entity_id FROM specs_fts);
-            """
-        )
-        pruned = max(0, cur.rowcount or 0)
-        conn.execute(
-            "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?);",
-            (SEMANTIC_SYNC_COMPLETE_KEY, "1" if len(records) > 0 else "0"),
-        )
+            pruned = max(0, cur.rowcount or 0)
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?);",
+                (SEMANTIC_SYNC_COMPLETE_KEY, "1" if len(records) > 0 else "0"),
+            )
 
-    if not _holds_worker_lock:
-        _clear_semantic_worker_log(eidos_dir, truncate_stderr=False)
+        if not _holds_worker_lock:
+            _clear_semantic_worker_log(eidos_dir, truncate_stderr=False)
 
     duration_ms = (time.perf_counter() - t0) * 1000
     return {

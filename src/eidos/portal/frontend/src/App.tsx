@@ -293,7 +293,11 @@ export function App() {
         );
         const ownerId = matchedDec?.source_id || matchedDec?.source_entity;
         if (ownerId && ownerId.toUpperCase() !== upper) {
-          selectEntityOnTab(resolveTabForEntityId(ownerId), ownerId);
+          const ownerTab: TabKey =
+            matchedDec?.source_type === "persona"
+              ? "business"
+              : resolveTabForEntityId(ownerId);
+          selectEntityOnTab(ownerTab, ownerId);
           return;
         }
       }
@@ -375,6 +379,9 @@ export function App() {
   React.useEffect(() => {
     if (isStaticBundle) return;
     let lastSig = "";
+    let inflightSig = "";
+    let reloadSeq = 0;
+    let activeReloadController: AbortController | null = null;
     let cancelled = false;
     let fallbackTimer: number | undefined;
     let eventSource: EventSource | null = null;
@@ -382,21 +389,67 @@ export function App() {
     const applyVersionPayload = (ver: any) => {
       if (!ver || cancelled) return;
       const sig = `${ver.count}:${ver.max_mtime_ns}:${ver.total_size}`;
-      if (lastSig && lastSig !== sig) {
-        fetch("/api/data")
-          .then((r) => (r.ok ? r.json() : null))
-          .then((payload: PortalData | null) => {
-            if (!cancelled && payload) setData(hydratePortalData(payload));
-          })
-          .catch(() => {});
+      if (!lastSig) {
+        lastSig = sig;
+        setLiveSyncActive(true);
+        return;
       }
-      lastSig = sig;
+      if (lastSig !== sig) {
+        if (inflightSig === sig) {
+          return;
+        }
+        const mySeq = ++reloadSeq;
+        if (activeReloadController) {
+          activeReloadController.abort();
+        }
+        const controller =
+          typeof AbortController === "function" ? new AbortController() : null;
+        activeReloadController = controller;
+        inflightSig = sig;
+        fetch("/api/data", controller ? { signal: controller.signal } : undefined)
+          .then((r) => {
+            if (!r.ok) {
+              throw new Error(`HTTP ${r.status}`);
+            }
+            return r.json();
+          })
+          .then((payload: PortalData | null) => {
+            if (!cancelled && mySeq === reloadSeq && payload) {
+              lastSig = sig;
+              setData(hydratePortalData(payload));
+              setLiveSyncActive(true);
+            }
+          })
+          .catch(() => {
+            // Keep lastSig unchanged so subsequent version ticks retry the failed reload
+          })
+          .finally(() => {
+            if (mySeq === reloadSeq) {
+              inflightSig = "";
+              activeReloadController = null;
+            }
+          });
+        return;
+      }
+      if (inflightSig) {
+        reloadSeq += 1;
+        inflightSig = "";
+        if (activeReloadController) {
+          activeReloadController.abort();
+          activeReloadController = null;
+        }
+      }
       setLiveSyncActive(true);
     };
 
     const pollOnce = () => {
       fetch("/api/version")
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => {
+          if (!r.ok) {
+            throw new Error(`HTTP ${r.status}`);
+          }
+          return r.json();
+        })
         .then((ver) => {
           if (ver) applyVersionPayload(ver);
         })
@@ -404,7 +457,12 @@ export function App() {
           if (!cancelled) setLiveSyncActive(false);
         });
       fetch("/api/drift")
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => {
+          if (!r.ok) {
+            throw new Error(`HTTP ${r.status}`);
+          }
+          return r.json();
+        })
         .then((drift: SpecDriftStatus | null) => {
           if (!cancelled && drift) setDriftStatus(drift);
         })
@@ -454,6 +512,11 @@ export function App() {
 
     return () => {
       cancelled = true;
+      inflightSig = "";
+      if (activeReloadController) {
+        activeReloadController.abort();
+        activeReloadController = null;
+      }
       if (eventSource) {
         eventSource.close();
       }
@@ -467,9 +530,9 @@ export function App() {
   React.useEffect(() => {
     if (!data) return;
     const onNavigate = (event: Event) => {
-      const { target, mode } = (event as CustomEvent<SpecNavDetail>).detail;
+      const { target, mode, sourcePath } = (event as CustomEvent<SpecNavDetail>).detail;
       const preferredTab: TabKey | undefined = mode === "reader" ? "catalog" : undefined;
-      const spec = resolveSpecTarget(data.specs, target);
+      const spec = resolveSpecTarget(data.specs, target, sourcePath);
       if (spec) {
         routeToEntity(spec.id, preferredTab);
         return;
@@ -735,6 +798,10 @@ export function App() {
 
   const handleCommandSelect = (item: CommandItem) => {
     if (item.category === "decisions") {
+      if (item.raw?.source_type === "persona" && item.raw?.source_id) {
+        selectEntityOnTab("business", item.raw.source_id);
+        return;
+      }
       routeToEntity(item.raw?.source_id || item.id);
       return;
     }

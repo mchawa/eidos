@@ -17,6 +17,7 @@ from eidos.core.index.storage import (
 )
 from eidos.core.index.storage import (
     escape_sql_like,
+    iter_sqlite_chunks,
     parse_json_dict,
     provenance_to_confidence,
 )
@@ -681,62 +682,109 @@ def generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) 
 
     file_weights: dict[str, float] = {}
     if symbols_by_file:
-        file_fan_in: dict[str, int] = {}
-        entity_fan_in: dict[str, int] = {}
-        file_ref_in: dict[str, int] = {}
+        file_def_syms: dict[str, set[str]] = {}
+        go_dir_to_files: dict[str, list[str]] = {}
+        go_entity_dir_to_files: dict[tuple[str, str], list[str]] = {}
+        for fp, syms in symbols_by_file.items():
+            fp_norm = fp.replace("\\", "/")
+            eid = str(file_entities.get(fp, "") or "").strip()
+            sym_set: set[str] = set()
+            for sym in syms:
+                raw_name = str(sym.name or "").strip()
+                if not raw_name:
+                    continue
+                sym_set.add(raw_name.lower())
+                if "\\" in raw_name:
+                    leaf = raw_name.rsplit("\\", 1)[-1].strip().lower()
+                    if leaf:
+                        sym_set.add(leaf)
+            file_def_syms[fp_norm] = sym_set
+            if fp_norm.endswith(".go"):
+                pkg_dir = posixpath.dirname(fp_norm)
+                if pkg_dir:
+                    go_dir_to_files.setdefault(pkg_dir, []).append(fp_norm)
+                    if eid:
+                        go_entity_dir_to_files.setdefault((eid, pkg_dir), []).append(fp_norm)
+
+        ns_to_files: dict[str, list[str]] = {}
+        ns_entity_to_files: dict[tuple[str, str], list[str]] = {}
+        file_fan_in_callers: dict[str, set[str]] = {}
+        entity_fan_in_callers: dict[str, set[str]] = {}
+        ast_import_targets_by_src: dict[str, set[str]] = {}
+        file_ref_ids: dict[str, set[int]] = {}
         try:
+            for nr in conn.execute(
+                """
+                SELECT file_path, entity_id, symbol FROM code_symbols
+                WHERE is_primary = 1 AND is_test = 0 AND kind = 'namespace';
+                """
+            ).fetchall():
+                nfp = str(nr["file_path"] or "").strip().replace("\\", "/")
+                neid = str(nr["entity_id"] or "").strip()
+                ns_raw = str(nr["symbol"] or "").strip().lower()
+                if not nfp or not ns_raw or nfp not in file_def_syms:
+                    continue
+                ns_key = f"namespace:{ns_raw}"
+                if nfp not in ns_to_files.setdefault(ns_key, []):
+                    ns_to_files[ns_key].append(nfp)
+                if neid and nfp not in ns_entity_to_files.setdefault((neid, ns_key), []):
+                    ns_entity_to_files[(neid, ns_key)].append(nfp)
+
             for cr in conn.execute(
                 """
-                SELECT target_ref, COUNT(DISTINCT src_file) AS fan_in
-                FROM code_couplings
-                WHERE provenance = 'ast_import'
-                  AND target_ref != ''
-                  AND src_file != target_ref
-                GROUP BY target_ref;
+                SELECT source_entity_id, target_entity_id, provenance, src_file, target_ref
+                FROM code_couplings;
                 """
             ).fetchall():
-                file_fan_in[cr["target_ref"]] = int(cr["fan_in"])
-            for er in conn.execute(
-                """
-                SELECT target_entity_id, COUNT(DISTINCT src_file) AS fan_in
-                FROM code_couplings
-                WHERE source_entity_id != target_entity_id
-                GROUP BY target_entity_id;
-                """
-            ).fetchall():
-                entity_fan_in[er["target_entity_id"]] = int(er["fan_in"])
-            # Import-scoped symbol reference frequency (bounded via log1p below) so common method names
-            # only boost target files that the referencing file actually imports via code_couplings.
-            for rr in conn.execute(
-                """
-                SELECT cc.target_ref, COUNT(DISTINCT sr.id) AS ref_count
-                FROM symbol_references sr
-                JOIN code_couplings cc
-                  ON cc.src_file = sr.source_file
-                 AND cc.provenance = 'ast_import'
-                 AND cc.target_ref != ''
-                 AND cc.src_file != cc.target_ref
-                JOIN code_symbols cs
-                  ON cs.file_path = cc.target_ref
-                 AND cs.symbol = sr.referenced_symbol
-                 AND cs.is_primary = 1
-                 AND cs.is_test = 0
-                 AND cs.kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
-                WHERE sr.is_test = 0
-                GROUP BY cc.target_ref;
-                """
-            ).fetchall():
-                file_ref_in[rr["target_ref"]] = int(rr["ref_count"])
+                src_eid = str(cr["source_entity_id"] or "").strip()
+                dst_eid = str(cr["target_entity_id"] or "").strip()
+                prov = str(cr["provenance"] or "").strip()
+                src_norm = str(cr["src_file"] or "").strip().replace("\\", "/")
+                ref_norm = str(cr["target_ref"] or "").strip().replace("\\", "/").rstrip("/")
+                if src_eid and dst_eid and src_eid != dst_eid and src_norm:
+                    entity_fan_in_callers.setdefault(dst_eid, set()).add(src_norm)
+                if prov != "ast_import" or not ref_norm or not src_norm or src_norm == ref_norm:
+                    continue
+                if ref_norm in file_def_syms:
+                    target_files = [ref_norm]
+                elif ref_norm.lower().startswith("namespace:"):
+                    ns_key = ref_norm.lower()
+                    target_files = ns_entity_to_files.get((dst_eid, ns_key)) or ns_to_files.get(ns_key) or []
+                else:
+                    target_files = (
+                        go_entity_dir_to_files.get((dst_eid, ref_norm)) or go_dir_to_files.get(ref_norm) or []
+                    )
+                for tf in target_files:
+                    if tf != src_norm:
+                        file_fan_in_callers.setdefault(tf, set()).add(src_norm)
+                        ast_import_targets_by_src.setdefault(src_norm, set()).add(tf)
+
+            if ast_import_targets_by_src:
+                for chunk in iter_sqlite_chunks(sorted(ast_import_targets_by_src)):
+                    ph = ",".join("?" for _ in chunk)
+                    for rr in conn.execute(
+                        f"SELECT id, source_file, referenced_symbol FROM symbol_references "
+                        f"WHERE is_test = 0 AND source_file IN ({ph});",
+                        chunk,
+                    ).fetchall():
+                        sf = str(rr["source_file"] or "").strip().replace("\\", "/")
+                        raw_rsym = str(rr["referenced_symbol"] or "").strip().lstrip("\\").lower()
+                        if not sf or not raw_rsym:
+                            continue
+                        leaf_rsym = raw_rsym.rsplit("\\", 1)[-1].strip() if "\\" in raw_rsym else raw_rsym
+                        rid = int(rr["id"])
+                        for tf in ast_import_targets_by_src.get(sf, ()):
+                            t_syms = file_def_syms.get(tf)
+                            if t_syms and (raw_rsym in t_syms or (leaf_rsym and leaf_rsym in t_syms)):
+                                file_ref_ids.setdefault(tf, set()).add(rid)
         except sqlite3.OperationalError:
             pass
 
         for fp in symbols_by_file:
             fp_norm = fp.replace("\\", "/")
-            f_in = file_fan_in.get(fp_norm, 0)
-            if not f_in and fp_norm.endswith(".go"):
-                f_in = file_fan_in.get(posixpath.dirname(fp_norm), 0)
-            e_in = entity_fan_in.get(file_entities.get(fp, ""), 0)
-            r_in = file_ref_in.get(fp_norm, 0)
+            f_in = len(file_fan_in_callers.get(fp_norm, ()))
+            e_in = len(entity_fan_in_callers.get(file_entities.get(fp, ""), ()))
+            r_in = len(file_ref_ids.get(fp_norm, ()))
             weight = f_in * 10.0 + e_in * 2.0 + math.log1p(r_in) * 3.0
             if weight > 0.0:
                 file_weights[fp] = weight

@@ -203,10 +203,10 @@ def config_schema_cmd(
         if enum_vals and not type_label.startswith("enum("):
             type_label = f"{type_label} ({', '.join(str(e) for e in enum_vals)})"
         keys_table.add_row(
-            str(k_info["key"]),
-            type_label,
-            _format_config_value(k_info.get("default")),
-            str(k_info.get("description") or ""),
+            escape(str(k_info["key"])),
+            escape(type_label),
+            escape(_format_config_value(k_info.get("default"))),
+            escape(str(k_info.get("description") or "")),
         )
     console.print(keys_table)
 
@@ -217,9 +217,9 @@ def config_schema_cmd(
     env_table.add_column("Description", style="dim")
     for env_entry in info["env_vars"]:
         env_table.add_row(
-            str(env_entry["env_var"]),
-            str(env_entry["config_key"]),
-            str(env_entry["type"]),
-            str(env_entry["description"]),
+            escape(str(env_entry["env_var"])),
+            escape(str(env_entry["config_key"])),
+            escape(str(env_entry["type"])),
+            escape(str(env_entry["description"])),
         )
     console.print(env_table)

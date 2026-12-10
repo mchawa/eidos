@@ -25,14 +25,21 @@ from eidos.core.index.storage import (
     json_dumps,
     parse_json_dict,
     provenance_to_confidence,
+    resolve_repo_root_from_conn,
 )
 from eidos.core.spec.models import resolve_entity_prefix_meta
+from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import (
+    _PLACEHOLDER_PATHS,
     _POLYGLOT_TEST_CODE_EXTS,
+    _safe_resolve_or_none,
+    discover_nested_subproject_prefixes,
     expand_brace_globs,
     extract_entity_paths,
+    is_test_binding_path_allowed,
     match_path_pattern,
     normalize_rel_path,
+    parse_test_binding,
 )
 
 _NON_PATH_SYMBOL_KINDS: frozenset[str] = frozenset(
@@ -76,6 +83,32 @@ def _alternate_qualified_symbol(sym: str) -> str:
     return sym
 
 
+def _php_namespace_suffixes(sym: str) -> tuple[str, ...]:
+    """Return ``sym`` and every trailing PHP backslash-namespace suffix (most-specific first)."""
+    if "\\" not in sym:
+        return (sym,) if sym else ()
+    parts = [p.strip() for p in sym.split("\\") if p.strip()]
+    return tuple("\\".join(parts[i:]) for i in range(len(parts)))
+
+
+def _is_exact_or_php_suffix_symbol_match(
+    sym: str,
+    clean: str,
+    clean_alt: str,
+    *,
+    is_php: bool = False,
+) -> bool:
+    """Return True if ``sym`` is an exact match or a case-insensitive PHP FQCN / namespace-suffix match."""
+    if sym in (clean, clean_alt):
+        return True
+    sym_low = sym.lower()
+    clean_low = clean.lower()
+    alt_low = clean_alt.lower()
+    if (is_php or "\\" in sym) and sym_low in (clean_low, alt_low):
+        return True
+    return "\\" in sym and (sym_low.endswith(f"\\{clean_low}") or sym_low.endswith(f"\\{alt_low}"))
+
+
 def _resolve_php_fqcn_query(conn: sqlite3.Connection, raw_query: str) -> str | None:
     """Return normalized PHP FQCN (preserving backslashes) if ``raw_query`` matches an indexed PHP symbol."""
     raw = (raw_query or "").strip()
@@ -89,15 +122,26 @@ def _resolve_php_fqcn_query(conn: sqlite3.Connection, raw_query: str) -> str | N
     try:
         if "::" in cand:
             parent, leaf = cand.rsplit("::", 1)
+            p_clean = parent.strip()
+            l_clean = leaf.strip()
+            if not p_clean or not l_clean:
+                return None
             row = conn.execute(
                 """
                 SELECT 1 FROM code_symbols
                 WHERE is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
-                  AND ((parent_symbol = ? AND symbol = ?) OR symbol = ?)
+                  AND (
+                      (
+                          (parent_symbol = ? COLLATE NOCASE OR substr(parent_symbol, -(length(?) + 1)) = ? COLLATE NOCASE)
+                          AND symbol = ? COLLATE NOCASE
+                      )
+                      OR symbol = ? COLLATE NOCASE
+                      OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                  )
                 LIMIT 1;
                 """,
-                (parent.strip(), leaf.strip(), cand),
+                (p_clean, p_clean, f"\\{p_clean}", l_clean, cand, cand, f"\\{cand}"),
             ).fetchone()
         else:
             row = conn.execute(
@@ -105,10 +149,13 @@ def _resolve_php_fqcn_query(conn: sqlite3.Connection, raw_query: str) -> str | N
                 SELECT 1 FROM code_symbols
                 WHERE is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
-                  AND symbol = ?
+                  AND (
+                      symbol = ? COLLATE NOCASE
+                      OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                  )
                 LIMIT 1;
                 """,
-                (cand,),
+                (cand, cand, f"\\{cand}"),
             ).fetchone()
     except sqlite3.OperationalError:
         return None
@@ -132,8 +179,22 @@ def resolve_blast_radius_targets(
         return [str(row["id"])]
 
     php_fqcn = _resolve_php_fqcn_query(conn, raw_q)
-    clean_path = php_fqcn if php_fqcn is not None else raw_q.replace("\\", "/")
-    if php_fqcn is None:
+    is_abs_unmapped = False
+    if php_fqcn is not None:
+        clean_path = php_fqcn
+    else:
+        raw_slash = raw_q.replace("\\", "/")
+        is_abs_q = raw_slash.startswith("/") or (len(raw_slash) >= 2 and raw_slash[0].isalpha() and raw_slash[1] == ":")
+        if is_abs_q:
+            repo_root = resolve_repo_root_from_conn(conn)
+            if repo_root is not None:
+                p_abs = _safe_resolve_or_none(Path(raw_q))
+                if p_abs is None or not p_abs.is_relative_to(repo_root):
+                    return []
+                raw_slash = p_abs.relative_to(repo_root).as_posix()
+            else:
+                is_abs_unmapped = True
+        clean_path = raw_slash
         while clean_path.startswith("./"):
             clean_path = clean_path[2:]
         clean_path = clean_path.strip("/")
@@ -195,19 +256,21 @@ def resolve_blast_radius_targets(
                 ent_rows = [r for r in ent_rows if r["is_exact"]]
             return list(dict.fromkeys(str(r["id"]) for r in ent_rows if r["id"]))
 
-    matches = resolve_symbol_or_path_in_db(conn, clean_path or raw_q)
+    matches = resolve_symbol_or_path_in_db(conn, raw_q if is_abs_unmapped else (clean_path or raw_q))
     if not matches:
         return []
     clean_alt = _alternate_qualified_symbol(clean_path)
-    exact_sym_candidates = {clean_path, clean_alt}
     has_exact_symbol = any(
-        m.get("kind") in _NON_PATH_SYMBOL_KINDS and str(m.get("symbol") or "") in exact_sym_candidates for m in matches
+        m.get("kind") in _NON_PATH_SYMBOL_KINDS
+        and _is_exact_or_php_suffix_symbol_match(str(m.get("symbol") or ""), clean_path, clean_alt)
+        for m in matches
     )
     if has_exact_symbol:
         matches = [
             m
             for m in matches
-            if m.get("kind") not in _NON_PATH_SYMBOL_KINDS or str(m.get("symbol") or "") in exact_sym_candidates
+            if m.get("kind") not in _NON_PATH_SYMBOL_KINDS
+            or _is_exact_or_php_suffix_symbol_match(str(m.get("symbol") or ""), clean_path, clean_alt)
         ]
     has_component = any(m.get("type") == "tech/component" for m in matches)
     if has_component:
@@ -262,14 +325,45 @@ def _extract_symbol_query_targets(
                 parent = parent.strip()
                 leaf = leaf.strip()
                 if parent and leaf:
-                    spec = (php_fqcn, parent, leaf)
-                    if spec not in seen_qual:
-                        seen_qual.add(spec)
-                        qualified_specs.append(spec)
+                    canon_parents: list[str] = [parent]
+                    for (cp,) in conn.execute(
+                        """
+                        SELECT DISTINCT parent_symbol FROM code_symbols
+                        WHERE is_test = 0
+                          AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                          AND symbol = ? COLLATE NOCASE
+                          AND (
+                              parent_symbol = ? COLLATE NOCASE
+                              OR substr(parent_symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                          );
+                        """,
+                        (leaf, parent, parent, f"\\{parent}"),
+                    ).fetchall():
+                        cp_s = str(cp or "").strip()
+                        if cp_s and cp_s not in canon_parents:
+                            canon_parents.append(cp_s)
+                    for cp_s in canon_parents:
+                        spec = (f"{cp_s}::{leaf}", cp_s, leaf)
+                        if spec not in seen_qual:
+                            seen_qual.add(spec)
+                            qualified_specs.append(spec)
             else:
-                leaf = php_fqcn.rsplit("\\", 1)[-1].strip()
-                if leaf:
-                    bare_symbols.add(leaf)
+                for suf in _php_namespace_suffixes(php_fqcn):
+                    bare_symbols.add(suf)
+                for (csym,) in conn.execute(
+                    """
+                    SELECT DISTINCT symbol FROM code_symbols
+                    WHERE is_test = 0
+                      AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+                      AND (
+                          symbol = ? COLLATE NOCASE
+                          OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                      );
+                    """,
+                    (php_fqcn, php_fqcn, f"\\{php_fqcn}"),
+                ).fetchall():
+                    for suf in _php_namespace_suffixes(str(csym or "").strip()):
+                        bare_symbols.add(suf)
             continue
         clean = raw_q.replace("\\", "/")
         while clean.startswith("./"):
@@ -301,10 +395,35 @@ def _extract_symbol_query_targets(
                 SELECT 1 FROM code_symbols
                 WHERE is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
-                  AND ((parent_symbol = ? AND symbol = ?) OR symbol = ?)
+                  AND (
+                      (
+                          (
+                              parent_symbol = ?
+                              OR (
+                                  instr(parent_symbol, '\\') > 0
+                                  AND (
+                                      parent_symbol = ? COLLATE NOCASE
+                                      OR substr(parent_symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                                  )
+                              )
+                          )
+                          AND (
+                              symbol = ?
+                              OR (instr(parent_symbol, '\\') > 0 AND symbol = ? COLLATE NOCASE)
+                          )
+                      )
+                      OR symbol = ?
+                      OR (
+                          instr(symbol, '\\') > 0
+                          AND (
+                              symbol = ? COLLATE NOCASE
+                              OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                          )
+                      )
+                  )
                 LIMIT 1;
                 """,
-                (parent, leaf, clean),
+                (parent, parent, parent, f"\\{parent}", leaf, leaf, clean, clean, clean, f"\\{clean}"),
             ).fetchone()
             if row is not None:
                 spec = (clean, parent, leaf)
@@ -317,10 +436,19 @@ def _extract_symbol_query_targets(
                 SELECT 1 FROM code_symbols
                 WHERE is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
-                  AND symbol = ?
+                  AND (
+                      symbol = ?
+                      OR (
+                          instr(symbol, '\\') > 0
+                          AND (
+                              symbol = ? COLLATE NOCASE
+                              OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                          )
+                      )
+                  )
                 LIMIT 1;
                 """,
-                (clean,),
+                (clean, clean, clean, f"\\{clean}"),
             ).fetchone()
             if row is not None:
                 bare_symbols.add(clean)
@@ -340,12 +468,18 @@ def _project_symbol_reference_callers(
 
     lookup_names: set[str] = set(bare_symbols)
     qual_by_leaf: dict[str, list[tuple[str, str]]] = {}
+    qual_by_leaf_ci: dict[str, list[tuple[str, str]]] = {}
     qualified_full_names: set[str] = set()
     for full_q, parent, leaf in qualified_specs:
         lookup_names.add(full_q)
         lookup_names.add(leaf)
         qualified_full_names.add(full_q)
+        for suf_p in _php_namespace_suffixes(parent)[1:]:
+            short_qual = f"{suf_p}::{leaf}"
+            lookup_names.add(short_qual)
+            qualified_full_names.add(short_qual)
         qual_by_leaf.setdefault(leaf, []).append((full_q, parent))
+        qual_by_leaf_ci.setdefault(leaf.lower(), []).append((full_q, parent))
 
     sym_list = sorted(lookup_names)
     sym_ph = ",".join("?" for _ in sym_list)
@@ -359,12 +493,11 @@ def _project_symbol_reference_callers(
             WHERE sr.is_test = 0
               AND sr.entity_id != ''
               AND sr.referenced_symbol COLLATE NOCASE IN ({sym_ph})
-              AND sr.referenced_symbol IN ({sym_ph})
               AND ent.type IN ('tech/component', 'tech/container')
             ORDER BY CASE WHEN ent.type = 'tech/component' THEN 0 ELSE 1 END,
                      sr.entity_id ASC, sr.source_file ASC, sr.line_num ASC;
             """,
-            (*sym_list, *sym_list),
+            sym_list,
         ).fetchall()
     except sqlite3.Error:
         return
@@ -373,21 +506,25 @@ def _project_symbol_reference_callers(
 
     seed_set = set(seed_ids)
     parent_ref_files: dict[str, set[str]] = {}
+    parent_ref_files_ci: dict[str, set[str]] = {}
     qual_coupled_entities: dict[str, set[str]] = {}
+    qual_coupled_entities_ci: dict[str, set[str]] = {}
     if qual_by_leaf:
-        parent_names = sorted({p for _, p, _ in qualified_specs if p})
+        parent_names = sorted({pk for _, p, _ in qualified_specs if p for pk in _php_namespace_suffixes(p) if pk})
         if parent_names:
             p_ph = ",".join("?" for _ in parent_names)
             for p_sym, p_file in conn.execute(
                 f"""
                 SELECT referenced_symbol, source_file FROM symbol_references
                 WHERE is_test = 0
-                  AND referenced_symbol COLLATE NOCASE IN ({p_ph})
-                  AND referenced_symbol IN ({p_ph});
+                  AND referenced_symbol COLLATE NOCASE IN ({p_ph});
                 """,
-                (*parent_names, *parent_names),
+                parent_names,
             ).fetchall():
-                parent_ref_files.setdefault(str(p_sym), set()).add(str(p_file))
+                p_str = str(p_sym)
+                f_str = str(p_file)
+                parent_ref_files.setdefault(p_str, set()).add(f_str)
+                parent_ref_files_ci.setdefault(p_str.lower(), set()).add(f_str)
         for full_q, parent, leaf in qualified_specs:
             q_seeds = {
                 str(r[0])
@@ -396,9 +533,34 @@ def _project_symbol_reference_callers(
                     SELECT DISTINCT entity_id FROM code_symbols
                     WHERE is_test = 0
                       AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
-                      AND ((parent_symbol = ? AND symbol = ?) OR symbol = ?);
+                      AND (
+                          (
+                              (
+                                  parent_symbol = ?
+                                  OR (
+                                      instr(parent_symbol, '\\') > 0
+                                      AND (
+                                          parent_symbol = ? COLLATE NOCASE
+                                          OR substr(parent_symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                                      )
+                                  )
+                              )
+                              AND (
+                                  symbol = ?
+                                  OR (instr(parent_symbol, '\\') > 0 AND symbol = ? COLLATE NOCASE)
+                              )
+                          )
+                          OR symbol = ?
+                          OR (
+                              instr(symbol, '\\') > 0
+                              AND (
+                                  symbol = ? COLLATE NOCASE
+                                  OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                              )
+                          )
+                      );
                     """,
-                    (parent, leaf, full_q),
+                    (parent, parent, parent, f"\\{parent}", leaf, leaf, full_q, full_q, full_q, f"\\{full_q}"),
                 ).fetchall()
                 if r[0]
             }
@@ -421,7 +583,12 @@ def _project_symbol_reference_callers(
                 if cid:
                     coupled.add(str(cid))
             qual_coupled_entities.setdefault(leaf, set()).update(coupled)
+            qual_coupled_entities_ci.setdefault(leaf.lower(), set()).update(coupled)
 
+    bare_symbols_lower = {s.lower() for s in bare_symbols}
+    qualified_full_lower = {s.lower() for s in qualified_full_names}
+    php_bare_lower = {suf.lower() for s in bare_symbols if "\\" in s for suf in _php_namespace_suffixes(s)}
+    php_qual_leaf_lower = {leaf.lower() for full_q, parent, leaf in qualified_specs if "\\" in full_q or "\\" in parent}
     grouped: dict[str, list[sqlite3.Row]] = {}
     claimed_component_files: set[str] = set()
     matched_component_containers: set[str] = set()
@@ -431,10 +598,32 @@ def _project_symbol_reference_callers(
             continue
         rsym = str(row["referenced_symbol"] or "")
         src_f = str(row["source_file"] or "")
-        if rsym not in bare_symbols and rsym not in qualified_full_names:
-            parents = [p for _, p in qual_by_leaf.get(rsym, ())]
+        rsym_low = rsym.lower()
+        is_php_caller = src_f.lower().endswith(".php") or "\\" in rsym
+        direct_hit = (
+            rsym in bare_symbols
+            or rsym in qualified_full_names
+            or (
+                (is_php_caller or rsym_low in php_bare_lower)
+                and (rsym_low in bare_symbols_lower or rsym_low in qualified_full_lower)
+            )
+        )
+        if not direct_hit:
+            use_ci = is_php_caller or rsym_low in php_qual_leaf_lower
+            qual_entries = qual_by_leaf_ci.get(rsym_low, ()) if use_ci else qual_by_leaf.get(rsym, ())
+            if not qual_entries:
+                continue
+            parents = [p for _, p in qual_entries]
+            coupled_set = qual_coupled_entities_ci.get(rsym_low, ()) if use_ci else qual_coupled_entities.get(rsym, ())
+            p_map = parent_ref_files_ci if use_ci else parent_ref_files
             if not (
-                eid in qual_coupled_entities.get(rsym, ()) or any(src_f in parent_ref_files.get(p, ()) for p in parents)
+                eid in coupled_set
+                or any(
+                    src_f in p_map.get(pk.lower() if use_ci else pk, ())
+                    for p in parents
+                    for pk in _php_namespace_suffixes(p)
+                    if pk
+                )
             ):
                 continue
         etype = str(row["type"] or "")
@@ -695,65 +884,129 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     cursor = conn.cursor()
 
     php_fqcn = _resolve_php_fqcn_query(conn, query)
+    is_abs_unmapped = False
     if php_fqcn is not None:
         clean = php_fqcn
         is_explicit_path = False
         is_file_query = False
     else:
-        clean = query.strip().replace("\\", "/")
+        raw_str = query.strip()
+        clean = raw_str.replace("\\", "/")
+        is_abs_query = clean.startswith("/") or (len(clean) >= 2 and clean[0].isalpha() and clean[1] == ":")
+        if is_abs_query:
+            repo_root = resolve_repo_root_from_conn(conn)
+            if repo_root is not None:
+                p_q = _safe_resolve_or_none(Path(raw_str))
+                if p_q is None or not p_q.is_relative_to(repo_root):
+                    return []
+                clean = p_q.relative_to(repo_root).as_posix()
+            else:
+                is_abs_unmapped = True
         while clean.startswith("./"):
             clean = clean[2:]
+        clean = clean.rstrip("/")
         is_explicit_path = "::" not in clean and "/" in clean
         is_file_query = is_explicit_path or ("::" not in clean and Path(clean).suffix.lower() in _FILE_QUERY_EXTS)
 
     clean_alt = _alternate_qualified_symbol(clean)
-    esc_sym = "replace(replace(replace(s.symbol, '\\', '\\\\'), '%', '\\%'), '_', '\\_')"
+    esc_sym = "replace(replace(replace(rtrim(s.symbol, '/'), '\\', '\\\\'), '%', '\\%'), '_', '\\_')"
+    abs_suffix_flag = 1 if is_abs_unmapped else 0
 
     def _run_symbol_query() -> list[sqlite3.Row]:
         cursor.execute(
             f"""
-            WITH all_mappings(symbol, entity_id, kind) AS (
-                SELECT symbol, entity_id, kind FROM symbol_mappings
+            WITH all_mappings(symbol, entity_id, kind, is_php) AS (
+                SELECT symbol, entity_id, kind, 0 FROM symbol_mappings
                 UNION
-                SELECT symbol, entity_id, kind FROM code_symbols WHERE kind NOT IN ('import', 'namespace') AND is_test = 0
+                SELECT symbol, entity_id, kind,
+                       CASE WHEN file_path LIKE '%.php' OR instr(symbol, '\\') > 0 THEN 1 ELSE 0 END
+                FROM code_symbols WHERE kind NOT IN ('import', 'namespace') AND is_test = 0
                 UNION
                 SELECT parent_symbol || CASE WHEN {_DOUBLE_COLON_QUAL_SQL} THEN '::' ELSE '.' END || symbol,
                        entity_id,
-                       CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END
+                       CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END,
+                       CASE WHEN file_path LIKE '%.php' OR instr(parent_symbol, '\\') > 0 THEN 1 ELSE 0 END
                 FROM code_symbols
                 WHERE kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request') AND is_test = 0 AND parent_symbol != ''
             )
-            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
+            SELECT s.symbol, s.entity_id, s.kind, s.is_php, e.type, e.title, e.file_path, e.status, e.data_json
             FROM all_mappings s
             JOIN entities e ON e.id = s.entity_id
             WHERE s.symbol = ?
                OR s.symbol = ?
-               OR (? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
-               OR (? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
+               OR (s.is_php = 1 AND (s.symbol = ? COLLATE NOCASE OR s.symbol = ? COLLATE NOCASE))
+               OR (rtrim(s.symbol, '/') != '' AND ? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
+               OR (('eidos/' || s.symbol = ? OR s.symbol = 'eidos/' || ?) AND s.kind IN ('specification_file', 'contract_path'))
+               OR (? = 1 AND rtrim(s.symbol, '/') != '' AND ? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
                OR ((? LIKE '%.' || {esc_sym} ESCAPE '\\' OR ? LIKE '%::' || {esc_sym} ESCAPE '\\')
                    AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case'))
-               OR (? LIKE {esc_sym} || '%' ESCAPE '\\' AND s.kind = 'test_binding')
-            ORDER BY CASE WHEN s.symbol IN (?, ?) THEN 0 ELSE 1 END, length(s.symbol) DESC, s.entity_id ASC
+               OR ((substr(s.symbol, -(length(?) + 1)) = ? COLLATE NOCASE OR substr(s.symbol, -(length(?) + 1)) = ? COLLATE NOCASE)
+                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case'))
+               OR ((s.symbol = ? OR ? LIKE {esc_sym} || '::%' ESCAPE '\\') AND s.kind = 'test_binding')
+            ORDER BY
+                CASE WHEN LOWER(COALESCE(e.status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,
+                CASE
+                    WHEN s.symbol IN (?, ?)
+                      OR (s.is_php = 1 AND (s.symbol = ? COLLATE NOCASE OR s.symbol = ? COLLATE NOCASE))
+                    THEN 0
+                    WHEN substr(s.symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                      OR substr(s.symbol, -(length(?) + 1)) = ? COLLATE NOCASE
+                    THEN 1
+                    ELSE 2
+                END,
+                length(s.symbol) DESC,
+                s.entity_id ASC
             LIMIT 25;
             """,
-            (clean, clean_alt, clean, clean, clean, clean, clean, clean, clean_alt),
+            (
+                clean,
+                clean_alt,
+                clean,
+                clean_alt,
+                clean,
+                clean,
+                clean,
+                abs_suffix_flag,
+                clean,
+                clean,
+                clean,
+                clean,
+                f"\\{clean}",
+                clean_alt,
+                f"\\{clean_alt}",
+                clean,
+                clean,
+                clean,
+                clean_alt,
+                clean,
+                clean_alt,
+                clean,
+                f"\\{clean}",
+                clean_alt,
+                f"\\{clean_alt}",
+            ),
         )
         return list(cursor.fetchall())
 
     if is_file_query:
         cursor.execute(
             f"""
-            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
+            SELECT s.symbol, s.entity_id, s.kind, 0 AS is_php, e.type, e.title, e.file_path, e.status, e.data_json
             FROM symbol_mappings s
             JOIN entities e ON e.id = s.entity_id
-            WHERE s.symbol = ?
-               OR (? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
-               OR (? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
-               OR (? LIKE {esc_sym} || '%' ESCAPE '\\' AND s.kind = 'test_binding')
-            ORDER BY CASE WHEN s.symbol = ? THEN 0 ELSE 1 END, length(s.symbol) DESC, s.entity_id ASC
+            WHERE rtrim(s.symbol, '/') = ?
+               OR (rtrim(s.symbol, '/') != '' AND ? LIKE {esc_sym} || '/%' ESCAPE '\\' AND s.kind IN ('package_path', 'inferred_path'))
+               OR (('eidos/' || s.symbol = ? OR s.symbol = 'eidos/' || ?) AND s.kind IN ('specification_file', 'contract_path'))
+               OR (? = 1 AND rtrim(s.symbol, '/') != '' AND ? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
+               OR (? LIKE {esc_sym} || '::%' ESCAPE '\\' AND s.kind = 'test_binding')
+            ORDER BY
+                CASE WHEN LOWER(COALESCE(e.status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,
+                CASE WHEN rtrim(s.symbol, '/') = ? THEN 0 ELSE 1 END,
+                length(s.symbol) DESC,
+                s.entity_id ASC
             LIMIT 25;
             """,
-            (clean, clean, clean, clean, clean),
+            (clean, clean, clean, clean, abs_suffix_flag, clean, clean, clean),
         )
         raw_rows = list(cursor.fetchall())
     else:
@@ -763,7 +1016,7 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     if is_file_query or "*" in clean:
         cursor.execute(
             """
-            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.data_json
+            SELECT s.symbol, s.entity_id, s.kind, e.type, e.title, e.file_path, e.status, e.data_json
             FROM symbol_mappings s
             JOIN entities e ON e.id = s.entity_id
             WHERE s.kind IN ('owned_path', 'inferred_path')
@@ -784,6 +1037,7 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
                             "title": row["title"],
                             "file_path": row["file_path"],
                             "_data_json": row["data_json"],
+                            "_is_active": is_active_entity_status(row["status"]),
                         },
                     )
                 )
@@ -792,23 +1046,17 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     # fall through to code_symbols only when an exact qualified symbol matches.
     if is_file_query and not is_explicit_path and not raw_rows:
         sym_fallback_rows = _run_symbol_query()
-        exact_sym_set = {clean, clean_alt}
         if any(
-            r["kind"] in _NON_PATH_SYMBOL_KINDS and str(r["symbol"] or "") in exact_sym_set for r in sym_fallback_rows
+            r["kind"] in _NON_PATH_SYMBOL_KINDS
+            and _is_exact_or_php_suffix_symbol_match(str(r["symbol"] or ""), clean, clean_alt, is_php=bool(r["is_php"]))
+            for r in sym_fallback_rows
         ):
             raw_rows = sym_fallback_rows
             glob_scored_matches = []
             is_file_query = False
 
-    pkg_prefix_lengths = [
-        len(str(r["symbol"]).rstrip("/"))
-        for r in raw_rows
-        if r["kind"] in ("package_path", "inferred_path") and r["symbol"] != clean
-    ]
-    max_pkg_prefix_len = max(pkg_prefix_lengths) if pkg_prefix_lengths else 0
-
     exact_or_direct: list[dict[str, Any]] = []
-    pkg_prefix_items: list[tuple[int, dict[str, Any]]] = []
+    matched_pkg_candidates: list[tuple[int, int, dict[str, Any]]] = []
     for row in raw_rows:
         item = {
             "symbol": row["symbol"],
@@ -818,35 +1066,53 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
             "title": row["title"],
             "file_path": row["file_path"],
             "_data_json": row["data_json"],
+            "_is_php": bool(row["is_php"]),
+            "_is_active": is_active_entity_status(row["status"]),
         }
-        if row["kind"] in ("package_path", "inferred_path") and row["symbol"] != clean:
-            sym_len = len(str(row["symbol"]).rstrip("/"))
-            if sym_len < max_pkg_prefix_len:
-                continue
-            pkg_score = match_path_pattern(clean, f"{str(row['symbol']).rstrip('/')}/**")
-            pkg_prefix_items.append((pkg_score, item))
+        if row["kind"] in ("package_path", "inferred_path") and str(row["symbol"]).rstrip("/") != clean:
+            sym_stripped = str(row["symbol"]).rstrip("/")
+            pkg_score = match_path_pattern(clean, f"{sym_stripped}/**")
+            if pkg_score > 0:
+                matched_pkg_candidates.append((len(sym_stripped), pkg_score, item))
         else:
             exact_or_direct.append(item)
+    active_pkg_cands = [entry for entry in matched_pkg_candidates if entry[2].get("_is_active", True)]
+    effective_pkg_cands = active_pkg_cands or matched_pkg_candidates
+    max_pkg_prefix_len = max((sym_len for sym_len, _, _ in effective_pkg_cands), default=0)
+    pkg_prefix_items: list[tuple[int, dict[str, Any]]] = [
+        (pkg_score, item) for sym_len, pkg_score, item in effective_pkg_cands if sym_len >= max_pkg_prefix_len
+    ]
 
-    if not is_file_query and ("::" in clean or "." in clean):
-        exact_sym_set = {clean, clean_alt}
-        if any(
-            item["kind"] in _NON_PATH_SYMBOL_KINDS and str(item["symbol"] or "") in exact_sym_set
+    if (
+        not is_file_query
+        and ("::" in clean or "." in clean)
+        and any(
+            item["kind"] in _NON_PATH_SYMBOL_KINDS
+            and _is_exact_or_php_suffix_symbol_match(
+                str(item["symbol"] or ""), clean, clean_alt, is_php=bool(item.get("_is_php"))
+            )
             for item in exact_or_direct
-        ):
-            exact_or_direct = [
-                item
-                for item in exact_or_direct
-                if item["kind"] not in _NON_PATH_SYMBOL_KINDS or str(item["symbol"] or "") in exact_sym_set
-            ]
+        )
+    ):
+        exact_or_direct = [
+            item
+            for item in exact_or_direct
+            if item["kind"] not in _NON_PATH_SYMBOL_KINDS
+            or _is_exact_or_php_suffix_symbol_match(
+                str(item["symbol"] or ""), clean, clean_alt, is_php=bool(item.get("_is_php"))
+            )
+        ]
 
     combined_pattern_matches = pkg_prefix_items + glob_scored_matches
     if combined_pattern_matches:
-        max_pat_score = max(s for s, _ in combined_pattern_matches)
-        max_dir_score = max((s for s, _ in combined_pattern_matches if 500 <= s < 1000), default=0)
+        active_pat_matches = [entry for entry in combined_pattern_matches if entry[1].get("_is_active", True)]
+        effective_pat_matches = active_pat_matches or combined_pattern_matches
+        max_pat_score = max(s for s, _ in effective_pat_matches)
+        max_dir_score = max((s for s, _ in effective_pat_matches if 500 <= s < 1000), default=0)
         # Keep only matches at the highest pattern specificity tier when package_path/owned_path compete
-        combined_pattern_matches.sort(
+        effective_pat_matches.sort(
             key=lambda entry: (
+                0 if entry[1].get("_is_active", True) else 1,
                 -entry[0],
                 0 if entry[1]["type"] == "tech/component" else 1,
                 -len(str(entry[1]["symbol"])),
@@ -855,7 +1121,7 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
         )
         filtered_pattern_items = [
             item
-            for score, item in combined_pattern_matches
+            for score, item in effective_pat_matches
             if (
                 score >= max_dir_score
                 if 500 <= score < 1000
@@ -865,11 +1131,17 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     else:
         filtered_pattern_items = []
 
+    merged_candidates = exact_or_direct + filtered_pattern_items
+    active_merged = [item for item in merged_candidates if item.get("_is_active", True)]
+    ordered_candidates = active_merged or merged_candidates
+
     results: list[dict[str, Any]] = []
     seen_entities: set[str] = set()
-    for item in exact_or_direct + filtered_pattern_items:
+    for item in ordered_candidates:
         if item["entity_id"] not in seen_entities:
             seen_entities.add(item["entity_id"])
+            item.pop("_is_php", None)
+            item.pop("_is_active", None)
             raw_json = item.pop("_data_json", None)
             item["data"] = parse_json_dict(raw_json)
             results.append(item)
@@ -1249,6 +1521,19 @@ def compute_governance_health(
 
     root_res = repo_root.resolve()
     eidos_res = eidos_dir.resolve()
+    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=eidos_res, repo_root=root_res)
+    nested_prefixes = discover_nested_subproject_prefixes(root_res, repo_config=repo_cfg)
+
+    def _in_nested_subproject(rel_path: str) -> bool:
+        return bool(
+            rel_path
+            and nested_prefixes
+            and any(
+                rel_path == (np := pref.rstrip("/")) or rel_path.startswith(f"{np}/")
+                for pref in nested_prefixes
+                if pref.rstrip("/")
+            )
+        )
 
     if validation_report is None:
         from eidos.core.spec.validator import SpecValidator
@@ -1319,9 +1604,24 @@ def compute_governance_health(
                     continue
                 cap_invs_total += 1
                 tb = str(inv.get("test_binding") or "").strip()
-                if tb and tb.upper() != "N/A":
-                    cap_invs_bound += 1
-                    has_bound = True
+                parsed_tb = (
+                    parse_test_binding(tb, allow_bare_file=True)
+                    if tb and tb.upper() not in _PLACEHOLDER_PATHS
+                    else None
+                )
+                if parsed_tb is not None:
+                    tb_ok, tb_abs = is_test_binding_path_allowed(
+                        parsed_tb[0],
+                        root_res,
+                        eidos_dir=eidos_res,
+                        repo_config=repo_cfg,
+                    )
+                    if tb_ok and tb_abs is not None:
+                        tb_rel = tb_abs.relative_to(root_res).as_posix()
+                        tb_in = normalize_rel_path(parsed_tb[0])
+                        if not _in_nested_subproject(tb_rel) and not _in_nested_subproject(tb_in):
+                            cap_invs_bound += 1
+                            has_bound = True
             if has_bound:
                 caps_with_bound += 1
 

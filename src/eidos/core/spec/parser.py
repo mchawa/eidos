@@ -150,9 +150,10 @@ _NON_ROOT_SPEC_SUBDIRS = (
 _H2_HEADING_RE = re.compile(r"^==[ \t]+(.+?)[ \t]*$")
 _MD_FENCE_LINE_RE = re.compile(r"^(`{3,}|~{3,})")
 _ADOC_BLOCK_DELIM_RE = re.compile(r"^(?:-{4,}|={4,}|\.{4,}|\+{4,}|/{4,}|\*{4,}|_{4,})$")
+_ADOC_TABLE_DELIM_RE = re.compile(r"^\|={3,}$")
 _ADOC_VERBATIM_DELIM_RE = re.compile(r"^(?:-{4,}|\.{4,}|\+{4,})$")
 _ADOC_COMMENT_DELIM_RE = re.compile(r"^/{4,}$")
-_ADOC_ATTR_LINE_RE = re.compile(r"^:[A-Za-z0-9_.-]+:.*$")
+_ADOC_ATTR_LINE_RE = re.compile(r"^:!?[A-Za-z0-9_.-]+!?:.*$")
 _ADOC_BLOCK_ATTR_RE = re.compile(r"^\[[^\]\r\n]+\]$")
 
 
@@ -318,7 +319,7 @@ def scan_asciidoc_h2_sections(body: str) -> tuple[list[tuple[str, str]], bool]:
             (h2_sections[-1][1] if h2_sections else preamble_lines).append(line)
             continue
 
-        if _ADOC_BLOCK_DELIM_RE.match(stripped):
+        if _ADOC_BLOCK_DELIM_RE.match(stripped) or _ADOC_TABLE_DELIM_RE.match(stripped):
             has_close = any(lines[scan].strip() == stripped for scan in range(idx + 1, total))
             if has_close:
                 in_adoc_delim = stripped
@@ -374,7 +375,7 @@ def _first_prose_paragraph(section_text: str) -> str:
             if para:
                 break
             continue
-        if _ADOC_BLOCK_DELIM_RE.match(stripped) or stripped == "|===":
+        if _ADOC_BLOCK_DELIM_RE.match(stripped) or _ADOC_TABLE_DELIM_RE.match(stripped):
             if para:
                 break
             close_tok = stripped
@@ -412,7 +413,9 @@ def extract_asciidoc_section_summary(
 
     for heading, content in sections:
         if heading and heading_re.search(heading) and content.strip():
-            return _first_prose_paragraph(content) if first_paragraph_only else content.strip()
+            extracted = _first_prose_paragraph(content) if first_paragraph_only else content.strip()
+            if extracted:
+                return extracted
 
     if bullet_label_pattern:
         # Mask fenced/delimited code blocks before searching for inline `*Label:*` / `* *Label*:` bullets
@@ -437,7 +440,9 @@ def extract_asciidoc_section_summary(
             if fence is not None:
                 in_fence_char, in_fence_len = fence
                 continue
-            if _ADOC_BLOCK_DELIM_RE.match(st) and any(raw_lines[s].strip() == st for s in range(idx + 1, total)):
+            if (_ADOC_BLOCK_DELIM_RE.match(st) or _ADOC_TABLE_DELIM_RE.match(st)) and any(
+                raw_lines[s].strip() == st for s in range(idx + 1, total)
+            ):
                 in_adoc_delim = st
                 continue
             unmasked_lines.append(rline)

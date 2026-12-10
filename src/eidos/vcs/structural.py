@@ -72,18 +72,76 @@ class _StructuralAddition:
     removed_symbol_names: list[str] | None = None
 
 
-_OVERLOAD_SUFFIX_RE = re.compile(r"(?<=[A-Za-z0-9_$])[#(\[:].*$")
+_OVERLOAD_SUFFIX_RE = re.compile(r"(?<=[A-Za-z0-9_$`])(?:[<#(\[]|:(?!:)).*$")
+_CPP_OPERATOR_RE = re.compile(
+    r"operator(?:\s*(?:<=>|<<=|>>=|->\*|==|!=|<=|>=|<<|>>|&&|\|\||\+\+|--|->"
+    r"|\+=|-=|\*=|/=|%=|\^=|&=|\|=|\(\)|\[\]|[+\-*/%^&|~!=<>,])"
+    r"|\s+(?:new\[\]|delete\[\]|new|delete|co_await)(?![A-Za-z0-9_])"
+    r'|\s*""\s*[A-Za-z_][A-Za-z0-9_]*)(?=\Z|\s*(?:[<#(\[]|:(?!:)))'
+)
+
+
+def _strip_overload_suffix(raw_name: str) -> str:
+    """Strip overload/generic suffixes from the leaf symbol while preserving qualifiers and C++ operator names."""
+    s = raw_name.strip()
+    n, leaf_start, angle, bracket, quoted, i = len(s), 0, 0, 0, False, 0
+    while i < n:
+        if i == leaf_start and not (angle or bracket or quoted) and (m := _CPP_OPERATOR_RE.match(s, i)):
+            return f"{s[:leaf_start]}{m.group(0)}".strip()
+        ch = s[i]
+        if ch == "`":
+            quoted = not quoted
+        elif not quoted:
+            if ch in "<>":
+                angle += 1 if ch == "<" else (-1 if angle > 0 and (i == 0 or s[i - 1] not in "=-") else 0)
+            elif ch in "[]":
+                bracket += 1 if ch == "[" else (-1 if bracket > 0 else 0)
+            elif not (angle or bracket):
+                if ch == ".":
+                    leaf_start = i + 1
+                elif s.startswith("::", i):
+                    leaf_start = i = i + 2
+                    continue
+                elif ch in "(#:":
+                    break
+        i += 1
+    prefix, leaf = s[:leaf_start], s[leaf_start:]
+    return f"{prefix}{_OVERLOAD_SUFFIX_RE.sub('', leaf).strip()}".strip() if leaf else prefix.strip()
 
 
 def _clean_symbol_name(diff: Any, key: tuple[Any, ...]) -> str:
-    """Resolve a human-readable qualified symbol name from a symbol-map key, stripping any overload disambiguator."""
+    """Resolve a qualified symbol name from a symbol-map key, stripping overload suffixes only from the leaf name."""
+    if len(key) >= 3:
+        parent = str(key[1]).strip() if key[1] else ""
+        clean_base = _strip_overload_suffix(str(key[2]))
+        try:
+            return str(diff.qualified_name((key[0], parent, clean_base, *key[3:]))).strip()
+        except (AttributeError, TypeError, ValueError, IndexError, KeyError):
+            return f"{parent}.{clean_base}" if parent and clean_base else (clean_base or parent)
     try:
-        raw_name = str(diff.qualified_name(key))
-    except (AttributeError, TypeError, ValueError, IndexError):
-        parent = str(key[1]) if len(key) >= 3 and key[1] else ""
-        base = str(key[2]) if len(key) >= 3 else str(key[-1])
-        raw_name = f"{parent}.{base}" if parent else base
-    return _OVERLOAD_SUFFIX_RE.sub("", raw_name).strip()
+        return _strip_overload_suffix(str(diff.qualified_name(key)))
+    except (AttributeError, TypeError, ValueError, IndexError, KeyError):
+        return _strip_overload_suffix(str(key[-1]) if key else "")
+
+
+def _boundary_removed_keys(
+    diff: Any,
+    smap: _SymbolMapCache | None = None,
+    cf: str | None = None,
+    *,
+    old_from: str | None = None,
+) -> list[tuple[Any, ...]]:
+    """Return boundary-removed symbol keys from ``diff``, falling back to ``smap`` if ``boundary_removed`` is absent."""
+    if diff is not None and hasattr(diff, "boundary_removed"):
+        return list(getattr(diff, "boundary_removed", ()) or ())
+    if smap is not None and cf is not None and hasattr(smap, "get_boundary") and smap.supports(cf):
+        old_b = smap.get_boundary(old_from or cf, 0)
+        new_b = smap.get_boundary(cf, 1)
+        if old_b:
+            from eidos.core.index.ast_diff import diff_symbol_maps
+
+            return list(diff_symbol_maps(old_b, new_b).removed)
+    return []
 
 
 class _SymbolMapCache:
@@ -93,6 +151,7 @@ class _SymbolMapCache:
         self._versions = versions
         self._maps: dict[tuple[str, int], dict[tuple[Any, ...], str]] = {}
         self._boundary_maps: dict[tuple[str, int], dict[tuple[Any, ...], str]] = {}
+        self._raw_symbols: dict[tuple[str, int], list[Any]] = {}
 
     @staticmethod
     def supports(cf: str) -> bool:
@@ -103,13 +162,29 @@ class _SymbolMapCache:
     def versions_of(self, cf: str) -> tuple[str | None, str | None]:
         return self._versions.get(cf, (None, None))
 
+    def get_raw_symbols(self, cf: str, side: int) -> list[Any]:
+        """Cached raw ``extract_symbols()`` list of ``cf`` at ``side`` (0 = old, 1 = new)."""
+        key = (cf, side)
+        if key not in self._raw_symbols:
+            content = self.versions_of(cf)[side]
+            if content is None or not self.supports(cf):
+                self._raw_symbols[key] = []
+            else:
+                from eidos.core.index.ast_indexer import get_ast_indexer
+
+                self._raw_symbols[key] = get_ast_indexer().extract_symbols(Path(cf), content)
+        return self._raw_symbols[key]
+
     def get(self, cf: str, side: int) -> dict[tuple[Any, ...], str]:
         """Public symbol map of ``cf`` at ``side`` (0 = old, 1 = new)."""
         from eidos.core.index.ast_diff import public_symbol_map
 
         key = (cf, side)
         if key not in self._maps:
-            self._maps[key] = public_symbol_map(self.versions_of(cf)[side], cf)
+            content = self.versions_of(cf)[side]
+            self._maps[key] = (
+                public_symbol_map(content, cf, _symbols=self.get_raw_symbols(cf, side)) if content is not None else {}
+            )
         return self._maps[key]
 
     def get_boundary(self, cf: str, side: int) -> dict[tuple[Any, ...], str]:
@@ -118,7 +193,10 @@ class _SymbolMapCache:
 
         key = (cf, side)
         if key not in self._boundary_maps:
-            self._boundary_maps[key] = boundary_symbol_map(self.versions_of(cf)[side], cf)
+            content = self.versions_of(cf)[side]
+            self._boundary_maps[key] = (
+                boundary_symbol_map(content, cf, _symbols=self.get_raw_symbols(cf, side)) if content is not None else {}
+            )
         return self._boundary_maps[key]
 
     def diff(self, cf: str, old_from: str | None = None) -> Any:
@@ -172,6 +250,32 @@ def _pair_moved_files(
     return pairs
 
 
+def _has_effective_structural_diff(cf: str, smap: _SymbolMapCache, symbol_diff: Any) -> bool:
+    """Return True when ``symbol_diff`` contains net public/boundary changes beyond same-name barrel def<->re-export refactors."""
+    if getattr(symbol_diff, "changed", ()):
+        return True
+    old_boundary_map = smap.get_boundary(cf, 0) if hasattr(smap, "get_boundary") and smap.supports(cf) else {}
+    new_boundary_map = smap.get_boundary(cf, 1) if hasattr(smap, "get_boundary") and smap.supports(cf) else {}
+    old_boundary = {_clean_symbol_name(symbol_diff, k) for k in old_boundary_map}
+    new_boundary = {_clean_symbol_name(symbol_diff, k) for k in new_boundary_map}
+    old_reexports = {_clean_symbol_name(symbol_diff, k) for k in old_boundary_map if k and k[0] == "export"}
+    new_reexports = {_clean_symbol_name(symbol_diff, k) for k in new_boundary_map if k and k[0] == "export"}
+
+    if any(_clean_symbol_name(symbol_diff, k) not in old_reexports for k in getattr(symbol_diff, "added", ()) or ()):
+        return True
+    if any(_clean_symbol_name(symbol_diff, k) not in new_reexports for k in getattr(symbol_diff, "removed", ()) or ()):
+        return True
+    for k in getattr(symbol_diff, "boundary_added", ()) or ():
+        clean = _clean_symbol_name(symbol_diff, k)
+        if not ((k and k[0] == "export" and clean in old_boundary) or clean in old_reexports):
+            return True
+    for k in _boundary_removed_keys(symbol_diff, smap, cf):
+        clean = _clean_symbol_name(symbol_diff, k)
+        if not ((k and k[0] == "export" and clean in new_boundary) or clean in new_reexports):
+            return True
+    return False
+
+
 def _structural_addition_for(
     cf: str,
     smap: _SymbolMapCache,
@@ -185,7 +289,14 @@ def _structural_addition_for(
         if old_content is None:
             return None
         diff = symbol_diff if symbol_diff is not None else smap.diff(cf)
-        removed_keys = list(getattr(diff, "removed", ()))
+        removed_keys = list(
+            dict.fromkeys(
+                [
+                    *getattr(diff, "removed", ()),
+                    *_boundary_removed_keys(diff, smap, cf),
+                ]
+            )
+        )
         removed_names = list(dict.fromkeys(_clean_symbol_name(diff, k) for k in removed_keys))
         if not removed_names:
             return None
@@ -200,41 +311,72 @@ def _structural_addition_for(
         )
     if moved_from is None and old_content is None:
         diff = smap.diff(cf)
+        boundary_added_keys = list(getattr(diff, "boundary_added", ()) or ())
+        added_keys = list(dict.fromkeys([*getattr(diff, "added", ()), *boundary_added_keys]))
+        raw_boundary_added = (
+            boundary_added_keys if hasattr(diff, "boundary_added") else list(getattr(diff, "added", ()))
+        )
         return _StructuralAddition(
             file=cf,
             reasons=[f"added file '{cf}'"],
-            symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in diff.added)),
+            symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in added_keys)),
             is_new_file=True,
-            boundary_symbol_names=list(
-                dict.fromkeys(_clean_symbol_name(diff, k) for k in getattr(diff, "boundary_added", diff.added))
-            ),
+            boundary_symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in raw_boundary_added)),
             removed_symbol_names=[],
         )
     diff = smap.diff(cf, old_from=moved_from) if moved_from else (symbol_diff or smap.diff(cf))
+    src_old = moved_from or cf
     still_present: set[str] = set()
+    still_present_boundary: set[str] = set()
+    prev_boundary: set[str] = set()
+    prev_reexports: set[str] = set()
     if smap.supports(cf):
         for k in smap.get(cf, 1):
             still_present.add(_clean_symbol_name(diff, k))
-    removed_keys = [k for k in getattr(diff, "removed", ()) if _clean_symbol_name(diff, k) not in still_present]
+        if hasattr(smap, "get_boundary"):
+            for k in smap.get_boundary(cf, 1):
+                still_present_boundary.add(_clean_symbol_name(diff, k))
+            for k in smap.get_boundary(src_old, 0):
+                clean_prev = _clean_symbol_name(diff, k)
+                prev_boundary.add(clean_prev)
+                if k and k[0] == "export":
+                    prev_reexports.add(clean_prev)
+    still_present_any = still_present | still_present_boundary
+    pub_removed_keys = [k for k in getattr(diff, "removed", ()) if _clean_symbol_name(diff, k) not in still_present_any]
+    bnd_removed_keys = [
+        k
+        for k in _boundary_removed_keys(diff, smap, cf, old_from=moved_from)
+        if _clean_symbol_name(diff, k) not in still_present_boundary
+    ]
+    removed_keys = list(dict.fromkeys([*pub_removed_keys, *bnd_removed_keys]))
     removed_names = list(dict.fromkeys(_clean_symbol_name(diff, k) for k in removed_keys))
-    if not diff.added and not removed_names:
+    pub_added_keys = [k for k in getattr(diff, "added", ()) if _clean_symbol_name(diff, k) not in prev_reexports]
+    boundary_added_keys = [
+        k
+        for k in (getattr(diff, "boundary_added", ()) or ())
+        if not (
+            (k and k[0] == "export" and _clean_symbol_name(diff, k) in prev_boundary)
+            or _clean_symbol_name(diff, k) in prev_reexports
+        )
+    ]
+    added_keys = list(dict.fromkeys([*pub_added_keys, *boundary_added_keys]))
+    if not added_keys and not removed_names:
         return None
     reasons = list(
         dict.fromkeys(
             [
-                *[f"added {k[0]} '{_clean_symbol_name(diff, k)}'" for k in diff.added],
+                *[f"added {k[0]} '{_clean_symbol_name(diff, k)}'" for k in added_keys],
                 *[f"removed {k[0]} '{_clean_symbol_name(diff, k)}'" for k in removed_keys],
             ]
         )
     )
+    raw_boundary_added = boundary_added_keys if hasattr(diff, "boundary_added") else pub_added_keys
     return _StructuralAddition(
         file=cf,
         reasons=reasons,
-        symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in diff.added)),
+        symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in added_keys)),
         is_new_file=False,
-        boundary_symbol_names=list(
-            dict.fromkeys(_clean_symbol_name(diff, k) for k in getattr(diff, "boundary_added", diff.added))
-        ),
+        boundary_symbol_names=list(dict.fromkeys(_clean_symbol_name(diff, k) for k in raw_boundary_added)),
         removed_symbol_names=removed_names,
     )
 
@@ -258,11 +400,18 @@ def _filter_sibling_relocated_symbols(
             continue
         if not smap.supports(other_cf):
             continue
-        for _kind, parent, raw_name in smap.get(other_cf, 1):
-            base = raw_name.split("(", 1)[0]
-            present_in_siblings.add(base)
-            if parent:
-                present_in_siblings.add(f"{parent}.{base}")
+        sibling_maps = [smap.get(other_cf, 1)]
+        if hasattr(smap, "get_boundary"):
+            sibling_maps.append(smap.get_boundary(other_cf, 1))
+        for sym_map in sibling_maps:
+            for key in sym_map:
+                parent = str(key[1]) if len(key) >= 3 and key[1] else ""
+                raw_name = str(key[2]) if len(key) >= 3 else str(key[-1])
+                base = _strip_overload_suffix(raw_name)
+                if base:
+                    present_in_siblings.add(base)
+                    if parent:
+                        present_in_siblings.add(f"{parent}.{base}")
 
     remaining = [s for s in removed_symbol_names if s not in present_in_siblings]
     if remaining and idx is not None and cid:
@@ -277,7 +426,7 @@ def _filter_sibling_relocated_symbols(
                 (cid, cf_norm),
             ).fetchall()
             for r in rows:
-                sym = str(r["symbol"] or "").split("(", 1)[0]
+                sym = _strip_overload_suffix(str(r["symbol"] or ""))
                 parent = str(r["parent_symbol"] or "")
                 if sym:
                     present_in_siblings.add(sym)
@@ -849,9 +998,63 @@ def _resolve_bound_design_ids(idx: Any, cf: str, owner_ids: set[str]) -> set[str
     return bound
 
 
+def _resolve_token_manifest_path(tok: str, fp: str, *, repo_root: Path | None = None) -> str:
+    """Resolve a design system's ``tokens.manifest`` path relative to ``Path(fp).parent`` unless already rooted."""
+    tok_raw = tok.strip().replace("\\", "/")
+    fp_norm = fp.strip().replace("\\", "/")
+    fp_dir = posixpath.dirname(fp_norm)
+    tok_norm = posixpath.normpath(tok_raw)
+    if tok_norm.startswith("./"):
+        tok_norm = tok_norm[2:]
+
+    fp_low = fp_norm.lower()
+    design_idx = fp_low.find("/design/")
+    if design_idx > 0:
+        spec_prefix = fp_norm[:design_idx]
+    elif fp_low.startswith("design/"):
+        spec_prefix = ""
+    else:
+        spec_prefix = fp_norm.split("/", 1)[0] if "/" in fp_norm else ""
+
+    rel_candidate = posixpath.normpath(posixpath.join(fp_dir, tok_raw)) if fp_dir else tok_norm
+    if rel_candidate.startswith("./"):
+        rel_candidate = rel_candidate[2:]
+
+    is_explicit_relative = tok_raw.startswith(("./", "../")) or tok_raw in (".", "..")
+    spec_pref_low = spec_prefix.lower().rstrip("/")
+    spec_pref_base = posixpath.basename(spec_pref_low) if spec_pref_low else ""
+    tok_norm_low = tok_norm.lower()
+
+    already_spec_rooted = (
+        not is_explicit_relative
+        and "/" in tok_norm
+        and (
+            (bool(spec_pref_low) and tok_norm_low.startswith(f"{spec_pref_low}/"))
+            or (bool(spec_pref_base) and tok_norm_low.startswith(f"{spec_pref_base}/"))
+            or tok_norm_low.startswith("eidos/")
+        )
+    )
+    if already_spec_rooted:
+        return tok_norm
+
+    if repo_root is not None and not is_explicit_relative and not tok_raw.startswith("/"):
+        if not rel_candidate.startswith("..") and (repo_root / rel_candidate).is_file():
+            return rel_candidate
+        if spec_prefix and not tok_norm.startswith(".."):
+            spec_rel_cand = posixpath.normpath(posixpath.join(spec_prefix, tok_norm))
+            if not spec_rel_cand.startswith("..") and (repo_root / spec_rel_cand).is_file():
+                return spec_rel_cand
+        if "/" in tok_norm and not tok_norm.startswith("..") and (repo_root / tok_norm).is_file():
+            return tok_norm
+
+    return rel_candidate
+
+
 def _collect_design_subgraph(
     design_entities: list[dict[str, Any]],
     bound_ids: set[str],
+    *,
+    repo_root: Path | None = None,
 ) -> tuple[set[str], set[str]]:
     """Return (spec_paths, entity_ids) of the design subgraph owned by the bound CLT-*/DS-* entities."""
     by_id: dict[str, dict[str, Any]] = {
@@ -926,8 +1129,8 @@ def _collect_design_subgraph(
             raw_tokens = e.get("tokens")
             tokens = raw_tokens if isinstance(raw_tokens, dict) else {}
             tok = tokens.get("manifest")
-            if isinstance(tok, str) and tok and fp:
-                tok_path = tok if "/" in tok else str(Path(fp).parent / tok)
+            if isinstance(tok, str) and tok.strip() and fp:
+                tok_path = _resolve_token_manifest_path(tok, fp, repo_root=repo_root)
                 paths.add(tok_path.replace("\\", "/").lower())
         if e.get("type") == "design/client":
             for key in ("screens", "flows"):

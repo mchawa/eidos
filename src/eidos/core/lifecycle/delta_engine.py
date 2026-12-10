@@ -91,7 +91,13 @@ from eidos.core.lifecycle.delta_verifier import (
 from eidos.core.spec.parser import _parse_spec_content, extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
-from eidos.core.workspace.project import find_git_root, resolve_git_dirs
+from eidos.core.workspace.project import (
+    _safe_resolve_or_none,
+    atomic_write_bytes,
+    check_not_symlink,
+    find_git_root,
+    resolve_git_dirs,
+)
 
 ACTIVE_DELTA_STATUSES: tuple[str, ...] = (
     "proposed",
@@ -347,6 +353,49 @@ def generate_collision_free_delta_id(
         attempt += 1
 
 
+def _validate_raw_delta_id(raw_id: str) -> None:
+    """Reject path separators, traversal sequences, and control characters in a SpecDelta identifier."""
+    raw_str = str(raw_id or "")
+    if (
+        any(sep in raw_str for sep in ("/", "\\", "\x00"))
+        or ".." in raw_str
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_str)
+    ):
+        raise ValueError(
+            f"Invalid SpecDelta identifier '{raw_id}': must not contain path separators, '..', or control characters."
+        )
+
+
+def _check_delta_write_dirs_not_symlink(eidos_dir: Path) -> Path:
+    """Reject symlinked ``eidos_dir`` (or symlinked ancestors) and ``eidos/deltas`` before write/mkdir operations."""
+    import tempfile
+
+    if eidos_dir.is_symlink():
+        raise ValueError(f"Specification directory '{eidos_dir}' cannot be a symbolic link.")
+    raw_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    stop_ancestors: set[Path] = set()
+    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+        stop_ancestors.add(base)
+        resolved_base = _safe_resolve_or_none(base)
+        if resolved_base is not None:
+            stop_ancestors.add(resolved_base)
+    for anc in raw_abs.parents:
+        if anc in stop_ancestors or anc.absolute() in stop_ancestors:
+            break
+        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+            break
+        if anc.is_symlink():
+            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link (symlink).")
+        if (anc / ".git").exists():
+            break
+    eidos_dir_resolved = _safe_resolve_or_none(eidos_dir)
+    if eidos_dir_resolved is None:
+        raise ValueError(f"Specification directory '{eidos_dir}' cannot be resolved safely.")
+    dest_dir = eidos_dir / "deltas"
+    check_not_symlink(dest_dir, root=eidos_dir, error_cls=ValueError)
+    return eidos_dir_resolved
+
+
 def create_delta(
     eidos_dir: Path,
     raw_id: str = "auto",
@@ -355,16 +404,35 @@ def create_delta(
     slug_suffix: bool = False,
 ) -> Path:
     """Create a SpecDelta blueprint with automatic collision-free ID resolution and Git branch/base_commit capture."""
+    _validate_raw_delta_id(raw_id)
+    eidos_dir_resolved = _check_delta_write_dirs_not_symlink(eidos_dir)
+
     doc_id = generate_collision_free_delta_id(
         eidos_dir,
         raw_id=raw_id,
         title=title,
         slug_suffix=slug_suffix,
     )
+    if any(sep in doc_id for sep in ("/", "\\", "\x00")) or ".." in doc_id:
+        raise ValueError(f"Invalid SpecDelta identifier '{doc_id}'.")
     slug = doc_id.lower().replace("_", "-")
     heading = _single_line(title)
     dest_dir = eidos_dir / "deltas"
     dest_file = dest_dir / f"{slug}.adoc"
+
+    check_not_symlink(dest_dir, root=eidos_dir, error_cls=ValueError)
+    check_not_symlink(dest_file, root=eidos_dir, error_cls=ValueError)
+    dest_dir_resolved = _safe_resolve_or_none(dest_dir)
+    dest_file_resolved = _safe_resolve_or_none(dest_file)
+    if (
+        dest_dir_resolved is None
+        or not dest_dir_resolved.is_relative_to(eidos_dir_resolved)
+        or dest_dir_resolved == eidos_dir_resolved
+    ):
+        raise ValueError(f"Destination directory '{dest_dir}' must be a subdirectory inside '{eidos_dir}'.")
+    if dest_file_resolved is None or not dest_file_resolved.is_relative_to(dest_dir_resolved):
+        raise ValueError(f"Destination file '{dest_file}' escapes '{dest_dir}'.")
+
     motivation = f"Proposed {kind} mutation for {heading}."
 
     fm: dict[str, Any] = {
@@ -387,22 +455,27 @@ def create_delta(
 
     body = render_spec_template("delta/mutation", heading=heading, motivation=motivation)
     content = _render_spec(fm, body)
-    archived_file = dest_dir / "archive" / f"{slug}.adoc"
-    if dest_file.exists() or archived_file.exists():
-        existing_target = archived_file if archived_file.exists() else dest_file
+    archive_dir = dest_dir / "archive"
+    archived_file = archive_dir / f"{slug}.adoc"
+    archived_exists = not archive_dir.is_symlink() and not archived_file.is_symlink() and archived_file.exists()
+    if dest_file.exists() or archived_exists:
+        existing_target = archived_file if archived_exists else dest_file
         raise FileExistsError(f"SpecDelta document already exists at: {existing_target}")
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_file.write_text(content, encoding="utf-8")
-
-    doc = parse_spec_file(dest_file)
+    # Validate rendered SpecDelta in-memory BEFORE creating any directories or files on disk
+    in_mem_doc = _parse_spec_content(dest_file, content)
     validator = SpecValidator()
-    errors = validator.validate_document(doc)
+    errors = validator.validate_document(in_mem_doc)
     if errors:
-        dest_file.unlink()
         err_msg = "; ".join(errors)
         raise ValueError(f"Generated SpecDelta failed validation: {err_msg}")
 
+    atomic_write_bytes(
+        dest_file,
+        content.encode("utf-8"),
+        root=eidos_dir,
+        error_cls=ValueError,
+    )
     return dest_file
 
 

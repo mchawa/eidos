@@ -18,6 +18,7 @@ from eidos.core.index.ast_preprocess import (
     _extract_c_declarator_name,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
+    _strip_nested_angle_brackets,
     is_valid_reference_name,
 )
 
@@ -32,6 +33,7 @@ def enclosing_caller_symbol(node: Any, lang: str = "") -> str:
         if not fn_name and k in (
             "function_definition",
             "function_declaration",
+            "generator_function_declaration",
             "method_definition",
             "method_declaration",
             "function_item",
@@ -82,12 +84,15 @@ def enclosing_caller_symbol(node: Any, lang: str = "") -> str:
         elif not cls_name and k in (
             "class_definition",
             "class_declaration",
+            "abstract_class_declaration",
             "object_declaration",
             "class_specifier",
             "struct_specifier",
             "struct_declaration",
             "record_declaration",
             "interface_declaration",
+            "protocol_declaration",
+            "trait_item",
             "impl_item",
             "class",
             "module",
@@ -116,30 +121,56 @@ def extract_callee_leaf(expr_text: str) -> str:
     clean = expr_text.strip()
     if not clean:
         return ""
-    # Strip trailing generic arguments (`::<T>` / `<T>` / nested `<A<B>>`) without truncating chained receivers before `.`/`::`
-    while True:
-        stripped = re.sub(r"(?:::)?<[^<>]*>\s*$", "", clean).strip()
-        if stripped == clean:
+    # Strip trailing balanced generic arguments (`::<T>` / `<T>` / nested `<A<B>>`) without truncating chained receivers
+    while clean.endswith(">"):
+        if len(clean) >= 2 and clean[-2] in ("-", "="):
             break
-        clean = stripped
-    # Extract the last member/path segment outside trailing call/index syntax
+        angle_depth = 0
+        open_idx = -1
+        for i in range(len(clean) - 1, -1, -1):
+            ch = clean[i]
+            if ch == ">":
+                if i > 0 and clean[i - 1] in ("-", "="):
+                    continue
+                angle_depth += 1
+            elif ch == "<":
+                angle_depth -= 1
+                if angle_depth == 0:
+                    open_idx = i
+                    break
+        if open_idx < 0:
+            break
+        prefix = clean[:open_idx].rstrip()
+        if prefix.endswith("::"):
+            prefix = prefix[:-2].rstrip()
+        if prefix == clean:
+            break
+        clean = prefix
+    # Extract the last member/path segment outside trailing call/index/generic syntax
     best_sep = -1
-    depth = 0
+    paren_depth = 0
+    angle_depth = 0
     for i, ch in enumerate(clean):
-        if ch in "([<":
-            depth += 1
-        elif ch in ")]>" and depth > 0:
-            depth -= 1
-        elif (depth == 0 and ch in (".", ":")) or (depth == 0 and ch == ">" and i > 0 and clean[i - 1] == "-"):
-            best_sep = i
+        if ch in "([":
+            paren_depth += 1
+        elif ch in ")]" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "<" and paren_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and angle_depth > 0 and (i == 0 or clean[i - 1] not in ("-", "=")):
+            angle_depth -= 1
+        elif paren_depth == 0 and angle_depth == 0:
+            if ch == ":":
+                rest_after = clean[i + 2 :] if clean.startswith("::", i) else clean[i + 1 :]
+                if rest_after.lstrip().startswith("<"):
+                    continue
+                best_sep = i
+            elif ch == "." or (ch == ">" and i > 0 and clean[i - 1] == "-"):
+                best_sep = i
     tail = clean[best_sep + 1 :] if best_sep >= 0 else clean
-    while True:
-        stripped_t = re.sub(r"(?:::)?<[^<>]*>", "", tail)
-        if stripped_t == tail:
-            break
-        tail = stripped_t
+    tail = _strip_nested_angle_brackets(tail)
     tail = tail.split("<", 1)[0].split("(", 1)[0].split("[", 1)[0].strip()
-    return tail.lstrip("*&!?:")
+    return tail.lstrip("*&!?:").rstrip(":")
 
 
 def resolve_callee_node_name(callee_node: Any) -> str:
@@ -321,6 +352,13 @@ def extract_sg_references_from_block(
             "nested_type_identifier",
             "member_expression",
             "scope_resolution",
+            "user_type",
+        )
+        type_arg_kinds = (
+            "type_arguments",
+            "type_argument_list",
+            "template_argument_list",
+            "generic_argument_list",
         )
         for hkind in inheritance_kinds_by_lang.get(sg_lang, ()):
             for hnode in _safe_find_all(root, hkind):
@@ -328,9 +366,15 @@ def extract_sg_references_from_block(
                 for ik in ident_kinds:
                     for ident in _safe_find_all(hnode, ik):
                         # Skip namespace/package prefix identifiers inside qualified type names (e.g. `com.acme.Base`)
+                        # and runtime constructor value arguments inside base-class invocations (e.g. `: Base(cfg)`).
                         skip_prefix = False
                         p_chk = ident.parent()
                         while p_chk is not None and p_chk != hnode:
+                            if p_chk.kind() in ("value_arguments", "argument_list"):
+                                skip_prefix = True
+                                break
+                            if p_chk.kind() in type_arg_kinds:
+                                break
                             if p_chk.kind() in qual_parent_kinds:
                                 p_name = p_chk.field("name") or p_chk.field("property")
                                 if p_name is not None and p_name.range().start != ident.range().start:
@@ -353,7 +397,7 @@ def extract_sg_references_from_block(
                         is_type_arg = False
                         p_anc = ident.parent()
                         while p_anc is not None and p_anc != hnode:
-                            if p_anc.kind() in ("type_arguments", "type_argument_list", "template_argument_list"):
+                            if p_anc.kind() in type_arg_kinds:
                                 is_type_arg = True
                                 break
                             p_anc = p_anc.parent()

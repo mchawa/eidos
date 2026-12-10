@@ -497,17 +497,11 @@ def extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]:
         arg_nodes = [c for c in args_node.children() if c.kind() == "argument"]
         if len(arg_nodes) < 2:
             continue
-        has_named = any(a.field("name") is not None for a in arg_nodes)
-        if has_named:
-            name_arg = next(
-                (
-                    a
-                    for a in arg_nodes
-                    if a.field("name") is not None and a.field("name").text().strip() == "constant_name"
-                ),
-                None,
-            )
-        else:
+        name_arg = next(
+            (a for a in arg_nodes if a.field("name") is not None and a.field("name").text().strip() == "constant_name"),
+            None,
+        )
+        if name_arg is None and arg_nodes[0].field("name") is None:
             name_arg = arg_nodes[0]
         if name_arg is None:
             continue

@@ -359,6 +359,8 @@ def remove_managed_block(
             if (not to_remove or t not in to_remove) and (keep_target is None or keep_target(t, d))
         }
         targets = dict(sorted(targets.items()))
+        if block.targets and targets == block.targets:
+            return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
         if targets:
             hand_edited = block.sha is None or block.sha != content_hash(block.inner)
             if hand_edited and not force:

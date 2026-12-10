@@ -149,24 +149,54 @@ def _clean_mermaid_summary(text: str, max_len: int = 140) -> str:
     return cleaned
 
 
+def _escape_mermaid_html_text(text: str) -> str:
+    """HTML-escape text for Mermaid v12 htmlLabels without emitting `&#x27;` (which Mermaid mangles)."""
+    return html.escape(str(text or ""), quote=True).replace("&#x27;", "'")
+
+
+def _escape_mermaid_edge_label(text: str) -> str:
+    """Escape dynamic text for a Mermaid v12 quoted flowchart edge label (`-->|\"...\"|`)."""
+    cleaned = re.sub(r"[\r\n]+", " ", str(text or "")).replace("|", "/").replace('"', "'")
+    return _escape_mermaid_html_text(cleaned).strip()
+
+
 def _humanize_explicit_mermaid_block(block: str, lookup: dict[str, str]) -> str:
     """Resolve raw entity IDs inside visible labels and participant aliases of authored Mermaid blocks."""
     if not block:
         return block
 
-    def _resolve_id(match: re.Match[str]) -> str:
+    first_content_line = next(
+        (ln.strip() for ln in block.splitlines() if ln.strip() and not ln.strip().startswith("%%")),
+        "",
+    )
+    is_sequence = first_content_line.lower().startswith("sequencediagram")
+
+    def _resolve_sequence_id(match: re.Match[str]) -> str:
         eid = match.group(0)
         resolved = lookup.get(eid) or _humanize_token(eid)
-        return resolved.replace('"', "'")
+        return _sanitize_sequence_text(resolved) or eid
+
+    def _resolve_flowchart_quoted_id(match: re.Match[str]) -> str:
+        eid = match.group(0)
+        resolved = lookup.get(eid) or _humanize_token(eid)
+        return _escape_mermaid_edge_label(resolved)
+
+    quoted_resolver = _resolve_sequence_id if is_sequence else _resolve_flowchart_quoted_id
 
     out_lines: list[str] = []
     for line in block.splitlines():
-        alias_match = re.match(r"^(\s*(?:participant|actor)\s+\S+\s+as\s+)(.+)$", line)
+        alias_match = re.match(
+            r"^(\s*(?:create\s+)?(?:participant|actor)\s+\S+\s+as\s+)(.+)$",
+            line,
+            re.IGNORECASE,
+        )
         if alias_match:
-            line = alias_match.group(1) + _RAW_INLINE_ID_RE.sub(_resolve_id, alias_match.group(2))
+            line = alias_match.group(1) + _RAW_INLINE_ID_RE.sub(_resolve_sequence_id, alias_match.group(2))
+            out_lines.append(line)
+            continue
         line = re.sub(
             r'"([^"]*)"',
-            lambda m: '"' + _RAW_INLINE_ID_RE.sub(_resolve_id, m.group(1)) + '"',
+            lambda m: '"' + _RAW_INLINE_ID_RE.sub(quoted_resolver, m.group(1)) + '"',
             line,
         )
         out_lines.append(line)
@@ -181,7 +211,7 @@ def _generate_c4_context_mermaid(
 ) -> str:
     """Generate Mermaid syntax for C4 Level 1 System Context with human-readable labels."""
     display_title = str(system_title or "").strip() or _humanize_token(system_id) or "Software System"
-    clean_title = html.escape(display_title, quote=True).replace('"', "'")
+    clean_title = _escape_mermaid_html_text(display_title.replace('"', "'"))
     lines = [
         "graph TD",
         "  classDef actor fill:#0284c7,stroke:#0369a1,color:#fff,stroke-width:2px,rx:6px;",
@@ -206,18 +236,20 @@ def _generate_c4_context_mermaid(
             raw_proto = "External System"
         if not raw_name:
             continue
-        ext_name = html.escape(raw_name, quote=True)
-        ext_role = html.escape(raw_role, quote=True)
-        ext_proto = html.escape(raw_proto, quote=True)
+        ext_name = _escape_mermaid_html_text(raw_name.replace('"', "'"))
+        ext_role = _escape_mermaid_html_text(raw_role.replace('"', "'"))
+        ext_proto = _escape_mermaid_html_text(raw_proto.replace('"', "'"))
         lines.append(
             f"  {ext_node_id}[\"<div style='padding:8px 12px;'><b>{ext_name}</b><br/>{ext_role}<br/><i>{ext_proto}</i></div>\"]:::external"
         )
-        ext_edges.append((ext_node_id, ext_proto.replace("|", "/")))
+        ext_edges.append((ext_node_id, _escape_mermaid_edge_label(raw_proto)))
 
     for p in personas:
         pid = str(p.get("id") or "PER")
-        ptitle = html.escape(str(p.get("title") or _humanize_token(pid)), quote=True)
-        prole = html.escape(str(p.get("role") or _humanize_token(str(p.get("archetype") or "Stakeholder"))), quote=True)
+        ptitle = _escape_mermaid_html_text(str(p.get("title") or _humanize_token(pid)).replace('"', "'"))
+        prole = _escape_mermaid_html_text(
+            str(p.get("role") or _humanize_token(str(p.get("archetype") or "Stakeholder"))).replace('"', "'")
+        )
         node_id = pid.replace("-", "_")
         lines.append(
             f"  {node_id}[\"<div style='padding:8px 12px;'><b>{ptitle}</b><br/><i>{prole}</i></div>\"]:::actor"
@@ -323,7 +355,7 @@ def _append_actor_edge(
 ) -> str:
     """Append a sanitized actor-to-entrypoint Mermaid edge and return the target node ID."""
     ep_node = str(ep["id"]).replace("-", "_")
-    clean_l = label.replace("\n", " ").replace("|", "/").replace('"', "'")
+    clean_l = _escape_mermaid_edge_label(label)
     actor_edge_lines.append(f'  {actor_node} ==>|"{clean_l}"| {ep_node}')
     return ep_node
 
@@ -337,7 +369,7 @@ def _generate_c4_containers_mermaid(
 ) -> str:
     """Generate Mermaid syntax for C4 Level 2 Containers with human-readable labels and tiered hierarchy."""
     display_sys = str(system_title or "").strip() or _humanize_token(system_id) or "System Architecture"
-    clean_sys_title = html.escape(display_sys).replace('"', "'")
+    clean_sys_title = _escape_mermaid_html_text(display_sys.replace('"', "'"))
     lines = [
         "graph TD",
         "  classDef uiContainer fill:#0284c7,stroke:#0369a1,color:#fff,stroke-width:2px,rx:8px;",
@@ -380,10 +412,10 @@ def _generate_c4_containers_mermaid(
         for p in personas_list:
             pid = str(p.get("id") or "PER")
             node_id = pid.replace("-", "_")
-            ptitle = html.escape(str(p.get("title") or _humanize_token(pid))).replace('"', "'")
-            prole = html.escape(
-                str(p.get("role") or _humanize_token(str(p.get("archetype") or "Stakeholder")))
-            ).replace('"', "'")
+            ptitle = _escape_mermaid_html_text(str(p.get("title") or _humanize_token(pid)).replace('"', "'"))
+            prole = _escape_mermaid_html_text(
+                str(p.get("role") or _humanize_token(str(p.get("archetype") or "Stakeholder"))).replace('"', "'")
+            )
 
             actor_lines.append(
                 f"  {node_id}[\"<div style='padding:6px 10px;'><b>{ptitle}</b><br/><i>{prole}</i></div>\"]:::actor"
@@ -449,16 +481,11 @@ def _generate_c4_containers_mermaid(
         tier_containers = containers_by_tier[t_id]
         if t_id in GENERIC_TIERS:
             meta = GENERIC_TIERS[t_id]
-            tier_title = f"{meta['icon']} Tier {idx}: {html.escape(meta['name'])}"
+            tier_title = f"{meta['icon']} Tier {idx}: {_escape_mermaid_html_text(meta['name'])}"
             style_class = meta["style_class"]
         else:
             raw_slug = str(t_id).replace("tier_", "").replace("_", " ").replace("-", " ").title()
-            clean_slug = (
-                html.escape(raw_slug.replace('"', "'"), quote=True)
-                .replace("&#x27;", "'")
-                .replace("[", "(")
-                .replace("]", ")")
-            )
+            clean_slug = _escape_mermaid_html_text(raw_slug.replace('"', "'")).replace("[", "(").replace("]", ")")
             tier_title = f"📦 Tier {idx}: {clean_slug} Layer"
             style_class = "customContainer"
 
@@ -471,8 +498,10 @@ def _generate_c4_containers_mermaid(
         for c in tier_containers:
             cid = c["id"]
             node_id = cid.replace("-", "_")
-            ctitle = html.escape(str(c.get("title") or _humanize_token(cid))).replace('"', "'")
-            ctype = html.escape(_humanize_container_type(str(c.get("container_type") or "container"))).replace('"', "'")
+            ctitle = _escape_mermaid_html_text(str(c.get("title") or _humanize_token(cid)).replace('"', "'"))
+            ctype = _escape_mermaid_html_text(
+                _humanize_container_type(str(c.get("container_type") or "container")).replace('"', "'")
+            )
             lines.append(
                 f"      {node_id}[\"<div style='padding:8px 12px;'><b>{ctitle}</b><br/><i>{ctype}</i></div>\"]:::{style_class}"
             )
@@ -511,19 +540,21 @@ def _generate_c4_containers_mermaid(
             if ext_node_id not in ext_service_nodes:
                 ext_service_nodes[ext_node_id] = {
                     "id": ext_node_id,
-                    "title": html.escape(main_title),
-                    "sub": html.escape(sub_title[:80] + ("..." if len(sub_title) > 80 else "")),
+                    "title": _escape_mermaid_html_text(main_title.replace('"', "'")),
+                    "sub": _escape_mermaid_html_text(
+                        (sub_title[:80] + ("..." if len(sub_title) > 80 else "")).replace('"', "'")
+                    ),
                 }
 
             name_lower = raw_name.lower()
             if any(k in name_lower for k in ("git", "vcs", "repo", "filesystem")):
-                edge_label = "Tracks &amp; Syncs Files"
+                edge_label = "Tracks & Syncs Files"
             elif any(k in name_lower for k in ("sqlite", "postgres", "mysql", "redis", "database", "db")):
                 edge_label = "Persists Relational Data"
             elif any(k in name_lower for k in ("browser", "chrome", "firefox", "safari")):
                 edge_label = "Serves Web Application"
             elif any(k in name_lower for k in ("ide", "cursor", "claude", "agent", "editor", "vscode")):
-                edge_label = "Syncs Tooling &amp; Rules"
+                edge_label = "Syncs Tooling & Rules"
             elif any(k in name_lower for k in ("pages", "host", "s3", "cloud", "deploy")):
                 edge_label = "Deploys Static Site"
             elif any(k in name_lower for k in ("terminal", "shell", "stdout")):
@@ -531,7 +562,7 @@ def _generate_c4_containers_mermaid(
             else:
                 edge_label = "Integrates With"
 
-            clean_edge_l = edge_label.replace("\n", " ").replace("|", "/").replace('"', "'")
+            clean_edge_l = _escape_mermaid_edge_label(edge_label)
             ext_edge_lines.append(f'  {c_node} -.->|"{clean_edge_l}"| {ext_node_id}')
 
     if ext_service_nodes:
@@ -593,10 +624,10 @@ def _generate_c4_containers_mermaid(
             elif tgt_c.get("container_type") in ("database", "storage") or any(
                 k in tgt_id for k in ("INDEX", "DB", "STORAGE", "SQLITE", "SQL")
             ):
-                label = "Queries &amp; Stores Data"
+                label = "Queries & Stores Data"
             # 4. Service / Worker target
             elif tgt_c.get("container_type") in ("worker", "background_worker", "agent", "job", "ml_pipeline"):
-                label = "Dispatches Tasks &amp; Events"
+                label = "Dispatches Tasks & Events"
             elif tgt_c.get("container_type") in ("service", "microservice", "daemon"):
                 label = "Service API Calls"
             # 5. Library / Engine target
@@ -615,7 +646,7 @@ def _generate_c4_containers_mermaid(
             else:
                 label = "Depends On"
 
-            clean_l = label.replace("\n", " ").replace("|", "/").replace('"', "'")
+            clean_l = _escape_mermaid_edge_label(label)
             container_edge_lines.append(f'  {src_node} -->|"{clean_l}"| {tgt_node}')
 
     # Fallback if no container dependencies were declared in frontmatter
@@ -647,7 +678,7 @@ def _generate_c4_component_mermaid(
 ) -> str:
     """Generate Mermaid syntax for a container's internal component breakdown with human-readable labels."""
     cid = str(component.get("id") or "CNT")
-    clean_title = html.escape(str(component.get("title") or _humanize_token(cid))).replace('"', "'")
+    clean_title = _escape_mermaid_html_text(str(component.get("title") or _humanize_token(cid)).replace('"', "'"))
     internals = component.get("internal_components") or []
     box_id = f"subgraph_{cid.replace('-', '_')}"
     comps_by_id = {str(c.get("id")): c for c in (all_components or []) if c.get("id")}
@@ -691,10 +722,14 @@ def _generate_c4_component_mermaid(
                 mod_node_by_ref[mid.strip()] = mod_id
             if raw_mtitle:
                 mod_node_by_ref[raw_mtitle] = mod_id
-            resp_html = f"<br/><span style='font-size:11px;color:#cbd5e1;'>{html.escape(resp)}</span>" if resp else ""
+            resp_html = (
+                f"<br/><span style='font-size:11px;color:#cbd5e1;'>{_escape_mermaid_html_text(resp)}</span>"
+                if resp
+                else ""
+            )
             lines.append(
                 f"    {mod_id}[\"<div style='padding:10px 14px;text-align:left;min-width:260px;max-width:400px;white-space:normal;word-break:break-word;line-height:1.45;'>"
-                f'<b>{html.escape(display_mtitle)}</b>{resp_html}</div>"]:::module'
+                f'<b>{_escape_mermaid_html_text(display_mtitle)}</b>{resp_html}</div>"]:::module'
             )
 
         # Render intra-container component dependencies derived via AST imports
@@ -725,7 +760,7 @@ def _generate_c4_component_mermaid(
             peer_node = f"peer_{re.sub(r'[^a-zA-Z0-9_]', '_', dep_id)}"
             peer_title = str((comps_by_id.get(dep_id) or {}).get("title") or _humanize_token(dep_id)).replace('"', "'")
             lines.append(
-                f"  {peer_node}[\"<div style='padding:8px 12px;'><b>{html.escape(peer_title)}</b><br/><i>Related Container</i></div>\"]:::peer"
+                f"  {peer_node}[\"<div style='padding:8px 12px;'><b>{_escape_mermaid_html_text(peer_title)}</b><br/><i>Related Container</i></div>\"]:::peer"
             )
             lines.append(f'  {mod_ids[0]} ==>|"Depends On"| {peer_node}')
 
@@ -739,7 +774,7 @@ def _generate_c4_component_mermaid(
         ctr_node = f"ctr_{re.sub(r'[^a-zA-Z0-9_]', '_', ctr_id)}"
         ctr_title = str((contracts_by_id.get(ctr_id) or {}).get("title") or _humanize_token(ctr_id)).replace('"', "'")
         lines.append(
-            f"  {ctr_node}[\"<div style='padding:8px 12px;'><b>{html.escape(ctr_title)}</b><br/><i>Interface Contract</i></div>\"]:::contract"
+            f"  {ctr_node}[\"<div style='padding:8px 12px;'><b>{_escape_mermaid_html_text(ctr_title)}</b><br/><i>Interface Contract</i></div>\"]:::contract"
         )
         lines.append(f'  {mod_ids[-1]} -->|"Provides Interface"| {ctr_node}')
 
@@ -812,6 +847,15 @@ _SEQUENCE_MERMAID_RESERVED_IDS: frozenset[str] = frozenset(
 )
 
 
+def _sanitize_state_transition_label(raw: Any) -> str:
+    """Sanitize a Mermaid v12 `stateDiagram-v2` transition description without `;`-bearing HTML entities."""
+    text = re.sub(r"[\r\n]+", " ", str(raw or ""))
+    text = text.replace(";", ",").replace(":", " - ").replace('"', "'")
+    text = text.replace("<", "\u2039").replace(">", "\u203a").replace("%%", "%")
+    cleaned = " ".join(text.split()).strip()
+    return cleaned or "action"
+
+
 def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transitions: list[dict[str, Any]]) -> str:
     """Generate Mermaid stateDiagram-v2 syntax for screen state transitions with humanized labels."""
 
@@ -827,7 +871,7 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
     clean_id = _sanitize_state_id(screen_id or "screen", 0)
     lines = ["stateDiagram-v2", "  direction LR"]
     if not states:
-        display_screen = html.escape(_humanize_token(screen_id) or "Screen", quote=True).replace('"', "'")
+        display_screen = _escape_mermaid_html_text((_humanize_token(screen_id) or "Screen").replace('"', "'"))
         lines.append(f'  state "{display_screen}" as {clean_id}')
         lines.append(f"  [*] --> {clean_id}")
         return "\n".join(lines)
@@ -850,7 +894,7 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
         used_sids.add(sid)
         raw_to_sid[raw_key] = sid
         state_names.append(sid)
-        human_label = html.escape(_humanize_token(str(raw_name)) or sid, quote=True).replace('"', "'")
+        human_label = _escape_mermaid_html_text((_humanize_token(str(raw_name)) or sid).replace('"', "'"))
         lines.append(f'  state "{human_label}" as {sid}')
 
     lines.append(f"  [*] --> {state_names[0]}")
@@ -865,7 +909,7 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
             if raw_dst
             else state_names[-1]
         )
-        trigger = html.escape(str(t.get("action") or "action").replace("\n", " "), quote=True)
+        trigger = _sanitize_state_transition_label(t.get("action") or "action")
         lines.append(f"  {src} --> {dst}: {trigger}")
 
     if not transitions and len(state_names) > 1:
@@ -919,28 +963,35 @@ def _split_mermaid_statements(line: str) -> list[str]:
 
 def _sanitize_mermaid_block(raw_code: str) -> str:
     """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config) and JS/URI click callbacks."""
-    cleaned = raw_code or ""
-    # Iteratively strip Mermaid v12 YAML frontmatter and `%%{...}%%` directives to a fixed point
-    # to defeat stacked frontmatters, directive-before-frontmatter smuggling, and nested decoy payloads.
+    cleaned = re.sub(r"\r\n?", "\n", raw_code or "")
+    # Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter, `%%{...}%%` directives,
+    # and unsafe click statements to a fixed point to defeat asymmetric indent, Unicode whitespace/BOM,
+    # stacked frontmatters, and directive/click smuggling payloads.
     while True:
-        next_cleaned = re.sub(r"^\s*---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)", "", cleaned, flags=re.DOTALL)
-        next_cleaned = re.sub(r"%%\{.*?\}%%", "", next_cleaned, flags=re.DOTALL)
+        next_cleaned = re.sub(r"^[\s\ufeff]+", "", cleaned)
+        next_cleaned = re.sub(
+            r"^---(?:[^\S\n]|\ufeff)*\n(?:[\s\S]*?\n)?(?:[^\S\n]|\ufeff)*---(?:[^\S\n]|\ufeff)*(?:\n|\Z)",
+            "",
+            next_cleaned,
+        )
+        next_cleaned = re.sub(r"%%\{[\s\S]*?(?:\}%%|\Z)", "", next_cleaned)
+        safe_lines: list[str] = []
+        for line in next_cleaned.split("\n"):
+            stmts = _split_mermaid_statements(line)
+            kept = [s for s in stmts if not _UNSAFE_MERMAID_CLICK_STMT_RE.search(s)]
+            if len(kept) == len(stmts):
+                safe_lines.append(line)
+                continue
+            non_empty = [s.strip() for s in kept if s.strip()]
+            if non_empty:
+                indent_match = re.match(r"^(\s*)", line)
+                indent = indent_match.group(1) if indent_match else ""
+                safe_lines.append(f"{indent}{'; '.join(non_empty)}")
+        next_cleaned = "\n".join(safe_lines)
         if next_cleaned == cleaned:
             break
         cleaned = next_cleaned
-    safe_lines: list[str] = []
-    for line in cleaned.splitlines():
-        stmts = _split_mermaid_statements(line)
-        kept = [s for s in stmts if not _UNSAFE_MERMAID_CLICK_STMT_RE.search(s)]
-        if len(kept) == len(stmts):
-            safe_lines.append(line)
-            continue
-        non_empty = [s.strip() for s in kept if s.strip()]
-        if non_empty:
-            indent_match = re.match(r"^(\s*)", line)
-            indent = indent_match.group(1) if indent_match else ""
-            safe_lines.append(f"{indent}{'; '.join(non_empty)}")
-    return "\n".join(safe_lines).strip()
+    return cleaned.strip()
 
 
 _SEQ_ESCAPE_TABLE = str.maketrans({"#": "#35;", ";": "#59;", "<": "#60;", ">": "#62;", '"': "#34;"})
@@ -1046,21 +1097,21 @@ def _extract_or_generate_flow_mermaid(
                 continue
             raw_step_num = s.get("step") if s.get("step") is not None else (i + 1)
             step_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(raw_step_num)).strip("_") or str(i + 1)
-            step_label_num = html.escape(str(raw_step_num), quote=True)
-            title = html.escape(str(s.get("title") or f"Step {raw_step_num}").replace("\n", " "), quote=True)
-            raw_screen = str(s.get("screen") or "").replace("\n", " ")
-            scr_text = html.escape(_resolve_screen_label(raw_screen), quote=True) if raw_screen else ""
+            step_label_num = _escape_mermaid_html_text(str(raw_step_num))
+            title = _escape_mermaid_html_text(re.sub(r"[\r\n]+", " ", str(s.get("title") or f"Step {raw_step_num}")))
+            raw_screen = re.sub(r"[\r\n]+", " ", str(s.get("screen") or ""))
+            scr_text = _escape_mermaid_html_text(_resolve_screen_label(raw_screen)) if raw_screen else ""
             scr_label = f"<br/><small>{scr_text}</small>" if scr_text else ""
-            raw_outcome = str(s.get("outcome") or "").replace("\n", " ")
-            outcome_label = f"<br/><i>{html.escape(raw_outcome, quote=True)}</i>" if raw_outcome else ""
+            raw_outcome = re.sub(r"[\r\n]+", " ", str(s.get("outcome") or ""))
+            outcome_label = f"<br/><i>{_escape_mermaid_html_text(raw_outcome)}</i>" if raw_outcome else ""
             lines.append(f'  step{step_id}["<b>Step {step_label_num}: {title}</b>{scr_label}{outcome_label}"]')
         for i in range(len(steps) - 1):
             s_curr = steps[i] if isinstance(steps[i], dict) else {}
             s_next = steps[i + 1] if isinstance(steps[i + 1], dict) else {}
-            raw_trigger = str(s_curr.get("action") or "next").replace("\n", " ").replace("|", "/")
+            raw_trigger = re.sub(r"[\r\n]+", " ", str(s_curr.get("action") or "next")).replace("|", "/")
             if len(raw_trigger) > 28:
                 raw_trigger = raw_trigger[:25] + "..."
-            trigger = html.escape(raw_trigger, quote=True)
+            trigger = _escape_mermaid_edge_label(raw_trigger)
             curr_raw = s_curr.get("step") if s_curr.get("step") is not None else (i + 1)
             next_raw = s_next.get("step") if s_next.get("step") is not None else (i + 2)
             curr_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(curr_raw)).strip("_") or str(i + 1)

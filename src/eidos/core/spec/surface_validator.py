@@ -1,5 +1,7 @@
 """Scoped == Public Surface polyglot AST & inheritance parity validator (CMP-ARCHITECTURE-BOUNDARY-VALIDATOR)."""
 
+from __future__ import annotations
+
 import ast
 import contextlib
 import os
@@ -17,7 +19,7 @@ from eidos.core.index.ast_diff import (
     _is_public_symbol,
 )
 from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.ast_preprocess import _parse_python_ast
+from eidos.core.index.ast_preprocess import _is_rust_test_or_private_mod_item, _parse_python_ast
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
 from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
 from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
@@ -29,24 +31,58 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "4"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "7"
 
 
-def _safe_glob(base: Path, pattern: str) -> list[Path]:
-    """Safely expand a relative glob pattern against ``base`` without crashing on absolute/invalid patterns."""
+def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
+    """Return True if ``pattern`` is empty, NUL-containing, absolute/anchored, or contains ``..`` traversal."""
+    if not pattern or "\x00" in pattern:
+        return True
+    norm = pattern.replace("\\", "/")
     if (
-        not pattern
-        or "\x00" in pattern
+        norm.startswith("/")
         or pattern.startswith(("/", "\\"))
         or Path(pattern).is_absolute()
+        or Path(norm).is_absolute()
         or bool(Path(pattern).anchor)
-        or (len(pattern) >= 2 and pattern[0].isalpha() and pattern[1] == ":")
+        or bool(Path(norm).anchor)
+        or (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":")
     ):
+        return True
+    return ".." in Path(norm).parts
+
+
+def _is_within_allowed_roots(candidate: Path, allowed_roots: tuple[Path, ...]) -> bool:
+    """Return True iff ``candidate`` safely resolves inside at least one root in ``allowed_roots``."""
+    if not allowed_roots:
+        return False
+    resolved_cand = _safe_resolve_or_none(candidate)
+    if resolved_cand is None:
+        return False
+    return any(resolved_cand.is_relative_to(root) for root in allowed_roots)
+
+
+def _safe_glob(
+    base: Path,
+    pattern: str,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> list[Path]:
+    """Safely expand a relative glob pattern contained within ``allowed_roots`` (or ``base``) without crashing or escaping via symlinks/``..``."""
+    if _is_unsafe_relative_path_pattern(pattern):
         return []
+    resolved_base = _safe_resolve_or_none(base)
+    if resolved_base is None:
+        return []
+    if allowed_roots is None:
+        roots = (resolved_base,)
+    else:
+        roots = tuple(r for root in allowed_roots if (r := _safe_resolve_or_none(root)) is not None)
+        if not roots:
+            return []
     matches = _glob_with_py312_recursive_star(base, pattern)
     if not matches and "[" in pattern and any(ch in pattern for ch in ("*", "?")):
         matches = _glob_with_py312_recursive_star(base, pattern.replace("[", "[[]"))
-    return matches
+    return [m for m in matches if _is_within_allowed_roots(m, roots)]
 
 
 def _iter_module_scope_stmts(stmts: list[ast.stmt]):
@@ -71,18 +107,31 @@ def _iter_module_scope_stmts(stmts: list[ast.stmt]):
 
 
 def resolve_all_source_paths(repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]:
-    """Resolve a non-``.adoc`` source path or glob pattern (including ``{a,b}`` brace globs) to all matching paths."""
+    """Resolve a non-``.adoc`` source path or glob pattern (including ``{a,b}`` brace globs) within repository roots."""
     p = raw_path.strip()
-    if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc"):
+    if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc") or "\x00" in p:
         return []
+    resolved_repo = _safe_resolve_or_none(repo_root)
+    resolved_root = _safe_resolve_or_none(root_dir)
+    allowed_roots_list: list[Path] = []
+    if resolved_repo is not None:
+        allowed_roots_list.append(resolved_repo)
+    if resolved_root is not None and (resolved_repo is None or not resolved_root.is_relative_to(resolved_repo)):
+        allowed_roots_list.append(resolved_root)
+    allowed_roots = tuple(allowed_roots_list)
+    if not allowed_roots:
+        return []
+
     resolved: list[Path] = []
     seen: set[Path] = set()
     for expanded in expand_brace_globs(p):
+        if _is_unsafe_relative_path_pattern(expanded):
+            continue
         if not any(ch in expanded for ch in ("*", "?")):
             matched_literal = False
             for base in (repo_root, root_dir):
                 cand = base / expanded
-                if cand.exists():
+                if cand.exists() and _is_within_allowed_roots(cand, allowed_roots):
                     if cand not in seen:
                         seen.add(cand)
                         resolved.append(cand)
@@ -91,9 +140,11 @@ def resolve_all_source_paths(repo_root: Path, root_dir: Path, raw_path: str) -> 
             if matched_literal:
                 continue
         if any(ch in expanded for ch in ("*", "?", "[")):
-            matches = _safe_glob(repo_root, expanded) or _safe_glob(root_dir, expanded)
+            matches = _safe_glob(repo_root, expanded, allowed_roots=allowed_roots) or _safe_glob(
+                root_dir, expanded, allowed_roots=allowed_roots
+            )
             for m in matches:
-                if m not in seen:
+                if _is_within_allowed_roots(m, allowed_roots) and m not in seen:
                     seen.add(m)
                     resolved.append(m)
     return resolved
@@ -412,6 +463,7 @@ class PublicSurfaceValidator:
         if sg_lang and any(tok in source for tok in (":", "extends", "implements", "<")):
             cls_kinds = (
                 "class_declaration",
+                "abstract_class_declaration",
                 "interface_declaration",
                 "struct_declaration",
                 "record_declaration",
@@ -461,8 +513,11 @@ class PublicSurfaceValidator:
                             for ch in cnode.children():
                                 if ch.kind() not in base_clause_kinds:
                                     continue
-                                cleaned = cls._strip_balanced_angle_and_paren_args(ch.text())
-                                for item in re.split(r"[,+&]", cleaned):
+                                raw_clause = ch.text()
+                                if ch.kind() == "superclass" or raw_clause.lstrip().startswith("<"):
+                                    raw_clause = raw_clause.lstrip().lstrip("<").strip()
+                                cleaned = cls._strip_balanced_angle_and_paren_args(raw_clause)
+                                for item in re.split(r"[,+&]|\b(?:extends|implements)\b", cleaned):
                                     stripped_item = re.sub(
                                         r"^(?::|<|\b(?:extends|implements|public|protected|private|internal|virtual|dyn)\b|\s)+",
                                         "",
@@ -483,13 +538,19 @@ class PublicSurfaceValidator:
             bases_by_class.setdefault(ext_m.group(1), set()).add(ext_m.group(2).rsplit(".", 1)[-1])
         return bases_by_class
 
+    @classmethod
+    def _extract_polyglot_reexport_names(cls, source: str, suffix: str) -> set[str]:
+        """Extract container-public re-exported symbol names from TS/JS ``export { ... }`` / CJS barrels and Rust ``pub use``."""
+        pub_reexports, _cmp_reexports = cls._extract_polyglot_reexport_names_by_scope(source, suffix)
+        return pub_reexports
+
     @staticmethod
-    def _extract_polyglot_reexport_names(source: str, suffix: str) -> set[str]:
-        """Extract re-exported symbol names from TS/JS ``export { ... }`` / ``export * as ns`` / CJS barrels and Rust ``pub use``."""
+    def _extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[set[str], set[str]]:
+        """Extract ``(container_public, component_public)`` re-exported symbol names from TS/JS and Rust source."""
         reexports: set[str] = set()
         if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
             if "export" not in source:
-                return reexports
+                return reexports, set(reexports)
             sg_lang = (
                 "tsx"
                 if suffix in (".tsx", ".jsx")
@@ -569,31 +630,33 @@ class PublicSurfaceValidator:
                                 rname = prop.text().strip()
                                 if rname:
                                     reexports.add(rname)
-            return reexports
+            return reexports, set(reexports)
 
         if suffix == ".rs":
+            pub_reexports: set[str] = set()
+            cmp_reexports: set[str] = set()
             if "use" not in source:
-                return reexports
+                return pub_reexports, cmp_reexports
             skip_rust = frozenset({"", "_", "*", "self", "super", "crate"})
 
-            def _collect_rust_use_node(node: Any, parent_leaf: str = "") -> None:
+            def _collect_rust_use_node(node: Any, out: set[str], parent_leaf: str = "") -> None:
                 nk = node.kind()
                 if nk == "identifier":
                     rname = node.text().strip()
                     if rname not in skip_rust:
-                        reexports.add(rname)
+                        out.add(rname)
                 elif nk == "scoped_identifier":
                     n_node = node.field("name")
                     if n_node is not None:
                         rname = n_node.text().strip()
                         if rname not in skip_rust:
-                            reexports.add(rname)
+                            out.add(rname)
                 elif nk == "use_as_clause":
                     a_node = node.field("alias")
                     if a_node is not None:
                         rname = a_node.text().strip()
                         if rname not in skip_rust:
-                            reexports.add(rname)
+                            out.add(rname)
                 elif nk == "scoped_use_list":
                     path_node = node.field("path")
                     next_leaf = ""
@@ -605,12 +668,12 @@ class PublicSurfaceValidator:
                             next_leaf = path_node.text().strip()
                     list_node = node.field("list")
                     if list_node is not None:
-                        _collect_rust_use_node(list_node, next_leaf)
+                        _collect_rust_use_node(list_node, out, next_leaf)
                 elif nk == "use_list":
                     for ch in node.children():
                         if ch.kind() == "self":
                             if parent_leaf not in skip_rust:
-                                reexports.add(parent_leaf)
+                                out.add(parent_leaf)
                         elif ch.kind() in (
                             "identifier",
                             "scoped_identifier",
@@ -618,19 +681,59 @@ class PublicSurfaceValidator:
                             "scoped_use_list",
                             "use_list",
                         ):
-                            _collect_rust_use_node(ch, parent_leaf)
+                            _collect_rust_use_node(ch, out, parent_leaf)
+
+            def _normalize_rust_vis(vnode: Any) -> str:
+                cleaned = re.sub(r"/\*.*?\*/", "", vnode.text(), flags=re.DOTALL)
+                cleaned = re.sub(r"\s+", " ", cleaned).strip()
+                return re.sub(r"\s*\(\s*", "(", re.sub(r"\s*\)\s*", ")", cleaned))
 
             with contextlib.suppress(RuntimeError, ValueError):
                 rs_root = SgRoot(source, "rust").root()
                 for udecl in rs_root.find_all(kind="use_declaration"):
-                    if not any(ch.kind() == "visibility_modifier" for ch in udecl.children()):
+                    if _is_rust_test_or_private_mod_item(udecl):
+                        continue
+                    vis_node = next((ch for ch in udecl.children() if ch.kind() == "visibility_modifier"), None)
+                    if vis_node is None:
+                        continue
+                    vis_compact = _normalize_rust_vis(vis_node)
+                    if vis_compact in ("pub(self)", "pub(in self)"):
+                        continue
+                    is_container_pub = vis_compact == "pub"
+                    skip_enclosed = False
+                    anc = udecl.parent()
+                    while anc is not None:
+                        ak = anc.kind()
+                        if ak in ("function_item", "closure_expression", "block"):
+                            skip_enclosed = True
+                            break
+                        if ak == "mod_item":
+                            mod_vis = next((ch for ch in anc.children() if ch.kind() == "visibility_modifier"), None)
+                            if mod_vis is None:
+                                skip_enclosed = True
+                                break
+                            mod_vis_compact = _normalize_rust_vis(mod_vis)
+                            if mod_vis_compact in ("pub(self)", "pub(in self)"):
+                                skip_enclosed = True
+                                break
+                            if mod_vis_compact != "pub":
+                                is_container_pub = False
+                        anc = anc.parent()
+                    if skip_enclosed:
                         continue
                     arg = udecl.field("argument")
-                    if arg is not None:
-                        _collect_rust_use_node(arg)
-            return reexports
+                    if arg is None:
+                        continue
+                    collected: set[str] = set()
+                    _collect_rust_use_node(arg, collected)
+                    if is_container_pub:
+                        pub_reexports.update(collected)
+                        cmp_reexports.update(collected)
+                    else:
+                        cmp_reexports.update(collected)
+            return pub_reexports, cmp_reexports
 
-        return reexports
+        return reexports, set(reexports)
 
     @classmethod
     def _extract_cached_public_surface_symbols(
@@ -846,10 +949,11 @@ class PublicSurfaceValidator:
             for cn, bset in extracted_bases.items():
                 cmp_bases.setdefault(cn, set()).update(bset)
                 pub_bases.setdefault(cn, set()).update(bset)
-            reexported_names = cls._extract_polyglot_reexport_names(source, suffix)
-            if reexported_names:
-                cmp_syms.update(reexported_names)
-                pub_syms.update(reexported_names)
+            pub_reexports, cmp_reexports = cls._extract_polyglot_reexport_names_by_scope(source, suffix)
+            if cmp_reexports:
+                cmp_syms.update(cmp_reexports)
+            if pub_reexports:
+                pub_syms.update(pub_reexports)
 
         while len(cls._PUBLIC_SURFACE_SYMBOL_CACHE) >= cls._PUBLIC_SURFACE_CACHE_MAX_ENTRIES:
             oldest_key = next(iter(cls._PUBLIC_SURFACE_SYMBOL_CACHE))

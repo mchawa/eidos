@@ -261,16 +261,21 @@ def compute_architectural_hotspots(
             if kind == "namespace":
                 file_namespaces.setdefault(fp, []).append((eid, raw_sym))
                 continue
-            sym = raw_sym.lower()
-            file_def_symbols.setdefault(fp, set()).add(sym)
-            if eid:
-                comp_all_def_symbols.setdefault(eid, set()).add(sym)
-            if fp.endswith(".go"):
-                pkg_dir = posixpath.dirname(fp)
-                if pkg_dir:
-                    go_pkg_any_def_symbols.setdefault(pkg_dir, set()).add(sym)
-                    if eid:
-                        go_pkg_def_symbols.setdefault((eid, pkg_dir), set()).add(sym)
+            sym_variants = [raw_sym.lower()]
+            if "\\" in raw_sym:
+                leaf_low = raw_sym.rsplit("\\", 1)[-1].strip().lower()
+                if leaf_low and leaf_low not in sym_variants:
+                    sym_variants.append(leaf_low)
+            for sym in sym_variants:
+                file_def_symbols.setdefault(fp, set()).add(sym)
+                if eid:
+                    comp_all_def_symbols.setdefault(eid, set()).add(sym)
+                if fp.endswith(".go"):
+                    pkg_dir = posixpath.dirname(fp)
+                    if pkg_dir:
+                        go_pkg_any_def_symbols.setdefault(pkg_dir, set()).add(sym)
+                        if eid:
+                            go_pkg_def_symbols.setdefault((eid, pkg_dir), set()).add(sym)
 
         ns_def_symbols: dict[tuple[str, str], set[str]] = {}
         ns_any_def_symbols: dict[str, set[str]] = {}
@@ -295,7 +300,8 @@ def compute_architectural_hotspots(
                         chunk,
                     ).fetchall():
                         sf = str(r["source_file"] or "").strip().replace("\\", "/")
-                        sym_low = str(r["referenced_symbol"] or "").strip().lower()
+                        sym_low = str(r["referenced_symbol"] or "").strip().lstrip("\\").lower()
+                        sym_leaf = sym_low.rsplit("\\", 1)[-1].strip() if "\\" in sym_low else sym_low
                         rid = int(r["id"])
                         for target_cid, target_fp in ast_import_edges_by_src.get(sf, ()):
                             target_syms = file_def_symbols.get(target_fp)
@@ -311,7 +317,7 @@ def compute_architectural_hotspots(
                                     target_syms = go_pkg_def_symbols.get(
                                         (target_cid, target_fp)
                                     ) or go_pkg_any_def_symbols.get(target_fp)
-                            if target_syms and sym_low in target_syms:
+                            if target_syms and (sym_low in target_syms or (sym_leaf and sym_leaf in target_syms)):
                                 comp_ref_ids[target_cid].add(rid)
             except sqlite3.OperationalError:
                 pass
@@ -328,25 +334,34 @@ def compute_architectural_hotspots(
         if cap_id in active_capabilities and cid in components:
             cap_to_comps.setdefault(cap_id, set()).add(cid)
 
+    # Track all active non-invariant entity IDs so invariants declared by deprecated/retired
+    # components, containers, policies, domains, or capabilities are never credited to active components.
+    active_entity_ids: set[str] = {
+        str(r["id"] or "").strip()
+        for r in conn.execute("SELECT id, status FROM entities WHERE type != 'invariant';").fetchall()
+        if str(r["id"] or "").strip() and _is_active_status(r["status"])
+    }
+
     # Pre-parse invariants first so we only resolve test imports for the exact set of bound_test_files
     parsed_invariants: list[tuple[str, str, str, str, set[str]]] = []
     all_bound_test_files: set[str] = set()
-    for row in conn.execute("SELECT id, data_json FROM entities WHERE type = 'invariant';").fetchall():
+    all_inv_ids: set[str] = set()
+    for row in conn.execute("SELECT id, status, data_json FROM entities WHERE type = 'invariant';").fetchall():
         inv_id = str(row["id"] or "").strip()
         if not inv_id:
+            continue
+        all_inv_ids.add(inv_id)
+        if not _is_active_status(row["status"]):
             continue
         idata = _parse_json_dict(row["data_json"])
         src_id = str(idata.get("source_id") or "").strip()
         comp_id_field = str(idata.get("component_id") or "").strip()
         cap_id_field = str(idata.get("capability_id") or "").strip()
+        pol_id_field = str(idata.get("policy_id") or "").strip()
+        cnt_id_field = str(idata.get("container_id") or "").strip()
         cap_owner = cap_id_field or (src_id if src_id.startswith("CAP-") else "")
-        # Skip invariants owned solely by deprecated/retired capabilities
-        if (
-            cap_owner
-            and cap_owner not in active_capabilities
-            and src_id not in components
-            and comp_id_field not in components
-        ):
+        declaring_owner = src_id or comp_id_field or cap_id_field or pol_id_field or cnt_id_field
+        if declaring_owner and declaring_owner not in active_entity_ids:
             continue
         bound_test_files: set[str] = set()
         tb_file = _normalize_bound_test_file(idata.get("test_binding"))
@@ -392,13 +407,14 @@ def compute_architectural_hotspots(
             for cid in test_file_to_comps.get(tf, ()):
                 comp_invariants[cid].add(inv_id)
 
+    active_inv_ids = {inv_id for inv_id, _, _, _, _ in parsed_invariants}
     for row in conn.execute(
         "SELECT source_id, target_id FROM edges "
         "WHERE rel_type = 'asserts' AND source_id LIKE 'CMP-%' AND target_id LIKE 'INV-%';"
     ).fetchall():
         cid = str(row["source_id"] or "").strip()
         inv_id = str(row["target_id"] or "").strip()
-        if cid in components and inv_id:
+        if cid in components and inv_id and (inv_id in active_inv_ids or inv_id not in all_inv_ids):
             comp_invariants[cid].add(inv_id)
 
     # 5. Active ratchet_baseline debt per component (strictly max_imports > 0)

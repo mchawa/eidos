@@ -19,6 +19,8 @@ from eidos.core.index.ast_preprocess import (
     _extract_ts_exported_names,
     _is_boundary_export_symbol,
     _is_public_symbol,
+    _is_rust_plain_pub_visibility_node,
+    _is_rust_test_or_private_mod_item,
     _strip_leading_decorators_from_signature,
 )
 from eidos.core.index.ast_preprocess import (
@@ -68,6 +70,7 @@ class PublicSymbolDiff:
     removed: list[tuple[str, str, str]] = field(default_factory=list)
     changed: list[tuple[str, str, str]] = field(default_factory=list)
     boundary_added: list[tuple[str, str, str]] = field(default_factory=list)
+    boundary_removed: list[tuple[str, str, str]] = field(default_factory=list)
 
     @staticmethod
     def qualified_name(key: tuple[str, str, str]) -> str:
@@ -76,13 +79,17 @@ class PublicSymbolDiff:
 
     def reasons(self) -> list[str]:
         """Human-readable reasons in the stable order: added, removed, changed signature."""
+        added_set = set(self.added)
+        removed_set = set(self.removed)
         out = [f"added {k[0]} '{self.qualified_name(k)}'" for k in self.added]
+        out += [f"added {k[0]} '{self.qualified_name(k)}'" for k in self.boundary_added if k not in added_set]
         out += [f"removed {k[0]} '{self.qualified_name(k)}'" for k in self.removed]
+        out += [f"removed {k[0]} '{self.qualified_name(k)}'" for k in self.boundary_removed if k not in removed_set]
         out += [f"changed signature of {k[0]} '{self.qualified_name(k)}'" for k in self.changed]
         return out
 
     def __bool__(self) -> bool:
-        return bool(self.added or self.removed or self.changed)
+        return bool(self.added or self.removed or self.changed or self.boundary_added or self.boundary_removed)
 
 
 def _extract_overload_param_suffix(sig: str, name: str) -> str:
@@ -249,7 +256,7 @@ def boundary_symbol_map(
     py_dunder_all: set[str] | None = None
     reexported: dict[tuple[str, str, str], str] = {}
     fname_lower = p.name.lower()
-    if suffix == ".py" and (fname_lower == "__init__.py" or _symbols is None):
+    if suffix == ".py" and (fname_lower == "__init__.py" or "__all__" in content):
         try:
             py_root = SgRoot(content, "python").root()
             py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=py_root)
@@ -292,19 +299,40 @@ def boundary_symbol_map(
             if suffix in (".tsx", ".jsx")
             else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
         )
-        for name in _extract_ts_exported_names(content, lang=ts_lang):
+        for name in _extract_ts_exported_names(content, lang=ts_lang, include_local_names=False):
             if not name.startswith("_"):
                 reexported[("export", "", name)] = f"reexport {name}"
     elif fname_lower in ("mod.rs", "lib.rs"):
         try:
             rs_root = SgRoot(content, "rust").root()
             for udecl in rs_root.find_all(kind="use_declaration"):
-                if not any(ch.kind() == "visibility_modifier" for ch in udecl.children()):
+                if _is_rust_test_or_private_mod_item(udecl):
+                    continue
+                if not any(
+                    ch.kind() == "visibility_modifier" and _is_rust_plain_pub_visibility_node(ch)
+                    for ch in udecl.children()
+                ):
+                    continue
+                anc_mod = udecl.parent()
+                in_restricted_mod = False
+                while anc_mod is not None:
+                    if anc_mod.kind() == "mod_item" and not any(
+                        ch.kind() == "visibility_modifier" and _is_rust_plain_pub_visibility_node(ch)
+                        for ch in anc_mod.children()
+                    ):
+                        in_restricted_mod = True
+                        break
+                    anc_mod = anc_mod.parent()
+                if in_restricted_mod:
                     continue
                 arg = udecl.field("argument")
                 if arg is None:
                     continue
-                if arg.kind() == "scoped_identifier":
+                if arg.kind() == "identifier":
+                    rname = arg.text().strip()
+                    if rname and rname != "self":
+                        reexported[("export", "", rname)] = f"pub use {rname}"
+                elif arg.kind() == "scoped_identifier":
                     name_node = arg.field("name")
                     if name_node is not None:
                         rname = name_node.text().strip()
@@ -314,7 +342,7 @@ def boundary_symbol_map(
                     alias_node = arg.field("alias")
                     if alias_node is not None:
                         rname = alias_node.text().strip()
-                        if rname:
+                        if rname and rname != "_":
                             reexported[("export", "", rname)] = f"pub use {rname}"
                 else:
                     for ul in arg.find_all(kind="use_list"):
@@ -327,7 +355,7 @@ def boundary_symbol_map(
                                 alias_node = item.field("alias")
                                 if alias_node is not None:
                                     rname = alias_node.text().strip()
-                                    if rname:
+                                    if rname and rname != "_":
                                         reexported[("export", "", rname)] = f"pub use {rname}"
                             elif item.kind() == "scoped_identifier":
                                 name_node = item.field("name")
@@ -612,21 +640,25 @@ def diff_symbol_maps(
     old_boundary_map: dict[tuple[str, str, str], str] | None = None,
     new_boundary_map: dict[tuple[str, str, str], str] | None = None,
 ) -> PublicSymbolDiff:
-    """Diff two ``public_symbol_map()`` results, optionally tracking boundary-only symbol additions."""
+    """Diff two ``public_symbol_map()`` results, optionally tracking boundary-only symbol additions and removals."""
     old_canon, new_canon = _canonicalize_overload_maps_for_diff(old_map, new_map)
     added = sorted(set(new_canon) - set(old_canon))
+    removed = sorted(set(old_canon) - set(new_canon))
     if old_boundary_map is not None and new_boundary_map is not None:
         old_b_canon, new_b_canon = _canonicalize_overload_maps_for_diff(old_boundary_map, new_boundary_map)
         boundary_added = sorted(set(new_b_canon) - set(old_b_canon))
+        boundary_removed = sorted(set(old_b_canon) - set(new_b_canon))
     else:
         boundary_added = list(added)
+        boundary_removed = list(removed)
     return PublicSymbolDiff(
         added=added,
-        removed=sorted(set(old_canon) - set(new_canon)),
+        removed=removed,
         changed=sorted(
             k for k in set(old_canon) & set(new_canon) if _signature_changed(old_canon[k], new_canon[k], kind=k[0])
         ),
         boundary_added=boundary_added,
+        boundary_removed=boundary_removed,
     )
 
 
@@ -813,14 +845,17 @@ def _extract_ui_contract(content: str, suffix: str) -> dict[str, set[str]]:
                 ts_root = SgRoot(block_text, ts_lang).root()
             except (RuntimeError, ValueError):
                 continue
-            exports.update(_extract_ts_exported_names(block_text, ts_root=ts_root, lang=ts_lang))
-            for k in ("interface_declaration", "type_alias_declaration"):
-                for decl in ts_root.find_all(kind=k):
-                    pname = _extract_sg_node_name(decl, ts_lang)
-                    if pname and pname.endswith("Props"):
-                        body_node = decl.field("body") or decl.field("value")
-                        if body_node is not None:
-                            props.add(f"{pname}:{_normalize_ws(body_node.text())}")
+            exports.update(
+                _extract_ts_exported_names(block_text, ts_root=ts_root, lang=ts_lang, include_local_names=False)
+            )
+            if ts_lang != "javascript":
+                for k in ("interface_declaration", "type_alias_declaration"):
+                    for decl in ts_root.find_all(kind=k):
+                        pname = _extract_sg_node_name(decl, ts_lang)
+                        if pname and pname.endswith("Props"):
+                            body_node = decl.field("body") or decl.field("value")
+                            if body_node is not None:
+                                props.add(f"{pname}:{_normalize_ws(body_node.text())}")
 
     routes = set(_ROUTE_RE.findall(content))
     framework_props: set[str] = set()

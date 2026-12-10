@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Sheet } from "@/components/ui/sheet";
 import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/SpecDrawerParts";
+import { getSpecPathById } from "@/lib/specChunks";
 import {
   formatDisplayTitle,
   formatStatus,
@@ -77,7 +78,10 @@ export function ExplorationsView({
 
   React.useEffect(() => {
     if (initialSelectedId && rawExplorations.length > 0) {
-      const match = rawExplorations.find((e) => e.id === initialSelectedId);
+      const targetUpper = initialSelectedId.toUpperCase();
+      const match =
+        rawExplorations.find((e) => e.id === initialSelectedId) ??
+        rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper);
       if (match) {
         setSelectedExp(match);
       }
@@ -527,6 +531,7 @@ export function ExplorationsView({
               {/* Full Document */}
               <DrawerSpecDocumentSection
                 specId={selectedExp.id}
+                sourcePath={selectedExp.path || getSpecPathById(selectedExp.id, data.specs)}
                 content={selectedExp.body}
                 heading="Full Exploration Document"
               />

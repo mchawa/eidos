@@ -19,6 +19,8 @@ from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
     _mask_fenced_code_blocks,
+    content_hash,
+    is_managed_block_opted_out,
     read_managed_block,
     remove_managed_block,
     upsert_managed_block,
@@ -259,9 +261,10 @@ def _install_linked_or_copied_skill(
                     copied_dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(existing_file, copied_dest)
             created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
-            remaining_targets = _read_agents_md_targets(root)
+            remaining_targets, agents_authoritative = _read_agents_md_state(root)
             if (
-                not _canonical_agents_skill_still_referenced(root, remaining_targets)
+                agents_authoritative
+                and not _canonical_agents_skill_still_referenced(root, remaining_targets)
                 and _can_use_canonical_agents_dir(root)
                 and canonical_skill_dir.is_dir()
             ):
@@ -502,16 +505,33 @@ def _prune_empty_dirs_list(root: Path, rel_dirs: tuple[str, ...]) -> None:
                 d.rmdir()
 
 
-def _read_agents_md_targets(root: Path) -> dict[str, str]:
-    """Return the recorded `{target: skills_dir}` map from root `AGENTS.md` (empty if absent/malformed)."""
+def _read_agents_md_state(root: Path) -> tuple[dict[str, str], bool]:
+    """Return ``(targets, authoritative)`` from root ``AGENTS.md``.
+
+    ``authoritative`` is True strictly when root ``AGENTS.md`` is a regular file containing an active,
+    unmodified ``agents-md`` managed block (neither opted out nor hand-edited), so an empty remaining
+    target map proves no canonical target remains. When ``AGENTS.md`` is absent, opted out, hand-edited
+    (``MODIFIED``), malformed, a symlink, or lacks the managed block, ``authoritative`` is False so
+    custom-target operations never assume ``.agents/skills/eidos`` is unowned.
+    """
     agents_md = root / AGENTS_MD_FILENAME
     if not agents_md.is_file() or agents_md.is_symlink():
-        return {}
+        return {}, False
+    if is_managed_block_opted_out(agents_md, AGENTS_MD_BLOCK):
+        return {}, False
     try:
         block = read_managed_block(agents_md, AGENTS_MD_BLOCK)
     except (ValueError, OSError, UnicodeDecodeError):
-        return {}
-    return dict(block.targets) if block is not None else {}
+        return {}, False
+    if block is None or block.sha is None or block.sha != content_hash(block.inner):
+        return {}, False
+    return dict(block.targets), True
+
+
+def _read_agents_md_targets(root: Path) -> dict[str, str]:
+    """Return the recorded `{target: skills_dir}` map from root `AGENTS.md` (empty if absent/malformed)."""
+    targets, _authoritative = _read_agents_md_state(root)
+    return targets
 
 
 def _all_known_custom_skill_dirs() -> tuple[str, ...]:
@@ -885,9 +905,13 @@ class TargetAdapter:
         allow_external_cli: bool = True,
         batch_remove_targets: Collection[str] | None = None,
         removed_in_batch: bool = False,
+        batch_agents_authoritative: bool = False,
+        batch_removes_canonical: bool = False,
     ) -> UninstallResult:
         """Execute declarative uninstallation pipeline for this target."""
         was_removed = removed_in_batch
+        _before_targets, before_authoritative = _read_agents_md_state(root)
+        agents_authoritative = before_authoritative or batch_agents_authoritative
 
         if self.requires_external_cli and run_external_skills_remove(
             root, [self.name], allow_external_cli=allow_external_cli
@@ -908,6 +932,10 @@ class TargetAdapter:
                 was_removed = True
 
         remaining_targets = _read_agents_md_targets(root)
+        if agents_modified and agents_res is not None and agents_res.targets:
+            removed_names = {self.name, *(batch_remove_targets or ())}
+            remaining_targets = {t: d for t, d in agents_res.targets.items() if t not in removed_names}
+        removed_canonical_link = False
 
         if self.use_canonical_link and self.skills_subdir is not None:
             dest_skill_dir = root / self.skills_subdir / EIDOS_SKILL_NAME
@@ -920,6 +948,7 @@ class TargetAdapter:
                         with contextlib.suppress(OSError):
                             dest_skill_dir.unlink()
                             was_removed = True
+                            removed_canonical_link = True
                 elif dest_skill_dir.is_dir():
                     root_res = _safe_resolve_or_none(root)
                     dest_res = _safe_resolve_or_none(dest_skill_dir)
@@ -931,19 +960,24 @@ class TargetAdapter:
                             was_removed = True
             _prune_empty_dirs_list(root, self.prune_dirs)
 
+        is_canonical_target = (not self.use_canonical_link) and (self.skills_subdir == ".agents/skills")
+        can_clean_canonical = is_canonical_target or (
+            removed_canonical_link and (agents_authoritative or batch_removes_canonical)
+        )
         canonical_skill_dir = root / ".agents" / "skills" / EIDOS_SKILL_NAME
         if (
-            not _canonical_agents_skill_still_referenced(root, remaining_targets)
+            can_clean_canonical
+            and not _canonical_agents_skill_still_referenced(root, remaining_targets)
             and _can_use_canonical_agents_dir(root)
             and canonical_skill_dir.is_dir()
         ):
             with contextlib.suppress(OSError):
                 shutil.rmtree(canonical_skill_dir)
                 was_removed = True
-        if not _canonical_agents_skill_still_referenced(root, remaining_targets):
+        if can_clean_canonical and not _canonical_agents_skill_still_referenced(root, remaining_targets):
             _prune_empty_dirs_list(root, (".agents/skills", ".agents"))
 
-        if not _any_eidos_skill_installed(root, remaining_targets) and remove_skills_lock_entry(root):
+        if was_removed and not _any_eidos_skill_installed(root, remaining_targets) and remove_skills_lock_entry(root):
             was_removed = True
 
         dest_rel = self.uninstall_destination_subdir or self.plugin_subdir or self.install_destination_subdir or ""
@@ -1140,19 +1174,22 @@ def _validate_plugin_project_dir_not_symlink(project_dir: Path | None) -> None:
     raw_dir = Path(project_dir)
     if raw_dir.is_symlink():
         raise FileExistsError(f"Project directory '{raw_dir}' is a symlink; refusing to operate through symlink.")
+    raw_abs = raw_dir if raw_dir.is_absolute() else (Path.cwd() / raw_dir)
     stop_ancestors: set[Path] = set()
     for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
         stop_ancestors.add(base)
         with contextlib.suppress(OSError):
             stop_ancestors.add(base.resolve())
-    for anc in raw_dir.parents:
-        if anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+    for anc in raw_abs.parents:
+        if anc in stop_ancestors or anc.absolute() in stop_ancestors:
+            break
+        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
             break
         if anc.is_symlink():
             raise FileExistsError(
                 f"Parent directory '{anc}' of '{raw_dir}' is a symlink; refusing to operate through symlink."
             )
-        if anc in stop_ancestors or anc.absolute() in stop_ancestors or (anc / ".git").exists():
+        if (anc / ".git").exists():
             break
 
 
@@ -1371,7 +1408,8 @@ def uninstall_plugin(
 
     adapters = [_get_adapter_for_target(slug) for slug in targets_to_run]
     batch_remove_names = {a.name for a in adapters}
-    initial_agents_targets = _read_agents_md_targets(root)
+    initial_agents_targets, initial_agents_authoritative = _read_agents_md_state(root)
+    batch_removes_canonical = any((not a.use_canonical_link) and a.skills_subdir == ".agents/skills" for a in adapters)
     removed_agents_targets: set[str] = set()
 
     for adapter in adapters:
@@ -1383,6 +1421,8 @@ def uninstall_plugin(
                     allow_external_cli=allow_external_cli,
                     batch_remove_targets=batch_remove_names,
                     removed_in_batch=was_batch_removed,
+                    batch_agents_authoritative=initial_agents_authoritative,
+                    batch_removes_canonical=batch_removes_canonical,
                 )
             )
             continue
@@ -1392,6 +1432,8 @@ def uninstall_plugin(
                 allow_external_cli=allow_external_cli,
                 batch_remove_targets=batch_remove_names,
                 removed_in_batch=was_batch_removed,
+                batch_agents_authoritative=initial_agents_authoritative,
+                batch_removes_canonical=batch_removes_canonical,
             )
             results.append(res)
             current_agents_targets = _read_agents_md_targets(root)

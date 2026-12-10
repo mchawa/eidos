@@ -67,12 +67,12 @@ def _git_commit_all(repo: Path, msg: str) -> str:
 
 
 def test_bug_2_1_test_binding_cache_version_bump_invalidates_v2(tmp_path: Path) -> None:
-    assert _TEST_BINDING_CACHE_VERSION == "3"
+    assert int(_TEST_BINDING_CACHE_VERSION) >= 3
     db_path = tmp_path / ".cache" / "index.db"
 
     with contextlib.closing(open_cache_connection(db_path)) as conn:
         ver = conn.execute("SELECT value FROM metadata WHERE key = 'test_binding_cache_ver';").fetchone()
-        assert ver is not None and ver[0] == "3"
+        assert ver is not None and ver[0] == _TEST_BINDING_CACHE_VERSION
 
         # Simulate a pre-existing v2 database containing stale unfiltered TS test_binding_cache rows
         conn.execute(
@@ -86,10 +86,10 @@ def test_bug_2_1_test_binding_cache_version_bump_invalidates_v2(tmp_path: Path) 
         conn.execute("UPDATE metadata SET value = '2' WHERE key = 'test_binding_cache_ver';")
         conn.commit()
 
-    # Re-opening must invalidate the v2 cache, dirty code/test files, and bump to v3
+    # Re-opening must invalidate the v2 cache, dirty code/test files, and bump to current version
     with contextlib.closing(open_cache_connection(db_path)) as conn2:
         ver2 = conn2.execute("SELECT value FROM metadata WHERE key = 'test_binding_cache_ver';").fetchone()
-        assert ver2 is not None and ver2[0] == "3"
+        assert ver2 is not None and ver2[0] == _TEST_BINDING_CACHE_VERSION
         tbc_count = conn2.execute("SELECT COUNT(*) FROM test_binding_cache;").fetchone()[0]
         assert tbc_count == 0
         idx_row = conn2.execute(

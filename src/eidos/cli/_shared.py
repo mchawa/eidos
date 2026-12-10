@@ -96,9 +96,37 @@ def _is_repo_named_eidos(path: Path) -> bool:
 
 def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -> Path:
     """Resolve the governing project/sub-project repository root for a standard or custom spec directory."""
-    from eidos.core.workspace.project import find_repo_root, resolve_spec_and_repo_roots
+    from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
+    from eidos.core.workspace.project import (
+        _has_symlink_loop,
+        _infer_ambient_mount_repo_root,
+        _safe_is_dir,
+        _safe_resolve_or_none,
+        find_repo_root,
+        resolve_spec_and_repo_roots,
+    )
 
-    resolved_eidos = eidos_dir.resolve()
+    anchored = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    sym_parent = _find_symlink_parent_for_config(anchored / CONFIG_FILENAME, repo_root=None)
+    ambient_root = _infer_ambient_mount_repo_root(anchored, sym_parent) if sym_parent is not None else None
+    if (sym_parent is not None and ambient_root is None) or _has_symlink_loop(anchored):
+        parent_above = sym_parent.parent if sym_parent is not None else anchored.parent
+        norm_anchored = Path(os.path.normpath(str(anchored)))
+        if (
+            sym_parent is not None
+            and sym_parent == norm_anchored
+            and sym_parent.name in ("eidos", ".spec", "specs", "spec")
+        ):
+            return _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+        if _safe_is_dir(parent_above):
+            return find_repo_root(parent_above)
+        if fallback_start is not None:
+            fb_res = _safe_resolve_or_none(fallback_start)
+            if fb_res is not None:
+                return find_repo_root(fb_res)
+        return _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+
+    resolved_eidos = _safe_resolve_or_none(anchored) or Path(os.path.normpath(str(anchored)))
     if _is_repo_named_eidos(resolved_eidos):
         return resolved_eidos
     if resolved_eidos.name == "eidos":
@@ -107,14 +135,58 @@ def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -
         _, repo_root = resolve_spec_and_repo_roots(resolved_eidos)
         return repo_root
     if fallback_start is not None:
-        return find_repo_root(fallback_start.resolve())
+        fb_res = _safe_resolve_or_none(fallback_start)
+        if fb_res is not None:
+            return find_repo_root(fb_res)
     return find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
+
+
+def _resolve_cli_config_roots(
+    eidos_dir: Path,
+    *,
+    fallback_start: Path | None = None,
+) -> tuple[Path, Path, Path, Path]:
+    """Return ``(raw_eidos, config_repo_root, display_eidos, repo_root)`` preserving symlinks for config checks."""
+    from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
+    from eidos.core.workspace.project import (
+        _has_symlink_loop,
+        _infer_ambient_mount_repo_root,
+        _safe_resolve_or_none,
+    )
+
+    raw_eidos = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=None)
+    ambient_root = _infer_ambient_mount_repo_root(raw_eidos, sym_parent) if sym_parent is not None else None
+    repo_root = resolve_cli_repo_root(raw_eidos, fallback_start=fallback_start)
+    if ambient_root is not None:
+        resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
+        return raw_eidos, ambient_root, resolved_eidos, repo_root
+    if sym_parent is not None or _has_symlink_loop(raw_eidos):
+        config_repo_root = sym_parent.parent if sym_parent is not None else repo_root
+        display_eidos = Path(os.path.normpath(str(raw_eidos)))
+        return raw_eidos, config_repo_root, display_eidos, repo_root
+    resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
+    return raw_eidos, repo_root, resolved_eidos, repo_root
 
 
 def resolve_eidos_rel_prefix(eidos_dir: Path, repo_root: Path) -> str:
     """Return the normalized repo-relative POSIX directory prefix for ``eidos_dir`` (or ``''`` when equal to ``repo_root``)."""
-    resolved_ed = eidos_dir.resolve()
-    resolved_root = repo_root.resolve()
+    from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
+
+    resolved_root = _safe_resolve_or_none(repo_root) or Path(os.path.normpath(str(repo_root)))
+    anchored_ed = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    if anchored_ed.is_symlink() or _has_symlink_loop(anchored_ed):
+        norm_ed = Path(os.path.normpath(str(anchored_ed)))
+        for base in (repo_root, resolved_root):
+            norm_base = Path(os.path.normpath(str(base if base.is_absolute() else (Path.cwd() / base))))
+            if norm_ed == norm_base:
+                return ""
+            try:
+                return norm_ed.relative_to(norm_base).as_posix().strip("/") or "eidos"
+            except ValueError:
+                continue
+        return norm_ed.name or "eidos"
+    resolved_ed = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
     if resolved_ed == resolved_root:
         return ""
     try:
@@ -351,29 +423,35 @@ def is_explicit_cli_path(target_path: Path | None, param_name: str = "path") -> 
 
 def discover_workspace_eidos_dirs(start_dir: Path | None = None) -> list[Path]:
     """Return all initialized eidos/ directories under ``start_dir`` (root eidos/ first if present, then sorted nested sub-projects)."""
-    from eidos.core.workspace.project import discover_nested_subproject_roots
+    from eidos.core.workspace.project import _safe_resolve_or_none, discover_nested_subproject_roots
 
     base = (start_dir or Path.cwd()).resolve()
     found: list[Path] = []
     seen: set[Path] = set()
-    root_eidos = (base / "eidos").resolve()
+    root_eidos = base / "eidos"
     if has_eidos_markers(root_eidos):
         found.append(root_eidos)
-        seen.add(root_eidos)
+        seen.add(_safe_resolve_or_none(root_eidos) or root_eidos)
     for sub_root in discover_nested_subproject_roots(base):
-        sub_eidos = (sub_root / "eidos").resolve()
-        if sub_eidos not in seen and has_eidos_markers(sub_eidos):
+        sub_eidos = sub_root / "eidos"
+        sub_key = _safe_resolve_or_none(sub_eidos) or sub_eidos
+        if sub_key not in seen and has_eidos_markers(sub_eidos):
             found.append(sub_eidos)
-            seen.add(sub_eidos)
+            seen.add(sub_key)
     return found
 
 
 def format_rel_eidos_paths(eidos_dirs: list[Path], base_dir: Path | None = None) -> list[str]:
     """Format resolved eidos/ paths cleanly relative to ``base_dir`` (POSIX style) for diagnostics and hints."""
+    from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
+
     base = (base_dir or Path.cwd()).resolve()
     formatted: list[str] = []
     for ed in eidos_dirs:
-        res = ed.resolve()
+        if ed.is_symlink() or _has_symlink_loop(ed):
+            res = Path(os.path.normpath(str(ed if ed.is_absolute() else (Path.cwd() / ed))))
+        else:
+            res = _safe_resolve_or_none(ed) or Path(os.path.normpath(str(ed)))
         try:
             formatted.append(res.relative_to(base).as_posix())
         except ValueError:
@@ -390,7 +468,7 @@ def resolve_uncommitted_workspace_eidos_dirs(
     import subprocess
 
     from eidos.core.workspace.config import load_repo_config_with_errors
-    from eidos.core.workspace.project import find_git_root, find_repo_root, is_excluded_by_config
+    from eidos.core.workspace.project import find_git_root, is_excluded_by_config
 
     base = (base_dir or Path.cwd()).resolve()
     projects = list(eidos_dirs) if eidos_dirs is not None else discover_workspace_eidos_dirs(base)
@@ -438,10 +516,7 @@ def resolve_uncommitted_workspace_eidos_dirs(
 
     # Match most-specific project root first so nested sub-project edits never bleed into a root eidos/ project.
     proj_pairs = sorted(
-        [
-            (ed.resolve().parent if ed.resolve().name == "eidos" else find_repo_root(ed), ed.resolve())
-            for ed in projects
-        ],
+        [(resolve_cli_repo_root(ed), ed) for ed in projects],
         key=lambda item: len(item[0].parts),
         reverse=True,
     )
@@ -451,15 +526,14 @@ def resolve_uncommitted_workspace_eidos_dirs(
         for proj_root, proj_eidos in proj_pairs:
             if ch_path == proj_root or ch_path.is_relative_to(proj_root):
                 if proj_eidos not in proj_configs:
-                    proj_configs[proj_eidos], _ = load_repo_config_with_errors(
-                        eidos_dir=proj_eidos, repo_root=proj_root
-                    )
+                    raw_ed, cfg_root, _, _ = _resolve_cli_config_roots(proj_eidos)
+                    proj_configs[proj_eidos], _ = load_repo_config_with_errors(eidos_dir=raw_ed, repo_root=cfg_root)
                 rel_to_proj = ch_path.relative_to(proj_root).as_posix()
                 if not is_excluded_by_config(rel_to_proj, proj_configs[proj_eidos]):
                     matched.add(proj_eidos)
                 break
 
-    return [ed.resolve() for ed in projects if ed.resolve() in matched]
+    return [ed for ed in projects if ed in matched]
 
 
 def resolve_git_diff_workspace_eidos_dirs(
@@ -488,14 +562,13 @@ def resolve_git_diff_workspace_eidos_dirs(
     first_err: GitResolutionError | None = None
     succeeded_any = False
     for ed in projects:
-        resolved_ed = ed.resolve()
-        proj_root = resolve_cli_repo_root(resolved_ed)
+        raw_ed, cfg_root, _display_ed, proj_root = _resolve_cli_config_roots(ed)
         git_root = find_git_root(proj_root)
         if git_root is not None:
-            eidos_rel_prefix = resolve_eidos_rel_prefix(resolved_ed, proj_root) or "eidos"
+            eidos_rel_prefix = resolve_eidos_rel_prefix(raw_ed, proj_root) or "eidos"
             head_cfg = _load_head_commit_config(git_root, proj_root.resolve(), eidos_rel_prefix, head_ref)
         else:
-            head_cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_ed, repo_root=proj_root)
+            head_cfg, _ = load_repo_config_with_errors(eidos_dir=raw_ed, repo_root=cfg_root)
         try:
             diff_files = get_git_diff_files(
                 proj_root,
@@ -503,12 +576,12 @@ def resolve_git_diff_workspace_eidos_dirs(
                 head_ref=head_ref,
                 uncommitted=False,
                 repo_config=head_cfg,
-                eidos_dir=resolved_ed,
+                eidos_dir=raw_ed,
             )
             succeeded_any = True
             filtered = [f for f in diff_files if not is_excluded_by_config(f, head_cfg)]
             if filtered:
-                dirty.append(resolved_ed)
+                dirty.append(ed)
         except GitResolutionError as exc:
             if base_ref is not None:
                 raise
@@ -789,7 +862,8 @@ def resolve_cli_eidos_dir(
     hint_files: list[str] | None = None,
 ) -> Path:
     """Resolve the active ``eidos/`` specification directory for CLI commands (supporting global -p and monorepo sub-projects)."""
-    from eidos.core.workspace.project import find_git_root, find_repo_root
+    from eidos.core.workspace.config import CONFIG_FILENAME
+    from eidos.core.workspace.project import _safe_is_file, find_git_root, find_repo_root
 
     explicit_sub = _is_subcommand_cli_path(target_path)
     global_path = get_global_cli_path()
@@ -815,18 +889,26 @@ def resolve_cli_eidos_dir(
         return resolved
     if (target_path / "eidos").is_dir() and not has_eidos_markers(target_path):
         return target_path / "eidos"
-    if target_path.exists() and not has_eidos_markers(target_path) and "eidos" not in target_path.name.lower():
-        git_root = find_git_root(target_path)
-        repo = find_repo_root(target_path)
-        if (
-            repo != target_path.resolve()
-            and has_eidos_markers(repo / "eidos")
-            and (
-                (git_root is not None and repo != git_root)
-                or target_path.name in ("src", "lib", "app", "tests", "test", "pkg", "cmd", "internal")
-            )
-        ):
-            return repo / "eidos"
+    if target_path.is_dir() and not has_eidos_markers(target_path):
+        dot_spec = target_path / ".spec"
+        if dot_spec.is_dir() and (has_eidos_markers(dot_spec) or _safe_is_file(dot_spec / CONFIG_FILENAME)):
+            return dot_spec
+        if (target_path / "specs").is_dir() and has_eidos_markers(target_path / "specs"):
+            return target_path / "specs"
+        if (target_path / ".git").exists():
+            return target_path / "eidos"
+        if "eidos" not in target_path.name.lower():
+            git_root = find_git_root(target_path)
+            repo = find_repo_root(target_path)
+            if (
+                repo != target_path.resolve()
+                and has_eidos_markers(repo / "eidos")
+                and (
+                    (git_root is not None and repo != git_root)
+                    or target_path.name in ("src", "lib", "app", "tests", "test", "pkg", "cmd", "internal")
+                )
+            ):
+                return repo / "eidos"
     return target_path
 
 

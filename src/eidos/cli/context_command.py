@@ -45,6 +45,8 @@ def resolve_cli_target_files_and_workspace(
     )
     if not eidos_dir.exists():
         fail_cli(f"Directory '{eidos_dir}' not found.", json_output=json_output)
+    if not eidos_dir.is_dir():
+        fail_cli(f"Path '{eidos_dir}' is not a directory.", json_output=json_output)
 
     repo_root = resolve_cli_repo_root(eidos_dir)
     normalized_files = (

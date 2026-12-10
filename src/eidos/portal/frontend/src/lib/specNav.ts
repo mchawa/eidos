@@ -7,6 +7,8 @@
  * on this tiny event bus; the App shell resolves it against the loaded spec catalog.
  */
 
+import { safeDecodeURIComponent } from "@/lib/utils";
+
 export const SPEC_NAV_EVENT = "eidos:navigate-spec";
 
 export interface SpecNavDetail {
@@ -14,6 +16,8 @@ export interface SpecNavDetail {
   target: string;
   /** Navigation mode: `"entity"` routes to the domain/architecture view; `"reader"` opens SpecReader in CatalogView. */
   mode?: "entity" | "reader";
+  /** Optional repo-relative path of the originating spec document, used to resolve `./` and `../` links. */
+  sourcePath?: string;
 }
 
 export interface SpecLike {
@@ -36,36 +40,182 @@ export function isSpecDocumentPath(href: string): boolean {
 
 export function requestSpecNavigation(
   target: string,
-  options?: { mode?: "entity" | "reader" }
+  options?: { mode?: "entity" | "reader"; sourcePath?: string }
 ): void {
-  const detail: SpecNavDetail = options?.mode ? { target, mode: options.mode } : { target };
+  const detail: SpecNavDetail = { target };
+  if (options?.mode) detail.mode = options.mode;
+  if (options?.sourcePath) detail.sourcePath = options.sourcePath;
   window.dispatchEvent(new CustomEvent<SpecNavDetail>(SPEC_NAV_EVENT, { detail }));
 }
 
 function pathSegments(path: string): string[] {
-  return path
+  const stack: string[] = [];
+  for (const seg of path
     .split("#")[0]
     .replace(/\.html$/i, ".adoc")
-    .split("/")
-    .filter((seg) => seg !== "" && seg !== "." && seg !== "..");
+    .split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  return stack;
 }
 
-/** Resolve a raw xref target to a spec of the catalog (by ID first, then by relative path suffix). */
-export function resolveSpecTarget<T extends SpecLike>(specs: T[], rawTarget: string): T | undefined {
-  const target = rawTarget.trim().replace(/^#/, "").replace(/\\/g, "/");
+function normalizeSourcePath(sourcePath: string): string {
+  const clean = safeDecodeURIComponent(sourcePath)
+    .trim()
+    .split("#")[0]
+    .replace(/\\/g, "/");
+  if (!clean) return "";
+  const eidosIdx = clean.startsWith("/") ? clean.lastIndexOf("/eidos/") : -1;
+  if (eidosIdx >= 0) return clean.slice(eidosIdx + 1);
+  return clean.replace(/^\/+/, "");
+}
+
+function resolveRelativeSpecSegmentsNormalized(
+  normalizedTarget: string,
+  normalizedSource: string
+): { segments: string[]; sourceHasEidos: boolean } | null {
+  const targetPath = normalizedTarget
+    .split("#")[0]
+    .replace(/\.html$/i, ".adoc")
+    .trim();
+  if (
+    !normalizedSource ||
+    !targetPath ||
+    targetPath.startsWith("/") ||
+    /^[a-z][a-z0-9+.-]*:/i.test(targetPath)
+  ) {
+    return null;
+  }
+
+  const stack: string[] = [];
+  for (const seg of normalizedSource.split("/").slice(0, -1)) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+  const sourceHasEidos = stack[0]?.toLowerCase() === "eidos";
+
+  for (const seg of targetPath.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(seg);
+    }
+  }
+
+  return stack.length > 0 ? { segments: stack, sourceHasEidos } : null;
+}
+
+/**
+ * Resolve a relative `.adoc`/`.html` target against an originating spec's directory using POSIX
+ * path semantics (stripping `#fragment`, normalizing `\` to `/` and `.html` to `.adoc`).
+ * Returns `null` if `sourcePath` is missing, the target is rooted/external, or `..` escapes root.
+ */
+export function resolveRelativeSpecPath(
+  rawTarget: string,
+  sourcePath?: string | null
+): string | null {
+  const normSource = normalizeSourcePath(String(sourcePath || ""));
+  if (!normSource) return null;
+  const normTarget = safeDecodeURIComponent(String(rawTarget || ""))
+    .trim()
+    .replace(/\\/g, "/");
+  const resolved = resolveRelativeSpecSegmentsNormalized(normTarget, normSource);
+  return resolved ? resolved.segments.join("/") : null;
+}
+
+function equalSegments(a: string[], b: string[], caseInsensitive: boolean): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((seg, i) =>
+    caseInsensitive ? seg.toLowerCase() === b[i].toLowerCase() : seg === b[i]
+  );
+}
+
+/**
+ * Compare a candidate spec's segments against a source-resolved path while honoring leading
+ * `eidos/` prefix equivalence only when the two paths disagree on including `eidos/` and the
+ * relative traversal did not escape above `eidos/`.
+ */
+export function specPathSegmentsMatchResolved(
+  specSegs: string[],
+  resolvedSegs: string[],
+  sourceHasEidos: boolean,
+  caseInsensitive = false
+): boolean {
+  if (specSegs.length === 0 || resolvedSegs.length === 0) return false;
+  const specHasEidos = specSegs[0]?.toLowerCase() === "eidos";
+  if (sourceHasEidos === specHasEidos) {
+    return equalSegments(specSegs, resolvedSegs, caseInsensitive);
+  }
+  if (sourceHasEidos && !specHasEidos) {
+    return (
+      resolvedSegs[0]?.toLowerCase() === "eidos" &&
+      equalSegments(specSegs, resolvedSegs.slice(1), caseInsensitive)
+    );
+  }
+  return equalSegments(specSegs.slice(1), resolvedSegs, caseInsensitive);
+}
+
+/** Resolve a raw xref target to a spec of the catalog (by ID first, then source-relative path, then suffix). */
+export function resolveSpecTarget<T extends SpecLike>(
+  specs: T[],
+  rawTarget: string,
+  sourcePath?: string
+): T | undefined {
+  const target = safeDecodeURIComponent(rawTarget).trim().replace(/^#/, "").replace(/\\/g, "/");
   if (!target) return undefined;
 
   const byId = specs.find((s) => s.id === target) ?? specs.find((s) => s.id.toLowerCase() === target.toLowerCase());
   if (byId) return byId;
 
-  const eidosIdx = target.lastIndexOf("/eidos/");
+  const isRootedTarget = target.startsWith("/");
+  const eidosIdx = isRootedTarget ? target.lastIndexOf("/eidos/") : -1;
   const normalizedDocTarget =
     eidosIdx >= 0
       ? target.slice(eidosIdx + 1)
-      : target.startsWith("/") && !target.startsWith("//")
+      : isRootedTarget && !target.startsWith("//")
       ? target.replace(/^\/+/, "")
       : target;
   if (!isSpecDocumentPath(normalizedDocTarget)) return undefined;
+
+  const normSource = sourcePath ? normalizeSourcePath(sourcePath) : "";
+  const isExplicitRelative =
+    !isRootedTarget &&
+    (normalizedDocTarget.startsWith("./") || normalizedDocTarget.startsWith("../"));
+
+  if (normSource && !isRootedTarget) {
+    const resolved = resolveRelativeSpecSegmentsNormalized(normalizedDocTarget, normSource);
+    if (resolved) {
+      let ciMatch: T | undefined;
+      for (const s of specs) {
+        const have = pathSegments(s.path.replace(/\\/g, "/"));
+        if (specPathSegmentsMatchResolved(have, resolved.segments, resolved.sourceHasEidos, false)) {
+          return s;
+        }
+        if (
+          !ciMatch &&
+          specPathSegmentsMatchResolved(have, resolved.segments, resolved.sourceHasEidos, true)
+        ) {
+          ciMatch = s;
+        }
+      }
+      if (ciMatch) return ciMatch;
+    }
+    if (isExplicitRelative) {
+      return undefined;
+    }
+  }
+
   const wanted = pathSegments(normalizedDocTarget);
   if (wanted.length === 0) return undefined;
 

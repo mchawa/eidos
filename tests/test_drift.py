@@ -653,10 +653,10 @@ def test_classify_changed_files_batches_is_generated_or_vendored(tmp_path, monke
     ]
     classification = classify_changed_files(files, repo_root=tmp_path)
 
-    # Must be called exactly once with all candidate code paths batched together
+    # Must be called exactly once with all candidate code and test paths batched together
     assert len(calls) == 1
     assert calls[0][0] == tmp_path.resolve()
-    assert set(calls[0][1]) == {"src/app.py", "src/utils.py", "src/generated.py"}
+    assert set(calls[0][1]) == {"src/app.py", "src/utils.py", "src/generated.py", "tests/test_app.py"}
 
     # Non-generated code files kept in code_files, generated file excluded
     assert "src/app.py" in classification.code_files

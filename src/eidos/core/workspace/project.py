@@ -7,6 +7,7 @@ import os
 import secrets
 import subprocess as subprocess
 import sys as sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,8 +16,10 @@ from eidos.core.spec.parser import (
     parse_spec_file,
 )
 from eidos.core.workspace.config import (
+    CONFIG_FILENAME,
     DEFAULT_CONFIG,
     EidosConfig,
+    _find_symlink_parent_for_config,
     load_repo_config_with_errors,
 )
 from eidos.core.workspace.config import (
@@ -251,6 +254,7 @@ def check_not_symlink(
         if (
             not stop_raw
             and not stop_resolved
+            and parent.is_absolute()
             and parent.parent == Path(parent.anchor)
             and parent.name in ("tmp", "var", "etc")
         ):
@@ -307,6 +311,68 @@ def atomic_write_bytes(
                 tmp_path.unlink()
 
 
+def _is_repo_named_eidos_path(path: Path) -> bool:
+    """Return True when ``path`` is named ``eidos`` but is a repository root rather than a spec directory."""
+    if path.name != "eidos":
+        return False
+    if _has_eidos_markers(path):
+        return False
+    return _safe_is_dir(path / "eidos") or (path / ".git").exists()
+
+
+def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | None:
+    """Return a non-symlink repo root below a benign mount-parent symlink, or None if the symlink is in-repo/target."""
+    uncollapsed = raw_eidos if raw_eidos.is_absolute() else (Path.cwd() / raw_eidos)
+    if _has_symlink_loop(uncollapsed) or ".." in uncollapsed.parts:
+        return None
+    norm_eidos = Path(os.path.normpath(str(uncollapsed)))
+    with contextlib.suppress(OSError):
+        if norm_eidos.is_symlink():
+            return None
+    if sym_parent == norm_eidos or sym_parent == norm_eidos.parent:
+        return None
+    try:
+        rel_parts = norm_eidos.relative_to(sym_parent).parts
+    except ValueError:
+        return None
+    if len(rel_parts) < 2:
+        return None
+    cur = sym_parent
+    for part in rel_parts:
+        cur = cur / part
+        with contextlib.suppress(OSError):
+            if cur.is_symlink():
+                return None
+    stop_ancestors: set[Path] = set()
+    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+        stop_ancestors.add(base)
+        stop_ancestors.add(Path(os.path.normpath(str(base))))
+        res_b = _safe_resolve_or_none(base)
+        if res_b is not None:
+            stop_ancestors.add(res_b)
+    for anc in sym_parent.parents:
+        if (anc / ".git").exists() or _has_eidos_markers(anc / "eidos"):
+            return None
+        if anc in stop_ancestors or (
+            anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
+        ):
+            break
+    if norm_eidos.name in ("eidos", ".spec", "specs", "spec") and not _is_repo_named_eidos_path(norm_eidos):
+        return norm_eidos.parent
+    for anc in norm_eidos.parents:
+        if anc == sym_parent or not anc.is_relative_to(sym_parent):
+            break
+        if (
+            anc.name in ("eidos", ".spec", "specs", "spec")
+            and anc.parent != sym_parent
+            and not _is_repo_named_eidos_path(anc)
+        ):
+            return anc.parent
+    if norm_eidos.parent != sym_parent:
+        return norm_eidos.parent
+    return None
+
+
 def find_repo_root(start_dir: Path | None = None) -> Path:
     """Find the nearest owning project/sub-project root containing eidos/ living specifications, or the enclosing .git root."""
     cwd = (start_dir or Path.cwd()).resolve()
@@ -349,11 +415,16 @@ def resolve_spec_and_repo_roots(
     # 1. If base itself is a repo root containing a standard child spec directory ('eidos', '.spec', 'specs')
     for child_name in ("eidos", ".spec", "specs"):
         child = base / child_name
-        if child.is_dir() and (child_name == ".spec" or _has_eidos_markers(child)):
+        if child.is_dir() and (
+            _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
+        ):
             return child.resolve(), base
 
-    if base.name in ("eidos", ".spec", "specs", "spec") and not any(
-        p.name in ("eidos", ".spec", "specs", "spec") for p in base.parents
+    is_named_repo_root = (base / ".git").exists() or (base / "eidos").is_dir()
+    if (
+        base.name in ("eidos", ".spec", "specs", "spec")
+        and not is_named_repo_root
+        and not any(p.name in ("eidos", ".spec", "specs", "spec") for p in base.parents)
     ):
         return base, base.parent
 
@@ -361,7 +432,11 @@ def resolve_spec_and_repo_roots(
         if _is_inside_plugin_or_assets(cand):
             return False
         if any(
-            (cand / sub_name).is_dir() and (sub_name == ".spec" or _has_eidos_markers(cand / sub_name))
+            (cand / sub_name).is_dir()
+            and (
+                _has_eidos_markers(cand / sub_name)
+                or (sub_name == ".spec" and _safe_is_file(cand / sub_name / CONFIG_FILENAME))
+            )
             for sub_name in ("eidos", ".spec")
         ):
             return False
@@ -382,7 +457,9 @@ def resolve_spec_and_repo_roots(
         return bool(cand.name in ("specs", "spec") and any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS))
 
     def _repo_root_for_spec_root(spec_cand: Path) -> Path:
-        if spec_cand.name in ("eidos", ".spec", "specs", "spec"):
+        if (spec_cand / ".git").exists():
+            return spec_cand
+        if spec_cand.name in ("eidos", ".spec", "specs", "spec") and not (spec_cand / "eidos").is_dir():
             return spec_cand.parent
         if (spec_cand / "src").is_dir() or any((spec_cand / m).exists() for m in _REPO_MARKERS):
             return spec_cand
@@ -427,8 +504,10 @@ def resolve_spec_and_repo_roots(
             if (cand / ".git").exists():
                 break
 
-    if base.name in ("eidos", ".spec", "specs", "spec"):
+    if base.name in ("eidos", ".spec", "specs", "spec") and not is_named_repo_root:
         return base, base.parent
+    if is_named_repo_root:
+        return ((base / "eidos").resolve() if (base / "eidos").is_dir() else base), base
 
     # 3. Check if an immediate or ancestor directory is a repo root with markers
     for depth, cand in enumerate((base.parent, *base.parents)):
@@ -456,20 +535,112 @@ def load_project(
     repo_root: Path | None = None,
 ) -> ProjectConfig:
     """Resolve project root, eidos directory, cache directory, repo configuration, and system metadata."""
+    has_symlink_eidos = False
     if repo_root is not None:
-        root = Path(repo_root).resolve()
+        raw_root = Path(repo_root)
+        anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
+        root = _safe_resolve_or_none(anchored_root) or Path(os.path.normpath(str(anchored_root)))
         if eidos_dir is not None:
             ed_path = Path(eidos_dir)
-            resolved_eidos = ed_path.resolve() if ed_path.is_absolute() else (root / ed_path).resolve()
+            raw_eidos = ed_path if ed_path.is_absolute() else (anchored_root / ed_path)
         else:
-            resolved_eidos = (root / "eidos").resolve()
+            raw_eidos = anchored_root / "eidos"
+        config_root = anchored_root
+        sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+        if sym_parent is not None or _has_symlink_loop(raw_eidos):
+            resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
+            has_symlink_eidos = True
+        else:
+            resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
     elif eidos_dir is not None:
-        ed = Path(eidos_dir).resolve()
-        spec_root, root = resolve_spec_and_repo_roots(ed)
-        resolved_eidos = spec_root if spec_root.exists() else ed
+        raw_ed = Path(eidos_dir)
+        anchored_ed = raw_ed if raw_ed.is_absolute() else (Path.cwd() / raw_ed)
+        sym_parent = _find_symlink_parent_for_config(anchored_ed / CONFIG_FILENAME, repo_root=None)
+        ambient_root = _infer_ambient_mount_repo_root(anchored_ed, sym_parent) if sym_parent is not None else None
+        if ambient_root is None and sym_parent is not None and not _has_symlink_loop(anchored_ed):
+            norm_anc = Path(os.path.normpath(str(anchored_ed)))
+            if not norm_anc.is_symlink() and sym_parent != norm_anc and ".." not in anchored_ed.parts:
+                for child_name in ("eidos", ".spec", "specs"):
+                    cand_child = anchored_ed / child_name
+                    if (
+                        _safe_is_dir(cand_child)
+                        and (
+                            _has_eidos_markers(cand_child)
+                            or (child_name == ".spec" and _safe_is_file(cand_child / CONFIG_FILENAME))
+                        )
+                        and _infer_ambient_mount_repo_root(cand_child, sym_parent) is not None
+                    ):
+                        ambient_root = norm_anc
+                        break
+        if (sym_parent is not None and ambient_root is None) or _has_symlink_loop(anchored_ed):
+            raw_eidos = anchored_ed
+            parent_above = sym_parent.parent if sym_parent is not None else anchored_ed.parent
+            norm_anchored = Path(os.path.normpath(str(anchored_ed)))
+            if (
+                sym_parent is not None
+                and sym_parent == norm_anchored
+                and sym_parent.name in ("eidos", ".spec", "specs", "spec")
+            ):
+                root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+            elif _safe_is_dir(parent_above):
+                root = find_repo_root(parent_above)
+            else:
+                root = _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
+            config_root = parent_above
+            resolved_eidos = norm_anchored
+            has_symlink_eidos = True
+        else:
+            matched_child: Path | None = None
+            if _safe_is_dir(anchored_ed) and not _is_inside_plugin_or_assets(anchored_ed):
+                for child_name in ("eidos", ".spec", "specs"):
+                    child = anchored_ed / child_name
+                    if _safe_is_dir(child) and (
+                        _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
+                    ):
+                        matched_child = child
+                        break
+            if matched_child is not None:
+                raw_eidos = matched_child
+                config_root = anchored_ed
+                root = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
+                child_sym = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+                if child_sym is not None or _has_symlink_loop(raw_eidos):
+                    resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
+                    has_symlink_eidos = True
+                else:
+                    resolved_eidos = _safe_resolve_or_none(raw_eidos) or Path(os.path.normpath(str(raw_eidos)))
+            else:
+                ed = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
+                spec_root, root = resolve_spec_and_repo_roots(ed)
+                resolved_eidos = spec_root if spec_root.exists() else ed
+                if _safe_resolve_or_none(anchored_ed) == resolved_eidos:
+                    raw_eidos = anchored_ed
+                    if ambient_root is not None and _safe_resolve_or_none(ambient_root) == root:
+                        config_root = ambient_root
+                    else:
+                        config_root = anchored_ed.parent if _safe_resolve_or_none(anchored_ed.parent) == root else root
+                else:
+                    raw_eidos = resolved_eidos
+                    for child_name in ("eidos", ".spec", "specs"):
+                        child = root / child_name
+                        if _safe_resolve_or_none(child) == resolved_eidos:
+                            raw_eidos = child
+                            break
+                    config_root = root
+                child_sym = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+                if child_sym is not None or _has_symlink_loop(raw_eidos):
+                    resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
+                    has_symlink_eidos = True
     else:
         root = find_repo_root(start_dir)
-        resolved_eidos = (root / "eidos").resolve()
+        raw_eidos = root / "eidos"
+        config_root = root
+        sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
+        if sym_parent is not None or _has_symlink_loop(raw_eidos):
+            resolved_eidos = raw_eidos
+            has_symlink_eidos = True
+        else:
+            resolved_eidos = _safe_resolve_or_none(raw_eidos) or raw_eidos
 
     cache_dir = resolved_eidos / ".cache"
 
@@ -477,7 +648,7 @@ def load_project(
     system_title: str = root.name
 
     sys_file = resolved_eidos / "system.adoc"
-    if sys_file.is_file():
+    if not has_symlink_eidos and not sys_file.is_symlink() and _safe_is_file(sys_file):
         try:
             doc = parse_spec_file(sys_file)
             fm = doc.frontmatter or {}
@@ -488,7 +659,7 @@ def load_project(
         except OSError:
             pass
 
-    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=resolved_eidos, repo_root=root)
+    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_root)
     base_candidates = (
         tuple(dict.fromkeys([repo_cfg.drift.base_ref, *_DEFAULT_BASE_REF_CANDIDATES]))
         if repo_cfg.drift.base_ref

@@ -7,8 +7,12 @@ from dataclasses import dataclass
 
 from eidos.core.index.ast_preprocess import (
     CodeSymbol,
+    _extract_ts_assignment_lhs,
     _looks_like_rust_lifetime_at,
+    _scan_single_quoted_end,
+    _scan_triple_quoted_end,
     _skip_cs_special_string,
+    _skip_js_regex_literal,
     blank_comments_outside_strings,
 )
 
@@ -103,82 +107,6 @@ def _skip_cs_verbatim_string(text: str, pos: int) -> int:
     return _skip_cs_special_string(text, pos)
 
 
-def _scan_triple_quoted_end(text: str, pos: int, quote3: str) -> int:
-    """Return index past closing ``quote3`` starting at ``pos`` honoring ``\\`` escapes, or ``-1``."""
-    i = pos + 3
-    n = len(text)
-    while i < n:
-        if text[i] == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if text.startswith(quote3, i):
-            return i + 3
-        i += 1
-    return -1
-
-
-def _scan_single_quoted_end(text: str, pos: int, quote: str) -> int:
-    """Return index past closing ``quote`` starting at ``pos`` (honoring escapes and nested JS ``${...}``), or ``-1``."""
-    n = len(text)
-    if pos < 0 or pos >= n or text[pos] != quote:
-        return -1
-    i = pos + 1
-    if quote != "`":
-        while i < n:
-            ch = text[i]
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == quote:
-                return i + 1
-            i += 1
-        return -1
-    in_tmpl = True
-    brace_stack: list[int] = []
-    inner_q: str | None = None
-    while i < n:
-        ch = text[i]
-        if in_tmpl:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == "$" and i + 1 < n and text[i + 1] == "{":
-                brace_stack.append(0)
-                in_tmpl = False
-                i += 2
-                continue
-            if ch == "`":
-                i += 1
-                if not brace_stack:
-                    return i
-                in_tmpl = False
-                continue
-            i += 1
-            continue
-        if inner_q is not None:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == inner_q:
-                inner_q = None
-            i += 1
-            continue
-        if ch in ("'", '"'):
-            inner_q = ch
-        elif ch == "`":
-            in_tmpl = True
-        elif ch == "{":
-            brace_stack[-1] += 1
-        elif ch == "}":
-            if brace_stack[-1] > 0:
-                brace_stack[-1] -= 1
-            else:
-                brace_stack.pop()
-                in_tmpl = True
-        i += 1
-    return -1
-
-
 def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
     """Return (inner_text, is_template_or_fstring) if tok is a single complete string literal, else (None, False)."""
     t = tok.strip()
@@ -242,6 +170,62 @@ def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
     if len(t) >= 2 and t[0] in ("'", '"') and _scan_single_quoted_end(t, 0, t[0]) == len(t):
         return t[1:-1], is_tmpl
     return None, False
+
+
+_TS_TYPE_ASSERTION_START_RE = re.compile(r"^(?:as|satisfies)\b")
+
+
+def _is_ts_type_assertion_tail(tail: str) -> bool:
+    """Return True if ``tail`` is empty or a standalone TS ``as <Type>`` / ``satisfies <Type>`` suffix."""
+    t = tail.strip()
+    if not t:
+        return True
+    if not _TS_TYPE_ASSERTION_START_RE.match(t):
+        return False
+    depth = 0
+    angle_depth = 0
+    i = 0
+    n = len(t)
+    while i < n:
+        ch = t[i]
+        if ch in ("'", '"', "`"):
+            q_end = _scan_single_quoted_end(t, i, ch)
+            i = q_end if q_end != -1 else n
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "<":
+            angle_depth += 1
+        elif ch == ">" and angle_depth > 0 and (i == 0 or t[i - 1] != "="):
+            angle_depth -= 1
+        elif depth == 0 and angle_depth == 0 and (ch in ("+", "?") or t.startswith(("||", "&&", "??", "==", "!="), i)):
+            return False
+        i += 1
+    return True
+
+
+def _extract_ts_http_method(raw_meth: str) -> str:
+    """Extract an HTTP verb from a JS/TS ``method`` value, stripping parens and ``as``/``satisfies`` assertions."""
+    t = raw_meth.strip()
+    while t.startswith("("):
+        inner, close_idx = _extract_balanced_call_args(t, 0, is_js=True)
+        if close_idx == -1 or not _is_ts_type_assertion_tail(t[close_idx + 1 :]):
+            break
+        t = inner.strip()
+    if not t:
+        return ""
+    if t[0] in ("'", '"', "`"):
+        end_q = _scan_single_quoted_end(t, 0, t[0])
+        if end_q != -1 and _is_ts_type_assertion_tail(t[end_q:]):
+            t = t[:end_q]
+    m_lit, _ = _unquote_str_token(t)
+    if m_lit:
+        verb = m_lit.strip().upper()
+        if verb in _HTTP_METHODS:
+            return verb
+    return ""
 
 
 def _expand_template_text(text: str, consts: dict[str, str]) -> str:
@@ -406,15 +390,24 @@ def _collect_intra_file_url_env(
             if lit:
                 helpers[m.group(1)] = (m.group(2), lit)
         for m in re.finditer(
-            r"(?:with\s+|async\s+with\s+)?(?:httpx\.(?:Async)?Client|requests\.Session)\s*\(([^)]*)\)\s*(?:as\s+([A-Za-z_][A-Za-z0-9_]*))?",
+            r"(?:with\s+|async\s+with\s+)?(?:httpx\.(?:Async)?Client|requests\.Session)\s*\(",
             cleaned,
         ):
-            args_txt, as_var = m.group(1), m.group(2)
-            lhs_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*$", cleaned[: m.start()])
+            args_txt, close_p = _extract_balanced_call_args(cleaned, m.end() - 1)
+            if close_p == -1:
+                continue
+            as_m = re.match(r"\s*as\s+([A-Za-z_][A-Za-z0-9_]*)\b", cleaned[close_p + 1 :])
+            as_var = as_m.group(1) if as_m else ""
+            lhs_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)(?:\s*:[^=\n]+)?\s*=\s*$", cleaned[: m.start()])
             cvar = as_var or (lhs_m.group(1) if lhs_m else "")
             if cvar:
-                b_m = re.search(r"base_url\s*=\s*([^,\s)]+)", args_txt)
-                base_v = _eval_url_expr(b_m.group(1), consts, {}, "") if b_m else ""
+                base_expr = ""
+                for arg in _split_top_level_args(args_txt):
+                    m_b = re.match(r"^base_url\s*=(?!=)\s*(.+)$", arg.strip(), re.DOTALL)
+                    if m_b:
+                        base_expr = m_b.group(1).strip()
+                        break
+                base_v = _eval_url_expr(base_expr, consts, helpers, "") if base_expr else ""
                 clients[cvar] = base_v
     else:
         for m in re.finditer(
@@ -431,15 +424,46 @@ def _collect_intra_file_url_env(
             lit, _ = _unquote_str_token(m.group(3))
             if lit:
                 helpers[m.group(1)] = (m.group(2), lit)
-        for m in re.finditer(
-            r"(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(axios|ky)\.create\s*\(\s*\{",
-            cleaned,
-        ):
-            cvar, lib = m.group(1), m.group(2)
-            body_txt, _ = _extract_balanced_brace_body(cleaned, m.end() - 1)
-            key = "baseURL" if lib == "axios" else "prefixUrl"
-            raw_val = _extract_js_object_prop_value(body_txt, key)
-            clients[cvar] = _eval_url_expr(raw_val, consts, helpers, "") if raw_val else ""
+        for m in re.finditer(r"\b((?:this\s*\.\s*)?[A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(create|extend)\s*\(", cleaned):
+            rhs_obj, meth = re.sub(r"\s+", "", m.group(1)), m.group(2)
+            if rhs_obj == "axios" and meth == "create":
+                key, parent_base = "baseURL", ""
+            elif rhs_obj == "ky" and meth in ("create", "extend"):
+                key, parent_base = "prefixUrl", ""
+            elif rhs_obj in clients and meth == "extend":
+                key, parent_base = "prefixUrl", clients[rhs_obj]
+            else:
+                continue
+            args_txt, close_p = _extract_balanced_call_args(cleaned, m.end() - 1, is_js=True)
+            if close_p == -1:
+                continue
+            lhs_res = _extract_ts_assignment_lhs(cleaned, m.start())
+            if lhs_res is None:
+                continue
+            raw_cvar, is_class_member = lhs_res
+            cvar = raw_cvar[5:] if raw_cvar.startswith("this.") else raw_cvar
+            base_val = parent_base
+            cur_args_txt, cur_close = args_txt, close_p
+            while True:
+                call_args = _split_top_level_args(cur_args_txt, is_js=True)
+                first_arg = call_args[0].strip() if call_args else ""
+                if first_arg.startswith("{"):
+                    raw_val = _extract_js_object_prop_value(first_arg, key)
+                    if not raw_val:
+                        alt_key = "baseURL" if key == "prefixUrl" else "prefixUrl"
+                        raw_val = _extract_js_object_prop_value(first_arg, alt_key)
+                    if raw_val:
+                        base_val = _eval_url_expr(raw_val, consts, helpers, "")
+                m_chain = re.match(r"\s*\.\s*extend\s*\(", cleaned[cur_close + 1 :])
+                if not m_chain:
+                    break
+                next_open = cur_close + 1 + m_chain.end() - 1
+                cur_args_txt, cur_close = _extract_balanced_call_args(cleaned, next_open, is_js=True)
+                if cur_close == -1:
+                    break
+            clients[cvar] = base_val
+            if is_class_member:
+                clients[f"this.{cvar}"] = base_val
     return consts, helpers, clients
 
 
@@ -455,7 +479,7 @@ def _enclosing_parent_at_line(symbols: list[CodeSymbol], line_no: int) -> str | 
     return best.name if best is not None else None
 
 
-def _split_top_level_args(arg_str: str, *, is_csharp: bool = False) -> list[str]:
+def _split_top_level_args(arg_str: str, *, is_csharp: bool = False, is_js: bool = False) -> list[str]:
     parts: list[str] = []
     cur: list[str] = []
     depth = 0
@@ -501,11 +525,17 @@ def _split_top_level_args(arg_str: str, *, is_csharp: bool = False) -> list[str]
                 cur.append(arg_str[i:v_end])
                 i = v_end
                 continue
-        elif arg_str.startswith(('"""', "'''"), i):
+        elif not is_js and arg_str.startswith(('"""', "'''"), i):
             triple_q = arg_str[i : i + 3]
             cur.append(triple_q)
             i += 3
             continue
+        if is_js and ch == "/":
+            rx_end = _skip_js_regex_literal(arg_str, i)
+            if rx_end != -1:
+                cur.append(arg_str[i:rx_end])
+                i = rx_end
+                continue
         if ch == "`" and not is_csharp:
             t_end = _scan_single_quoted_end(arg_str, i, "`")
             if t_end != -1:
@@ -534,7 +564,14 @@ def _split_top_level_args(arg_str: str, *, is_csharp: bool = False) -> list[str]
     return parts
 
 
-def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bool = False) -> tuple[str, int]:
+def _extract_balanced_call_args(
+    text: str,
+    open_paren_idx: int,
+    *,
+    is_csharp: bool = False,
+    is_js: bool = False,
+    is_rust: bool = False,
+) -> tuple[str, int]:
     """Return (inside_parens_text, close_paren_idx) starting at '(' index, or ('', -1)."""
     if open_paren_idx < 0 or open_paren_idx >= len(text) or text[open_paren_idx] != "(":
         return "", -1
@@ -574,10 +611,15 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bo
             if v_end != -1:
                 idx = v_end
                 continue
-        elif text.startswith(('"""', "'''"), idx):
+        elif not is_js and text.startswith(('"""', "'''"), idx):
             triple_q = text[idx : idx + 3]
             idx += 3
             continue
+        if is_js and ch == "/":
+            rx_end = _skip_js_regex_literal(text, idx)
+            if rx_end != -1:
+                idx = rx_end
+                continue
         if ch == "`" and not is_csharp:
             t_end = _scan_single_quoted_end(text, idx, "`")
             if t_end != -1:
@@ -585,7 +627,7 @@ def _extract_balanced_call_args(text: str, open_paren_idx: int, *, is_csharp: bo
                 continue
         if ch in ("'", '"', "`"):
             # Do not treat Rust lifetime annotations (e.g. `'static`, `'a`) as opening a single-quoted string
-            if ch == "'" and _looks_like_rust_lifetime_at(text, idx):
+            if ch == "'" and is_rust and _looks_like_rust_lifetime_at(text, idx, strict_ext=True):
                 idx += 1
                 continue
             in_q = ch
@@ -683,6 +725,16 @@ def _extract_balanced_brace_body(text: str, open_brace_idx: int) -> tuple[str, i
                 in_q = None
             idx += 1
             continue
+        if ch == "/":
+            rx_end = _skip_js_regex_literal(text, idx)
+            if rx_end != -1:
+                idx = rx_end
+                continue
+        if ch == "`":
+            t_end = _scan_single_quoted_end(text, idx, "`")
+            if t_end != -1:
+                idx = t_end
+                continue
         if ch in ("'", '"', "`"):
             in_q = ch
             idx += 1
@@ -698,40 +750,401 @@ def _extract_balanced_brace_body(text: str, open_brace_idx: int) -> tuple[str, i
 
 
 def _extract_js_object_prop_value(body_txt: str, prop_name: str) -> str:
-    """Extract a top-level JS/TS object property expression without splitting on ``}`` inside template literals."""
-    m = re.search(rf"(?<![.\w$]){re.escape(prop_name)}\s*:\s*", body_txt)
-    if not m:
+    """Extract a top-level JS/TS object property expression at depth 0, ignoring nested objects and string/regex contents."""
+    stripped = body_txt.strip()
+    if not stripped:
         return ""
-    idx = m.end()
-    n = len(body_txt)
+    if stripped.startswith("{"):
+        inner, _ = _extract_balanced_brace_body(stripped, 0)
+    else:
+        inner = body_txt
+
+    n = len(inner)
+    i = 0
     depth = 0
-    in_q: str | None = None
-    esc = False
-    start = idx
-    while idx < n:
-        ch = body_txt[idx]
-        if esc:
-            esc = False
-            idx += 1
+    expect_key = True
+    while i < n:
+        ch = inner[i]
+        if ch in " \t\r\n":
+            i += 1
             continue
-        if in_q is not None:
-            if ch == "\\":
-                esc = True
-            elif ch == in_q:
-                in_q = None
-            idx += 1
-            continue
+        if ch == "/" and i + 1 < n:
+            nxt = inner[i + 1]
+            if nxt == "/":
+                nl = inner.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end_blk = inner.find("*/", i + 2)
+                i = n if end_blk == -1 else end_blk + 2
+                continue
+            rx_end = _skip_js_regex_literal(inner, i)
+            if rx_end != -1:
+                i = rx_end
+                continue
+        if depth == 0 and expect_key:
+            key_text: str | None = None
+            after_key = i
+            if ch in ("'", '"'):
+                q_end = _scan_single_quoted_end(inner, i, ch)
+                if q_end != -1:
+                    key_text = inner[i + 1 : q_end - 1]
+                    after_key = q_end
+            elif ch.isalpha() or ch in ("_", "$"):
+                j = i + 1
+                while j < n and (inner[j].isalnum() or inner[j] in ("_", "$")):
+                    j += 1
+                key_text = inner[i:j]
+                after_key = j
+            if key_text is not None:
+                k = after_key
+                while k < n and inner[k] in " \t\r\n":
+                    k += 1
+                if k < n and inner[k] == ":":
+                    val_start = k + 1
+                    while val_start < n and inner[val_start] in " \t\r\n":
+                        val_start += 1
+                    if key_text == prop_name:
+                        # Extract top-level value expression up to next top-level ',' or unbalanced closing delimiter
+                        v_idx = val_start
+                        v_depth = 0
+                        while v_idx < n:
+                            vc = inner[v_idx]
+                            if vc == "/" and v_idx + 1 < n:
+                                if inner[v_idx + 1] == "/":
+                                    nl = inner.find("\n", v_idx + 2)
+                                    v_idx = n if nl == -1 else nl + 1
+                                    continue
+                                if inner[v_idx + 1] == "*":
+                                    end_blk = inner.find("*/", v_idx + 2)
+                                    v_idx = n if end_blk == -1 else end_blk + 2
+                                    continue
+                                rx_end = _skip_js_regex_literal(inner, v_idx)
+                                if rx_end != -1:
+                                    v_idx = rx_end
+                                    continue
+                            if vc in ("'", '"', "`"):
+                                s_end = _scan_single_quoted_end(inner, v_idx, vc)
+                                v_idx = s_end if s_end != -1 else n
+                                continue
+                            if vc in "([{":
+                                v_depth += 1
+                            elif vc in ")]}":
+                                if v_depth == 0:
+                                    break
+                                v_depth -= 1
+                            elif vc == "," and v_depth == 0:
+                                break
+                            v_idx += 1
+                        return inner[val_start:v_idx].strip()
+                    expect_key = False
+                    i = k + 1
+                    continue
+                i = after_key
+                expect_key = False
+                continue
         if ch in ("'", '"', "`"):
-            in_q = ch
-            idx += 1
+            s_end = _scan_single_quoted_end(inner, i, ch)
+            i = s_end if s_end != -1 else n
             continue
         if ch in "([{":
             depth += 1
+            if depth == 1:
+                expect_key = False
         elif ch in ")]}":
-            if depth == 0:
+            if depth > 0:
+                depth -= 1
+        elif ch == "," and depth == 0:
+            expect_key = True
+        i += 1
+    return ""
+
+
+_CLASS_MODIFIER_LINE_RE = re.compile(
+    r"^(?:(?:export|default|declare|abstract|public|private|protected|internal|static|final|sealed|non-sealed|strictfp|open|data|inner|value|annotation|enum|record)\b[ \t]*)+(?=$|@)"
+)
+
+
+def _extract_class_preamble(
+    cleaned: str,
+    cls_sym: CodeSymbol,
+    class_syms: list[CodeSymbol],
+    *,
+    is_ts: bool,
+) -> str:
+    """Return the contiguous decorator/annotation preamble strictly belonging to ``cls_sym`` without crossing class boundaries."""
+    lines_keep = cleaned.splitlines(keepends=True)
+    n_lines = len(lines_keep)
+    if n_lines == 0:
+        return ""
+    line_offsets: list[int] = [0]
+    for ln in lines_keep:
+        line_offsets.append(line_offsets[-1] + len(ln))
+    total_len = line_offsets[-1]
+
+    start_ln_idx = max(0, min(n_lines - 1, cls_sym.line_start - 1))
+    end_ln_idx = max(start_ln_idx + 1, min(n_lines, cls_sym.line_end))
+    cls_start_idx = line_offsets[start_ln_idx]
+    cls_end_idx = line_offsets[end_ln_idx]
+
+    floor_ln = 0
+    for other in class_syms:
+        if other is cls_sym:
+            continue
+        if other.line_end < cls_sym.line_start and other.line_end > floor_ln:
+            floor_ln = other.line_end
+    floor_idx = line_offsets[min(floor_ln, start_ln_idx)]
+
+    decl_kw = r"class" if is_ts else r"(?:class|record|interface)"
+    decl_re = re.compile(rf"{decl_kw}\s+{re.escape(cls_sym.name)}\b")
+    cls_decl_pos = -1
+    p_depth = 0
+    a_depth = 0
+    i = cls_start_idx
+    while i < cls_end_idx:
+        ch = cleaned[i]
+        if not is_ts and cleaned.startswith('"""', i):
+            tq_end = _scan_triple_quoted_end(cleaned, i, '"""')
+            i = tq_end if tq_end != -1 else cls_end_idx
+            continue
+        if ch in ("'", '"', "`"):
+            q_end = _scan_single_quoted_end(cleaned, i, ch)
+            i = q_end if q_end != -1 else cls_end_idx
+            continue
+        if is_ts and ch == "/":
+            rx_end = _skip_js_regex_literal(cleaned, i)
+            if rx_end != -1:
+                i = rx_end
+                continue
+        if ch in "([":
+            p_depth += 1
+            i += 1
+            continue
+        if ch in ")]":
+            p_depth = max(0, p_depth - 1)
+            i += 1
+            continue
+        if p_depth == 0:
+            if ch == "<":
+                a_depth += 1
+                i += 1
+                continue
+            if ch == ">" and a_depth > 0 and (i == 0 or cleaned[i - 1] != "="):
+                a_depth -= 1
+                i += 1
+                continue
+        if p_depth == 0 and a_depth == 0:
+            if ch == "{":
                 break
-            depth -= 1
-        elif ch in (",", "\n") and depth == 0:
-            break
-        idx += 1
-    return body_txt[start:idx].strip()
+            if ch in ("c", "r", "i") and (i == 0 or not (cleaned[i - 1].isalnum() or cleaned[i - 1] in "_$")):
+                m_decl = decl_re.match(cleaned, i, cls_end_idx)
+                if m_decl is not None:
+                    cls_decl_pos = m_decl.start()
+                    break
+        i += 1
+    if cls_decl_pos == -1:
+        brace_pos = cleaned.find("{", cls_start_idx, cls_end_idx)
+        cls_decl_pos = brace_pos if brace_pos != -1 else cls_end_idx
+    cls_decl_pos = min(cls_decl_pos, total_len)
+
+    preamble_start = floor_idx
+    p_depth = 0
+    a_depth = 0
+    at_line_start = True
+    in_non_preamble_stmt = False
+    i = floor_idx
+    while i < cls_decl_pos:
+        ch = cleaned[i]
+        if ch in ("\n", "\r"):
+            at_line_start = True
+            if in_non_preamble_stmt and p_depth == 0 and a_depth == 0:
+                preamble_start = i + 1
+                in_non_preamble_stmt = False
+            i += 1
+            continue
+        if ch in (" ", "\t"):
+            i += 1
+            continue
+        if at_line_start:
+            at_line_start = False
+            if p_depth == 0 and a_depth == 0 and ch != "@":
+                nl_pos = cleaned.find("\n", i, cls_decl_pos)
+                line_slice = cleaned[i : (cls_decl_pos if nl_pos == -1 else nl_pos)].rstrip("\r")
+                if _CLASS_MODIFIER_LINE_RE.match(line_slice) is None:
+                    in_non_preamble_stmt = True
+        if not is_ts and cleaned.startswith('"""', i):
+            tq_end = _scan_triple_quoted_end(cleaned, i, '"""')
+            i = tq_end if tq_end != -1 else cls_decl_pos
+            continue
+        if ch in ("'", '"', "`"):
+            q_end = _scan_single_quoted_end(cleaned, i, ch)
+            i = q_end if q_end != -1 else cls_decl_pos
+            continue
+        if is_ts and ch == "/":
+            rx_end = _skip_js_regex_literal(cleaned, i)
+            if rx_end != -1:
+                i = rx_end
+                continue
+        if ch in "([":
+            p_depth += 1
+        elif ch in ")]":
+            p_depth = max(0, p_depth - 1)
+        elif p_depth == 0 and not in_non_preamble_stmt and ch == "<":
+            a_depth += 1
+        elif p_depth == 0 and a_depth > 0 and ch == ">" and (i == 0 or cleaned[i - 1] != "="):
+            a_depth -= 1
+        elif p_depth == 0 and a_depth == 0 and ch in (";", "{", "}"):
+            preamble_start = i + 1
+            in_non_preamble_stmt = False
+            at_line_start = True
+        i += 1
+    return cleaned[preamble_start:cls_decl_pos]
+
+
+_JAVA_KT_MEMBER_MODIFIERS = frozenset(
+    {
+        "public",
+        "private",
+        "protected",
+        "static",
+        "final",
+        "abstract",
+        "synchronized",
+        "native",
+        "strictfp",
+        "default",
+        "override",
+        "open",
+        "suspend",
+        "inline",
+        "internal",
+        "external",
+        "tailrec",
+        "operator",
+        "infix",
+        "actual",
+        "expect",
+    }
+)
+_DECORATOR_HEAD_RE = re.compile(r"@(?:[A-Za-z_][A-Za-z0-9_]*:)?[A-Za-z_$][A-Za-z0-9_$.]*")
+
+
+def _collect_decorator_groups(cleaned: str, *, is_ts: bool) -> list[tuple[int, int]]:
+    """Collect contiguous top-of-member decorator/annotation spans `(start, end)` in chronological order."""
+    groups: list[tuple[int, int]] = []
+    scope_stack: list[list[int | None]] = [[None, None]]
+    paren_depth = 0
+    bracket_depth = 0
+    i = 0
+    n = len(cleaned)
+
+    def _flush() -> None:
+        cur = scope_stack[-1]
+        if cur[0] is not None and cur[1] is not None:
+            groups.append((cur[0], cur[1]))
+        cur[0] = cur[1] = None
+
+    while i < n:
+        ch = cleaned[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        at_top = paren_depth == 0 and bracket_depth == 0
+        if not is_ts and cleaned.startswith('"""', i):
+            if at_top:
+                _flush()
+            tq_end = _scan_triple_quoted_end(cleaned, i, '"""')
+            i = tq_end if tq_end != -1 else n
+            continue
+        if ch in ("'", '"', "`"):
+            if at_top:
+                _flush()
+            q_end = _scan_single_quoted_end(cleaned, i, ch)
+            i = q_end if q_end != -1 else n
+            continue
+        if is_ts and ch == "/":
+            rx_end = _skip_js_regex_literal(cleaned, i)
+            if rx_end != -1:
+                if at_top:
+                    _flush()
+                i = rx_end
+                continue
+        if ch in "([":
+            if at_top:
+                _flush()
+            if ch == "(":
+                paren_depth += 1
+            else:
+                bracket_depth += 1
+            i += 1
+            continue
+        if ch in ")]":
+            if ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            else:
+                bracket_depth = max(0, bracket_depth - 1)
+            i += 1
+            continue
+        if at_top:
+            if ch == "{":
+                _flush()
+                scope_stack.append([None, None])
+                i += 1
+                continue
+            if ch == "}":
+                _flush()
+                if len(scope_stack) > 1:
+                    scope_stack.pop()
+                scope_stack[-1][0] = scope_stack[-1][1] = None
+                i += 1
+                continue
+            if ch == "@" and (i == 0 or not (cleaned[i - 1].isalnum() or cleaned[i - 1] in "_$")):
+                m_dec = _DECORATOR_HEAD_RE.match(cleaned, i)
+                if m_dec is not None:
+                    dec_start, pos = i, m_dec.end()
+                    g_pos = pos
+                    while g_pos < n and cleaned[g_pos] in " \t":
+                        g_pos += 1
+                    if g_pos < n and cleaned[g_pos] == "<":
+                        g_depth, scan = 0, g_pos
+                        while scan < n:
+                            gc = cleaned[scan]
+                            if gc in ("'", '"', "`"):
+                                q_e = _scan_single_quoted_end(cleaned, scan, gc)
+                                scan = q_e if q_e != -1 else n
+                                continue
+                            if gc == "<":
+                                g_depth += 1
+                            elif gc == ">" and (scan == 0 or cleaned[scan - 1] != "="):
+                                g_depth -= 1
+                                if g_depth == 0:
+                                    pos = scan + 1
+                                    break
+                            scan += 1
+                    p_pos = pos
+                    while p_pos < n and cleaned[p_pos] in " \t\r\n":
+                        p_pos += 1
+                    if p_pos < n and cleaned[p_pos] == "(":
+                        _, close_p = _extract_balanced_call_args(cleaned, p_pos, is_js=is_ts)
+                        if close_p != -1:
+                            pos = close_p + 1
+                    cur = scope_stack[-1]
+                    if cur[0] is None:
+                        cur[0] = dec_start
+                    cur[1] = pos
+                    i = pos
+                    continue
+            if ch.isalpha() or ch in ("_", "$"):
+                j = i + 1
+                while j < n and (cleaned[j].isalnum() or cleaned[j] in ("_", "$")):
+                    j += 1
+                if is_ts or cleaned[i:j] not in _JAVA_KT_MEMBER_MODIFIERS:
+                    _flush()
+                i = j
+                continue
+            _flush()
+        i += 1
+    while scope_stack:
+        _flush()
+        scope_stack.pop()
+    return groups

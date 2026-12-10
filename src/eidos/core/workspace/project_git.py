@@ -543,6 +543,17 @@ def get_tracked_files(
         f"{nr.relative_to(root).as_posix().strip('/')}/" for nr in nested_roots if nr.is_relative_to(root)
     )
 
+    def _is_contained_non_nested_file(full_path: Path) -> bool:
+        if not _safe_is_file(full_path):
+            return False
+        res = _safe_resolve_or_none(full_path)
+        if res is None or res == root or not res.is_relative_to(root):
+            return False
+        res_rel = res.relative_to(root).as_posix()
+        if nested_prefixes and res_rel.startswith(nested_prefixes):
+            return False
+        return not (ws_exclude and is_excluded_by_config(res_rel, ws_exclude))
+
     if find_git_root(root) is not None:
         files: set[str] = set()
         try:
@@ -562,7 +573,7 @@ def get_tracked_files(
                         continue
                     if ws_exclude and is_excluded_by_config(norm_item, ws_exclude):
                         continue
-                    if (root / item).is_file():
+                    if _is_contained_non_nested_file(root / item):
                         files.add(norm_item)
 
                 if include_untracked:
@@ -582,7 +593,7 @@ def get_tracked_files(
                                 continue
                             if ws_exclude and is_excluded_by_config(norm_item, ws_exclude):
                                 continue
-                            if (root / item).is_file():
+                            if _is_contained_non_nested_file(root / item):
                                 files.add(norm_item)
 
                 if not files:
@@ -619,6 +630,8 @@ def get_tracked_files(
         dirnames[:] = next_dirs
         for fn in filenames:
             full = cur / fn
+            if not _is_contained_non_nested_file(full):
+                continue
             try:
                 rel = str(full.relative_to(root)).replace("\\", "/")
                 if nested_prefixes and rel.startswith(nested_prefixes):
@@ -658,28 +671,46 @@ def discover_polyglot_test_files(
         else (discover_container_package_paths(eff_eidos) if eff_eidos.is_dir() else None)
     )
 
+    nested_roots_list = discover_nested_subproject_roots(root, repo_config=cfg)
+    nested_roots = set(nested_roots_list)
+    nested_prefixes = tuple(
+        f"{nr.relative_to(root).as_posix().strip('/')}/" for nr in nested_roots_list if nr.is_relative_to(root)
+    )
+
+    def _is_contained_non_nested_test(file_path: Path) -> bool:
+        if not _safe_is_file(file_path):
+            return False
+        res = _safe_resolve_or_none(file_path)
+        if res is None or res == root or not res.is_relative_to(root):
+            return False
+        res_rel = res.relative_to(root).as_posix()
+        if nested_prefixes and res_rel.startswith(nested_prefixes):
+            return False
+        return not (ws_exclude and is_excluded_by_config(res_rel, ws_exclude))
+
     found: dict[str, Path] = {}
     if find_git_root(root) is not None:
         tracked_rels = get_tracked_files(root, eidos_dir=eff_eidos, repo_config=cfg)
-        if tracked_rels:
-            for rel in tracked_rels:
-                norm_rel = normalize_rel_path(rel)
-                rel_parts = Path(norm_rel).parts
-                if any(d in STANDARD_EXCLUDED_DIRS or d.startswith(".") for d in rel_parts[:-1]):
-                    continue
-                if is_polyglot_test_file(
-                    Path(norm_rel),
-                    repo_root=root,
-                    package_paths=pkg_paths,
-                    eidos_dir=eff_eidos,
-                    repo_config=cfg,
-                ):
-                    abs_p = root / norm_rel
-                    if abs_p.is_file():
-                        found[norm_rel] = abs_p
-            return dict(sorted(found.items()))
+        for rel in tracked_rels:
+            norm_rel = normalize_rel_path(rel)
+            if nested_prefixes and norm_rel.startswith(nested_prefixes):
+                continue
+            rel_parts = Path(norm_rel).parts
+            if any(d in STANDARD_EXCLUDED_DIRS or d.startswith(".") for d in rel_parts[:-1]):
+                continue
+            abs_p = root / norm_rel
+            if not _is_contained_non_nested_test(abs_p):
+                continue
+            if is_polyglot_test_file(
+                Path(norm_rel),
+                repo_root=root,
+                package_paths=pkg_paths,
+                eidos_dir=eff_eidos,
+                repo_config=cfg,
+            ):
+                found[norm_rel] = abs_p
+        return dict(sorted(found.items()))
 
-    nested_roots = set(discover_nested_subproject_roots(root, repo_config=cfg))
     for dirpath, dirnames, filenames in os.walk(root):
         cur = Path(dirpath)
         next_dirs: list[str] = []
@@ -702,11 +733,13 @@ def discover_polyglot_test_files(
 
         for fn in sorted(filenames):
             file_path = cur / fn
-            if not _safe_is_file(file_path):
+            if not _is_contained_non_nested_test(file_path):
                 continue
             try:
                 norm_rel = file_path.relative_to(root).as_posix()
             except ValueError:
+                continue
+            if nested_prefixes and norm_rel.startswith(nested_prefixes):
                 continue
             if ws_exclude and is_excluded_by_config(norm_rel, ws_exclude):
                 continue

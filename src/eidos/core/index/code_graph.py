@@ -106,12 +106,22 @@ class _CodeOwnershipResolver:
     """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
-        self._component_sources: dict[str, str] = {}
-        self._component_patterns: list[tuple[str, str]] = []
+        self._active_component_sources: dict[str, str] = {}
+        self._active_component_patterns: list[tuple[str, str]] = []
+        self._active_owned: list[tuple[str, str]] = []
+        self._active_packages: list[tuple[str, str]] = []
+        self._active_declared_by: dict[str, set[str]] = {}
+
+        self._inactive_component_sources: dict[str, str] = {}
+        self._inactive_component_patterns: list[tuple[str, str]] = []
+        self._inactive_owned: list[tuple[str, str]] = []
+        self._inactive_packages: list[tuple[str, str]] = []
+        self._inactive_declared_by: dict[str, set[str]] = {}
+
         self._declared_by: dict[str, set[str]] = {}
         for row in conn.execute(
             """
-            SELECT id, data_json FROM entities
+            SELECT id, status, data_json FROM entities
             WHERE type = 'tech/component'
             ORDER BY
                 CASE WHEN LOWER(COALESCE(status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,
@@ -121,6 +131,10 @@ class _CodeOwnershipResolver:
             fm = parse_json_dict(row["data_json"])
             if not fm:
                 continue
+            is_active = is_active_entity_status(row["status"]) and is_active_entity_status(fm.get("status"))
+            comp_sources = self._active_component_sources if is_active else self._inactive_component_sources
+            comp_patterns = self._active_component_patterns if is_active else self._inactive_component_patterns
+            declared_tier = self._active_declared_by if is_active else self._inactive_declared_by
             raw = fm.get("source_path")
             paths = raw if isinstance(raw, list) else ([raw] if raw else [])
             cid = str(row["id"] or "")
@@ -132,21 +146,22 @@ class _CodeOwnershipResolver:
                     has_star_q = any(ch in norm for ch in "*?")
                     if has_star_q:
                         if cid:
-                            self._component_patterns.append((norm, cid))
+                            comp_patterns.append((norm, cid))
                         continue
                     has_bracket = "[" in norm
                     last_seg = norm.rsplit("/", 1)[-1]
                     seg_ext = posixpath.splitext(last_seg)[1].lower()
                     if cid and (has_bracket or not seg_ext or seg_ext not in _KNOWN_FILE_EXTS):
-                        self._component_patterns.append((norm, cid))
-                    self._component_sources.setdefault(norm, cid)
+                        comp_patterns.append((norm, cid))
+                    comp_sources.setdefault(norm, cid)
+                    declared_tier.setdefault(norm, set()).add(cid)
                     self._declared_by.setdefault(norm, set()).add(cid)
 
-        raw_owned: list[tuple[str, str]] = [
-            (r["symbol"], r["entity_id"])
+        raw_owned: list[tuple[str, str, Any]] = [
+            (r["symbol"], r["entity_id"], r["status"])
             for r in conn.execute(
                 """
-                SELECT s.symbol, s.entity_id
+                SELECT s.symbol, s.entity_id, e.status
                 FROM symbol_mappings s
                 LEFT JOIN entities e ON e.id = s.entity_id
                 WHERE s.kind = 'owned_path'
@@ -158,14 +173,16 @@ class _CodeOwnershipResolver:
                 """
             )
         ]
-        self._owned: list[tuple[str, str]] = []
         self._scan_dirs: set[str] = set()
-        for raw_sym, ent_id in raw_owned:
+        for raw_sym, ent_id, ent_status in raw_owned:
+            is_active = is_active_entity_status(ent_status)
+            owned_bucket = self._active_owned if is_active else self._inactive_owned
+            declared_tier = self._active_declared_by if is_active else self._inactive_declared_by
             for sym in expand_brace_globs(str(raw_sym)):
                 norm = _normalize_rel_path(sym)
                 if not norm:
                     continue
-                self._owned.append((norm, ent_id))
+                owned_bucket.append((norm, ent_id))
                 has_star_q = any(ch in norm for ch in "*?")
                 has_bracket = "[" in norm
                 if has_star_q or has_bracket:
@@ -179,6 +196,7 @@ class _CodeOwnershipResolver:
                 if not has_star_q:
                     self._scan_dirs.add(norm)
                     if "." in norm.rsplit("/", 1)[-1]:
+                        declared_tier.setdefault(norm, set()).add(ent_id)
                         self._declared_by.setdefault(norm, set()).add(ent_id)
                 elif has_bracket:
                     lit_parts = []
@@ -188,10 +206,9 @@ class _CodeOwnershipResolver:
                         lit_parts.append(part)
                     if lit_parts:
                         self._scan_dirs.add("/".join(lit_parts))
-        self._packages: list[tuple[str, str]] = []
         for r in conn.execute(
             """
-            SELECT s.symbol, s.entity_id
+            SELECT s.symbol, s.entity_id, e.status
             FROM symbol_mappings s
             LEFT JOIN entities e ON e.id = s.entity_id
             WHERE s.kind = 'package_path'
@@ -202,6 +219,9 @@ class _CodeOwnershipResolver:
                 s.symbol;
             """
         ):
+            is_active = is_active_entity_status(r["status"])
+            pkg_bucket = self._active_packages if is_active else self._inactive_packages
+            declared_tier = self._active_declared_by if is_active else self._inactive_declared_by
             for exp_pkg in expand_brace_globs(str(r["symbol"])):
                 norm = _normalize_rel_path(exp_pkg)
                 if not norm:
@@ -226,14 +246,17 @@ class _CodeOwnershipResolver:
                         if lit_parts:
                             self._scan_dirs.add("/".join(lit_parts))
                     continue
-                self._packages.append((norm, r["entity_id"]))
+                pkg_bucket.append((norm, r["entity_id"]))
                 self._scan_dirs.add(norm)
                 if "." in norm.rsplit("/", 1)[-1]:  # literal file declared as package_path
+                    declared_tier.setdefault(norm, set()).add(r["entity_id"])
                     self._declared_by.setdefault(norm, set()).add(r["entity_id"])
 
     def package_dirs(self) -> set[str]:
         """All literal ``package_path`` entries and non-glob ``owned_path`` prefixes (callers filter for existing directories)."""
-        return set(self._scan_dirs) | {pp for pp, _ in self._packages}
+        return (
+            set(self._scan_dirs) | {pp for pp, _ in self._active_packages} | {pp for pp, _ in self._inactive_packages}
+        )
 
     def declared_owners(self, rel_path: str) -> set[str]:
         """Entities that explicitly declare ``rel_path`` as a source/package file."""
@@ -243,35 +266,28 @@ class _CodeOwnershipResolver:
         """Every literal source file explicitly declared by any entity."""
         return set(self._declared_by)
 
-    def owners(self, rel_path: str) -> list[str]:
-        """Entity IDs owning a file: the resolved primary owner first, then every other entity
-        that explicitly declares the file (sorted by id). Empty when the file is unowned."""
-        primary = self.resolve(rel_path)
-        if not primary:
-            return []
-        rel = _normalize_rel_path(rel_path)
-        result = [primary]
-        for entity_id in sorted(self._declared_by.get(rel, set()) - {primary}):
-            result.append(entity_id)
-        return result
-
-    def resolve(self, rel_path: str) -> str | None:
-        """Return owning entity id or None for a repo-relative source path."""
-        rel = _normalize_rel_path(rel_path)
-        hit = self._component_sources.get(rel)
+    @staticmethod
+    def _resolve_in_tier(
+        rel: str,
+        comp_sources: dict[str, str],
+        comp_patterns: list[tuple[str, str]],
+        owned: list[tuple[str, str]],
+        packages: list[tuple[str, str]],
+    ) -> str | None:
+        hit = comp_sources.get(rel)
         if hit:
             return hit
 
         best_score = 0
         owner: str | None = None
-        for pattern, entity_id in self._component_patterns:
+        for pattern, entity_id in comp_patterns:
             score = match_path_pattern(rel, pattern)
             if score > best_score:
                 best_score, owner = score, entity_id
         if owner:
             return owner
 
-        for pattern, entity_id in self._owned:
+        for pattern, entity_id in owned:
             score = match_path_pattern(rel, pattern)
             if score > best_score:
                 best_score, owner = score, entity_id
@@ -279,10 +295,61 @@ class _CodeOwnershipResolver:
             return owner
 
         best_len = -1
-        for pkg, entity_id in self._packages:
+        for pkg, entity_id in packages:
             if (rel == pkg or rel.startswith(pkg + "/")) and len(pkg) > best_len:
                 best_len, owner = len(pkg), entity_id
         return owner
+
+    def owners(self, rel_path: str) -> list[str]:
+        """Entity IDs owning a file: the resolved primary owner first, then every other entity
+        that explicitly declares the file (sorted by id). Active entities always supersede
+        deprecated/retired/archived/rejected/superseded entities. Empty when unowned."""
+        rel = _normalize_rel_path(rel_path)
+        active_primary = self._resolve_in_tier(
+            rel,
+            self._active_component_sources,
+            self._active_component_patterns,
+            self._active_owned,
+            self._active_packages,
+        )
+        if active_primary:
+            result = [active_primary]
+            for entity_id in sorted(self._active_declared_by.get(rel, set()) - {active_primary}):
+                result.append(entity_id)
+            return result
+        inactive_primary = self._resolve_in_tier(
+            rel,
+            self._inactive_component_sources,
+            self._inactive_component_patterns,
+            self._inactive_owned,
+            self._inactive_packages,
+        )
+        if not inactive_primary:
+            return []
+        result = [inactive_primary]
+        for entity_id in sorted(self._inactive_declared_by.get(rel, set()) - {inactive_primary}):
+            result.append(entity_id)
+        return result
+
+    def resolve(self, rel_path: str) -> str | None:
+        """Return owning entity id or None for a repo-relative source path (active entities beat inactive)."""
+        rel = _normalize_rel_path(rel_path)
+        active_hit = self._resolve_in_tier(
+            rel,
+            self._active_component_sources,
+            self._active_component_patterns,
+            self._active_owned,
+            self._active_packages,
+        )
+        if active_hit:
+            return active_hit
+        return self._resolve_in_tier(
+            rel,
+            self._inactive_component_sources,
+            self._inactive_component_patterns,
+            self._inactive_owned,
+            self._inactive_packages,
+        )
 
 
 def store_code_symbols(

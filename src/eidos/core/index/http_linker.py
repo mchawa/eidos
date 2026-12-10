@@ -14,6 +14,7 @@ import orjson
 from eidos.core.index.ast_http import normalize_http_route_path
 from eidos.core.index.storage import (
     build_spec_path_resolver,
+    is_active_entity_status,
     parse_json_dict,
     resolve_repo_root_from_conn,
     upsert_edge,
@@ -33,7 +34,10 @@ def _normalize_rel_path(raw: str) -> str:
 
 
 _HTTP_DOC_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-_HTTP_JSON_TABLE_ROW_RE = re.compile(r"^\|\s*([^|]+)\|\s*`?(/[^|\s`]*)`?\s*\|", re.MULTILINE)
+_HTTP_JSON_TABLE_ROW_RE = re.compile(
+    r"^\|[ \t]*([^|\r\n]+)\|[ \t]*`?(/[^|\s`\r\n]*)`?[ \t]*\r?(?:\||$)",
+    re.MULTILINE,
+)
 _HTTP_BACKTICK_ROUTE_RE = re.compile(
     r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:-]*)(?:\s[^`\r\n]*)?`"
 )
@@ -50,15 +54,19 @@ def _extract_contract_http_routes(
 
     resolve_ref = build_spec_path_resolver(conn)
     for row in conn.execute(
-        "SELECT id, file_path, data_json FROM entities WHERE type = 'tech/contract' ORDER BY id;"
+        "SELECT id, status, file_path, data_json FROM entities WHERE type = 'tech/contract' ORDER BY id;"
     ).fetchall():
+        if not is_active_entity_status(row["status"]):
+            continue
         ctr_id = str(row["id"] or "")
         ctr_fp = _normalize_rel_path(str(row["file_path"] or ""))
         fm = parse_json_dict(row["data_json"])
         if not fm or not ctr_id:
             continue
+        if not is_active_entity_status(fm.get("status") or row["status"]):
+            continue
         protocol = str(fm.get("protocol") or "").strip().lower()
-        owning_cnt = resolve_ref(fm.get("container") or "")
+        owning_cnt = resolve_ref(fm.get("container") or "", source_file_path=ctr_fp)
         spec_rel = _normalize_rel_path(str(fm.get("specification_file") or ""))
 
         if protocol == "openapi" and spec_rel.lower().endswith((".yaml", ".yml", ".json")):

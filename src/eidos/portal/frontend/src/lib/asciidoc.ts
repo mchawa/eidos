@@ -283,6 +283,10 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
   root.querySelectorAll<HTMLElement>(".listingblock, .literalblock").forEach((block) => {
     const pre = block.querySelector("pre");
     if (!pre) return;
+    if (pre.closest(".listingblock, .literalblock") !== block) return;
+    const parent = pre.parentNode;
+    if (!parent) return;
+    if (pre.previousElementSibling?.classList.contains("adoc-code-bar")) return;
     const lang = pre.querySelector("code")?.getAttribute("data-lang") || "";
     const bar = document.createElement("div");
     bar.className = "adoc-code-bar";
@@ -295,8 +299,7 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
     btn.title = "Copy code to clipboard";
     btn.textContent = "Copy";
     bar.append(label, btn);
-    const content = block.querySelector(".content");
-    (content ?? block).insertBefore(bar, pre);
+    parent.insertBefore(bar, pre);
   });
 
   // Tables scroll horizontally inside a bordered wrapper instead of overflowing the reading column.

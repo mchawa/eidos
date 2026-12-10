@@ -367,7 +367,7 @@ def evaluate_import_boundaries(
         deny_ids = {_res_id(x, cmp_fp) for x in ib.deny if x}
         allow_has_cmp = any(x.startswith("CMP-") for x in allow_ids)
         src_parent_cnt = cmp_to_cnt.get(src_cmp, "")
-        grouped_cmp: dict[tuple[str, str], list[str]] = {}
+        grouped_cmp: dict[str, tuple[set[str], list[str]]] = {}
         for r in coupling_rows:
             if r["source_entity_id"] != src_cmp:
                 continue
@@ -381,7 +381,9 @@ def evaluate_import_boundaries(
                     target_key = dst_cnt
                 else:
                     target_key = dst_ent
-                grouped_cmp.setdefault((target_key, f"{src_cmp}.import_boundary.deny"), []).append(ev)
+                rule_set, ev_bucket = grouped_cmp.setdefault(target_key, (set(), []))
+                rule_set.add(f"{src_cmp}.import_boundary.deny")
+                ev_bucket.append(ev)
             elif dst_cnt and dst_cnt != src_parent_cnt and dst_cnt in deny_ids:
                 if dst_ent and (src_cmp, dst_ent) in ratchet_map:
                     target_key = dst_ent
@@ -389,7 +391,9 @@ def evaluate_import_boundaries(
                     target_key = dst_cnt
                 else:
                     target_key = dst_cnt
-                grouped_cmp.setdefault((target_key, f"{src_cmp}.import_boundary.deny"), []).append(ev)
+                rule_set, ev_bucket = grouped_cmp.setdefault(target_key, (set(), []))
+                rule_set.add(f"{src_cmp}.import_boundary.deny")
+                ev_bucket.append(ev)
             elif allow_ids:
                 same_cnt = bool(src_parent_cnt and dst_cnt == src_parent_cnt)
                 if same_cnt and not allow_has_cmp:
@@ -401,9 +405,11 @@ def evaluate_import_boundaries(
                         target_key = dst_cnt
                     else:
                         target_key = dst_ent if (allow_has_cmp or not dst_cnt) else dst_cnt
-                    grouped_cmp.setdefault((target_key, f"{src_cmp}.import_boundary.allow"), []).append(ev)
-        for (dst_target, r_name), ev_list in sorted(grouped_cmp.items()):
-            _evaluate_pair(src_cmp, dst_target, r_name, cmp_rel, ev_list)
+                    rule_set, ev_bucket = grouped_cmp.setdefault(target_key, (set(), []))
+                    rule_set.add(f"{src_cmp}.import_boundary.allow")
+                    ev_bucket.append(ev)
+        for dst_target, (rule_names, ev_list) in sorted(grouped_cmp.items()):
+            _evaluate_pair(src_cmp, dst_target, ", ".join(sorted(rule_names)), cmp_rel, ev_list)
 
     # (b), (c), (d) Cross-container rules: CNT-*.import_boundary -> ARCH-*.tier_rules -> enforce_declared_containers
     cnt_couplings: dict[tuple[str, str], list[str]] = {}

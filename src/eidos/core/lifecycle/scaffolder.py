@@ -860,6 +860,8 @@ def _is_source_path_mapped(candidate_path: str, owned_patterns: list[str]) -> bo
         norm_pat = pat.strip().replace("\\", "/").strip("/")
         if not norm_pat:
             continue
+        if norm_pat == ".":
+            return True
         if (
             norm_pat == norm
             or norm.startswith(f"{norm_pat}/")
@@ -1208,6 +1210,24 @@ def _rest_contract_label(spec_target: str, is_dir: bool) -> str:
     return f"{tail}-HTTP"
 
 
+def _is_path_covered_by_contract_patterns(candidate_path: str, patterns: list[str]) -> bool:
+    """Return True when ``candidate_path`` itself is covered by at least one pattern (never by a narrower child pattern)."""
+    norm = candidate_path.strip().replace("\\", "/").strip("/")
+    if not norm or not patterns:
+        return False
+    for pat in patterns:
+        norm_pat = pat.strip().replace("\\", "/").strip("/")
+        if not norm_pat:
+            continue
+        if norm_pat == ".":
+            return True
+        if norm == ".":
+            continue
+        if norm_pat == norm or norm.startswith(f"{norm_pat}/") or match_path_pattern(norm, norm_pat):
+            return True
+    return False
+
+
 def _is_contract_target_mapped(
     spec_target: str,
     member_files: list[str],
@@ -1216,13 +1236,12 @@ def _is_contract_target_mapped(
     """Return True when a discovered rest_http directory or file set is covered by an active CTR-* specification_file."""
     if not mapped_contract_patterns:
         return False
-    if _is_source_path_mapped(spec_target, mapped_contract_patterns):
-        return True
-    if any(match_path_pattern(spec_target, pat) for pat in mapped_contract_patterns):
+    if (len(member_files) <= 1 or spec_target not in member_files) and _is_path_covered_by_contract_patterns(
+        spec_target, mapped_contract_patterns
+    ):
         return True
     return bool(member_files) and all(
-        any(match_path_pattern(rf, pat) or _is_source_path_mapped(rf, [pat]) for pat in mapped_contract_patterns)
-        for rf in member_files
+        _is_path_covered_by_contract_patterns(rf, mapped_contract_patterns) for rf in member_files
     )
 
 
@@ -1410,26 +1429,89 @@ def discover_repository_blueprint(
 
     for dir_rel in sorted(rest_routes_by_dir):
         entries = rest_routes_by_dir[dir_rel]
+        if dir_rel == "." and len(entries) > 1:
+            # Multiple route files at repository root cannot share a directory target; evaluate each file individually.
+            for rf, cnt in entries:
+                if _is_path_covered_by_contract_patterns(rf, mapped_contract_patterns):
+                    file_mapped = True
+                elif _is_path_covered_by_contract_patterns(rf, openapi_covered_source_patterns):
+                    continue
+                else:
+                    file_mapped = False
+                label = _rest_contract_label(rf, is_dir=False)
+                contracts.append(
+                    {
+                        "suggested_id": _slugify_entity_id("CTR", label, seen_ctr_ids),
+                        "protocol": "rest_http",
+                        "specification_file": rf,
+                        "route_count": cnt,
+                        "already_mapped": file_mapped,
+                    }
+                )
+            continue
         dir_leaf = dir_rel.rsplit("/", 1)[-1].lower() if dir_rel != "." else ""
         use_dir = dir_rel != "." and (len(entries) > 1 or dir_leaf in _REST_HTTP_GROUP_DIR_NAMES)
         spec_target = dir_rel if use_dir else entries[0][0]
         route_count = sum(cnt for _, cnt in entries)
         member_files = [rf for rf, _ in entries]
         is_rest_mapped = _is_contract_target_mapped(spec_target, member_files, mapped_contract_patterns)
-        if not is_rest_mapped and _is_contract_target_mapped(
-            spec_target, member_files, openapi_covered_source_patterns
-        ):
+        if is_rest_mapped:
+            label = _rest_contract_label(spec_target, is_dir=use_dir)
+            contracts.append(
+                {
+                    "suggested_id": _slugify_entity_id("CTR", label, seen_ctr_ids),
+                    "protocol": "rest_http",
+                    "specification_file": spec_target,
+                    "route_count": route_count,
+                    "already_mapped": True,
+                }
+            )
             continue
-        label = _rest_contract_label(spec_target, is_dir=use_dir)
-        contracts.append(
-            {
-                "suggested_id": _slugify_entity_id("CTR", label, seen_ctr_ids),
-                "protocol": "rest_http",
-                "specification_file": spec_target,
-                "route_count": route_count,
-                "already_mapped": is_rest_mapped,
-            }
-        )
+        if _is_contract_target_mapped(spec_target, member_files, openapi_covered_source_patterns):
+            continue
+
+        mapped_files_set = {
+            rf for rf, _ in entries if _is_path_covered_by_contract_patterns(rf, mapped_contract_patterns)
+        }
+        openapi_files_set = {
+            rf
+            for rf, _ in entries
+            if rf not in mapped_files_set and _is_path_covered_by_contract_patterns(rf, openapi_covered_source_patterns)
+        }
+        covered_files_set = mapped_files_set | openapi_files_set
+
+        if not covered_files_set:
+            label = _rest_contract_label(spec_target, is_dir=use_dir)
+            contracts.append(
+                {
+                    "suggested_id": _slugify_entity_id("CTR", label, seen_ctr_ids),
+                    "protocol": "rest_http",
+                    "specification_file": spec_target,
+                    "route_count": route_count,
+                    "already_mapped": False,
+                }
+            )
+            continue
+
+        # Partial directory coverage: report mapped and uncovered route files individually (and omit OpenAPI-covered
+        # files) so unmapped sibling route files are surfaced rather than hidden or grouped with covered ones.
+        for rf, cnt in entries:
+            if rf in mapped_files_set:
+                file_mapped = True
+            elif rf in covered_files_set:
+                continue
+            else:
+                file_mapped = False
+            label = _rest_contract_label(rf, is_dir=False)
+            contracts.append(
+                {
+                    "suggested_id": _slugify_entity_id("CTR", label, seen_ctr_ids),
+                    "protocol": "rest_http",
+                    "specification_file": rf,
+                    "route_count": cnt,
+                    "already_mapped": file_mapped,
+                }
+            )
 
     unmapped_roots_set: set[str] = set()
     for cnt in containers:
