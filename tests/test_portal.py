@@ -1518,9 +1518,11 @@ contracts:
 
     # 5. Verify frontend source fixes in ArchitectureView.tsx, DesignView.tsx, and BusinessView.tsx
     repo_root = Path(__file__).resolve().parent.parent
-    arch_tsx = (
-        repo_root / "src" / "eidos" / "portal" / "frontend" / "src" / "components" / "views" / "ArchitectureView.tsx"
-    ).read_text(encoding="utf-8")
+    arch_views_dir = repo_root / "src" / "eidos" / "portal" / "frontend" / "src" / "components" / "views"
+    arch_tsx = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (arch_views_dir / "ArchitectureView.tsx", *sorted((arch_views_dir / "architecture").glob("*.ts*")))
+    )
     design_tsx = (
         repo_root / "src" / "eidos" / "portal" / "frontend" / "src" / "components" / "views" / "DesignView.tsx"
     ).read_text(encoding="utf-8")
@@ -1530,7 +1532,7 @@ contracts:
     nav_tsx = (
         repo_root / "src" / "eidos" / "portal" / "frontend" / "src" / "components" / "layout" / "NavigationRail.tsx"
     ).read_text(encoding="utf-8")
-    assert "closeC4Inspector();\n                    drillDownToContainer(inspectedComponent.id);" in arch_tsx
+    assert "onCloseInspector();\n                    onDrillDownToContainer(inspectedComponent.id);" in arch_tsx
     assert "Array.isArray(f.clients) && f.clients.length > 1" in design_tsx
     assert "handleDesignClientSwitch" not in design_tsx
     assert "toggleSidebarCollapse" not in nav_tsx
@@ -1901,8 +1903,10 @@ def test_portal_xss_sanitization_path_containment_and_host_cors_isolation(tmp_pa
     assert "SANITIZE_DOM" in PORTAL_HTML_TEMPLATE
     assert "spec-" in PORTAL_HTML_TEMPLATE
 
-    arch_view_src = Path("src/eidos/portal/frontend/src/components/views/ArchitectureView.tsx").read_text(
-        encoding="utf-8"
+    arch_views_dir = Path("src/eidos/portal/frontend/src/components/views")
+    arch_view_src = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (arch_views_dir / "ArchitectureView.tsx", *sorted((arch_views_dir / "architecture").glob("*.ts*")))
     )
     assert "String(err)" not in arch_view_src or "innerHTML" not in arch_view_src.split("catch")[1]
     assert "if (hasMovedRef.current) return;" in arch_view_src
@@ -2924,7 +2928,11 @@ def test_portal_inspector_full_specification_ergonomics() -> None:
     from eidos.portal.assets import get_portal_html_template
 
     frontend_src = Path(__file__).resolve().parent.parent / "src" / "eidos" / "portal" / "frontend" / "src"
-    arch_src = (frontend_src / "components" / "views" / "ArchitectureView.tsx").read_text(encoding="utf-8")
+    arch_views_dir = frontend_src / "components" / "views"
+    arch_src = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (arch_views_dir / "ArchitectureView.tsx", *sorted((arch_views_dir / "architecture").glob("*.ts*")))
+    )
     adoc_src = (frontend_src / "components" / "ui" / "AsciiDocRenderer.tsx").read_text(encoding="utf-8")
     nav_src = (frontend_src / "lib" / "specNav.ts").read_text(encoding="utf-8")
     app_src = (frontend_src / "App.tsx").read_text(encoding="utf-8")
@@ -2963,7 +2971,11 @@ def test_portal_c4_fullpage_and_connection_highlighting() -> None:
     from eidos.portal.assets import get_portal_html_template
 
     frontend_src = Path(__file__).resolve().parent.parent / "src" / "eidos" / "portal" / "frontend" / "src"
-    arch_src = (frontend_src / "components" / "views" / "ArchitectureView.tsx").read_text(encoding="utf-8")
+    arch_views_dir = frontend_src / "components" / "views"
+    arch_src = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (arch_views_dir / "ArchitectureView.tsx", *sorted((arch_views_dir / "architecture").glob("*.ts*")))
+    )
     hl_src = (frontend_src / "lib" / "c4Highlight.ts").read_text(encoding="utf-8")
     css_src = (frontend_src / "theme" / "theme.css").read_text(encoding="utf-8")
     mermaid_src = (frontend_src / "lib" / "mermaid.ts").read_text(encoding="utf-8")
@@ -3599,3 +3611,50 @@ def test_portal_hotspot_payload_and_c4_heatmap_bundle(tmp_path: Path) -> None:
     assert "c4HeatmapToggle" in html_text
     assert "c4-heatmap-node" in html_text
     assert "data-risk-level" in html_text
+
+
+def test_portal_architecture_view_modular_decomposition() -> None:
+    """Verify INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY: ArchitectureView.tsx and its five views/architecture/
+    submodules stay strictly < 750 LOC each, acyclic, preserve named re-exports, and compile into bundle.html.gz <= 5 MiB."""
+    import gzip
+
+    from eidos.portal.assets import _get_portal_html_bundle_bytes
+
+    frontend_src = Path(__file__).resolve().parent.parent / "src" / "eidos" / "portal" / "frontend" / "src"
+    views_dir = frontend_src / "components" / "views"
+    arch_dir = views_dir / "architecture"
+    expected_submodules = (
+        "c4NodeResolver.ts",
+        "ArchitectureHeader.tsx",
+        "C4DiagramCanvas.tsx",
+        "ArchitectureCatalogCards.tsx",
+        "ArchitectureInspectorDrawer.tsx",
+    )
+
+    arch_root = views_dir / "ArchitectureView.tsx"
+    assert arch_root.is_file()
+    root_text = arch_root.read_text(encoding="utf-8")
+    assert len(root_text.splitlines()) < 750
+
+    for sym in (
+        "extractContainerDepIds",
+        "extractMermaidNodeCoreId",
+        "resolveC4DiagramNode",
+        "C4ResolvedNodeMatch",
+    ):
+        assert sym in root_text
+
+    for fname in expected_submodules:
+        sub_path = arch_dir / fname
+        assert sub_path.is_file(), f"Missing decomposed ArchitectureView submodule: {sub_path}"
+        sub_text = sub_path.read_text(encoding="utf-8")
+        loc = len(sub_text.splitlines())
+        assert loc < 750, f"{sub_path.name} has {loc} LOC (must be < 750)"
+        assert "../ArchitectureView" not in sub_text, f"Circular import back to ArchitectureView in {sub_path.name}"
+
+    raw_bytes, gz_bytes = _get_portal_html_bundle_bytes()
+    assert len(raw_bytes) <= 5 * 1024 * 1024
+    assert len(gz_bytes) <= 2 * 1024 * 1024
+    html_text = gzip.decompress(gz_bytes).decode("utf-8")
+    for hook in ("c4InspectorDrawer", "c4HeatmapToggle", "btnC4FullPage", "c4HighlightSelect", "btnC4FocusMode"):
+        assert hook in html_text

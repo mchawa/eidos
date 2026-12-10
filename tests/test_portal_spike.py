@@ -130,7 +130,9 @@ def test_spike_c_c4_mermaid_kanban_react(repo_root):
     assert design_file.exists(), "DesignView.tsx must exist"
     assert explorations_file.exists(), "ExplorationsView.tsx must exist"
 
-    arch_code = arch_file.read_text(encoding="utf-8")
+    arch_code = "\n".join(
+        p.read_text(encoding="utf-8") for p in (arch_file, *sorted((views_dir / "architecture").glob("*.ts*")))
+    )
     assert "mermaid" in arch_code
     assert "c4LevelSwitcher" in arch_code
     assert "c4InspectorDrawer" in arch_code

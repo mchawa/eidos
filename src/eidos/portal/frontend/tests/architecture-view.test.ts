@@ -6,6 +6,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
+import {
+  applyBlastRadiusSvgHighlight,
+  buildHighlightOptions,
+  computeBlastRadiusReport,
+} from "@/components/views/architecture/c4NodeResolver";
 import { EntityLabelProvider, buildEntityLabelIndex } from "@/lib/presentation";
 import { SPEC_NAV_EVENT, requestSpecNavigation, type SpecNavDetail } from "@/lib/specNav";
 import type { PortalData } from "@/types";
@@ -311,5 +316,44 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
     expect(alerts).toHaveLength(1);
     expect(alerts[0].textContent).toContain("Unable to render diagram.");
     expect(RAW_ENTITY_ID_RE.test(drawer!.textContent || "")).toBe(false);
+  });
+
+  test("INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY: pure c4NodeResolver helpers compute k-hop blast radius, build highlight options, and highlight SVG nodes", () => {
+    const data = buildPortalFixture();
+    const report = computeBlastRadiusReport("CNT-CHECKOUT-API", [
+      { source: "CNT-WEB", target: "CNT-CHECKOUT-API", type: "depends_on" },
+      { source: "CNT-EDGE", target: "CNT-WEB", type: "depends_on" },
+      { source: "CNT-CHECKOUT-API", target: "CNT-PAYMENTS", type: "depends_on" },
+      { source: "CNT-PAYMENTS", target: "CNT-LEDGER", type: "depends_on" },
+    ]);
+    expect(report).not.toBeNull();
+    expect(report!.upstream1).toEqual(["CNT-WEB"]);
+    expect(report!.upstream2).toEqual(["CNT-EDGE"]);
+    expect(report!.downstream1).toEqual(["CNT-PAYMENTS"]);
+    expect(report!.downstream2).toEqual(["CNT-LEDGER"]);
+    expect(computeBlastRadiusReport("", [])).toBeNull();
+
+    const options = buildHighlightOptions(
+      ["CNT_CHECKOUT_API", "CUSTOM_NODE"],
+      'graph TD\nCNT_CHECKOUT_API["Checkout Service"]\nCUSTOM_NODE["Custom Gateway"]',
+      data
+    );
+    expect(options.map((o) => o.label)).toEqual(["Checkout Service", "Custom Gateway"]);
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.innerHTML = [
+      '<g class="node" id="flowchart-CNT_CHECKOUT_API-1"><rect /></g>',
+      '<g class="node" id="flowchart-CNT_WEB-2"><rect /></g>',
+      '<g class="node" id="flowchart-CNT_EDGE-3"><rect /></g>',
+      '<g class="node" id="flowchart-CNT_UNRELATED-4"><rect /></g>',
+    ].join("");
+    applyBlastRadiusSvgHighlight(svg, report!, {
+      edges: [],
+      nodeIds: new Set(["CNT_CHECKOUT_API", "CNT_WEB", "CNT_EDGE", "CNT_UNRELATED"]),
+    });
+    expect(svg.querySelector("#flowchart-CNT_CHECKOUT_API-1")?.getAttribute("data-blast-hop")).toBe("target");
+    expect(svg.querySelector("#flowchart-CNT_WEB-2")?.getAttribute("data-blast-hop")).toBe("1-hop");
+    expect(svg.querySelector("#flowchart-CNT_EDGE-3")?.getAttribute("data-blast-hop")).toBe("2-hop");
+    expect(svg.querySelector("#flowchart-CNT_UNRELATED-4")?.getAttribute("data-blast-hop")).toBe("dimmed");
   });
 });

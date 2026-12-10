@@ -1,0 +1,70 @@
+---
+type: delta/mutation
+id: DLT-2026-218-DECOMPOSE-ARCHITECTURE-VIEW-PORTAL-6D3E
+title: "Decompose ArchitectureView.tsx into Modular C4 Architecture Subcomponents"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Decompose the 2,679-line ArchitectureView.tsx monolith into cohesive, strictly acyclic React 19 + pure TypeScript modules under src/eidos/portal/frontend/src/components/views/architecture/ (each < 700 LOC) while preserving 100% of C4 interactive hooks, Mermaid strict security, human-first presentation, full-page zoom/highlighting, risk heatmap overlays, inspector drawer ergonomics, and air-gapped <= 5 MiB compiled bundle limits."
+mutations:
+  - operation: modify
+    target: CMP-PORTAL-ASSETS
+    details: "Record DEC-PORTAL-ARCHITECTURE-VIEW-DECOMPOSITION on CMP-PORTAL-ASSETS and document the modular views/architecture/ decomposition (c4NodeResolver.ts, ArchitectureHeader.tsx, C4DiagramCanvas.tsx, ArchitectureCatalogCards.tsx, ArchitectureInspectorDrawer.tsx) and rebuilt assets/portal/bundle.html.gz."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-PORTAL-ARCHITECTURE-VIEW-DECOMPOSITION"
+      body:
+        contains:
+          - "c4NodeResolver.ts"
+          - "ArchitectureHeader.tsx"
+          - "C4DiagramCanvas.tsx"
+          - "ArchitectureCatalogCards.tsx"
+          - "ArchitectureInspectorDrawer.tsx"
+          - "DEC-PORTAL-ARCHITECTURE-VIEW-DECOMPOSITION"
+  - operation: modify
+    target: SCR-PORTAL-ARCHITECTURE
+    details: "Document the modular views/architecture/ subcomponent composition implementing SCR-PORTAL-ARCHITECTURE while preserving all DOM hooks and visual states."
+    expect:
+      body:
+        contains:
+          - "c4NodeResolver.ts"
+          - "ArchitectureInspectorDrawer.tsx"
+  - operation: modify
+    target: CAP-LIVING-WEB-PORTAL
+    details: "Bump CAP-LIVING-WEB-PORTAL from 1.10.0 to 1.11.0 and add INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY."
+    expect:
+      frontmatter:
+        version: "1.11.0"
+        technical.invariants.id:
+          - "INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY"
+      body:
+        contains:
+          - "INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY"
+  - operation: add
+    target: INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY
+    details: "Bind INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY on CAP-LIVING-WEB-PORTAL to tests/test_portal.py::test_portal_architecture_view_modular_decomposition."
+    expect:
+      frontmatter:
+        rule: "ArchitectureView.tsx"
+        test_binding: "tests/test_portal.py::test_portal_architecture_view_modular_decomposition"
+vcs:
+  branch: main
+  base_commit: edb24467d12c16fa49124d12963c9d7e8b48f79b
+---
+= SpecDelta: Decompose `ArchitectureView.tsx` into Modular C4 Architecture Subcomponents
+:toc: left
+
+== Problem Statement
+
+`src/eidos/portal/frontend/src/components/views/ArchitectureView.tsx` has grown to 2,679 LOC, mixing pure Mermaid C4 node/blast-radius resolution logic, toolbar/breadcrumb/heatmap controls, the interactive pan-zoom SVG canvas, container/contract/decision catalog cards, and two full-specification `Sheet` inspector drawers inside a single React component file.
+
+== Proposed Changes
+
+* **`CMP-PORTAL-ASSETS` (`DEC-PORTAL-ARCHITECTURE-VIEW-DECOMPOSITION`)**: Split `ArchitectureView.tsx` into five focused modules under `src/eidos/portal/frontend/src/components/views/architecture/`:
+** `c4NodeResolver.ts`: Pure Mermaid C4 node matching (`extractMermaidNodeCoreId`, `resolveC4DiagramNode`, `extractContainerDepIds`, `queryC4DiagramNodes`), k-hop blast-radius computation (`computeBlastRadiusReport`), highlight option derivation (`buildHighlightOptions`), and tier styles.
+** `ArchitectureHeader.tsx`: C4 level switcher (`#c4LevelSwitcher`), breadcrumbs (`#c4Breadcrumbs`), connection highlight controls (`#c4HighlightSelect`, `#btnC4FocusMode`), Risk Heatmap toggle/legend (`#c4HeatmapToggle`, `#c4HeatmapLegend`), zoom/full-page controls (`#btnC4FullPage`, `#btnC4ExitFullPage`), and Shadow Boundary banner (`#c4ShadowBoundariesPanel`).
+** `C4DiagramCanvas.tsx`: Interactive `#c4DiagramContainer` and `#c4ActiveDiagram` pan/zoom viewport, floating connection summary pill, and accessible error alert.
+** `ArchitectureCatalogCards.tsx`: Interactive Blast Radius Simulator panel, System Containers grid, Boundary Interface Contracts (`#architectureContractsSection`), Architectural Decisions (`#architectureDecisionsSection`), and reusable `ContractPillList`.
+** `ArchitectureInspectorDrawer.tsx`: Container and focused internal component inspector `Sheet` (`#c4InspectorDrawer`) plus Interface Contract inspector `Sheet`.
+* **Re-exports & Compiled Bundle**: Keep `ArchitectureView.tsx` strictly `< 750` LOC (and every `architecture/*.{ts,tsx}` file `< 750` LOC) with backwards-compatible named re-exports (`extractContainerDepIds`, `extractMermaidNodeCoreId`, `resolveC4DiagramNode`, `C4ResolvedNodeMatch`), rebuild `assets/portal/bundle.html.gz`, and bind `INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY` to `tests/test_portal.py::test_portal_architecture_view_modular_decomposition`.
