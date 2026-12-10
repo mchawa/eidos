@@ -24,7 +24,13 @@ from eidos.vcs.invariants import (
     detect_orphan_invariants,
     extract_invariants_and_verify,
 )
-from eidos.vcs.snapshot import DriftEvalContext, _validate_onboarding_governance
+from eidos.vcs.snapshot import (
+    DriftEvalContext,
+    _find_delta_apply_commit,
+    _materialize_head_snapshot,
+    _resolve_range_commit_order,
+    _validate_onboarding_governance,
+)
 from eidos.vcs.structural import (
     _collect_1hop_spec_targets,
     _collect_design_subgraph,
@@ -565,7 +571,7 @@ def _verify_newly_applied_deltas(
     validation_report: ValidationReport,
     newly_applied_deltas: list[tuple[str, str, str | None]],
 ) -> bool:
-    """Verify newly applied SpecDeltas against eval_eidos, waiving superseded stacked version bumps."""
+    """Verify newly applied SpecDeltas against eval_eidos, waiving superseded stacked versions and later-delta renames."""
 
     def _verify_delta_in_eval(df_rel: str, delta_id_str: str, new_dc_val: str | None) -> tuple[bool, str, Any]:
         delta_eval_path = ctx.eval_root / df_rel
@@ -592,6 +598,7 @@ def _verify_newly_applied_deltas(
 
     canon_id_map: dict[str, str] = {}
     specs_by_id: dict[str, tuple[Path, str, dict[str, Any]]] = {}
+    child_to_owner: dict[str, str] = {}
     pref_low_v = ctx.eidos_rel_prefix.lower().strip("/")
     for vdoc in validation_report.documents:
         vid = str(vdoc.doc_id or "").strip()
@@ -599,6 +606,13 @@ def _verify_newly_applied_deltas(
             continue
         canon_id_map[vid.upper()] = vid
         specs_by_id[vid] = (vdoc.file_path, str(vdoc.doc_type or ""), dict(vdoc.frontmatter or {}))
+        if vdoc.doc_type != "delta/mutation":
+            for inv in vdoc.model.all_invariants():
+                if inv.id:
+                    child_to_owner[str(inv.id).strip().upper()] = vid.upper()
+            for dec in vdoc.model.all_decisions():
+                if dec.id:
+                    child_to_owner[str(dec.id).strip().upper()] = vid.upper()
         vfp = vdoc.file_path
         try:
             vrel = vfp.resolve().relative_to(ctx.eval_root.resolve()).as_posix()
@@ -661,68 +675,195 @@ def _verify_newly_applied_deltas(
                     if canon_t:
                         verified_target_versions.setdefault(canon_t.upper(), set()).add(exp_fm["version"].strip())
 
+    def _eval_at_head_with_semver_waiver(ver_rep: Any, decl_muts: list[dict[str, Any]]) -> list[tuple[int, Any, str]]:
+        failed_muts = [(idx_m, m) for idx_m, m in enumerate(ver_rep.mutations) if not m.verified]
+        unresolved: list[tuple[int, Any, str]] = []
+        for idx_m, fm_item in failed_muts:
+            reason_raw = (fm_item.failure_reason or "").strip()
+            m_vf = _VER_FAIL_RE.match(reason_raw)
+            waived = False
+            recheck_err = ""
+            if m_vf and verified_target_versions and idx_m < len(decl_muts):
+                exp_v, act_v = m_vf.group(1).strip(), m_vf.group(2).strip()
+                exp_t, act_t = _semver_key(exp_v), _semver_key(act_v)
+                canon_t = _canon_delta_target(str(fm_item.target))
+                if (
+                    exp_t is not None
+                    and act_t is not None
+                    and act_t > exp_t
+                    and act_v in verified_target_versions.get(canon_t.upper(), set())
+                ):
+                    m_decl_copy = dict(decl_muts[idx_m])
+                    orig_exp = m_decl_copy.get("expect")
+                    if isinstance(orig_exp, dict):
+                        exp_copy = dict(orig_exp)
+                        orig_fm = exp_copy.get("frontmatter")
+                        if isinstance(orig_fm, dict):
+                            fm_copy = dict(orig_fm)
+                            fm_copy["version"] = act_v
+                            exp_copy["frontmatter"] = fm_copy
+                        m_decl_copy["expect"] = exp_copy
+                    recheck_diags: list[str] = []
+                    t_file = specs_by_id[canon_t][0] if canon_t in specs_by_id else None
+                    recheck_ok = _evaluate_declarative_postcondition(
+                        m_decl_copy,
+                        canon_t,
+                        specs_by_id,
+                        {},
+                        target_file=t_file,
+                        diagnostics=recheck_diags,
+                    )
+                    if recheck_ok is True:
+                        waived = True
+                    elif recheck_diags:
+                        recheck_err = recheck_diags[0]
+            if not waived:
+                reason = recheck_err or fm_item.failure_reason or fm_item.details or fm_item.status
+                unresolved.append((idx_m, fm_item, reason))
+        return unresolved
+
+    initial_unresolved: list[list[tuple[int, Any, str]] | None] = []
+    any_unresolved = False
+    for _df_rel, _did, _new_dc_val, ok_ver, _ver_msg, ver_rep, decl_muts in applied_verifications:
+        if ok_ver and (ver_rep is None or ver_rep.is_verified):
+            initial_unresolved.append([])
+        elif ver_rep is not None:
+            unres = _eval_at_head_with_semver_waiver(ver_rep, decl_muts)
+            initial_unresolved.append(unres)
+            if unres or not ver_rep.mutations:
+                any_unresolved = True
+        else:
+            initial_unresolved.append(None)
+            any_unresolved = True
+
+    # For multi-commit ranges with stacked applied deltas, verify earlier deltas whose targets were
+    # subsequently modified by a later verified applied delta at their own apply commit (fail-closed).
+    range_base = (ctx.resolved_merge_base or ctx.resolved_base_ref) if not ctx.effective_uncommitted else None
+    head_sha = ""
+    commit_order: dict[str, int] = {}
+    apply_commits: dict[int, tuple[str, str, int]] = {}
+    if any_unresolved and len(applied_verifications) > 1 and range_base and ctx.git_root is not None:
+        head_sha, commit_order = _resolve_range_commit_order(ctx.git_root, range_base, ctx.head_ref)
+        if len(commit_order) > 1 and head_sha:
+            for idx_av, (df_rel, _did, _ndc, _ok, _vmsg, _vr, _dm) in enumerate(applied_verifications):
+                git_rel = f"{ctx.git_sub_prefix}/{df_rel}" if ctx.git_sub_prefix else df_rel
+                found_ac = _find_delta_apply_commit(ctx.git_root, range_base, head_sha, git_rel, commit_order)
+                if found_ac is not None:
+                    apply_commits[idx_av] = (found_ac[0], found_ac[1], commit_order[found_ac[0]])
+
+    # Process deltas from newest apply_commit -> oldest so later verified deltas register superseded targets first.
+    ordered_indices = sorted(
+        range(len(applied_verifications)),
+        key=lambda idx_av: apply_commits[idx_av][2] if idx_av in apply_commits else len(commit_order),
+        reverse=True,
+    )
+    verified_superseding_targets: dict[str, int] = {}
+    commit_snap_cache: dict[str, Any] = {}
     applied_delta_drift = False
-    for df_rel, _delta_id_str, _new_dc_val, ok_ver, ver_msg, ver_rep, decl_muts in applied_verifications:
-        if not ok_ver or (ver_rep is not None and not ver_rep.is_verified):
-            if ver_rep is not None:
-                failed_muts = [(idx_m, m) for idx_m, m in enumerate(ver_rep.mutations) if not m.verified]
-                unresolved_reasons: list[tuple[Any, str]] = []
-                for idx_m, fm_item in failed_muts:
-                    reason_raw = (fm_item.failure_reason or "").strip()
-                    m_vf = _VER_FAIL_RE.match(reason_raw)
-                    waived = False
-                    recheck_err = ""
-                    if m_vf and verified_target_versions and idx_m < len(decl_muts):
-                        exp_v, act_v = m_vf.group(1).strip(), m_vf.group(2).strip()
-                        exp_t, act_t = _semver_key(exp_v), _semver_key(act_v)
-                        canon_t = _canon_delta_target(str(fm_item.target))
-                        if (
-                            exp_t is not None
-                            and act_t is not None
-                            and act_t > exp_t
-                            and act_v in verified_target_versions.get(canon_t.upper(), set())
-                        ):
-                            m_decl_copy = dict(decl_muts[idx_m])
-                            orig_exp = m_decl_copy.get("expect")
-                            if isinstance(orig_exp, dict):
-                                exp_copy = dict(orig_exp)
-                                orig_fm = exp_copy.get("frontmatter")
-                                if isinstance(orig_fm, dict):
-                                    fm_copy = dict(orig_fm)
-                                    fm_copy["version"] = act_v
-                                    exp_copy["frontmatter"] = fm_copy
-                                m_decl_copy["expect"] = exp_copy
-                            recheck_diags: list[str] = []
-                            t_file = specs_by_id[canon_t][0] if canon_t in specs_by_id else None
-                            recheck_ok = _evaluate_declarative_postcondition(
-                                m_decl_copy,
-                                canon_t,
-                                specs_by_id,
-                                {},
-                                target_file=t_file,
-                                diagnostics=recheck_diags,
-                            )
-                            if recheck_ok is True:
-                                waived = True
-                            elif recheck_diags:
-                                recheck_err = recheck_diags[0]
-                    if not waived:
-                        reason = recheck_err or fm_item.failure_reason or fm_item.details or fm_item.status
-                        unresolved_reasons.append((fm_item, reason))
-                if failed_muts and not unresolved_reasons:
-                    continue
-                err_bucket = validation_report.schema_errors.setdefault(df_rel, [])
-                if unresolved_reasons:
-                    for fm_item, reason in unresolved_reasons:
-                        err_bucket.append(
-                            f"Unfulfilled SpecDelta mutation [{fm_item.action} {fm_item.target}] in '{ver_rep.delta_id}': {ctx.remap_path(reason)}"
+
+    def _record_verified_targets(ver_rep: Any, decl_muts: list[dict[str, Any]], commit_idx: int) -> None:
+        if ver_rep is None:
+            return
+        for m_idx, vm in enumerate(ver_rep.mutations):
+            raw_t = str(decl_muts[m_idx].get("target") or vm.target) if m_idx < len(decl_muts) else str(vm.target)
+            canon_t = _canon_delta_target(raw_t).upper()
+            if canon_t:
+                verified_superseding_targets[canon_t] = max(verified_superseding_targets.get(canon_t, -1), commit_idx)
+                owner_up = child_to_owner.get(canon_t, "")
+                if owner_up:
+                    verified_superseding_targets[owner_up] = max(
+                        verified_superseding_targets.get(owner_up, -1), commit_idx
+                    )
+
+    try:
+        for idx_av in ordered_indices:
+            df_rel, delta_id_str, _new_dc_val, ok_ver, ver_msg, ver_rep, decl_muts = applied_verifications[idx_av]
+            unres = initial_unresolved[idx_av]
+            cur_commit_idx = apply_commits[idx_av][2] if idx_av in apply_commits else len(commit_order)
+
+            if unres == [] and (ok_ver or (ver_rep is not None and ver_rep.mutations)):
+                _record_verified_targets(ver_rep, decl_muts, cur_commit_idx)
+                continue
+
+            if (
+                unres
+                and ver_rep is not None
+                and idx_av in apply_commits
+                and range_base
+                and apply_commits[idx_av][0] != head_sha
+            ):
+                apply_sha, path_at_sha, apply_idx = apply_commits[idx_av]
+                superseded_indices: set[int] = set()
+                for m_idx, fm_item, _reason in unres:
+                    canon_t = _canon_delta_target(str(fm_item.target)).upper()
+                    owner_up = child_to_owner.get(canon_t, "")
+                    if verified_superseding_targets.get(canon_t, -1) > apply_idx or (
+                        owner_up and verified_superseding_targets.get(owner_up, -1) > apply_idx
+                    ):
+                        superseded_indices.add(m_idx)
+
+                if superseded_indices and ctx.git_root is not None:
+                    if apply_sha not in commit_snap_cache:
+                        commit_snap_cache[apply_sha] = _materialize_head_snapshot(
+                            ctx.git_root, ctx.repo_root, ctx.eidos_dir, ctx.eidos_rel_prefix, apply_sha
                         )
-                else:
-                    err_bucket.append(ctx.remap_path(ver_msg))
+                    snap_obj = commit_snap_cache[apply_sha]
+                    if snap_obj is not None:
+                        snap_root_ac = Path(snap_obj.name)
+                        snap_eidos_ac = snap_root_ac / ctx.eidos_rel_prefix
+                        rel_in_repo = path_at_sha
+                        if ctx.git_sub_prefix and rel_in_repo.startswith(f"{ctx.git_sub_prefix}/"):
+                            rel_in_repo = rel_in_repo[len(ctx.git_sub_prefix) + 1 :]
+                        snap_delta_path = snap_root_ac / rel_in_repo
+                        lookup_ac = str(snap_delta_path) if snap_delta_path.is_file() else delta_id_str
+                        _ok_ac, _msg_ac, rep_ac = verify_delta_mutations(
+                            snap_eidos_ac,
+                            lookup_ac,
+                            git_repo_root=ctx.git_root,
+                            snapshot_root=snap_root_ac,
+                            git_sub_prefix=ctx.git_sub_prefix,
+                            head_ref=apply_sha,
+                            base_ref=range_base,
+                        )
+                        if rep_ac is not None:
+                            snap_decl_muts: list[dict[str, Any]] = []
+                            if rep_ac.delta_file.is_file():
+                                with contextlib.suppress(OSError):
+                                    s_fm, _, _ = extract_frontmatter(rep_ac.delta_file.read_text(encoding="utf-8"))
+                                    if isinstance(s_fm, dict) and isinstance(s_fm.get("mutations"), list):
+                                        snap_decl_muts = [m for m in s_fm["mutations"] if isinstance(m, dict)]
+                            still_unres = [
+                                (m_idx, fm_item, reason)
+                                for m_idx, fm_item, reason in unres
+                                if not (
+                                    m_idx in superseded_indices
+                                    and m_idx < len(rep_ac.mutations)
+                                    and m_idx < len(snap_decl_muts)
+                                    and m_idx < len(decl_muts)
+                                    and snap_decl_muts[m_idx] == decl_muts[m_idx]
+                                    and rep_ac.mutations[m_idx].verified
+                                )
+                            ]
+                            unres = still_unres
+                            if not unres:
+                                _record_verified_targets(ver_rep, decl_muts, apply_idx)
+                                continue
+
+            err_bucket = validation_report.schema_errors.setdefault(df_rel, [])
+            if ver_rep is not None and unres:
+                for _m_idx, fm_item, reason in unres:
+                    err_bucket.append(
+                        f"Unfulfilled SpecDelta mutation [{fm_item.action} {fm_item.target}] in '{ver_rep.delta_id}': {ctx.remap_path(reason)}"
+                    )
             else:
-                err_bucket = validation_report.schema_errors.setdefault(df_rel, [])
                 err_bucket.append(ctx.remap_path(ver_msg))
             applied_delta_drift = True
+    finally:
+        for snap_obj in commit_snap_cache.values():
+            if snap_obj is not None:
+                with contextlib.suppress(OSError):
+                    snap_obj.cleanup()
+
     return applied_delta_drift
 
 

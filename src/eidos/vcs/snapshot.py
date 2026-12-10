@@ -540,6 +540,102 @@ def _remap_boundary_records(records: list[dict[str, Any]], remap_fn: Callable[[s
     return remapped
 
 
+def _resolve_range_commit_order(git_root: Path, base_ref: str, head_ref: str) -> tuple[str, dict[str, int]]:
+    """Return ``(head_sha, {commit_sha: chronological_index})`` for commits in ``base_ref..head_ref``."""
+    if not is_safe_git_ref(base_ref) or not is_safe_git_ref(head_ref):
+        return "", {}
+    try:
+        head_res = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", f"{head_ref}^{{commit}}"],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
+        if not head_sha:
+            return "", {}
+        rev_res = subprocess.run(
+            ["git", "rev-list", "--reverse", "--end-of-options", f"{base_ref}..{head_sha}"],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if rev_res.returncode != 0:
+            return head_sha, {}
+        order = {sha.strip(): idx for idx, sha in enumerate(rev_res.stdout.splitlines()) if sha.strip()}
+        return head_sha, order
+    except OSError:
+        return "", {}
+
+
+def _find_delta_apply_commit(
+    git_root: Path,
+    base_ref: str,
+    head_sha: str,
+    git_rel_path: str,
+    commit_order: dict[str, int],
+) -> tuple[str, str] | None:
+    """Find the earliest ``(commit_sha, path_at_commit)`` in ``base_ref..head_sha`` where a delta has ``status: applied``."""
+    if not git_rel_path or not commit_order:
+        return None
+    try:
+        log_res = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "--follow",
+                "--name-only",
+                "--format=COMMIT:%H",
+                "--end-of-options",
+                f"{base_ref}..{head_sha}",
+                "--",
+                git_rel_path,
+            ],
+            cwd=git_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if log_res.returncode != 0:
+            return None
+    except OSError:
+        return None
+
+    entries: list[tuple[str, str]] = []
+    cur_sha = ""
+    for line in log_res.stdout.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("COMMIT:"):
+            cur_sha = s[len("COMMIT:") :].strip()
+        elif cur_sha and cur_sha in commit_order:
+            entries.append((cur_sha, s))
+            cur_sha = ""
+    entries.sort(key=lambda item: commit_order[item[0]])
+
+    for sha, path_at_sha in entries:
+        try:
+            blob_res = subprocess.run(
+                ["git", "show", "--end-of-options", f"{sha}:{path_at_sha}"],
+                cwd=git_root,
+                capture_output=True,
+                check=False,
+            )
+            if blob_res.returncode != 0 or not blob_res.stdout:
+                continue
+            fm, _, _ = extract_frontmatter(blob_res.stdout.decode("utf-8", errors="replace"))
+            if isinstance(fm, dict) and str(fm.get("status") or "").strip().lower() == "applied":
+                return sha, path_at_sha
+        except OSError:
+            continue
+    return None
+
+
 @dataclass(frozen=True)
 class DriftEvalContext:
     """Immutable evaluation context binding isolated commit-snapshot or working-tree roots for drift stages."""

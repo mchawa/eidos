@@ -7055,3 +7055,327 @@ def test_filter_sibling_relocated_symbols_includes_child_components_not_other_co
         smap=smap,
         idx=_BrokenIdx(),
     ) == ["StorageEngine"]
+
+
+def test_stacked_applied_deltas_superseded_by_later_delta_verified_at_apply_commit(tmp_path: Path):
+    """Stacked applied SpecDeltas in a multi-commit range pass when superseded by a later verified delta AND verified at their apply commit, while failing closed on unfulfilled, unguarded, or retroactively tampered deltas."""
+    import os
+    import subprocess as sp
+
+    from eidos.vcs.snapshot import _find_delta_apply_commit, _resolve_range_commit_order
+
+    repo = tmp_path / "repo"
+    eidos_dir = repo / "eidos"
+    cnt_dir = eidos_dir / "architecture" / "containers"
+    cmp_dir = eidos_dir / "architecture" / "components"
+    cap_dir = eidos_dir / "domains" / "core" / "capabilities"
+    dlt_dir = eidos_dir / "deltas"
+    src_app = repo / "src" / "app"
+    tests_dir = repo / "tests"
+    for d in (cnt_dir, cmp_dir, cap_dir, dlt_dir, src_app, tests_dir):
+        d.mkdir(parents=True)
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "t@e.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "t@e.com",
+    }
+
+    def _git(*args: str) -> str:
+        res = sp.run(["git", *args], cwd=repo, env=git_env, check=True, capture_output=True, text=True)
+        return res.stdout.strip()
+
+    _git("init", "-b", "main")
+    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-STACK\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n= Arch\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n= Core Domain\n",
+        encoding="utf-8",
+    )
+    cnt_app = cnt_dir / "app.adoc"
+    cnt_app.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-APP\n"
+        "title: App\n"
+        "status: active\n"
+        "container_type: library\n"
+        "runtime: Python 3.12\n"
+        "source_path: src/app\n"
+        "---\n= App\n",
+        encoding="utf-8",
+    )
+    cmp_mod = cmp_dir / "mod.adoc"
+    cmp_mod.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-MOD\n"
+        "title: Mod\n"
+        "status: active\n"
+        "container: CNT-APP\n"
+        "source_path: src/app/old_mod.py\n"
+        "---\n= Mod\n\nInitial module.\n",
+        encoding="utf-8",
+    )
+    cap_core = cap_dir / "core.adoc"
+    cap_core.write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-CORE\n"
+        "title: Core Capability\n"
+        "domain: DOM-CORE\n"
+        "status: active\n"
+        'version: "1.0.0"\n'
+        "technical:\n"
+        "  containers: [CNT-APP]\n"
+        "  invariants: []\n"
+        "---\n= Core Capability\n",
+        encoding="utf-8",
+    )
+    inv_id = f"{'INV'}-MOD-RULE"
+    (src_app / "old_mod.py").write_text("def run_mod() -> int:\n    return 1\n", encoding="utf-8")
+    (tests_dir / "test_mod.py").write_text(
+        f"def test_mod_rule():\n    # {inv_id}\n    assert True\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "chore: baseline C0")
+    c0 = _git("rev-parse", "HEAD")
+
+    # C1: Apply DLT-2026-001 referencing flat old_mod.py on CMP-MOD + adding a new invariant on CAP-CORE
+    cmp_mod.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-MOD\n"
+        "title: Mod\n"
+        "status: active\n"
+        "container: CNT-APP\n"
+        "source_path: src/app/old_mod.py\n"
+        "---\n= Mod\n\nImplements `run_mod` in `old_mod.py`.\n",
+        encoding="utf-8",
+    )
+    cap_core.write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-CORE\n"
+        "title: Core Capability\n"
+        "domain: DOM-CORE\n"
+        "status: active\n"
+        'version: "1.1.0"\n'
+        "technical:\n"
+        "  containers: [CNT-APP]\n"
+        "  invariants:\n"
+        f"    - id: {inv_id}\n"
+        '      rule: "CMP-MOD keeps logic in old_mod.py."\n'
+        "      test_binding: tests/test_mod.py::test_mod_rule\n"
+        "---\n= Core Capability\n",
+        encoding="utf-8",
+    )
+    dlt1 = dlt_dir / "dlt-2026-001-add-old-mod-aaaa.adoc"
+    dlt1.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-001-ADD-OLD-MOD-AAAA\n"
+        'title: "Add old_mod behavior"\n'
+        "status: applied\n"
+        "intent:\n  kind: feature\n  motivation: Add old_mod rule.\n"
+        "mutations:\n"
+        "  - operation: modify\n"
+        "    target: CMP-MOD\n"
+        "    details: Document old_mod.py.\n"
+        "    expect:\n"
+        "      body:\n"
+        "        contains: ['old_mod.py']\n"
+        "  - operation: modify\n"
+        "    target: CAP-CORE\n"
+        "    details: Bump CAP-CORE version.\n"
+        "    expect:\n"
+        "      frontmatter:\n"
+        '        version: "1.1.0"\n'
+        "  - operation: add\n"
+        f"    target: {inv_id}\n"
+        "    details: Add test invariant.\n"
+        "    expect:\n"
+        "      frontmatter:\n"
+        '        rule: "old_mod.py"\n'
+        "---\n= SpecDelta: Add old_mod behavior\n",
+        encoding="utf-8",
+    )
+    (src_app / "old_mod.py").write_text("def run_mod(scale: int = 1) -> int:\n    return scale\n", encoding="utf-8")
+    _git("add", ".")
+    _git("commit", "-m", "feat: apply DLT-2026-001")
+    c1 = _git("rev-parse", "HEAD")
+
+    # C2: Apply DLT-2026-002 reorganizing old_mod.py -> pkg/mod.py, superseding CMP-MOD and CAP-CORE
+    (src_app / "pkg").mkdir()
+    _git("mv", "src/app/old_mod.py", "src/app/pkg/mod.py")
+    cmp_mod.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-MOD\n"
+        "title: Mod\n"
+        "status: active\n"
+        "container: CNT-APP\n"
+        "source_path: src/app/pkg/mod.py\n"
+        "---\n= Mod\n\nImplements `run_mod` in `pkg/mod.py`.\n",
+        encoding="utf-8",
+    )
+    cap_core.write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-CORE\n"
+        "title: Core Capability\n"
+        "domain: DOM-CORE\n"
+        "status: active\n"
+        'version: "1.1.1"\n'
+        "technical:\n"
+        "  containers: [CNT-APP]\n"
+        "  invariants:\n"
+        f"    - id: {inv_id}\n"
+        '      rule: "CMP-MOD keeps logic in pkg/mod.py."\n'
+        "      test_binding: tests/test_mod.py::test_mod_rule\n"
+        "---\n= Core Capability\n",
+        encoding="utf-8",
+    )
+    dlt2 = dlt_dir / "dlt-2026-002-reorg-pkg-bbbb.adoc"
+    dlt2.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-002-REORG-PKG-BBBB\n"
+        'title: "Reorganize mod into pkg"\n'
+        "status: applied\n"
+        "intent:\n  kind: enabler\n  motivation: Move into subpackage.\n"
+        "mutations:\n"
+        "  - operation: modify\n"
+        "    target: CMP-MOD\n"
+        "    details: Update CMP-MOD to pkg/mod.py.\n"
+        "    expect:\n"
+        "      body:\n"
+        "        contains: ['pkg/mod.py']\n"
+        "  - operation: modify\n"
+        "    target: CAP-CORE\n"
+        "    details: Update CAP-CORE invariant rule to pkg/mod.py.\n"
+        "    expect:\n"
+        "      frontmatter:\n"
+        '        version: "1.1.1"\n'
+        "      body:\n"
+        "        contains: ['Core Capability']\n"
+        "---\n= SpecDelta: Reorganize mod into pkg\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "refactor: apply DLT-2026-002")
+    c2 = _git("rev-parse", "HEAD")
+
+    # 1. Positive: stacked push C0..C2 passes cleanly because DLT-001 verified at C1 and was superseded by DLT-002 at C2
+    res_ok = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=c2)
+    assert res_ok.is_clean is True, res_ok.validation_errors
+    assert res_ok.drift_detected is False
+    assert res_ok.validation_errors == []
+
+    # 2. Negative (retroactive tampering): editing DLT-001 at C3 after supersession MUST fail closed
+    _git("checkout", "-b", "branch-tamper", c2)
+    dlt1.write_text(
+        dlt1.read_text(encoding="utf-8").replace("old_mod.py", "retroactive_bogus_token"),
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "chore: retroactively tamper DLT-001")
+    c3_tamper = _git("rev-parse", "HEAD")
+    res_tamper = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=c3_tamper)
+    assert res_tamper.is_clean is False
+    assert res_tamper.drift_detected is True
+    assert any("retroactive_bogus_token" in err for err in res_tamper.validation_errors)
+
+    # 3. Negative (unguarded silent revert): mutating CMP-MOD after C1 WITHOUT a superseding delta MUST fail closed
+    _git("checkout", "-b", "branch-unguarded", c1)
+    cmp_mod.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-MOD\n"
+        "title: Mod\n"
+        "status: active\n"
+        "container: CNT-APP\n"
+        "source_path: src/app/old_mod.py\n"
+        "---\n= Mod\n\nSilently dropped token.\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "chore: silently drop CMP-MOD token")
+    c2_revert = _git("rev-parse", "HEAD")
+    res_revert = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=c2_revert)
+    assert res_revert.is_clean is False
+    assert res_revert.drift_detected is True
+    assert any("old_mod.py" in err for err in res_revert.validation_errors)
+
+    # 4. Negative (unfulfilled at apply commit): DLT-003 unfulfilled at C1_bad MUST still fail even if DLT-004 touches CMP-MOD later
+    _git("checkout", "-b", "branch-unfulfilled", c0)
+    dlt_dir.mkdir(parents=True, exist_ok=True)
+    dlt3 = dlt_dir / "dlt-2026-003-unfulfilled-cccc.adoc"
+    dlt3.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-003-UNFULFILLED-CCCC\n"
+        'title: "Never fulfilled delta"\n'
+        "status: applied\n"
+        "intent:\n  kind: feature\n  motivation: Unfulfilled test.\n"
+        "mutations:\n"
+        "  - operation: modify\n"
+        "    target: CMP-MOD\n"
+        "    details: Claim never_written_token exists.\n"
+        "    expect:\n"
+        "      body:\n"
+        "        contains: ['never_written_token']\n"
+        "---\n= SpecDelta: Never fulfilled delta\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "feat: commit unfulfilled DLT-003")
+    cmp_mod.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-MOD\n"
+        "title: Mod\n"
+        "status: active\n"
+        "container: CNT-APP\n"
+        "source_path: src/app/old_mod.py\n"
+        "---\n= Mod\n\nUpdated by valid DLT-004.\n",
+        encoding="utf-8",
+    )
+    dlt4 = dlt_dir / "dlt-2026-004-valid-dddd.adoc"
+    dlt4.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-004-VALID-DDDD\n"
+        'title: "Valid later delta"\n'
+        "status: applied\n"
+        "intent:\n  kind: enabler\n  motivation: Valid update.\n"
+        "mutations:\n"
+        "  - operation: modify\n"
+        "    target: CMP-MOD\n"
+        "    details: Update CMP-MOD.\n"
+        "    expect:\n"
+        "      body:\n"
+        "        contains: ['valid DLT-004']\n"
+        "---\n= SpecDelta: Valid later delta\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "refactor: apply valid DLT-004")
+    c2_unfulfilled = _git("rev-parse", "HEAD")
+    res_unfulfilled = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=c0, head_ref=c2_unfulfilled)
+    assert res_unfulfilled.is_clean is False
+    assert res_unfulfilled.drift_detected is True
+    assert any("never_written_token" in err for err in res_unfulfilled.validation_errors)
+
+    # 5. Direct helper boundary guards in snapshot.py
+    assert _resolve_range_commit_order(repo, "--bad-ref", c2) == ("", {})
+    assert _resolve_range_commit_order(repo, c0, "nonexistent_ref_xyz") == ("", {})
+    head_sha, order = _resolve_range_commit_order(repo, c0, c2)
+    assert head_sha == c2 and len(order) == 2
+    assert _find_delta_apply_commit(repo, c0, head_sha, "", order) is None
+    assert _find_delta_apply_commit(repo, c0, head_sha, "eidos/deltas/nonexistent.adoc", order) is None
