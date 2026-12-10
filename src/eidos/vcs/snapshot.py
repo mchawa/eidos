@@ -604,10 +604,28 @@ def _find_delta_apply_commit(
     head_sha: str,
     git_rel_path: str,
     commit_order: dict[str, int],
+    *,
+    delta_id: str = "",
 ) -> tuple[str, str] | None:
-    """Find the earliest ``(commit_sha, path_at_commit)`` in ``base_ref..head_sha`` where a delta has ``status: applied``."""
+    """Find the earliest ``(commit_sha, path_at_commit)`` in ``base_ref..head_sha`` where this delta has ``status: applied``."""
     if not git_rel_path or not commit_order:
         return None
+
+    expected_id = (
+        delta_id.strip().upper() if delta_id and "/" not in delta_id and not delta_id.lower().endswith(".adoc") else ""
+    )
+    if not expected_id:
+        with contextlib.suppress(OSError):
+            head_blob = subprocess.run(
+                ["git", "show", "--end-of-options", f"{head_sha}:{git_rel_path}"],
+                cwd=git_root,
+                capture_output=True,
+                check=False,
+            )
+            if head_blob.returncode == 0 and head_blob.stdout:
+                h_fm, _, _ = extract_frontmatter(head_blob.stdout.decode("utf-8", errors="replace"))
+                if isinstance(h_fm, dict) and h_fm.get("id"):
+                    expected_id = str(h_fm["id"]).strip().upper()
 
     def _parse_log_entries(stdout_text: str) -> list[tuple[str, str]]:
         parsed: list[tuple[str, str]] = []
@@ -624,58 +642,33 @@ def _find_delta_apply_commit(
 
     entries_by_key: dict[tuple[str, str], None] = {}
     candidate_paths: list[str] = [git_rel_path]
-    # 1. Discover any rename history (e.g., delta archived into archive/) via `--follow`.
-    with contextlib.suppress(OSError):
-        follow_res = subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.quotePath=false",
-                "log",
-                "--follow",
-                "--name-only",
-                "--format=COMMIT:%H",
-                "--end-of-options",
-                f"{base_ref}..{head_sha}",
-                "--",
-                git_rel_path,
-            ],
-            cwd=git_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if follow_res.returncode == 0:
-            for sha, path_at_sha in _parse_log_entries(follow_res.stdout):
-                entries_by_key[(sha, path_at_sha)] = None
-                if path_at_sha not in candidate_paths:
-                    candidate_paths.append(path_at_sha)
-
-    # 2. Walk full DAG across all merge parents and merge-commit edits so Git `--follow` merge pruning never misses a branch.
-    with contextlib.suppress(OSError):
-        full_res = subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.quotePath=false",
-                "log",
-                "--full-history",
-                "-m",
-                "--name-only",
-                "--format=COMMIT:%H",
-                "--end-of-options",
-                f"{base_ref}..{head_sha}",
-                "--",
-                *candidate_paths,
-            ],
-            cwd=git_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if full_res.returncode == 0:
-            for sha, path_at_sha in _parse_log_entries(full_res.stdout):
-                entries_by_key[(sha, path_at_sha)] = None
+    # 1. `--follow` discovers rename paths (e.g., archive/); `--full-history -m` walks full DAG & merge edits.
+    for extra_flags, paths in ((["--follow"], [git_rel_path]), (["--full-history", "-m"], candidate_paths)):
+        with contextlib.suppress(OSError):
+            res = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "core.quotePath=false",
+                    "log",
+                    *extra_flags,
+                    "--name-only",
+                    "--format=COMMIT:%H",
+                    "--end-of-options",
+                    f"{base_ref}..{head_sha}",
+                    "--",
+                    *paths,
+                ],
+                cwd=git_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0:
+                for sha, path_at_sha in _parse_log_entries(res.stdout):
+                    entries_by_key[(sha, path_at_sha)] = None
+                    if path_at_sha not in candidate_paths:
+                        candidate_paths.append(path_at_sha)
 
     entries = sorted(entries_by_key.keys(), key=lambda item: commit_order[item[0]])
     for sha, path_at_sha in entries:
@@ -689,7 +682,11 @@ def _find_delta_apply_commit(
             if blob_res.returncode != 0 or not blob_res.stdout:
                 continue
             fm, _, _ = extract_frontmatter(blob_res.stdout.decode("utf-8", errors="replace"))
-            if isinstance(fm, dict) and str(fm.get("status") or "").strip().lower() == "applied":
+            if (
+                isinstance(fm, dict)
+                and str(fm.get("status") or "").strip().lower() == "applied"
+                and (not expected_id or str(fm.get("id") or "").strip().upper() == expected_id)
+            ):
                 return sha, path_at_sha
         except OSError:
             continue

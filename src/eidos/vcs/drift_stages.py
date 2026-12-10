@@ -751,9 +751,11 @@ def _verify_newly_applied_deltas(
     if any_unresolved and len(applied_verifications) > 1 and range_base and ctx.git_root is not None:
         head_sha, commit_order = _resolve_range_commit_order(ctx.git_root, range_base, ctx.head_ref)
         if len(commit_order) > 1 and head_sha:
-            for idx_av, (df_rel, _did, _ndc, _ok, _vmsg, _vr, _dm) in enumerate(applied_verifications):
+            for idx_av, (df_rel, delta_id_val, _ndc, _ok, _vmsg, _vr, _dm) in enumerate(applied_verifications):
                 git_rel = f"{ctx.git_sub_prefix}/{df_rel}" if ctx.git_sub_prefix else df_rel
-                found_ac = _find_delta_apply_commit(ctx.git_root, range_base, head_sha, git_rel, commit_order)
+                found_ac = _find_delta_apply_commit(
+                    ctx.git_root, range_base, head_sha, git_rel, commit_order, delta_id=delta_id_val
+                )
                 if found_ac is not None:
                     apply_commits[idx_av] = (found_ac[0], found_ac[1], commit_order[found_ac[0]])
 
