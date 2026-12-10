@@ -64,6 +64,7 @@ def extract_polyglot_constants_and_types(
         )
         sym.is_public = _evaluate_symbol_visibility(
             sym,
+            ast_node=target_node,
             py_dunder_all=py_dunder_all,
             ts_exports=ts_exports,
             class_is_public=class_is_public,

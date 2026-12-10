@@ -18,7 +18,6 @@ from eidos.core.index.ast_http_expr import (
 from eidos.core.index.ast_indexer import AstGrepIndexer, extract_test_file_cache_payload
 from eidos.core.index.ast_preprocess import (
     _extract_header_signature,
-    _skip_js_regex_literal,
     _strip_commented_out_code_blocks,
     _strip_leading_decorators_from_signature,
     blank_comments_outside_strings,
@@ -137,15 +136,14 @@ def test_bug_6_1_jsx_closing_tag_and_postfix_inc_dec_do_not_trigger_regex_mode()
     """Bug 6.1: `</div>` and `x++ / 2` must not match as regex literals and leak trailing comments."""
     idx = AstGrepIndexer()
 
-    # Direct unit checks on _skip_js_regex_literal
-    assert _skip_js_regex_literal("<div>hello</div>; // comment", 11) == -1
-    assert _skip_js_regex_literal("<>hi</>; // comment", 5) == -1
-    assert _skip_js_regex_literal("x++ / 2; // comment", 4) == -1
-    assert _skip_js_regex_literal("x-- / 2; // comment", 4) == -1
-    # Valid regexes must still match
-    assert _skip_js_regex_literal("const r = /foo/gi;", 10) == 17
-    assert _skip_js_regex_literal("a + /foo/.source.length", 4) == 9
-    assert _skip_js_regex_literal("a < /foo/.source.length", 4) == 9
+    # Behavioral checks via SgRoot-backed blank_comments_outside_strings
+    assert "comment" not in blank_comments_outside_strings("const el = <div>hello</div>; // comment\n", ".tsx")
+    assert "comment" not in blank_comments_outside_strings("const el = <>hi</>; // comment\n", ".tsx")
+    assert "comment" not in blank_comments_outside_strings("const r = x++ / 2; // comment\n", ".ts")
+    assert "comment" not in blank_comments_outside_strings("const r = x-- / 2; // comment\n", ".ts")
+    # Valid regexes containing comment-like sequences must be preserved
+    assert "/foo\\/\\/bar/gi" in blank_comments_outside_strings("const r = /foo\\/\\/bar/gi; // drop\n", ".ts")
+    assert "drop" not in blank_comments_outside_strings("const r = /foo\\/\\/bar/gi; // drop\n", ".ts")
 
     tsx_code = (
         "export function View() {\n"

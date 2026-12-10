@@ -14,26 +14,30 @@ from eidos.core.spec.parser import parse_spec_file
 
 MAX_DECOMPOSED_LOC = 1200
 
-DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "CMP-INCREMENTAL-SYNC-ENGINE": (
+DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "CMP-INCREMENTAL-SYNC-ENGINE",
         "eidos.core.index.sync",
         ("eidos.core.index.sync_dirty",),
     ),
-    "CMP-MEMORY-ENGINE": (
+    (
+        "CMP-MEMORY-ENGINE",
         "eidos.core.lifecycle.memory_engine",
         (
             "eidos.core.lifecycle.memory_format",
             "eidos.core.lifecycle.memory_overlaps",
         ),
     ),
-    "CMP-HTTP-TOPOLOGY-LINKER": (
+    (
+        "CMP-HTTP-TOPOLOGY-LINKER",
         "eidos.core.index.ast_http",
         (
             "eidos.core.index.ast_http_expr",
             "eidos.core.index.ast_http_frameworks",
         ),
     ),
-    "CMP-AST-SYMBOL-INDEXER": (
+    (
+        "CMP-AST-SYMBOL-INDEXER",
         "eidos.core.index.ast_indexer",
         (
             "eidos.core.index.ast_constants",
@@ -41,14 +45,25 @@ DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
             "eidos.core.index.ast_test_spans",
         ),
     ),
-    "CMP-SEMANTIC-EMBEDDING-ENGINE": (
+    (
+        "CMP-AST-SYMBOL-INDEXER",
+        "eidos.core.index.ast_preprocess",
+        (
+            "eidos.core.index.ast_lexers",
+            "eidos.core.index.ast_signatures",
+            "eidos.core.index.ast_visibility",
+        ),
+    ),
+    (
+        "CMP-SEMANTIC-EMBEDDING-ENGINE",
         "eidos.core.index.semantic",
         (
             "eidos.core.index.semantic_model",
             "eidos.core.index.semantic_sync",
         ),
     ),
-    "CMP-PROJECT-RESOLVER": (
+    (
+        "CMP-PROJECT-RESOLVER",
         "eidos.core.workspace.project",
         (
             "eidos.core.workspace.project_git",
@@ -57,13 +72,18 @@ DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
             "eidos.core.workspace.workspace_context",
         ),
     ),
-    "CMP-CONTRACT-PARITY-VALIDATOR": (
+    (
+        "CMP-CONTRACT-PARITY-VALIDATOR",
         "eidos.core.spec.source_contract_parity",
         (
             "eidos.core.spec.source_contract_rpc",
             "eidos.core.spec.source_contract_cli",
         ),
     ),
+)
+
+DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
+    cmp_id: (facade_mod, submods) for cmp_id, facade_mod, submods in DECOMPOSED_FACADE_GROUPS
 }
 
 # Canonical facade exports that must remain importable on the primary facade module.
@@ -233,6 +253,42 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_extract_rust_clap_arg_flags",
         ),
     },
+    "eidos.core.index.ast_preprocess": {
+        "eidos.core.index.ast_lexers": (
+            "blank_comments_outside_strings",
+            "_blank_cpp_export_macros",
+            "_blank_disabled_preproc_blocks",
+            "_extract_sfc_script_blocks",
+            "_strip_commented_out_code_blocks",
+            "_normalize_ext",
+        ),
+        "eidos.core.index.ast_signatures": (
+            "classify_python_module_constant_or_type",
+            "_extract_node_header_signature",
+            "_extract_header_signature",
+            "_parse_python_ast",
+            "_extract_python_dunder_all_from_source",
+            "_extract_python_docstring",
+            "_extract_static_str_collection",
+            "_extract_c_declarator_name",
+            "_extract_sg_node_name",
+            "_is_nested_callable_node",
+            "_strip_leading_decorators_from_signature",
+            "_extract_interface_member_summary",
+            "_C_CONTROL_KEYWORDS",
+        ),
+        "eidos.core.index.ast_visibility": (
+            "classify_rust_visibility",
+            "extract_ts_exported_bindings",
+            "is_rust_test_or_private_mod_item",
+            "_evaluate_symbol_visibility",
+            "_evaluate_boundary_export",
+            "_is_public_symbol",
+            "_is_component_surface_symbol",
+            "_is_boundary_export_symbol",
+            "_has_csharp_xunit_skip_attr",
+        ),
+    },
 }
 
 # Facade functions that intentionally wrap submodules to forward module-level monkeypatch hooks.
@@ -303,6 +359,21 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "extract_mcp_symbols_from_text",
         "extract_json_rpc_methods_from_text",
         "verify_polyglot_cli_contract",
+    ),
+    "eidos.core.index.ast_preprocess": (
+        "AST_LANGUAGE_MAP",
+        "CodeSymbol",
+        "TestFunctionBinding",
+        "SymbolReference",
+        "MAX_REFS_PER_FILE",
+        "blank_comments_outside_strings",
+        "matches_bound_test_symbol",
+        "collect_ast_non_comment_idents",
+        "is_valid_reference_name",
+        "classify_python_module_constant_or_type",
+        "classify_rust_visibility",
+        "extract_ts_exported_bindings",
+        "is_rust_test_or_private_mod_item",
     ),
 }
 
@@ -397,9 +468,10 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
     eidos_dir = repo_root / "eidos"
 
     all_decomposed_modules: list[str] = []
-    for facade_mod, submods in DECOMPOSED_GROUPS.values():
+    for _cmp_id, facade_mod, submods in DECOMPOSED_FACADE_GROUPS:
         all_decomposed_modules.append(facade_mod)
         all_decomposed_modules.extend(submods)
+    all_decomposed_modules = list(dict.fromkeys(all_decomposed_modules))
 
     # 1. Every decomposed facade and internal submodule exists on disk and stays strictly below 1,200 LOC.
     for mod_name in all_decomposed_modules:
@@ -420,7 +492,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
         entries = [sp] if isinstance(sp, str) else list(sp or [])
         comp_specs[cid] = {str(e).replace("\\", "/").strip("/") for e in entries}
 
-    for cmp_id, (facade_mod, submods) in DECOMPOSED_GROUPS.items():
+    for cmp_id, facade_mod, submods in DECOMPOSED_FACADE_GROUPS:
         declared_paths = comp_specs.get(cmp_id, set())
         for mod_name in (facade_mod, *submods):
             expected_rel = "src/" + mod_name.replace(".", "/") + ".py"
@@ -429,7 +501,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
             )
 
     # 3. Primary facade modules preserve 100% backwards-compatible re-exports (dynamic + explicit) without private __all__ leakage.
-    for facade_name, submods in DECOMPOSED_GROUPS.values():
+    for _cmp_id, facade_name, submods in DECOMPOSED_FACADE_GROUPS:
         facade_mod = importlib.import_module(facade_name)
         facade_all = getattr(facade_mod, "__all__", None)
         if facade_all is not None:
@@ -533,7 +605,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
     assert cycle is None, f"INV-DECOMPOSED-CORE-PIPELINE-FACADES: Circular import detected: {' -> '.join(cycle)}"
 
     # Submodules must never import back from their primary facade module.
-    for facade_mod, submods in DECOMPOSED_GROUPS.values():
+    for _cmp_id, facade_mod, submods in DECOMPOSED_FACADE_GROUPS:
         for submod in submods:
             assert facade_mod not in adj[submod], (
                 f"INV-DECOMPOSED-CORE-PIPELINE-FACADES: Submodule {submod} imports back from facade {facade_mod}"

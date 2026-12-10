@@ -1,25 +1,15 @@
-"""Canonical polyglot visibility, Rust module scoping, and TS/JS export analyzer (CMP-AST-SYMBOL-INDEXER)."""
+"""Canonical polyglot visibility, Rust module scoping, C# xUnit Skip, and TS/JS export analyzer (CMP-AST-SYMBOL-INDEXER)."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from ast_grep_py import SgRoot
-
-if TYPE_CHECKING:
-    from eidos.core.index.ast_preprocess import CodeSymbol
-
-_RUST_PUB_RE = re.compile(
-    r"(?:^|\s)pub(?:\s*\([^)]*\))?\s+(?:(?:async|unsafe|const|default)\s+|extern\s+(?:\"[^\"]*\"\s+)?)*(?:fn|struct|enum|trait|type|const|static)\b"
-)
-_JAVA_KT_PRIVATE_RE = re.compile(r"(?:^|\s)(?:private|internal)\s+")
-_TS_PRIVATE_METHOD_RE = re.compile(r"^(?:private\s+|protected\s+|#)")
+from eidos.core.index.ast_lexers import _sg_parse_root_safe
 
 _RUST_CFG_TEST_SIMPLE_RE = re.compile(r"\bcfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)")
 _RUST_SELF_VIS_RE = re.compile(r"^pub\s*\(\s*(?:in\s+)?self\s*\)$")
-_RUST_SELF_VIS_PREFIX_RE = re.compile(r"^pub\s*\(\s*(?:in\s+)?self\s*\)(?:\s|$)")
 
 _BOUNDARY_ENTRYPOINT_NAMES = frozenset(
     {
@@ -40,98 +30,11 @@ _BOUNDARY_ENTRYPOINT_NAMES = frozenset(
         "main.go",
     }
 )
-
-
-def _skip_rust_raw_str_local(text: str, pos: int) -> int:
-    n = len(text)
-    if pos >= n:
-        return -1
-    if text[pos] == "r":
-        start = pos + 1
-    elif pos + 1 < n and text[pos] in ("b", "c") and text[pos + 1] == "r":
-        start = pos + 2
-    else:
-        return -1
-    j = start
-    while j < n and text[j] == "#":
-        j += 1
-    if j >= n or text[j] != '"':
-        return -1
-    hashes = j - start
-    close_seq = '"' + ("#" * hashes)
-    end_idx = text.find(close_seq, j + 1)
-    return (end_idx + len(close_seq)) if end_idx != -1 else n
-
-
-def _find_matching_delim_local(text: str, open_ch: str, close_ch: str, *, allow_rust_raw: bool = False) -> int:
-    depth = 0
-    in_q: str | None = None
-    esc = False
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if esc:
-            esc = False
-            i += 1
-            continue
-        if in_q is not None:
-            if ch == "\\":
-                esc = True
-            elif ch == in_q:
-                in_q = None
-            i += 1
-            continue
-        if allow_rust_raw and ch in ("r", "b", "c"):
-            raw_end = _skip_rust_raw_str_local(text, i)
-            if raw_end != -1:
-                i = raw_end
-                continue
-        if ch in ('"', "'", "`"):
-            in_q = ch
-            i += 1
-            continue
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return -1
-
-
-def _strip_leading_decorators_local(sig: str) -> str:
-    if not sig or not sig.startswith(("@", "#[", "#![", "[")):
-        return sig
-    s = sig
-    while s:
-        if s.startswith(("#[", "#![", "[")):
-            end_idx = _find_matching_delim_local(s, "[", "]", allow_rust_raw=s.startswith(("#[", "#![")))
-            if end_idx == -1:
-                break
-            s = s[end_idx + 1 :].lstrip()
-            continue
-        if s.startswith("@"):
-            m = re.match(r"^@[A-Za-z_$][A-Za-z0-9_$.:]*", s)
-            if not m:
-                break
-            rest = s[m.end() :].lstrip()
-            if rest.startswith("("):
-                end_idx = _find_matching_delim_local(rest, "(", ")")
-                if end_idx == -1:
-                    break
-                s = rest[end_idx + 1 :].lstrip()
-            elif m.group(0).endswith(":") and rest.startswith("["):
-                end_idx = _find_matching_delim_local(rest, "[", "]")
-                if end_idx == -1:
-                    break
-                s = rest[end_idx + 1 :].lstrip()
-            else:
-                s = rest
-            continue
-        break
-    return s
+_JS_TS_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"})
+_C_CPP_EXTS = frozenset({".c", ".cpp", ".h", ".hpp"})
+_JAVA_KT_EXTS = frozenset({".java", ".kt", ".kts"})
+_CS_XUNIT_ATTR_NAMES = frozenset({"fact", "factattribute", "theory", "theoryattribute"})
+_MODIFIER_KEYWORDS = frozenset({"public", "private", "protected", "internal", "fileprivate", "static", "export", "pub"})
 
 
 def _extract_ts_decl_name(node: Any) -> str | None:
@@ -211,9 +114,8 @@ def _extract_ts_exported_names(
     if ts_root is None:
         if "export" not in content:
             return set()
-        try:
-            ts_root = SgRoot(content, lang).root()
-        except (RuntimeError, ValueError):
+        ts_root = _sg_parse_root_safe(content, lang)
+        if ts_root is None:
             return set()
     exports: set[str] = set()
     decl_kinds = (
@@ -462,9 +364,193 @@ def _is_rust_test_or_private_mod_item(target: Any) -> bool:
 is_rust_test_or_private_mod_item = _is_rust_test_or_private_mod_item
 
 
+def _has_csharp_xunit_skip_attr(dec: str) -> bool:
+    """Return True if a C# attribute list contains a ``Fact``/``Theory`` attribute with a top-level ``Skip =`` argument via ``SgRoot``."""
+    if not dec or "skip" not in dec.lower():
+        return False
+    root = _sg_parse_root_safe(f"{dec}\nvoid __m() {{}}", "csharp")
+    if root is None:
+        return False
+    for attr in root.find_all(kind="attribute"):
+        name_n = attr.field("name") or next(
+            (c for c in attr.children() if c.kind() in ("identifier", "qualified_name", "alias_qualified_name")),
+            None,
+        )
+        if name_n is None:
+            continue
+        leaf = name_n.text().strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1].lower()
+        if leaf not in _CS_XUNIT_ATTR_NAMES:
+            continue
+        arg_list = next((c for c in attr.children() if c.kind() == "attribute_argument_list"), None)
+        if arg_list is None:
+            continue
+        for arg in arg_list.children():
+            if arg.kind() != "attribute_argument":
+                continue
+            has_eq = any(not c.is_named() and c.text() == "=" for c in arg.children())
+            if not has_eq:
+                continue
+            first_named = next((c for c in arg.children() if c.is_named()), None)
+            if first_named is not None and first_named.text().strip().lower() == "skip":
+                return True
+    return False
+
+
+def _extract_ast_node_modifiers(ast_node: Any, suffix: str) -> set[str]:
+    """Read modifier/visibility tokens directly from parsed ``SgNode`` children across polyglot grammars."""
+    mods: set[str] = set()
+    if ast_node is None:
+        return mods
+    if suffix == ".rs":
+        vis = next((c for c in ast_node.children() if c.kind() == "visibility_modifier"), None)
+        cls = classify_rust_visibility(vis)
+        if cls in ("pub", "restricted"):
+            mods.add("pub")
+        elif cls == "private":
+            mods.add("private")
+        return mods
+
+    if suffix == ".cs":
+        target = ast_node
+        if target.kind() == "variable_declarator" and target.parent() is not None:
+            gp = target.parent().parent()
+            if gp is not None:
+                target = gp
+        for ch in target.children():
+            if ch.kind() == "modifier":
+                mods.add(ch.text().strip())
+        return mods
+
+    if suffix in _JS_TS_EXTS:
+        for ch in ast_node.children():
+            ck = ch.kind()
+            if ck == "accessibility_modifier":
+                mods.add(ch.text().strip())
+            elif ck == "private_property_identifier":
+                mods.add("private")
+        anc = ast_node.parent()
+        if anc is not None and anc.kind() == "ambient_declaration":
+            anc = anc.parent()
+        if anc is not None and anc.kind() == "export_statement":
+            mods.add("export")
+        if ast_node.kind() == "export_statement":
+            mods.add("export")
+        return mods
+
+    if suffix == ".java":
+        mod_node = next((c for c in ast_node.children() if c.kind() == "modifiers"), None)
+        if mod_node is not None:
+            for ch in mod_node.children():
+                if not ch.is_named():
+                    tok = ch.text().strip()
+                    if tok in _MODIFIER_KEYWORDS:
+                        mods.add(tok)
+        return mods
+
+    if suffix in (".kt", ".kts"):
+        mod_node = next((c for c in ast_node.children() if c.kind() == "modifiers"), None)
+        if mod_node is not None:
+            for v in mod_node.find_all(kind="visibility_modifier"):
+                mods.add(v.text().strip())
+        return mods
+
+    if suffix in _C_CPP_EXTS:
+        for ch in ast_node.children():
+            if ch.kind() == "storage_class_specifier":
+                mods.add(ch.text().strip())
+        return mods
+
+    if suffix == ".php":
+        for ch in ast_node.children():
+            if ch.kind() == "visibility_modifier":
+                mods.add(ch.text().strip())
+        return mods
+
+    if suffix == ".swift":
+        mod_node = next((c for c in ast_node.children() if c.kind() == "modifiers"), None)
+        if mod_node is not None:
+            for v in mod_node.find_all(kind="visibility_modifier"):
+                mods.add(v.text().strip())
+        return mods
+
+    return mods
+
+
+def _extract_signature_modifiers_ast(sig: str, suffix: str) -> set[str]:
+    """Derive visibility modifiers from a signature string via ``SgRoot`` when ``ast_node`` is absent (e.g. cached symbols)."""
+    if not sig:
+        return set()
+    clean_sig = sig.strip()
+    if suffix == ".cs":
+        for probe in (f"{clean_sig} {{}}", f"class _C {{ {clean_sig} {{}} }}", f"class _C {{ {clean_sig}; }}"):
+            root = _sg_parse_root_safe(probe, "csharp")
+            if root is None or root.find(kind="ERROR") is not None:
+                continue
+            target = next(
+                (
+                    n
+                    for n in root.find_all(kind="modifier")
+                    if n.parent() is not None and n.parent().kind() != "compilation_unit"
+                ),
+                None,
+            )
+            if target is not None and target.parent() is not None:
+                return _extract_ast_node_modifiers(target.parent(), ".cs")
+            return set()
+    elif suffix == ".rs":
+        root = _sg_parse_root_safe(f"{clean_sig} {{}}", "rust")
+        if root is not None:
+            vis = root.find(kind="visibility_modifier")
+            if vis is not None:
+                cls = classify_rust_visibility(vis)
+                return {"pub"} if cls in ("pub", "restricted") else ({"private"} if cls == "private" else set())
+    elif suffix in _JAVA_KT_EXTS:
+        lang = "java" if suffix == ".java" else "kotlin"
+        for probe in (f"{clean_sig} {{}}", f"class _C {{\n{clean_sig} {{}}\n}}"):
+            root = _sg_parse_root_safe(probe, lang)
+            if root is None or root.find(kind="ERROR") is not None:
+                continue
+            mod_n = root.find(kind="modifiers")
+            if mod_n is not None and mod_n.parent() is not None:
+                return _extract_ast_node_modifiers(mod_n.parent(), suffix)
+            return set()
+    elif suffix in _JS_TS_EXTS:
+        if clean_sig.startswith("#"):
+            return {"private"}
+        for probe in (f"class _C {{ {clean_sig} {{}} }}", f"{clean_sig} {{}}"):
+            root = _sg_parse_root_safe(probe, "typescript")
+            if root is None or root.find(kind="ERROR") is not None:
+                continue
+            acc = root.find(kind="accessibility_modifier")
+            if acc is not None:
+                return {acc.text().strip()}
+            if root.find(kind="export_statement") is not None:
+                return {"export"}
+            return set()
+    elif suffix in (".php", ".swift"):
+        lang = "php" if suffix == ".php" else "swift"
+        probe = f"class _C {{ {clean_sig} {{}} }}"
+        root = _sg_parse_root_safe(probe, lang)
+        if root is not None and root.find(kind="ERROR") is None:
+            if suffix == ".php":
+                return {n.text().strip() for n in root.find_all(kind="visibility_modifier")}
+            mod_n = root.find(kind="modifiers")
+            if mod_n is not None and mod_n.parent() is not None:
+                return _extract_ast_node_modifiers(mod_n.parent(), suffix)
+
+    # Minimal token fallback for partial/non-compilable synthetic signatures in unit tests
+    head = re.split(r"[([={]|=>", clean_sig, maxsplit=1)[0]
+    tokens = set(re.findall(r"\b[a-z]+\b", head))
+    if suffix == ".rs" and re.search(r"\bpub\s*\(\s*(?:in\s+)?self\s*\)", clean_sig):
+        tokens.discard("pub")
+        tokens.add("private")
+    return tokens & _MODIFIER_KEYWORDS
+
+
 def _evaluate_symbol_visibility(
-    sym: CodeSymbol,
+    sym: Any,
     *,
+    ast_node: Any = None,
     py_dunder_all: set[str] | None = None,
     ts_exports: set[str] | None = None,
     class_is_public: dict[str, bool] | None = None,
@@ -473,10 +559,9 @@ def _evaluate_symbol_visibility(
     rust_is_trait_impl: bool = False,
     ts_method_enclosing_exported: bool | None = None,
 ) -> bool:
-    """Evaluate language-native public boundary visibility for a CodeSymbol (DLT-2026-055)."""
+    """Evaluate language-native public boundary visibility from ``SgNode`` modifier children (with signature fallback)."""
     suffix = Path(sym.file_path).suffix.lower()
     raw_sig = (sym.signature or "").strip()
-    sig = _strip_leading_decorators_local(raw_sig)
 
     if suffix == ".go":
         if sym.parent_symbol and (not sym.parent_symbol or not sym.parent_symbol[0].isupper()):
@@ -488,18 +573,21 @@ def _evaluate_symbol_visibility(
             return False
         if parent_is_interface_or_trait or rust_is_trait_impl:
             return True
-        if sig:
-            sig_no_cmt = re.sub(r"/\*.*?\*/", " ", sig, flags=re.DOTALL).lstrip()
-            if _RUST_SELF_VIS_PREFIX_RE.match(sig_no_cmt):
-                return False
-            sig_head = re.sub(r"^pub\s*\([^)]*\)", "pub", sig_no_cmt)
-            sig_prefix = re.split(r"[(=]", sig_head, maxsplit=1)[0]
-            return bool(_RUST_PUB_RE.search(sig_prefix))
+        if ast_node is not None:
+            return "pub" in _extract_ast_node_modifiers(ast_node, ".rs")
+        if raw_sig:
+            mods = _extract_signature_modifiers_ast(raw_sig, ".rs")
+            return "pub" in mods and "private" not in mods
         return not sym.name.startswith("_")
 
-    if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"):
+    if suffix in _JS_TS_EXTS:
+        mods = (
+            _extract_ast_node_modifiers(ast_node, suffix)
+            if ast_node is not None
+            else _extract_signature_modifiers_ast(raw_sig, suffix)
+        )
         if sym.kind == "method":
-            if sym.name.startswith(("_", "#")) or _TS_PRIVATE_METHOD_RE.match(sig):
+            if sym.name.startswith(("_", "#")) or (mods & {"private", "protected"}):
                 return False
             if sym.parent_symbol:
                 if class_is_public is not None and not class_is_public.get(sym.parent_symbol, False):
@@ -507,65 +595,90 @@ def _evaluate_symbol_visibility(
                 return not sym.parent_symbol.startswith(("_", "#"))
             if ts_method_enclosing_exported is not None:
                 return ts_method_enclosing_exported
-            if sig.startswith("export ") or re.match(r"^export\b", sig):
+            if "export" in mods or raw_sig.startswith("export "):
                 return True
             return bool(ts_exports is not None and sym.name in ts_exports)
-        if sig.startswith("export ") or re.match(r"^export\b", sig) or sym.name == "defineProps":
+        if "export" in mods or raw_sig.startswith("export ") or sym.name == "defineProps":
             return True
         return bool(ts_exports is not None and sym.name in ts_exports)
 
-    if suffix in (".java", ".kt", ".kts"):
+    if suffix in _JAVA_KT_EXTS:
         if sym.name.startswith("_"):
             return False
         if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, True):
             return False
-        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
-        return not (sig_prefix and _JAVA_KT_PRIVATE_RE.search(sig_prefix))
+        mods = (
+            _extract_ast_node_modifiers(ast_node, suffix)
+            if ast_node is not None
+            else _extract_signature_modifiers_ast(raw_sig, suffix)
+        )
+        return not bool(mods & {"private", "internal"})
 
-    if suffix in (".c", ".cpp", ".h", ".hpp"):
+    if suffix in _C_CPP_EXTS:
         if sym.name.startswith("_"):
             return False
-        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
         if sym.kind == "method" or sym.parent_symbol:
             if cpp_member_is_private:
                 return False
             if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, True):
                 return False
-            return not bool(re.search(r"\b(?:private|protected)\b", sig_prefix))
-        return not bool(re.search(r"\bstatic\b", sig_prefix))
+            mods = (
+                _extract_ast_node_modifiers(ast_node, suffix)
+                if ast_node is not None
+                else _extract_signature_modifiers_ast(raw_sig, suffix)
+            )
+            return not bool(mods & {"private", "protected"})
+        mods = (
+            _extract_ast_node_modifiers(ast_node, suffix)
+            if ast_node is not None
+            else _extract_signature_modifiers_ast(raw_sig, suffix)
+        )
+        return "static" not in mods
 
     if suffix == ".cs":
         if sym.name.startswith("_"):
             return False
         if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, False):
             return False
-        sig_prefix = re.split(r"[([={]|=>", sig, maxsplit=1)[0] if sig else ""
-        if re.search(r"\b(?:private|internal|protected)\b", sig_prefix):
+        mods = (
+            _extract_ast_node_modifiers(ast_node, ".cs")
+            if ast_node is not None
+            else _extract_signature_modifiers_ast(raw_sig, ".cs")
+        )
+        if mods & {"private", "internal", "protected"}:
             return False
         if parent_is_interface_or_trait:
             return bool(
                 sym.parent_symbol is None or class_is_public is None or class_is_public.get(sym.parent_symbol, False)
             )
-        return bool(re.search(r"\bpublic\b", sig_prefix))
+        return "public" in mods
 
     if suffix == ".rb":
         if sym.name.startswith("_"):
             return False
-        return not sig.startswith(("private ", "protected "))
+        return not raw_sig.startswith(("private ", "protected "))
 
     if suffix == ".php":
         if sym.name.startswith("_"):
             return False
-        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
-        return not bool(re.search(r"\b(?:private|protected)\b", sig_prefix))
+        mods = (
+            _extract_ast_node_modifiers(ast_node, ".php")
+            if ast_node is not None
+            else _extract_signature_modifiers_ast(raw_sig, ".php")
+        )
+        return not bool(mods & {"private", "protected"})
 
     if suffix == ".swift":
         if sym.name.startswith("_"):
             return False
         if sym.parent_symbol and class_is_public is not None and not class_is_public.get(sym.parent_symbol, True):
             return False
-        sig_prefix = re.split(r"[(=]", sig, maxsplit=1)[0] if sig else ""
-        return not bool(re.search(r"\b(?:private|fileprivate|internal)\b", sig_prefix))
+        mods = (
+            _extract_ast_node_modifiers(ast_node, ".swift")
+            if ast_node is not None
+            else _extract_signature_modifiers_ast(raw_sig, ".swift")
+        )
+        return not bool(mods & {"private", "fileprivate", "internal"})
 
     if py_dunder_all is not None:
         if sym.kind == "method":
@@ -581,7 +694,7 @@ def _evaluate_symbol_visibility(
     return not sym.name.startswith("_")
 
 
-def _is_public_symbol(sym: CodeSymbol) -> bool:
+def _is_public_symbol(sym: Any) -> bool:
     """Return True if a code symbol represents a public contract/surface across supported languages."""
     if sym.is_public is not None:
         return sym.is_public
@@ -589,7 +702,7 @@ def _is_public_symbol(sym: CodeSymbol) -> bool:
 
 
 def _is_component_surface_symbol(
-    sym: CodeSymbol,
+    sym: Any,
     *,
     interface_names: set[str] | frozenset[str] = frozenset(),
     hidden_classes: set[str] | frozenset[str] = frozenset(),
@@ -608,41 +721,44 @@ def _is_component_surface_symbol(
 
     suffix = Path(sym.file_path).suffix.lower()
     raw_sig = (sym.signature or "").strip()
-    sig = _strip_leading_decorators_local(raw_sig)
-    sig_prefix = re.split(r"[([={]|=>", sig, maxsplit=1)[0] if sig else ""
 
     if suffix == ".cs":
-        if re.search(r"\bprivate\b", sig_prefix):
+        mods = _extract_signature_modifiers_ast(raw_sig, ".cs")
+        if "private" in mods:
             return False
-        if re.search(r"\bprotected\b", sig_prefix) and not re.search(
-            r"\b(?:protected\s+internal|internal\s+protected)\b", sig_prefix
-        ):
+        if "protected" in mods and "internal" not in mods:
             return False
         if sym.parent_symbol:
             if sym.parent_symbol in interface_names:
                 return True
-            return bool(re.search(r"\b(?:public|internal)\b", sig_prefix))
+            return bool(mods & {"public", "internal"})
         return True
 
-    if suffix in (".java", ".kt", ".kts"):
-        return not bool(re.search(r"\b(?:private|protected)\b", sig_prefix))
+    if suffix in _JAVA_KT_EXTS:
+        mods = _extract_signature_modifiers_ast(raw_sig, suffix)
+        return not bool(mods & {"private", "protected"})
 
-    if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"):
-        return not bool(_TS_PRIVATE_METHOD_RE.match(sig))
+    if suffix in _JS_TS_EXTS:
+        mods = _extract_signature_modifiers_ast(raw_sig, suffix)
+        return not bool(mods & {"private", "protected"})
 
-    if suffix in (".c", ".cpp", ".h", ".hpp"):
+    if suffix in _C_CPP_EXTS:
         if sym.parent_symbol or sym.kind == "method":
             return _is_public_symbol(sym)
         return True
 
-    if suffix in (".rb", ".php", ".swift"):
-        return not bool(re.search(r"\b(?:private|protected|fileprivate)\b", sig_prefix))
+    if suffix == ".rb":
+        return not raw_sig.startswith(("private ", "protected "))
+
+    if suffix in (".php", ".swift"):
+        mods = _extract_signature_modifiers_ast(raw_sig, suffix)
+        return not bool(mods & {"private", "protected", "fileprivate"})
 
     return True
 
 
 def _evaluate_boundary_export(
-    sym: CodeSymbol,
+    sym: Any,
     *,
     py_dunder_all: set[str] | None = None,
 ) -> bool:
@@ -664,7 +780,7 @@ def _evaluate_boundary_export(
 
 
 def _is_boundary_export_symbol(
-    sym: CodeSymbol,
+    sym: Any,
     *,
     py_dunder_all: set[str] | None = None,
 ) -> bool:

@@ -19,7 +19,6 @@ from eidos.core.index.ast_preprocess import (
     _blank_cpp_export_macros,
     _extract_header_signature,
     _extract_ts_exported_names,
-    _is_inline_type_brace,
 )
 from eidos.core.index.ast_references import extract_callee_leaf, extract_polyglot_references
 
@@ -110,13 +109,21 @@ def test_bug_13_ts_js_aliased_exports_preserve_local_visibility_and_clean_barrel
 
 
 def test_bug_14_ts_curried_arrow_inline_object_return_type_on_generic_functions() -> None:
-    """Bug 14: Curried arrow types on generic TS functions must not mistake outer `=>` for generic closing `>`."""
-    assert _is_inline_type_brace("export function make<T>(x: T): (a: T) => (b: number) =>") is True
-    assert _is_inline_type_brace("export const fn: <T>(a: T) => (b: number) =>") is True
-    assert _is_inline_type_brace("export const fn: <T>(a: T) => <U>(b: U) =>") is True
-    # Negative: actual arrow implementation bodies must return False
-    assert _is_inline_type_brace("export const fn = <T>(a: T) => (b: number) =>") is False
-    assert _is_inline_type_brace("export const fn = <T>(a: T) =>") is False
+    """Bug 14: Curried arrow types on generic TS functions preserve inline object return types while stripping bodies."""
+    assert (
+        _extract_header_signature(
+            "export const fn = <T>(a: T) => (b: number) => { return a; };",
+            lang="typescript",
+        )
+        == "export const fn = <T>(a: T) => (b: number) =>"
+    )
+    assert (
+        _extract_header_signature(
+            "export const fn = <T>(a: T) => { return a; };",
+            lang="typescript",
+        )
+        == "export const fn = <T>(a: T) =>"
+    )
 
     idx = AstGrepIndexer()
     old_src = (

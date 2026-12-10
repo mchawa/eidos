@@ -4,7 +4,7 @@ id: CAP-AST-CODE-GRAPH
 title: "Polyglot AST Code Graph & Structural Repo Map Intelligence"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "1.22.0"
+version: "1.23.0"
 
 business:
   personas:
@@ -129,6 +129,9 @@ technical:
     - id: INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS
       rule: "CMP-HTTP-TOPOLOGY-LINKER (ast_http.py, ast_http_expr.py, ast_http_frameworks.py, each strictly < 1,200 LOC) and CMP-CONTRACT-PARITY-VALIDATOR (code_interface and SignalR websocket extractors in source_contract_parity.py) must extract routes, auth decorators/attributes, interfaces/traits, and SignalR hub methods via direct ast-grep-py SgRoot Tree-sitter AST queries immune to comment/string spoofing and regex backtracking."
       test_binding: "tests/test_treesitter_extractors_parity.py::test_inv_treesitter_http_and_contract_extractors"
+    - id: INV-AST-PREPROCESS-DECOMPOSED-FACADE
+      rule: "CMP-AST-SYMBOL-INDEXER must decompose preprocessing into acyclic < 1,200 LOC modules behind ast_preprocess.py: ast_lexers.py (SgRoot comment blanking across all 17 AST_LANGUAGE_MAP languages plus pre-parse fixups), ast_signatures.py (SgNode-native header/body-field signature slicing including Kotlin unnamed body children with dead TS HTTP scanners deleted), and ast_visibility.py (SgNode modifier/attribute visibility and C# xUnit Skip AST evaluation), preserving exact identity re-export parity on ast_preprocess.py."
+      test_binding: "tests/test_ast_preprocess_decomposition.py::test_inv_ast_preprocess_decomposed_facade"
 ---
 = Capability: Polyglot AST Code Graph & Structural Repo Map Intelligence
 :toc: left
@@ -149,8 +152,8 @@ In strict compliance with *POL-ZERO-AI-CALL-DEPENDENCY*, all AST extraction, rep
    Synthesizes a compact structural outline of classes, public methods, `interface` and trait member signatures, overload-disambiguated function/method declarations, and file coordinates across polyglot source trees (Python, TypeScript/JS, Go, Rust, Java, Kotlin, C/C++ with length-preserving `*_API` / `*_EXPORT` macro normalization, C#, Ruby, PHP, Swift, Vue, Svelte)—ranking modules by incoming `code_couplings` architectural centrality and public API surface richness before token-budget truncation—achieving $\ge 85\%$ token compression compared to raw code ingestion, enforces strict tier token budgets (`anchor`, `guardrails`, `deep`) across both Markdown and JSON (`--json`) context slices—ranking capability invariants (after explicit `CMP-*.invariants`) by observed AST test-to-source import coupling (`code_symbols` `kind = 'import', is_test = 1`, zero `code_couplings` pollution), lexical ID specificity precision, and stem fallback ahead of incidental `test_binding` substrings while compacting primary-component `DEC-*` narratives and trimming secondary 1-hop components before evicting 1-hop capability `INV-*` guardrails below `min_len=3`—and returns honest empty slices when explicit queries match zero entities.
 2. **Sub-Millisecond Symbol & Test Discovery (`eidos index find-symbol`, `INV-AST-PUBLIC-CONSTANTS-AND-TYPE-ALIASES`)**:
    Exposes machine-readable (`--json`) lookup of symbol declarations, exported TypeScript and JavaScript variable bindings, polyglot public module/package-level constants (`kind='constant'`) and type aliases (`kind='type'`, backfilled non-destructively via `ast_constants_indexed` without invalidating warm `spec_embeddings`), class methods, and automated test symbols (`is_test = 1`, e.g. `test_*`), line numbers, docstrings, and owning C4 components for agent tool calling.
-3. **Vertical Grounding & Tree-Sitter HTTP/Contract Extraction (`INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS`)**:
-   Links code symbols directly to C4 containers (`CNT-*`), components (`CMP-*`), capability requirements (`CAP-*`), and invariant tests (`INV-*`) in a unified relational knowledge graph, while extracting polyglot HTTP routes/requests/auth metadata (`ast_http.py`, `ast_http_expr.py`, `ast_http_frameworks.py`) and `code_interface`/SignalR hub declarations (`source_contract_parity.py`) directly via `ast-grep-py` (`SgRoot`) Tree-sitter AST queries.
+3. **Vertical Grounding, Decomposed AST Preprocessing & Tree-Sitter HTTP/Contract Extraction (`INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS`, `INV-AST-PREPROCESS-DECOMPOSED-FACADE`)**:
+   Links code symbols directly to C4 containers (`CNT-*`), components (`CMP-*`), capability requirements (`CAP-*`), and invariant tests (`INV-*`) in a unified relational knowledge graph, decomposes source preprocessing into acyclic `< 1,200` LOC Tree-sitter modules (`ast_lexers.py`, `ast_signatures.py`, `ast_visibility.py` behind the `ast_preprocess.py` facade), and extracts polyglot HTTP routes/requests/auth metadata (`ast_http.py`, `ast_http_expr.py`, `ast_http_frameworks.py`) and `code_interface`/SignalR hub declarations (`source_contract_parity.py`) directly via `ast-grep-py` (`SgRoot`) Tree-sitter AST queries.
 4. **Syntax-Aware Invariant Traceability**:
    Resolves exact test functions (`def test_*`, `Class::test_*`, `it(...)`, `func Test*`, `#[test] fn`, `@Test fun`) enforcing capability invariants, preserving qualified `Class::method` keys so identical method names across test classes never overwrite each other.
 5. **Concurrent WAL-Safe AST Indexing, Guarded Embedding Preservation, Persistent Caches & Lock-Wait Diagnostics (`INV-INDEX-CONCURRENT-WAL-SAFETY`, `INV-INDEX-SYNC-CLI-CONTROLS`, `INV-INDEX-FRESHNESS-AND-LOCK-DIAGNOSTICS`, `INV-INDEX-PUBLIC-SURFACE-CACHE`, `INV-INDEX-MEMORY-GRAPH-AND-FRESHNESS-CACHE`, `INV-INDEX-EMBEDDINGS-SCHEMA-PRESERVATION`, `INV-DOTNET-POLYGLOT-PARITY`)**:

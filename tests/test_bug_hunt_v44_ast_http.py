@@ -21,7 +21,7 @@ from eidos.core.index.ast_preprocess import (
     _blank_cpp_export_macros,
     _extract_header_signature,
     _extract_ts_exported_names,
-    _looks_like_rust_lifetime_at,
+    blank_comments_outside_strings,
 )
 from eidos.core.index.ast_references import extract_polyglot_references
 
@@ -558,10 +558,10 @@ def test_bug_16_rust_cfg_test_and_private_mod_items_not_public_or_boundary() -> 
 
 def test_bug_17_rust_trait_default_method_with_lifetime_bounds_strips_body() -> None:
     """Bug 17: Rust trait default methods with lifetime bounds must not leak method bodies into trait signatures."""
-    assert _looks_like_rust_lifetime_at("fn decode<'a, T: 'a>(&'a self, x: &'a str)", 17) is True
-    assert _looks_like_rust_lifetime_at("{ msg: 'hello world' }", 7) is False
-    assert _looks_like_rust_lifetime_at("let c = 'a';", 8) is False
-    assert _looks_like_rust_lifetime_at("let c = '\\n';", 8) is False
+    assert "drop_c" not in blank_comments_outside_strings(
+        "fn decode<'a, T: 'a>(&'a self, x: &'a str) {} // drop_c\n", ".rs"
+    )
+    assert "'hello // keep'" in blank_comments_outside_strings("const o = { msg: 'hello // keep' }; // drop\n", ".ts")
 
     hdr = _extract_header_signature(
         "fn decode<'a, T: 'a>(&'a self, input: &'a str) -> &'a str {\n    let s = input.trim();\n    s\n}",
@@ -786,10 +786,8 @@ def test_bug_21_fastapi_app_level_global_dependencies_auth() -> None:
 
 def test_review_finding_1_rust_lifetime_heuristic_scoped_and_safe_for_non_rust_strings() -> None:
     """Finding 1: Non-Rust single-quoted strings after '+' or ',' are never misclassified as Rust lifetimes."""
-    assert _looks_like_rust_lifetime_at("title='Billing' + 'v2 ) API'", 18) is False
-    assert _looks_like_rust_lifetime_at("tags=['v1', 'admin ) x']", 12) is False
-    assert _looks_like_rust_lifetime_at("tags = ['a', 'hello { world']", 13) is False
-    assert _looks_like_rust_lifetime_at("fn decode<'a, T: 'a>(&'a self, x: &'a str)", 17) is True
+    assert "drop_py" not in blank_comments_outside_strings("title = 'Billing' + 'v2 ) API' # drop_py\n", ".py")
+    assert "'v2 ) API'" in blank_comments_outside_strings("title = 'Billing' + 'v2 ) API' # drop_py\n", ".py")
 
     hdr = _extract_header_signature(
         "export function format(tags = ['a', 'hello { world']): void {\n  const secret = 1;\n}",

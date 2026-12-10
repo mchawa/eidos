@@ -1,0 +1,103 @@
+---
+type: delta/mutation
+id: DLT-2026-214-DECOMPOSE-AST-PREPROCESS-INTO-1F05
+title: "Migrate ast_preprocess Scanners to Tree-Sitter and Decompose into Acyclic Submodules"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate the remaining fragile text/regex scanners inside src/eidos/core/index/ast_preprocess.py (2,759 LOC, 85 re.* calls) and complete its <1,200-LOC decomposition deferred by DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E: delete the 211 LOC of dead TS HTTP text scanners, replace char-by-char header scanning, 17-language comment blanking, and regex-based visibility re-parsing with ast-grep-py SgRoot AST node queries, restrict regexes strictly to pre-parse fixups and single-token/formatting patterns, and split ast_preprocess.py into acyclic <1,200-LOC modules (ast_lexers.py, ast_signatures.py, ast_visibility.py, and thin ast_preprocess.py facade) with 100% re-export parity."
+mutations:
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Add src/eidos/core/index/ast_lexers.py (SgRoot comment-node blanking across all 17 AST_LANGUAGE_MAP languages + pre-parse fixups and non-AST fallback) and src/eidos/core/index/ast_signatures.py (SgNode-native header/body-field signature slicing and Python/C/TS AST helpers, deleting dead TS HTTP text scanners) to source_path; upgrade ast_visibility.py to derive CodeSymbol.is_public/is_boundary_export from SgNode modifier/attribute children; keep ast_preprocess.py and ast_indexer.py strictly <1,200 LOC with acyclic imports and re-export parity; and record DEC-AST-PREPROCESS-SUBMODULE-DECOMPOSITION."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/ast_lexers.py"
+          - "src/eidos/core/index/ast_signatures.py"
+        decisions.id:
+          - "DEC-AST-PREPROCESS-SUBMODULE-DECOMPOSITION"
+      body:
+        contains:
+          - "ast_lexers.py"
+          - "ast_signatures.py"
+          - "SgRoot"
+          - "DEC-AST-PREPROCESS-SUBMODULE-DECOMPOSITION"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH from 1.22.0 (post DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E) to 1.23.0 and bind INV-AST-PREPROCESS-DECOMPOSED-FACADE."
+    expect:
+      frontmatter:
+        version: "1.23.0"
+        technical.invariants.id:
+          - "INV-AST-PREPROCESS-DECOMPOSED-FACADE"
+      body:
+        contains:
+          - "INV-AST-PREPROCESS-DECOMPOSED-FACADE"
+  - operation: add
+    target: INV-AST-PREPROCESS-DECOMPOSED-FACADE
+    details: "Bind INV-AST-PREPROCESS-DECOMPOSED-FACADE on CAP-AST-CODE-GRAPH to tests/test_ast_preprocess_decomposition.py::test_inv_ast_preprocess_decomposed_facade."
+    expect:
+      frontmatter:
+        rule: "ast_lexers.py"
+        test_binding: "tests/test_ast_preprocess_decomposition.py::test_inv_ast_preprocess_decomposed_facade"
+vcs:
+  branch: main
+  base_commit: aa5c30ba747c8e4bb818730abd2f393e581b0daa
+---
+= SpecDelta: Migrate `ast_preprocess` Scanners to Tree-Sitter and Decompose into Acyclic Submodules
+:toc: left
+
+== Problem Statement
+
+`src/eidos/core/index/ast_preprocess.py` currently spans **2,759 LOC** with **85** `re.*` calls and only 8 `SgRoot`/`SgNode` references. Even after `DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E` extracts ~577 LOC of visibility/export logic into `src/eidos/core/index/ast_visibility.py`, `ast_preprocess.py` remains **~2,180 LOC** and retains four avoidable classes of regex and character-by-character scanning:
+
+1. **Dead TS HTTP text scanners (~211 LOC)**: `_is_inside_ts_class_body`, `_is_valid_ts_type_annotation`, and `_extract_ts_assignment_lhs` are called solely by `ast_http_expr.py` (with zero external test imports) and become 100% dead code once `DLT-2026-212` migrates `ast_http_expr.py` to `SgRoot`.
+2. **Char-by-char header scanning over already-parsed `SgNode`s (~315 LOC)**: `ast_indexer.py` calls `_extract_header_signature(node.text(), lang=lang)`—throwing away the concrete `SgNode` tree it already parsed and re-scanning raw text with manual Rust-lifetime, JS-regex, C++-raw-string, and inline-type-brace heuristics (`_find_body_brace_outside_parens`, `_find_decl_body_brace`, `_is_inline_type_brace`).
+3. **Manual char-loop comment blanking for Tree-sitter-supported languages (~400 LOC)**: `blank_comments_outside_strings` and `_strip_commented_out_code_blocks` re-lex string literals, raw strings, digit separators, and Rust lifetimes char-by-char even for the 17 languages in `AST_LANGUAGE_MAP` where `SgRoot` already emits exact comment AST nodes (`comment`, `line_comment`, `block_comment`, `multiline_comment`).
+4. **Regex re-parsing of `CodeSymbol.signature` for visibility & test attributes (~280 LOC / 26 regexes)**: `_evaluate_symbol_visibility`, `_is_component_surface_symbol`, and `_has_csharp_xunit_skip_attr` re-parse compacted signature strings with regexes instead of reading `visibility_modifier` / `modifiers` / `accessibility_modifier` / `attribute` children from the parsed `SgNode` to populate `CodeSymbol.is_public` and `CodeSymbol.is_boundary_export` directly.
+
+== Sequencing Prerequisite
+
+This SpecDelta is explicitly sequenced **after** `DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E` (`CAP-AST-CODE-GRAPH` `1.21.0` -> `1.22.0` in `DLT-2026-212`, then `1.22.0` -> `1.23.0` here; both touch `CMP-AST-SYMBOL-INDEXER`). Apply `DLT-2026-212` and refresh this delta's `vcs.base_commit` to post-`DLT-2026-212` `main` before moving `DLT-2026-214` to `approved`. This delta has **zero** direct target conflicts with sibling follow-up `DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC` (`CMP-CONTRACT-PARITY-VALIDATOR` / `CAP-LIVING-SPEC-ENGINE`) and may execute in parallel with it once `DLT-2026-212` lands.
+
+== Proposed Specification Changes
+
+=== 1. Tree-Sitter Comment Blanking & Minimal Pre-Parse Leaf (`src/eidos/core/index/ast_lexers.py`)
+* Create `src/eidos/core/index/ast_lexers.py` (`< 1,200` LOC, leaf-level with zero imports from `ast_preprocess.py`, `ast_signatures.py`, or `ast_visibility.py`):
+  - **AST-backed comment blanking across all 17 `AST_LANGUAGE_MAP` languages**: Implement `blank_comments_outside_strings` and `_strip_commented_out_code_blocks` for supported extensions by walking `SgRoot` child nodes generically (`"comment" in node.kind()`, covering `comment`, `line_comment`, `block_comment`, and `multiline_comment` across all grammars without triggering grammar-specific invalid-kind errors) and blanking comment spans while preserving newlines and byte/line offsets. This eliminates Rust lifetime, C++ digit-separator, JS regex-literal, and C# verbatim/raw string lexer bugs across all 17 languages.
+  - **Explicitly retained non-AST lexers/regexes (only where Tree-sitter cannot run)**:
+    * Pre-parse fixups that must execute *before* `SgRoot(...)`: `_blank_cpp_export_macros` (C/C++ `FOO_API` macros), `_blank_disabled_preproc_blocks` (`#if 0` / `#if false` stacks), and `_extract_sfc_script_blocks` (Vue/Svelte `<script>` extraction).
+    * Compact generic fallback comment blanker strictly for non-Tree-sitter extensions (e.g., `.proto`, `.graphql`, `.sql`, `.prisma`, `.avdl`, unknown extensions).
+  - Retire fragile per-language manual string/lifetime scanners no longer needed once Tree-sitter handles supported languages (`_looks_like_rust_lifetime_at`, `_skip_cs_special_string`, `_skip_js_regex_literal`, `_skip_rust_raw_string`, `_skip_cpp_raw_string`, `_is_cpp_digit_separator`, `_scan_single_quoted_end`, `_scan_triple_quoted_end`, `_mask_string_literals_preserving_offsets`), migrating their direct unit tests in `tests/test_bug_hunt_v40_ast_spec_portal.py`, `tests/test_bug_hunt_v41_ast_http.py`, `tests/test_bug_hunt_v44_ast_http.py`, and `tests/test_dedup_wave2_index_vcs.py` to behavioral `blank_comments_outside_strings` / `_strip_commented_out_code_blocks` / `AstGrepIndexer.extract_symbols` tests.
+
+=== 2. `SgNode`-Native Signature Extraction & Dead-Scanner Removal (`src/eidos/core/index/ast_signatures.py`)
+* Create `src/eidos/core/index/ast_signatures.py` (`< 1,200` LOC, importing leaf utilities strictly from `ast_lexers.py`, never from `ast_preprocess.py` or `ast_visibility.py`):
+  - **Delete dead TS HTTP text scanners**: Remove `_is_inside_ts_class_body`, `_is_valid_ts_type_annotation`, and `_extract_ts_assignment_lhs` (~211 LOC; zero remaining callers once `DLT-2026-212` migrates `ast_http_expr.py` to `SgRoot`).
+  - **`SgNode`-native header/signature slicing**: Add `_extract_node_header_signature(node, *, lang="")` which slices `node.text()` directly up to `node.field("body")` (when present across Python, TS/JS, Go, Rust, Java, C#, C/C++, Ruby, PHP, Swift) or the grammar's unnamed direct body child kind (e.g., Kotlin `class_body` / `function_body` / `enum_class_body`, where `field("body")` is absent), compacting whitespace with single formatting regexes (`re.sub(r"\s+", " ", ...)`). Call `_extract_node_header_signature` from `ast_indexer.py` (keeping `ast_indexer.py` strictly `< 1,200` LOC) and back `_extract_header_signature(node_text, *, lang="")` with `SgRoot` parsing (falling back only for syntax-incomplete snippets) while retiring `_find_body_brace_outside_parens`, `_find_decl_body_brace`, and `_is_inline_type_brace` (migrating the direct `_is_inline_type_brace` unit test in `tests/test_bug_hunt_v43_ast_http.py` to behavioral signature extraction tests).
+  - Move AST helper functions (`_parse_python_ast`, `_extract_python_dunder_all_from_source`, `_extract_python_docstring`, `_extract_static_str_collection`, `classify_python_module_constant_or_type`, `_extract_c_declarator_name`, `_extract_sg_node_name`, `_is_nested_callable_node`, `_strip_leading_decorators_from_signature`, `_extract_interface_member_summary`, `_C_CONTROL_KEYWORDS`) into `ast_signatures.py`.
+
+=== 3. AST-Node Visibility Evaluation & Thin `< 1,200` LOC Facade (`ast_visibility.py`, `ast_preprocess.py`, `CMP-AST-SYMBOL-INDEXER`, `CAP-AST-CODE-GRAPH`)
+* Upgrade `src/eidos/core/index/ast_visibility.py` (created in `DLT-2026-212`, `< 1,200` LOC) to derive `CodeSymbol.is_public` and `CodeSymbol.is_boundary_export` directly from parsed `SgNode` modifier/visibility/attribute child nodes (and evaluate C# xUnit `Skip` attributes from C# `attribute_argument` AST nodes instead of regex string scrubbing), eliminating the ~26 signature-string regexes in `_evaluate_symbol_visibility`, `_is_component_surface_symbol`, and `_has_csharp_xunit_skip_attr` (retaining a minimal fallback only when tests instantiate `CodeSymbol` manually with `is_public=None`).
+* Keep `src/eidos/core/index/ast_preprocess.py` as a **~200–350 LOC** facade (`< 1,200` LOC) retaining core models (`CodeSymbol`, `TestFunctionBinding`, `SymbolReference`), single-token/language constants (`AST_LANGUAGE_MAP`, `MAX_REFS_PER_FILE`, `INVARIANT_PATTERN`, `POLICY_PATTERN`, `INV_OR_POL_TOKEN_RE`, `_REF_IDENT_RE`), small leaf utilities (`matches_bound_test_symbol`, `collect_ast_non_comment_idents`, `_collect_ast_non_comment_idents_optional`, `_extract_preceding_context`, `is_valid_reference_name`), and exact `f_val is s_val` re-exports of all live public and internal symbols from `ast_lexers.py`, `ast_signatures.py`, and `ast_visibility.py`.
+* Extend `tests/test_pipeline_facade_parity.py` to support multiple decomposed facade groups per component and register `(CMP-AST-SYMBOL-INDEXER, eidos.core.index.ast_preprocess, (ast_lexers, ast_signatures, ast_visibility))` alongside `FACADE_EXPORT_CONTRACTS` and `FACADE_PRIMARY_SURFACE`, enforcing `MAX_DECOMPOSED_LOC = 1200`, acyclic DAG (`ast_preprocess` -> `ast_visibility` / `ast_signatures` -> `ast_lexers`), exact object identity, and `source_path` parity.
+* Record `DEC-AST-PREPROCESS-SUBMODULE-DECOMPOSITION` on `CMP-AST-SYMBOL-INDEXER` (documenting the explicit boundary between Tree-sitter AST processing vs. pre-parse fixups/single-token regexes), bump `CAP-AST-CODE-GRAPH` from `1.22.0` to `1.23.0`, and bind `INV-AST-PREPROCESS-DECOMPOSED-FACADE` to `tests/test_ast_preprocess_decomposition.py::test_inv_ast_preprocess_decomposed_facade`.
+
+== Implementation Plan
+
+Execute after `DLT-2026-212-HARDEN-ARCHITECTURE-WITH-WORKSPACECONTEXT-346E` is applied (optionally in parallel with `DLT-2026-213-MIGRATE-TRPC-MCP-JSON-84BC`), keeping every test suite, `POL-STATEMENT-TEST-COVERAGE` (`>90.0%` per file), `eidos validate`, and `eidos drift` green at every step:
+
+1. **Phase 1 — Tree-Sitter Comment Blanking & Leaf Lexer Extraction (`ast_lexers.py`)**:
+   * Create `src/eidos/core/index/ast_lexers.py` (`< 1,200` LOC, zero imports from sibling `ast_*` modules) implementing `SgRoot` comment-node span blanking across all 17 `AST_LANGUAGE_MAP` languages plus pre-parse fixups (`_blank_cpp_export_macros`, `_blank_disabled_preproc_blocks`, `_extract_sfc_script_blocks`) and a compact non-AST fallback.
+   * Re-export live lexer symbols with exact identity from `src/eidos/core/index/ast_preprocess.py`, remove retired manual per-language string/lifetime char-scanners, and migrate direct unit tests of those retired helpers in `tests/test_bug_hunt_v40_ast_spec_portal.py`, `tests/test_bug_hunt_v41_ast_http.py`, `tests/test_bug_hunt_v44_ast_http.py`, and `tests/test_dedup_wave2_index_vcs.py` to behavioral tests.
+
+2. **Phase 2 — `SgNode`-Native Signatures, Dead-Scanner Deletion & AST Visibility (`ast_signatures.py`, `ast_visibility.py`)**:
+   * Create `src/eidos/core/index/ast_signatures.py` (`< 1,200` LOC, importing strictly from `ast_lexers.py`) with `_extract_node_header_signature` (handling both `node.field("body")` and Kotlin's unnamed body child kinds) and `SgRoot`-backed `_extract_header_signature`; wire `ast_indexer.py` to pass `SgNode` directly while keeping `ast_indexer.py` `< 1,200` LOC; delete dead `_is_inside_ts_class_body`, `_is_valid_ts_type_annotation`, `_extract_ts_assignment_lhs`, and retired brace scanners (migrating `_is_inline_type_brace` tests in `tests/test_bug_hunt_v43_ast_http.py`).
+   * Upgrade `src/eidos/core/index/ast_visibility.py` (`< 1,200` LOC) to populate `CodeSymbol.is_public`/`is_boundary_export` and C# xUnit `Skip` checks directly from `SgNode` modifier/attribute children, replacing signature-string regex re-parsing.
+   * Re-export all live symbols with exact identity from `src/eidos/core/index/ast_preprocess.py` (~200–350 LOC) and bump `_CODE_SYMBOL_CACHE_VERSION` in `src/eidos/core/index/storage.py` (body-only) if signature/visibility outputs change.
+
+3. **Phase 3 — Specs, Multi-Facade Parity, Invariant Binding & Verification Gate**:
+   * Update `eidos/architecture/components/ast-symbol-indexer.adoc` (`CMP-AST-SYMBOL-INDEXER` `source_path`, prose, and `DEC-AST-PREPROCESS-SUBMODULE-DECOMPOSITION`) and `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc` (`CAP-AST-CODE-GRAPH` `1.23.0` + `INV-AST-PREPROCESS-DECOMPOSED-FACADE`).
+   * Extend `tests/test_pipeline_facade_parity.py` to support multiple decomposed facade groups per component and register `(CMP-AST-SYMBOL-INDEXER, eidos.core.index.ast_preprocess, (ast_lexers, ast_signatures, ast_visibility))` alongside `FACADE_EXPORT_CONTRACTS` and `FACADE_PRIMARY_SURFACE`.
+   * Add `tests/test_ast_preprocess_decomposition.py::test_inv_ast_preprocess_decomposed_facade` verifying `SgRoot`-backed comment blanking & header slicing (including Kotlin body children, Rust lifetimes, C# raw strings, JS regex literals), AST-derived visibility, `< 1,200` LOC and acyclic DAG across all four modules, exact re-export parity, and Hypothesis property tests for crash-freedom and newline-count preservation.
+   * Verify via `pytest --cov=src/eidos`, `ruff`, `ty`, `eidos validate --json`, `eidos delta verify DLT-2026-214-DECOMPOSE-AST-PREPROCESS-INTO-1F05 --json`, `eidos delta apply DLT-2026-214-DECOMPOSE-AST-PREPROCESS-INTO-1F05`, `eidos delta audit --strict`, and `eidos drift --uncommitted --json`.

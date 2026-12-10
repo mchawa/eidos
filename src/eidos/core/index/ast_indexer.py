@@ -20,8 +20,8 @@ from eidos.core.index.ast_preprocess import (
     AST_LANGUAGE_MAP,
     _blank_cpp_export_macros,
     _extract_c_declarator_name,
-    _extract_header_signature,
     _extract_interface_member_summary,
+    _extract_node_header_signature,
     _extract_python_docstring,
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
@@ -169,43 +169,14 @@ class AstGrepIndexer(BaseAstIndexer):
         )
 
         def _node_header_sig(ast_node: Any, rng_obj: Any, *, body_node_override: Any = None) -> str:
-            s_ln = rng_obj.start.line
-            s_col = rng_obj.start.column
-            if parse_lines is not content_lines and s_ln < len(content_lines) and s_ln < len(parse_lines) and s_col > 0:
-                p_line = parse_lines[s_ln]
-                c_line = content_lines[s_ln]
-                scan_col = min(s_col, len(p_line), len(c_line))
-                while scan_col > 0 and p_line[scan_col - 1].isspace():
-                    scan_col -= 1
-                if c_line[scan_col:s_col].strip():
-                    while scan_col < s_col and c_line[scan_col].isspace():
-                        scan_col += 1
-                    s_col = scan_col
-            body_node = body_node_override if body_node_override is not None else ast_node.field("body")
-            if body_node is None and lang == "kotlin":
-                body_node = next(
-                    (c for c in ast_node.children() if c.kind() in ("function_body", "class_body")),
-                    None,
-                )
-            if body_node is not None:
-                b_start = body_node.range().start
-                b_ln = b_start.line
-                b_col = b_start.column
-                if s_ln == b_ln and s_ln < len(content_lines):
-                    return _extract_header_signature(content_lines[s_ln][s_col:b_col], lang=lang)
-                if b_ln > s_ln and s_ln < len(content_lines):
-                    first = content_lines[s_ln][s_col:]
-                    mid = content_lines[s_ln + 1 : min(b_ln, s_ln + 60)]
-                    last = [content_lines[b_ln][:b_col]] if b_ln < len(content_lines) and b_ln <= s_ln + 60 else []
-                    return _extract_header_signature("\n".join([first, *mid, *last]), lang=lang)
-            e_ln = rng_obj.end.line
-            if s_ln == e_ln and s_ln < len(content_lines):
-                return _extract_header_signature(content_lines[s_ln][s_col : rng_obj.end.column], lang=lang)
-            slice_lines = content_lines[s_ln : min(e_ln + 1, s_ln + 60)]
-            if not slice_lines:
-                return _extract_header_signature(ast_node.text(), lang=lang)
-            first = slice_lines[0][s_col:]
-            return _extract_header_signature("\n".join([first, *slice_lines[1:]]), lang=lang)
+            _ = rng_obj
+            return _extract_node_header_signature(
+                ast_node,
+                lang=lang,
+                content_lines=content_lines,
+                parse_lines=parse_lines,
+                body_node_override=body_node_override,
+            )
 
         all_fn_kinds = frozenset(
             {
@@ -383,6 +354,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     else:
                         sym.is_public = _evaluate_symbol_visibility(
                             sym,
+                            ast_node=m,
                             py_dunder_all=py_dunder_all,
                             ts_exports=ts_exports,
                             class_is_public=class_is_public,
@@ -665,6 +637,7 @@ class AstGrepIndexer(BaseAstIndexer):
                 else:
                     sym.is_public = _evaluate_symbol_visibility(
                         sym,
+                        ast_node=m,
                         py_dunder_all=py_dunder_all,
                         ts_exports=ts_exports,
                         class_is_public=class_is_public,
@@ -760,6 +733,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     )
                     sym.is_public = _evaluate_symbol_visibility(
                         sym,
+                        ast_node=stmt_node,
                         py_dunder_all=py_dunder_all,
                         ts_exports=ts_exports,
                         class_is_public=class_is_public,
@@ -851,6 +825,7 @@ class AstGrepIndexer(BaseAstIndexer):
                         )
                         sym.is_public = _evaluate_symbol_visibility(
                             sym,
+                            ast_node=target_node,
                             py_dunder_all=py_dunder_all,
                             ts_exports=ts_exports,
                             class_is_public=class_is_public,

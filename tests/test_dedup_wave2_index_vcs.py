@@ -26,7 +26,6 @@ from eidos.core.index.ast_http import (
 )
 from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.index.ast_preprocess import (
-    _skip_cs_special_string,
     _strip_commented_out_code_blocks,
     _strip_leading_decorators_from_signature,
     blank_comments_outside_strings,
@@ -813,8 +812,8 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
     assert "drop_py" not in blank_comments_outside_strings('x = """""" # drop_py\ny = 1\n', ".py")
     assert "drop_kt" not in blank_comments_outside_strings('val x = """""" // drop_kt\nval y = 1\n', ".kt")
     cs_empty6 = 'var a = """"""; // drop_cs6\nvar b = """""";\n'
-    assert _skip_cs_special_string(cs_empty6, 8) == 14
     assert "drop_cs6" not in blank_comments_outside_strings(cs_empty6, ".cs")
+    assert 'var b = """""";' in blank_comments_outside_strings(cs_empty6, ".cs")
 
     py_http_src = (
         'VER = "/api/v2"\n'

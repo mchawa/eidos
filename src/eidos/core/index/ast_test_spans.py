@@ -21,7 +21,6 @@ from eidos.core.index.ast_preprocess import (
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _has_csharp_xunit_skip_attr,
-    _skip_js_regex_literal,
     _strip_commented_out_code_blocks,
 )
 
@@ -626,7 +625,18 @@ _TS_SUITE_MODS = _TS_ACTIVE_MODS | frozenset({"shuffle"})
 _TS_ALL_MODS = _TS_SUITE_MODS | _TS_SKIP_MODS
 
 
-def _skip_js_template_literal(text: str, pos: int) -> int:
+def _build_js_regex_end_map(text: str) -> dict[int, int]:
+    """Map JS/TS regex literal start offsets to exclusive end offsets via ``SgRoot``."""
+    if "/" not in text:
+        return {}
+    try:
+        root = SgRoot(text, "tsx").root()
+    except (RuntimeError, ValueError):
+        return {}
+    return {rx.range().start.index: rx.range().end.index for rx in root.find_all(kind="regex")}
+
+
+def _skip_js_template_literal(text: str, pos: int, regex_ends: dict[int, int] | None = None) -> int:
     """Given ``text[pos] == '`'``, return index past matching closing backtick honoring nested ``${...}``."""
     n = len(text)
     if pos < 0 or pos >= n or text[pos] != "`":
@@ -663,7 +673,7 @@ def _skip_js_template_literal(text: str, pos: int) -> int:
                 end_blk = text.find("*/", i + 2)
                 i = n if end_blk == -1 else end_blk + 2
                 continue
-            rx_end = _skip_js_regex_literal(text, i)
+            rx_end = regex_ends.get(i, -1) if regex_ends is not None else -1
             if rx_end != -1:
                 i = rx_end
                 continue
@@ -695,7 +705,7 @@ def _skip_js_template_literal(text: str, pos: int) -> int:
     return n
 
 
-def _skip_js_balanced_parens(text: str, open_paren: int) -> int:
+def _skip_js_balanced_parens(text: str, open_paren: int, regex_ends: dict[int, int] | None = None) -> int:
     """Given ``text[open_paren] == '('``, return index past matching ``)`` honoring comments, strings, templates, and regexes."""
     n = len(text)
     if open_paren < 0 or open_paren >= n or text[open_paren] != "(":
@@ -714,7 +724,7 @@ def _skip_js_balanced_parens(text: str, open_paren: int) -> int:
                 end_blk = text.find("*/", i + 2)
                 i = n if end_blk == -1 else end_blk + 2
                 continue
-            rx_end = _skip_js_regex_literal(text, i)
+            rx_end = regex_ends.get(i, -1) if regex_ends is not None else -1
             if rx_end != -1:
                 i = rx_end
                 continue
@@ -731,7 +741,7 @@ def _skip_js_balanced_parens(text: str, open_paren: int) -> int:
                 i += 1
             continue
         if ch == "`":
-            i = _skip_js_template_literal(text, i)
+            i = _skip_js_template_literal(text, i, regex_ends)
             continue
         if ch == "(":
             depth += 1
@@ -909,6 +919,7 @@ def _rewind_ts_attached_comment_lines(text: str, line_start: int, min_pos: int) 
 def _collect_ts_span_titles(span: str) -> set[str]:
     """Collect string-literal test/suite titles inside a disabled JS/TS call span (comment/string/regex-aware)."""
     titles: set[str] = set()
+    regex_ends = _build_js_regex_end_map(span)
     n = len(span)
     pos = 0
     while pos < n:
@@ -923,7 +934,7 @@ def _collect_ts_span_titles(span: str) -> set[str]:
                 end_blk = span.find("*/", pos + 2)
                 pos = n if end_blk == -1 else end_blk + 2
                 continue
-            rx_end = _skip_js_regex_literal(span, pos)
+            rx_end = regex_ends.get(pos, -1)
             if rx_end != -1:
                 pos = rx_end
                 continue
@@ -933,7 +944,7 @@ def _collect_ts_span_titles(span: str) -> set[str]:
                 pos = parsed[1]
                 continue
         if ch == "`":
-            pos = _skip_js_template_literal(span, pos)
+            pos = _skip_js_template_literal(span, pos, regex_ends)
             continue
         if ch in ("t", "i", "d", "x", "f", "c", "s", "D"):
             head = _parse_ts_test_call_head(span, pos)
@@ -959,6 +970,7 @@ def scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
         return content, set(), set()
 
     n = len(content)
+    regex_ends = _build_js_regex_end_map(content)
     pos = 0
     last_emit = 0
     chunks: list[str] = []
@@ -979,7 +991,7 @@ def scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
                 end_blk = content.find("*/", pos + 2)
                 pos = n if end_blk == -1 else end_blk + 2
                 continue
-            rx_end = _skip_js_regex_literal(content, pos)
+            rx_end = regex_ends.get(pos, -1)
             if rx_end != -1:
                 pos = rx_end
                 continue
@@ -996,7 +1008,7 @@ def scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
                 pos += 1
             continue
         if ch == "`":
-            pos = _skip_js_template_literal(content, pos)
+            pos = _skip_js_template_literal(content, pos, regex_ends)
             continue
 
         if ch in ("t", "i", "d", "x", "f", "c", "s", "D"):
@@ -1010,7 +1022,7 @@ def scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
                         drop_start = _rewind_ts_attached_comment_lines(content, line_start, last_emit)
                     else:
                         drop_start = pos
-                    end_idx = _skip_js_balanced_parens(content, open_paren)
+                    end_idx = _skip_js_balanced_parens(content, open_paren, regex_ends)
                     all_titles.update(_collect_ts_span_titles(content[pos:end_idx]))
                     chunks.append(content[last_emit:drop_start])
                     last_emit = end_idx

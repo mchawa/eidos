@@ -16,8 +16,7 @@ from eidos.core.index.ast_http_expr import (
 from eidos.core.index.ast_indexer import AstGrepIndexer
 from eidos.core.index.ast_preprocess import (
     _extract_header_signature,
-    _looks_like_rust_lifetime_at,
-    _skip_rust_raw_string,
+    blank_comments_outside_strings,
 )
 from eidos.core.index.ast_references import extract_callee_leaf, extract_polyglot_references
 from eidos.core.index.ast_test_spans import iter_test_function_spans
@@ -326,13 +325,13 @@ def test_bug_4_8_ts_abstract_enum_vue_props_rust_raw_ts_regex_axios_and_refs() -
     rs_paths = {ep.path for ep in rs_eps}
     assert "/api/live" in rs_paths
     assert "/api/commented_out" not in rs_paths
-    assert _looks_like_rust_lifetime_at("&'a str", 1) is True
-    assert _looks_like_rust_lifetime_at("mut 'a", 4) is True
-    assert _looks_like_rust_lifetime_at("x: 'a", 3) is True
-    assert _looks_like_rust_lifetime_at(" 'a", 1) is True
-    assert _looks_like_rust_lifetime_at("'http://example.com'", 0) is False
-    assert _skip_rust_raw_string("", 0) == -1
-    assert _skip_rust_raw_string('br#"ok"#', 0) == 8
+    assert "drop_rs" not in blank_comments_outside_strings(
+        "fn f<'a>(s: &'a str) { let _ = br#\"ok // keep\"#; } // drop_rs\n", ".rs"
+    )
+    assert "ok // keep" in blank_comments_outside_strings(
+        "fn f<'a>(s: &'a str) { let _ = br#\"ok // keep\"#; } // drop_rs\n", ".rs"
+    )
+    assert "'http://example.com'" in blank_comments_outside_strings("const u = 'http://example.com'; // drop\n", ".ts")
     hdr = _extract_header_signature(
         "/* leading\n * multiline\n */\nexport function get(): { ok: boolean } {\n  return { ok: true };\n}"
     )
