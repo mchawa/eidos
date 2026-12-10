@@ -1,10 +1,12 @@
-"""Source-backed contract parity facade (code_interface, websocket, and decomposed RPC/CLI re-exports) (CMP-CONTRACT-PARITY-VALIDATOR)."""
+"""Source-backed contract parity facade (code_interface, websocket, and decomposed RPC/CLI re-exports)."""
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from ast_grep_py import SgRoot
 
@@ -30,6 +32,13 @@ from eidos.core.spec.contracts.source_rpc import (
 )
 from eidos.core.spec.contracts.source_rpc import (
     _extract_trpc_procedures_with_paths as _extract_trpc_procedures_with_paths,
+)
+from eidos.core.spec.contracts.source_rpc import (
+    _sg_lang_for_js_ts,
+    _sg_parse_rpc_root,
+    _ts_call_leaf_name,
+    _unquote_js_string_node,
+    _unwrap_ts_expr,
 )
 from eidos.core.spec.contracts.source_rpc import (
     extract_json_rpc_methods_from_text as extract_json_rpc_methods_from_text,
@@ -72,8 +81,8 @@ _CS_SIGNALR_LIFECYCLE = frozenset({"OnConnectedAsync", "OnDisconnectedAsync", "D
 _CS_PREPROC_ATTR_KINDS = frozenset(
     {"preproc_if_in_attribute_list", "preproc_elif_in_attribute_list", "preproc_else_in_attribute_list"}
 )
-_NEST_SUB_MSG_RE = re.compile(r"@SubscribeMessage\s*\(\s*[\"']([^\"']+)[\"']\s*\)")
-_SOCKET_IO_EVENT_RE = re.compile(r"\b(?:socket|io|ws|client|server)\.(?:on|emit)\s*\(\s*[\"']([^\"']+)[\"']")
+_WS_RECEIVER_NAMES = frozenset({"socket", "io", "ws", "client", "server"})
+_WS_EVENT_METHODS = frozenset({"on", "emit"})
 
 
 def _strip_c_comments(
@@ -775,6 +784,118 @@ def find_auth_contradictions(
     return mismatches
 
 
+def _first_named_arg(call_node: Any) -> Any | None:
+    """Return the first named argument node of an ``ast-grep`` call expression, or ``None``."""
+    args_node = call_node.field("arguments")
+    if args_node is None:
+        return None
+    return next((ch for ch in args_node.children() if ch.is_named()), None)
+
+
+def _sg_receiver_leaf(obj: Any, attr_kind: str, attr_field: str) -> str:
+    """Return the leaf identifier name of an ``identifier`` or member/attribute expression node."""
+    if obj is None:
+        return ""
+    if obj.kind() == "identifier":
+        return obj.text().strip()
+    if obj.kind() == attr_kind:
+        prop = obj.field(attr_field)
+        return prop.text().strip() if prop is not None else ""
+    return ""
+
+
+def _extract_js_ts_websocket_events_ast(raw_text: str, suffix: str) -> list[str]:
+    """Extract NestJS ``@SubscribeMessage`` and Socket.IO/WS ``on``/``emit`` events via Tree-sitter ``SgRoot``."""
+    root = _sg_parse_rpc_root(raw_text, _sg_lang_for_js_ts(suffix))
+    if root is None:
+        return []
+    events: list[str] = []
+
+    for dec in root.find_all(kind="decorator"):
+        call = next((ch for ch in dec.children() if ch.kind() == "call_expression"), None)
+        if call is None or _ts_call_leaf_name(call) != "SubscribeMessage":
+            continue
+        arg0 = _unwrap_ts_expr(_first_named_arg(call))
+        ev = _unquote_js_string_node(arg0)
+        if ev is not None and ev.strip():
+            events.append(ev.strip())
+
+    for call in root.find_all(kind="call_expression"):
+        fn = _unwrap_ts_expr(call.field("function"))
+        if fn is None or fn.kind() != "member_expression":
+            continue
+        prop = fn.field("property")
+        if prop is None or prop.text().strip() not in _WS_EVENT_METHODS:
+            continue
+        recv = _sg_receiver_leaf(_unwrap_ts_expr(fn.field("object")), "member_expression", "property")
+        if recv not in _WS_RECEIVER_NAMES:
+            continue
+        arg0 = _unwrap_ts_expr(_first_named_arg(call))
+        ev = _unquote_js_string_node(arg0)
+        if ev is not None:
+            cleaned = ev.strip()
+            if cleaned and cleaned.lower() not in _WS_LIFECYCLE_EVENTS:
+                events.append(cleaned)
+
+    return events
+
+
+def _extract_python_websocket_events_ast(raw_text: str) -> list[str]:
+    """Extract Python Socket.IO/WS ``on``/``emit`` events via stdlib ``ast`` with ``SgRoot`` error-recovery fallback."""
+    try:
+        tree = ast.parse(raw_text)
+    except (SyntaxError, ValueError):
+        tree = None
+
+    if tree is not None:
+        matches: list[tuple[int, int, str]] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if not isinstance(fn, ast.Attribute) or fn.attr not in _WS_EVENT_METHODS:
+                continue
+            recv = fn.value
+            recv_name = (
+                recv.id if isinstance(recv, ast.Name) else (recv.attr if isinstance(recv, ast.Attribute) else "")
+            )
+            if recv_name not in _WS_RECEIVER_NAMES:
+                continue
+            if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
+                continue
+            ev = node.args[0].value.strip()
+            if ev and ev.lower() not in _WS_LIFECYCLE_EVENTS:
+                matches.append((getattr(node, "lineno", 0), getattr(node, "col_offset", 0), ev))
+        matches.sort(key=lambda item: (item[0], item[1]))
+        return [ev for _ln, _col, ev in matches]
+
+    root = _sg_parse_rpc_root(raw_text, "python")
+    if root is None:
+        return []
+    events: list[str] = []
+    for call in root.find_all(kind="call"):
+        fn = call.field("function")
+        if fn is None or fn.kind() != "attribute":
+            continue
+        attr = fn.field("attribute")
+        if attr is None or attr.text().strip() not in _WS_EVENT_METHODS:
+            continue
+        if _sg_receiver_leaf(fn.field("object"), "attribute", "attribute") not in _WS_RECEIVER_NAMES:
+            continue
+        arg0 = _first_named_arg(call)
+        if arg0 is None or arg0.kind() != "string" or any(ch.kind() == "interpolation" for ch in arg0.children()):
+            continue
+        try:
+            val = ast.literal_eval(arg0.text().strip())
+        except (SyntaxError, ValueError):
+            continue
+        if isinstance(val, str):
+            ev = val.strip()
+            if ev and ev.lower() not in _WS_LIFECYCLE_EVENTS:
+                events.append(ev)
+    return events
+
+
 def verify_websocket_contract(
     doc: SpecDocument,
     spec_file: Path | list[Path],
@@ -800,19 +921,10 @@ def verify_websocket_contract(
             for mname, eff_auth in _extract_signalr_hub_methods_ast(raw_text):
                 defined_events.append(mname)
                 hub_method_auth[mname] = eff_auth
+        elif suffix == ".py":
+            defined_events.extend(_extract_python_websocket_events_ast(raw_text))
         else:
-            if suffix == ".py":
-                from eidos.core.index.ast.preprocess import blank_comments_outside_strings
-
-                text = blank_comments_outside_strings(raw_text, suffix)
-            else:
-                text = _strip_c_comments(raw_text)
-            for m_ns in _NEST_SUB_MSG_RE.finditer(text):
-                defined_events.append(m_ns.group(1).strip())
-            for m_io in _SOCKET_IO_EVENT_RE.finditer(text):
-                ev = m_io.group(1).strip()
-                if ev and ev.lower() not in _WS_LIFECYCLE_EVENTS:
-                    defined_events.append(ev)
+            defined_events.extend(_extract_js_ts_websocket_events_ast(raw_text, suffix))
 
     defined_events = list(dict.fromkeys(defined_events))
     if not defined_events:

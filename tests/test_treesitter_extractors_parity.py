@@ -336,3 +336,74 @@ def test_ast_http_expr_edge_cases_and_literal_unquoting() -> None:
     )
     js_reqs = {s.name for s in _extract_polyglot_http_requests(idx, Path("api.js"), js_src)}
     assert {"GET /v1/items", "POST /v2/orders", "GET /api/ping"} <= js_reqs
+
+
+def test_websocket_nestjs_socketio_python_ast_string_and_comment_immunity(tmp_path: Path) -> None:
+    """NestJS @SubscribeMessage and JS/TS/Python Socket.IO/WS extractors use AST/SgRoot and resist string/comment spoofing."""
+    from eidos.core.spec.contracts import source_parity
+
+    assert not hasattr(source_parity, "_NEST_SUB_MSG_RE")
+    assert not hasattr(source_parity, "_SOCKET_IO_EVENT_RE")
+
+    ts_ws = tmp_path / "gateway.ts"
+    ts_ws.write_text(
+        "@WebSocketGateway()\n"
+        "class ChatGateway {\n"
+        '  @SubscribeMessage("join_room" as const)\n'
+        "  handleJoin() {\n"
+        '    this.server.emit("room_joined", { ok: true });\n'
+        '    this.server.join("room_ignored");\n'
+        '    logger.emit("not_a_ws_receiver");\n'
+        "    socket.on(`typing_start`, () => {});\n"
+        "    socket.on(`dynamic_${id}`, () => {});\n"
+        '    socket.on("disconnect", () => {});\n'
+        "    const doc = \"@SubscribeMessage('fake_sub') socket.emit('fake_emit')\";\n"
+        '    // socket.on("commented_event", () => {});\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    empty_ts = tmp_path / "empty.ts"
+    empty_ts.write_text("", encoding="utf-8")
+    py_ws = tmp_path / "ws_handlers.py"
+    py_ws.write_text(
+        "def register(self, socket):\n"
+        '    self.socket.emit("order_created")\n'
+        "    socket.close()\n"
+        '    other.emit("ignored_receiver")\n'
+        '    ws.on("channel#1", lambda: None)\n'
+        '    ws.emit(f"dyn_{1}")\n'
+        '    socket.on("disconnect")\n'
+        "    fake = 'socket.emit(\"fake_in_string\")'\n"
+        '    # socket.emit("fake_in_comment")\n',
+        encoding="utf-8",
+    )
+    py_broken = tmp_path / "ws_partial.py"
+    py_broken.write_text(
+        "def broken(:\n"
+        "    plain_call()\n"
+        '    socket.join("ignored_method")\n'
+        '    other.emit("ignored_recv")\n'
+        "    socket.emit()\n"
+        '    self.server.emit("recovered_event")\n'
+        '    socket.emit(f"ignored_{x}")\n'
+        '    # socket.emit("commented_broken")\n',
+        encoding="utf-8",
+    )
+
+    doc = _make_contract_doc(
+        tmp_path,
+        "CTR-WS-AST",
+        "websocket",
+        str(tmp_path),
+        "= WebSocket Events\n\n== Events\n"
+        "* `join_room`\n"
+        "* `room_joined`\n"
+        "* `typing_start`\n"
+        "* `order_created`\n"
+        "* `channel#1`\n"
+        "* `recovered_event`\n",
+    )
+    rep = ValidationReport()
+    verify_websocket_contract(doc, [ts_ws, empty_ts, py_ws, py_broken], rep)
+    assert rep.broken_references == [], f"Unexpected WebSocket AST drift: {rep.broken_references}"
