@@ -424,74 +424,12 @@ def _extract_exploration_fields(
     return exit_criteria, refined_findings, recommendation
 
 
-def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
-    """Inspect and extract all living specifications into a structured portal payload."""
-    eidos_path, repo_root_resolved = _resolve_portal_roots(eidos_dir)
-    project = load_project(repo_root_resolved)
-    validator = SpecValidator()
-    report = validator.validate_directory(eidos_path)
-
-    specs: list[dict[str, Any]] = []
-    specs_by_type: dict[str, list[dict[str, Any]]] = {}
-
-    for doc in report.documents:
-        rel_path = _to_repo_rel_posix(doc.file_path, repo_root_resolved)
-        doc_fm = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
-        doc_body = doc.body
-        if doc.doc_type == "delta/mutation":
-            doc_status = str(doc_fm.get("status", "proposed")).strip().lower()
-            if doc_status in ("applied", "rejected"):
-                raw_intent = doc_fm.get("intent")
-                intent_dict = raw_intent if isinstance(raw_intent, dict) else {}
-                mot = str(intent_dict.get("motivation") or "").strip()
-                doc_body = (
-                    f"= SpecDelta: {doc.title or doc.doc_id}\n\n{mot}\n"
-                    if mot
-                    else f"= SpecDelta: {doc.title or doc.doc_id}\n"
-                )
-        item = {
-            "id": doc.doc_id,
-            "title": doc.title or doc.doc_id,
-            "type": doc.doc_type,
-            "schema": doc.schema_ref,
-            "path": rel_path,
-            "filename": doc.file_path.name,
-            "frontmatter": doc_fm,
-            "body": doc_body,
-            "is_valid": doc.is_valid,
-            "errors": doc.errors,
-        }
-        specs.append(item)
-        specs_by_type.setdefault(doc.doc_type, []).append(item)
-
-    # 1. System Overview & Architecture
-    arch_doc = next((s for s in specs if s["type"] == "tech/architecture"), None)
-    sys_doc = next((s for s in specs if s["type"] == "product/system"), None)
-
-    system_title = (
-        (sys_doc["frontmatter"].get("title") if sys_doc else None)
-        or (arch_doc["frontmatter"].get("title") if arch_doc else None)
-        or getattr(project, "system_title", None)
-        or "Living Architecture System"
-    )
-    system_id = (sys_doc["id"] if sys_doc else None) or getattr(project, "system_id", "SYS-001")
-
-    from eidos.core.index.graph.graph_index import get_architectural_index
-    from eidos.core.index.graph.traversal import compute_governance_health
-    from eidos.core.index.sync import build_spec_path_resolver
-
-    arch_idx = get_architectural_index(eidos_dir=eidos_path, repo_root=repo_root_resolved)
-    now_mono = time.monotonic()
-    if arch_idx._last_synced_check <= 0.0 or (now_mono - arch_idx._last_synced_check) >= 0.05:
-        pre_dv_row = arch_idx._get_connection().execute("PRAGMA data_version;").fetchone()
-        pre_dv = int(pre_dv_row[0]) if pre_dv_row else 0
-        dirty_state = arch_idx.is_dirty()
-        if dirty_state[0]:
-            arch_idx.sync(dirty_state=dirty_state, _pre_data_version=pre_dv)
-        arch_idx._last_synced_check = time.monotonic()
-    conn = arch_idx._get_connection()
-    _resolve_ref_id = build_spec_path_resolver(conn)
-
+def _build_portal_architecture_payload(
+    specs_by_type: dict[str, list[dict[str, Any]]],
+    conn: Any,
+    resolve_ref_id: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[str]]]:
+    """Assemble portal contracts, C4 containers/internal components, and domain-to-capability edges."""
     ast_consumes_by_comp: dict[str, list[str]] = {}
     ast_depends_by_cnt: dict[str, list[str]] = {}
     comp_to_cnt: dict[str, str] = {}
@@ -511,10 +449,8 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         elif rel == "realizes" and src.startswith("CAP-"):
             _add_unique(dom_to_caps.setdefault(dst, []), src)
 
-    # Contracts
-    raw_contracts = specs_by_type.get("tech/contract", [])
     contracts: list[dict[str, Any]] = []
-    for ct in raw_contracts:
+    for ct in specs_by_type.get("tech/contract", []):
         fm = ct["frontmatter"]
         ct_path = str(ct.get("path") or "") or None
         contracts.append(
@@ -523,22 +459,17 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
                 "title": ct["title"],
                 "protocol": fm.get("protocol", "cli_args"),
                 "custom_protocol": str(fm.get("custom_protocol")).strip() if fm.get("custom_protocol") else None,
-                "container": _resolve_ref_id(fm.get("container", "N/A"), source_file_path=ct_path) or "N/A",
+                "container": resolve_ref_id(fm.get("container", "N/A"), source_file_path=ct_path) or "N/A",
                 "specification_file": fm.get("specification_file", "N/A"),
                 "description": ct["body"],
             }
         )
 
-    # Components & Containers (C4 Level 2 Containers and Level 3 Components)
-    raw_containers = specs_by_type.get("tech/container", [])
-    raw_components = specs_by_type.get("tech/component", [])
-
-    # Index standalone components by their parent container ID
     components_by_container: dict[str, list[dict[str, Any]]] = {}
-    for pc in raw_components:
+    for pc in specs_by_type.get("tech/component", []):
         p_fm = pc.get("frontmatter", {})
         pc_path = str(pc.get("path") or "") or None
-        target_cnt = comp_to_cnt.get(pc["id"]) or _resolve_ref_id(p_fm.get("container", ""), source_file_path=pc_path)
+        target_cnt = comp_to_cnt.get(pc["id"]) or resolve_ref_id(p_fm.get("container", ""), source_file_path=pc_path)
         comp_resp = extract_asciidoc_section_summary(pc.get("body", ""), r"^Responsibility$")
         comp_item_dict = {
             "id": pc["id"],
@@ -547,7 +478,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "source_path": p_fm.get("source_path", ""),
             "file_path": pc.get("path", ""),
             "spec_path": pc.get("path", ""),
-            "domain": _resolve_ref_id(p_fm.get("domain", ""), source_file_path=pc_path) if p_fm.get("domain") else "",
+            "domain": resolve_ref_id(p_fm.get("domain", ""), source_file_path=pc_path) if p_fm.get("domain") else "",
             "dependencies": list(ast_consumes_by_comp.get(pc["id"], [])),
             "consumes_components": list(ast_consumes_by_comp.get(pc["id"], [])),
             "invariants": p_fm.get("invariants", []),
@@ -559,19 +490,15 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             components_by_container.setdefault(target_cnt, []).append(comp_item_dict)
 
     components: list[dict[str, Any]] = []
-    for c in raw_containers:
+    for c in specs_by_type.get("tech/container", []):
         fm = c["frontmatter"]
         c_path = str(c.get("path") or "") or None
         raw_src = fm.get("source_path", "N/A")
         src_path_str = ", ".join(str(p) for p in raw_src) if isinstance(raw_src, list) else str(raw_src)
-
-        # Extract container responsibility / summary from Architectural Boundary
         resp = (
             extract_asciidoc_section_summary(c.get("body", ""), r"^Architectural Boundary$")
             or f"Core architectural container for {c['id']}."
         )
-
-        # Internal components (standalone C4 Level 3 components mapped to container)
         doc_id = c["id"]
         internal_components = [dict(pc_dict) for pc_dict in components_by_container.get(doc_id, [])]
 
@@ -581,7 +508,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             for ck, cv in raw_ctrs.items():
                 if ck in ("provides", "consumes") and isinstance(cv, list):
                     norm_ctrs[ck] = [
-                        _resolve_ref_id(str(item), source_file_path=c_path) if isinstance(item, str) else item
+                        resolve_ref_id(str(item), source_file_path=c_path) if isinstance(item, str) else item
                         for item in cv
                     ]
                 else:
@@ -593,7 +520,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "container_type": fm.get("container_type", "library"),
             "runtime": fm.get("runtime", "N/A"),
             "source_path": src_path_str,
-            "domain": _resolve_ref_id(fm.get("domain", "N/A"), source_file_path=c_path) or "N/A",
+            "domain": resolve_ref_id(fm.get("domain", "N/A"), source_file_path=c_path) or "N/A",
             "responsibility": resp,
             "summary": resp,
             "internal_components": internal_components,
@@ -612,7 +539,23 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         comp_dict["tier_name"] = tier_name
         components.append(comp_dict)
 
-    # 2. Product Domains, Capabilities, Personas, Policies
+    return contracts, components, dom_to_caps
+
+
+def _build_portal_business_payload(
+    specs_by_type: dict[str, list[dict[str, Any]]],
+    dom_to_caps: dict[str, list[str]],
+    resolve_ref_id: Any,
+    arch_idx: Any,
+    specs: list[dict[str, Any]],
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Assemble portal domains, capabilities, personas, policies, and indexed invariants."""
     domains: list[dict[str, Any]] = []
     for s in specs_by_type.get("product/domain", []):
         d = dict(s["frontmatter"])
@@ -633,19 +576,19 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         c["id"] = str(c.get("id") or s.get("id") or "")
         s_path = str(s.get("path") or "") or None
         if isinstance(c.get("domain"), str) and c["domain"].strip():
-            c["domain"] = _resolve_ref_id(c["domain"], source_file_path=s_path) or c["domain"]
+            c["domain"] = resolve_ref_id(c["domain"], source_file_path=s_path) or c["domain"]
         if isinstance(c.get("business"), dict):
             biz = dict(c["business"])
             if isinstance(biz.get("policies"), list):
                 biz["policies"] = [
-                    (_resolve_ref_id(str(p_ref), source_file_path=s_path) or str(p_ref))
+                    (resolve_ref_id(str(p_ref), source_file_path=s_path) or str(p_ref))
                     if isinstance(p_ref, str)
                     else p_ref
                     for p_ref in biz["policies"]
                 ]
             if isinstance(biz.get("personas"), list):
                 biz["personas"] = [
-                    (_resolve_ref_id(str(per_ref), source_file_path=s_path) or str(per_ref))
+                    (resolve_ref_id(str(per_ref), source_file_path=s_path) or str(per_ref))
                     if isinstance(per_ref, str)
                     else per_ref
                     for per_ref in biz["personas"]
@@ -695,7 +638,6 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         pol["path"] = s.get("path", "")
         policies.append(pol)
 
-    # Invariants list (hydrated from indexed invariant entities in ArchitecturalIndex)
     spec_title_by_id: dict[str, str] = {
         str(s.get("id") or ""): str(s.get("title") or "") for s in specs if s.get("id") and s.get("title")
     }
@@ -724,7 +666,20 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             inv_entry["severity"] = inv_ent.get("severity") or "blocking"
         invariants.append(inv_entry)
 
-    # Embedded architectural decisions (DEC-*) across system, architecture, containers, domains, capabilities, and policies
+    return domains, capabilities, personas, policies, invariants
+
+
+def _collect_portal_decisions(
+    sys_doc: dict[str, Any] | None,
+    arch_doc: dict[str, Any] | None,
+    components: list[dict[str, Any]],
+    domains: list[dict[str, Any]],
+    capabilities: list[dict[str, Any]],
+    policies: list[dict[str, Any]],
+    personas: list[dict[str, Any]],
+    specs_by_type: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Collect deduplicated embedded architectural decisions (DEC-*) across all living specs."""
     all_decisions: list[dict[str, Any]] = []
     seen_dec_ids: set[str] = set()
 
@@ -754,11 +709,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     for dom in domains:
         _append_decisions(dom.get("decisions", []), dom.get("id", "DOM"), "domain")
     for cap in capabilities:
-        _append_decisions(
-            cap.get("decisions", []),
-            cap.get("id", "CAP"),
-            "capability",
-        )
+        _append_decisions(cap.get("decisions", []), cap.get("id", "CAP"), "capability")
     for pol in policies:
         _append_decisions(pol.get("decisions", []), pol.get("id", "POL"), "policy")
     for per in personas:
@@ -775,22 +726,17 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         for s in specs_by_type.get(spec_type, []):
             fm = s.get("frontmatter") or {}
             _append_decisions(fm.get("decisions", []), str(s.get("id") or ""), src_label)
+    return all_decisions
 
-    # 3. Multi-Design Systems, Tokens, UI Components, Clients, Flows, and Screens
-    design_data = _extract_design_systems(
-        eidos_path,
-        specs_by_type,
-        _resolve_ref_id,
-        conn=arch_idx._get_connection(),
-        repo_root=repo_root_resolved,
-    )
-    design_systems = design_data.get("systems", [])
-    screens = design_data.get("screens", [])
-    ui_components = design_data.get("ui_components", [])
-    clients = design_data.get("clients", [])
-    flows = design_data.get("flows", [])
 
-    # 4. SpecDeltas & Kanban status columns (computes delta affects and blast_radius via ArchitecturalIndex)
+def _build_portal_deltas_and_explorations(
+    specs_by_type: dict[str, list[dict[str, Any]]],
+    arch_idx: Any,
+    resolve_ref_id: Any,
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Assemble Kanban-grouped SpecDeltas with blast radius and product explorations."""
+    from eidos.core.lifecycle.delta_engine import normalize_delta_mutation
+
     deltas_by_status: dict[str, list[dict[str, Any]]] = {
         "proposed": [],
         "in_review": [],
@@ -798,9 +744,6 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         "applied": [],
         "rejected": [],
     }
-
-    from eidos.core.lifecycle.delta_engine import normalize_delta_mutation
-
     raw_deltas = specs_by_type.get("delta/mutation", [])
     for d in raw_deltas:
         fm = d["frontmatter"]
@@ -808,12 +751,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         raw_muts = fm.get("mutations", []) or []
         muts = [normalize_delta_mutation(m) if isinstance(m, dict) else m for m in raw_muts]
         d_path_norm = str(d.get("path", "")).replace("\\", "/")
-        is_archived_delta = "deltas/archive/" in d_path_norm
-        derived_affects, derived_blast_radius = arch_idx.compute_delta_impact(
-            mutations=muts,
-            sync=False,
-        )
-
+        derived_affects, derived_blast_radius = arch_idx.compute_delta_impact(mutations=muts, sync=False)
         raw_d_intent = fm.get("intent")
         d_intent = raw_d_intent if isinstance(raw_d_intent, dict) else {}
         delta_item = {
@@ -826,23 +764,17 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "affects": derived_affects,
             "blast_radius": derived_blast_radius,
             "vcs": fm.get("vcs"),
-            "is_archived": is_archived_delta,
+            "is_archived": "deltas/archive/" in d_path_norm,
             "body": d["body"],
             "path": d.get("path", ""),
         }
-        if status in deltas_by_status:
-            deltas_by_status[status].append(delta_item)
-        else:
-            deltas_by_status.setdefault(status, []).append(delta_item)
+        deltas_by_status.setdefault(status, []).append(delta_item)
 
-    # 5. Product Explorations & Spikes
-    raw_explorations = specs_by_type.get("product/exploration", [])
     explorations: list[dict[str, Any]] = []
-    for exp in raw_explorations:
+    for exp in specs_by_type.get("product/exploration", []):
         fm = exp["frontmatter"]
         raw_dec = fm.get("decision")
         decision_dict: dict[str, Any] = dict(raw_dec) if isinstance(raw_dec, dict) else {}
-
         exp_body = exp.get("body", "")
         hypothesis = _extract_exploration_summary(
             exp_body,
@@ -856,11 +788,9 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             r"\bFindings\b",
             "Findings",
         )
-
         outcome = decision_dict.get("outcome") or (
             fm.get("status") if fm.get("status") in ("adopted", "discarded", "pivoted") else ""
         )
-
         exp_rel_path = str(exp.get("path") or "")
         raw_res_deltas = decision_dict.get("resulting_deltas") or []
         if isinstance(raw_res_deltas, str):
@@ -871,18 +801,16 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             raw_delta_refs = []
         resulting_deltas: list[str] = []
         for raw_d in raw_delta_refs:
-            resolved_d = _resolve_ref_id(raw_d, source_file_path=exp_rel_path) or str(raw_d).strip()
+            resolved_d = resolve_ref_id(raw_d, source_file_path=exp_rel_path) or str(raw_d).strip()
             _add_unique(resulting_deltas, resolved_d)
-
         exit_criteria, findings, recommendation = _extract_exploration_fields(
             fm=fm,
-            body=exp.get("body", ""),
+            body=exp_body,
             decision_dict=decision_dict,
             outcome=str(outcome or ""),
             resulting_deltas=resulting_deltas,
             findings=findings,
         )
-
         if outcome:
             decision_dict["outcome"] = outcome
         if findings:
@@ -892,16 +820,13 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             decision_dict["recommendation"] = recommendation
         if resulting_deltas:
             decision_dict["resulting_deltas"] = resulting_deltas
-
         exp_path_norm = str(exp.get("path", "")).replace("\\", "/")
-        is_archived_exp = "explorations/archive/" in exp_path_norm
-
         explorations.append(
             {
                 "id": exp["id"],
                 "title": exp["title"],
                 "status": fm.get("status", "proposed"),
-                "is_archived": is_archived_exp,
+                "is_archived": "explorations/archive/" in exp_path_norm,
                 "hypothesis": hypothesis,
                 "exit_criteria": exit_criteria,
                 "findings": findings,
@@ -912,8 +837,16 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
                 "path": exp.get("path", ""),
             }
         )
+    return deltas_by_status, raw_deltas, explorations
 
-    # 5b. Team Operational Memory (agent/memory, MEM-*) — strictly non-blocking dedicated audit channel
+
+def _build_portal_memory_payload(
+    eidos_path: Path,
+    repo_root_resolved: Path,
+    specs_by_type: dict[str, list[dict[str, Any]]],
+    arch_idx: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Assemble team operational memory entries and non-blocking memory freshness/overlap audit."""
     raw_memories = specs_by_type.get("agent/memory", [])
     memories: list[dict[str, Any]] = []
     memory_audit: dict[str, Any] = {
@@ -932,70 +865,193 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         "duplicate_pairs": [],
         "spec_overlaps": [],
     }
-    if raw_memories:
-        import logging
+    if not raw_memories:
+        return memories, memory_audit
 
-        from eidos.core.lifecycle.memory import audit_memories, list_memories
+    import logging
 
-        try:
-            mem_body_by_id = {str(m.get("id") or ""): str(m.get("body") or "") for m in raw_memories if m.get("id")}
-            listed_memories = list_memories(eidos_path, include_archived=True, include_freshness=True)
-            for entry in listed_memories:
-                mid = str(entry.get("id") or "")
-                rel_p = _to_repo_rel_posix(entry.get("relative_path") or entry.get("path") or "", repo_root_resolved)
-                raw_targets = entry.get("targets")
-                targets = raw_targets if isinstance(raw_targets, dict) else {}
-                raw_ent = targets.get("entities")
-                raw_pth = targets.get("paths")
-                memories.append(
-                    {
-                        "id": mid,
-                        "title": str(entry.get("title") or mid),
-                        "category": str(entry.get("category") or "feedback"),
-                        "status": str(entry.get("status") or "active"),
-                        "summary": str(entry.get("summary") or ""),
-                        "targets": {
-                            "entities": [str(e) for e in raw_ent if isinstance(e, str)]
-                            if isinstance(raw_ent, list)
-                            else [],
-                            "paths": [str(p) for p in raw_pth if isinstance(p, str)]
-                            if isinstance(raw_pth, list)
-                            else [],
-                        },
-                        "verified_at": str(entry.get("verified_at") or ""),
-                        "verified_commit": entry.get("verified_commit"),
-                        "expires_at": entry.get("expires_at"),
-                        "promoted_to": entry.get("promoted_to"),
-                        "freshness": str(entry.get("freshness") or "fresh"),
-                        "freshness_reason": str(entry.get("freshness_reason") or ""),
-                        "is_archived": bool(entry.get("is_archived")),
-                        "path": rel_p,
-                        "relative_path": rel_p,
-                        "body": mem_body_by_id.get(mid, ""),
-                    }
-                )
-            raw_audit = audit_memories(
-                eidos_path,
-                check_overlaps=True,
-                use_semantic=False,
-                entries=listed_memories,
-                conn=arch_idx._get_connection(),
+    from eidos.core.lifecycle.memory import audit_memories, list_memories
+
+    try:
+        mem_body_by_id = {str(m.get("id") or ""): str(m.get("body") or "") for m in raw_memories if m.get("id")}
+        listed_memories = list_memories(eidos_path, include_archived=True, include_freshness=True)
+        for entry in listed_memories:
+            mid = str(entry.get("id") or "")
+            rel_p = _to_repo_rel_posix(entry.get("relative_path") or entry.get("path") or "", repo_root_resolved)
+            raw_targets = entry.get("targets")
+            targets = raw_targets if isinstance(raw_targets, dict) else {}
+            raw_ent = targets.get("entities")
+            raw_pth = targets.get("paths")
+            memories.append(
+                {
+                    "id": mid,
+                    "title": str(entry.get("title") or mid),
+                    "category": str(entry.get("category") or "feedback"),
+                    "status": str(entry.get("status") or "active"),
+                    "summary": str(entry.get("summary") or ""),
+                    "targets": {
+                        "entities": [str(e) for e in raw_ent if isinstance(e, str)]
+                        if isinstance(raw_ent, list)
+                        else [],
+                        "paths": [str(p) for p in raw_pth if isinstance(p, str)] if isinstance(raw_pth, list) else [],
+                    },
+                    "verified_at": str(entry.get("verified_at") or ""),
+                    "verified_commit": entry.get("verified_commit"),
+                    "expires_at": entry.get("expires_at"),
+                    "promoted_to": entry.get("promoted_to"),
+                    "freshness": str(entry.get("freshness") or "fresh"),
+                    "freshness_reason": str(entry.get("freshness_reason") or ""),
+                    "is_archived": bool(entry.get("is_archived")),
+                    "path": rel_p,
+                    "relative_path": rel_p,
+                    "body": mem_body_by_id.get(mid, ""),
+                }
             )
-            for list_key in ("stale_memories", "expired_memories", "unverifiable_memories"):
-                norm_items: list[dict[str, Any]] = []
-                for item in raw_audit.get(list_key) or []:
-                    if not isinstance(item, dict):
-                        continue
-                    item_copy = dict(item)
-                    if item_copy.get("relative_path"):
-                        item_copy["relative_path"] = _to_repo_rel_posix(item_copy["relative_path"], repo_root_resolved)
-                    norm_items.append(item_copy)
-                raw_audit[list_key] = norm_items
-            memory_audit = raw_audit
-        except Exception as exc:  # pragma: no cover - defensive portal isolation
-            logging.getLogger("eidos.portal").warning("Skipping malformed team memory audit in portal payload: %s", exc)
+        raw_audit = audit_memories(
+            eidos_path,
+            check_overlaps=True,
+            use_semantic=False,
+            entries=listed_memories,
+            conn=arch_idx._get_connection(),
+        )
+        for list_key in ("stale_memories", "expired_memories", "unverifiable_memories"):
+            norm_items: list[dict[str, Any]] = []
+            for item in raw_audit.get(list_key) or []:
+                if not isinstance(item, dict):
+                    continue
+                item_copy = dict(item)
+                if item_copy.get("relative_path"):
+                    item_copy["relative_path"] = _to_repo_rel_posix(item_copy["relative_path"], repo_root_resolved)
+                norm_items.append(item_copy)
+            raw_audit[list_key] = norm_items
+        memory_audit = raw_audit
+    except Exception as exc:  # pragma: no cover - defensive portal isolation
+        logging.getLogger("eidos.portal").warning("Skipping malformed team memory audit in portal payload: %s", exc)
+    return memories, memory_audit
 
-    # 6. Dynamic Mermaid Diagrams
+
+def _enrich_governance_health_titles(governance_health: dict[str, Any], components: list[dict[str, Any]]) -> None:
+    """Resolve human-readable entity/container titles onto governance_health hotspots and shadow boundary violations."""
+    entity_title_map: dict[str, str] = {}
+    for comp in components:
+        cid = str(comp.get("id") or "")
+        if cid:
+            entity_title_map[cid] = str(comp.get("title") or cid)
+        for ic in comp.get("internal_components", []):
+            icid = str(ic.get("id") or "")
+            if icid:
+                entity_title_map[icid] = str(ic.get("title") or icid)
+
+    for hs in governance_health.get("hotspots") or []:
+        if isinstance(hs, dict):
+            eid = str(hs.get("entity_id") or "")
+            cnt_id = str(hs.get("container_id") or "")
+            if eid and (not hs.get("title") or hs.get("title") == eid):
+                hs["title"] = entity_title_map.get(eid, eid)
+            if cnt_id and (not hs.get("container_title") or hs.get("container_title") == cnt_id):
+                hs["container_title"] = entity_title_map.get(cnt_id, cnt_id)
+
+    for sv in governance_health.get("shadow_boundary_violations") or []:
+        if isinstance(sv, dict):
+            ca = str(sv.get("container_a") or "")
+            cb = str(sv.get("container_b") or "")
+            if ca and (not sv.get("container_a_title") or sv.get("container_a_title") == ca):
+                sv["container_a_title"] = entity_title_map.get(ca, ca)
+            if cb and (not sv.get("container_b_title") or sv.get("container_b_title") == cb):
+                sv["container_b_title"] = entity_title_map.get(cb, cb)
+
+
+def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
+    """Inspect and extract all living specifications into a structured portal payload."""
+    eidos_path, repo_root_resolved = _resolve_portal_roots(eidos_dir)
+    project = load_project(repo_root_resolved)
+    validator = SpecValidator()
+    report = validator.validate_directory(eidos_path)
+
+    specs: list[dict[str, Any]] = []
+    specs_by_type: dict[str, list[dict[str, Any]]] = {}
+
+    for doc in report.documents:
+        rel_path = _to_repo_rel_posix(doc.file_path, repo_root_resolved)
+        doc_fm = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
+        doc_body = doc.body
+        if doc.doc_type == "delta/mutation":
+            doc_status = str(doc_fm.get("status", "proposed")).strip().lower()
+            if doc_status in ("applied", "rejected"):
+                raw_intent = doc_fm.get("intent")
+                intent_dict = raw_intent if isinstance(raw_intent, dict) else {}
+                mot = str(intent_dict.get("motivation") or "").strip()
+                doc_body = (
+                    f"= SpecDelta: {doc.title or doc.doc_id}\n\n{mot}\n"
+                    if mot
+                    else f"= SpecDelta: {doc.title or doc.doc_id}\n"
+                )
+        item = {
+            "id": doc.doc_id,
+            "title": doc.title or doc.doc_id,
+            "type": doc.doc_type,
+            "schema": doc.schema_ref,
+            "path": rel_path,
+            "filename": doc.file_path.name,
+            "frontmatter": doc_fm,
+            "body": doc_body,
+            "is_valid": doc.is_valid,
+            "errors": doc.errors,
+        }
+        specs.append(item)
+        specs_by_type.setdefault(doc.doc_type, []).append(item)
+
+    arch_doc = next((s for s in specs if s["type"] == "tech/architecture"), None)
+    sys_doc = next((s for s in specs if s["type"] == "product/system"), None)
+    system_title = (
+        (sys_doc["frontmatter"].get("title") if sys_doc else None)
+        or (arch_doc["frontmatter"].get("title") if arch_doc else None)
+        or getattr(project, "system_title", None)
+        or "Living Architecture System"
+    )
+    system_id = (sys_doc["id"] if sys_doc else None) or getattr(project, "system_id", "SYS-001")
+
+    from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.index.graph.traversal import compute_governance_health
+    from eidos.core.index.sync import build_spec_path_resolver
+
+    arch_idx = get_architectural_index(eidos_dir=eidos_path, repo_root=repo_root_resolved)
+    now_mono = time.monotonic()
+    if arch_idx._last_synced_check <= 0.0 or (now_mono - arch_idx._last_synced_check) >= 0.05:
+        pre_dv_row = arch_idx._get_connection().execute("PRAGMA data_version;").fetchone()
+        pre_dv = int(pre_dv_row[0]) if pre_dv_row else 0
+        dirty_state = arch_idx.is_dirty()
+        if dirty_state[0]:
+            arch_idx.sync(dirty_state=dirty_state, _pre_data_version=pre_dv)
+        arch_idx._last_synced_check = time.monotonic()
+    conn = arch_idx._get_connection()
+    resolve_ref_id = build_spec_path_resolver(conn)
+
+    contracts, components, dom_to_caps = _build_portal_architecture_payload(specs_by_type, conn, resolve_ref_id)
+    domains, capabilities, personas, policies, invariants = _build_portal_business_payload(
+        specs_by_type, dom_to_caps, resolve_ref_id, arch_idx, specs
+    )
+    all_decisions = _collect_portal_decisions(
+        sys_doc, arch_doc, components, domains, capabilities, policies, personas, specs_by_type
+    )
+    design_data = _extract_design_systems(
+        eidos_path,
+        specs_by_type,
+        resolve_ref_id,
+        conn=arch_idx._get_connection(),
+        repo_root=repo_root_resolved,
+    )
+    design_systems = design_data.get("systems", [])
+    screens = design_data.get("screens", [])
+    ui_components = design_data.get("ui_components", [])
+    clients = design_data.get("clients", [])
+    flows = design_data.get("flows", [])
+
+    deltas_by_status, raw_deltas, explorations = _build_portal_deltas_and_explorations(
+        specs_by_type, arch_idx, resolve_ref_id
+    )
+    memories, memory_audit = _build_portal_memory_payload(eidos_path, repo_root_resolved, specs_by_type, arch_idx)
+
     raw_arch_fm = arch_doc.get("frontmatter") if arch_doc else None
     arch_fm = raw_arch_fm if isinstance(raw_arch_fm, dict) else {}
     c4_ctx_raw = arch_fm.get("c4_context")
@@ -1010,9 +1066,9 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         contracts=contracts,
         personas=personas,
     )
-    c4_components_mermaid: dict[str, str] = {}
-    for comp in components:
-        c4_components_mermaid[comp["id"]] = _generate_c4_component_mermaid(comp, components, contracts=contracts)
+    c4_components_mermaid = {
+        comp["id"]: _generate_c4_component_mermaid(comp, components, contracts=contracts) for comp in components
+    }
 
     overview = {
         "system_id": system_id,
@@ -1051,7 +1107,6 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         ).fetchall()
     ]
     validation_summary = build_validation_summary(report, repo_root_resolved)
-
     governance_health = compute_governance_health(
         final_conn,
         repo_root=repo_root_resolved,
@@ -1059,34 +1114,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
         validation_report=report,
         hotspots_limit=0,
     )
-    # Ensure portal governance_health hotspots and shadow_boundary_violations carry resolved human titles
-    entity_title_map: dict[str, str] = {}
-    for comp in components:
-        cid = str(comp.get("id") or "")
-        if cid:
-            entity_title_map[cid] = str(comp.get("title") or cid)
-        for ic in comp.get("internal_components", []):
-            icid = str(ic.get("id") or "")
-            if icid:
-                entity_title_map[icid] = str(ic.get("title") or icid)
-
-    for hs in governance_health.get("hotspots") or []:
-        if isinstance(hs, dict):
-            eid = str(hs.get("entity_id") or "")
-            cnt_id = str(hs.get("container_id") or "")
-            if eid and (not hs.get("title") or hs.get("title") == eid):
-                hs["title"] = entity_title_map.get(eid, eid)
-            if cnt_id and (not hs.get("container_title") or hs.get("container_title") == cnt_id):
-                hs["container_title"] = entity_title_map.get(cnt_id, cnt_id)
-
-    for sv in governance_health.get("shadow_boundary_violations") or []:
-        if isinstance(sv, dict):
-            ca = str(sv.get("container_a") or "")
-            cb = str(sv.get("container_b") or "")
-            if ca and (not sv.get("container_a_title") or sv.get("container_a_title") == ca):
-                sv["container_a_title"] = entity_title_map.get(ca, ca)
-            if cb and (not sv.get("container_b_title") or sv.get("container_b_title") == cb):
-                sv["container_b_title"] = entity_title_map.get(cb, cb)
+    _enrich_governance_health_titles(governance_health, components)
 
     return {
         "overview": overview,

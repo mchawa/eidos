@@ -142,79 +142,50 @@ class AstGrepIndexer(BaseAstIndexer):
     def _extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, int, str]]:
         return extract_go_subtests(fn_node, lines)
 
-    def _extract_sg_symbols_from_block(
+    _SG_ALL_FN_KINDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "function_definition",
+            "function_declaration",
+            "function_signature",
+            "method_definition",
+            "method_signature",
+            "abstract_method_signature",
+            "protocol_function_declaration",
+            "function_item",
+            "function_signature_item",
+            "method_declaration",
+            "method_elem",
+            "method_spec",
+            "method",
+            "singleton_method",
+            "local_function_statement",
+        }
+    )
+
+    def _extract_sg_type_symbols(
         self,
-        rel_path: str,
-        content: str,
-        lang: str,
         *,
-        line_offset: int = 0,
-        sfc_lang: str | None = None,
-    ) -> list[CodeSymbol]:
-        parse_content = _blank_cpp_export_macros(content) if lang in ("c", "cpp") else content
-        try:
-            root = SgRoot(parse_content, lang)
-            node = root.root()
-        except (RuntimeError, ValueError):
-            return []
-
-        symbols: list[CodeSymbol] = []
-        content_lines = content.splitlines()
-        parse_lines = parse_content.splitlines() if parse_content is not content else content_lines
-        py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=node) if lang == "python" else None
-        ts_exports = (
-            _extract_ts_exported_names(content, ts_root=node, lang=lang)
-            if lang in ("typescript", "tsx", "javascript", "jsx")
-            else None
-        )
-
-        def _node_header_sig(ast_node: Any, rng_obj: Any, *, body_node_override: Any = None) -> str:
-            _ = rng_obj
-            return _extract_node_header_signature(
-                ast_node,
-                lang=lang,
-                content_lines=content_lines,
-                parse_lines=parse_lines,
-                body_node_override=body_node_override,
-            )
-
-        all_fn_kinds = frozenset(
-            {
-                "function_definition",
-                "function_declaration",
-                "function_signature",
-                "method_definition",
-                "method_signature",
-                "abstract_method_signature",
-                "protocol_function_declaration",
-                "function_item",
-                "function_signature_item",
-                "method_declaration",
-                "method_elem",
-                "method_spec",
-                "method",
-                "singleton_method",
-                "local_function_statement",
-            }
-        )
-
-        # 1. Classes, Structs & Interfaces
+        node: Any,
+        rel_path: str,
+        lang: str,
+        line_offset: int,
+        symbols: list[CodeSymbol],
+        node_header_sig: Any,
+        py_dunder_all: set[str] | None,
+        ts_exports: set[str] | None,
+    ) -> tuple[dict[str, Any], list[tuple[str, int, int]], dict[str, bool], set[str]]:
+        """Extract top-level classes, structs, enums, interfaces, and C# positional record parameters."""
+        ts_class_kinds = [
+            "class_declaration",
+            "abstract_class_declaration",
+            "enum_declaration",
+            "interface_declaration",
+            "type_alias_declaration",
+        ]
         class_kinds = {
             "python": ["class_definition"],
-            "typescript": [
-                "class_declaration",
-                "abstract_class_declaration",
-                "enum_declaration",
-                "interface_declaration",
-                "type_alias_declaration",
-            ],
-            "tsx": [
-                "class_declaration",
-                "abstract_class_declaration",
-                "enum_declaration",
-                "interface_declaration",
-                "type_alias_declaration",
-            ],
+            "typescript": ts_class_kinds,
+            "tsx": ts_class_kinds,
             "javascript": ["class_declaration"],
             "jsx": ["class_declaration"],
             "rust": ["struct_item", "enum_item", "trait_item"],
@@ -248,138 +219,127 @@ class AstGrepIndexer(BaseAstIndexer):
                 anc = m.parent()
                 nested_in_fn = False
                 while anc is not None:
-                    if anc.kind() in all_fn_kinds or (lang == "python" and anc.kind() == "class_definition"):
+                    if anc.kind() in self._SG_ALL_FN_KINDS or (lang == "python" and anc.kind() == "class_definition"):
                         nested_in_fn = True
                         break
                     anc = anc.parent()
                 if nested_in_fn:
                     continue
                 cname = self._node_name(m, lang)
-                if cname:
-                    rng = m.range()
-                    dec_start, dec_list = self._extract_decorator_info(m, lang)
-                    hdr_sig = _node_header_sig(m, rng)
-                    if ck == "type_spec":
-                        type_node = m.field("type")
-                        type_kind = type_node.kind() if type_node is not None else ""
-                        if "interface" in type_kind:
-                            kind_label = "interface"
-                        elif "struct" in type_kind:
-                            kind_label = "struct"
-                        else:
-                            kind_label = "class"
-                        sig = f"type {hdr_sig}"
-                    elif lang == "kotlin":
-                        is_iface = any(c.kind() == "interface" for c in m.children())
-                        kind_label = "interface" if is_iface else "class"
-                        sig = hdr_sig
-                    elif lang == "rust":
-                        if ck == "struct_item":
-                            kind_label = "struct"
-                        elif ck == "enum_item":
-                            kind_label = "enum"
-                        elif ck == "trait_item":
-                            kind_label = "interface"
-                        else:
-                            kind_label = "class"
-                        sig = hdr_sig
-                    elif lang in ("c", "cpp"):
-                        kind_label = (
-                            "struct" if ck == "struct_specifier" else ("enum" if ck == "enum_specifier" else "class")
-                        )
-                        sig = hdr_sig
-                    elif lang == "csharp":
-                        kind_label = (
-                            "interface"
-                            if ck == "interface_declaration"
-                            else (
-                                "struct"
-                                if ck == "struct_declaration"
-                                else ("enum" if ck == "enum_declaration" else "class")
-                            )
-                        )
-                        sig = hdr_sig
-                    elif lang == "php":
-                        kind_label = (
-                            "interface"
-                            if ck in ("interface_declaration", "trait_declaration")
-                            else ("enum" if ck == "enum_declaration" else "class")
-                        )
-                        sig = hdr_sig
-                    elif lang == "swift":
-                        if ck == "protocol_declaration":
-                            kind_label = "interface"
-                        elif any(c.kind() == "struct" for c in m.children()):
-                            kind_label = "struct"
-                        elif any(c.kind() == "enum" for c in m.children()):
-                            kind_label = "enum"
-                        else:
-                            kind_label = "class"
-                        sig = hdr_sig
-                    else:
-                        kind_label = (
-                            "interface"
-                            if ("interface" in ck or "type_alias" in ck)
-                            else ("enum" if "enum" in ck else "class")
-                        )
-                        sig = hdr_sig
-                    if kind_label == "interface" and ck != "type_alias_declaration":
-                        interface_or_trait_names.add(cname)
-                        sig = f"{sig}{_extract_interface_member_summary(m, ck, lang)}"
-                    if lang in ("typescript", "tsx", "javascript", "jsx"):
-                        parent = m.parent()
-                        if parent is not None and parent.kind() == "ambient_declaration":
-                            if not sig.startswith("declare "):
-                                sig = f"declare {sig}"
-                            parent = parent.parent()
-                        if parent is not None and parent.kind() == "export_statement" and not sig.startswith("export "):
-                            sig = f"export {sig}"
-                    if dec_list:
-                        missing_decos = [d for d in dec_list if not sig.startswith(d) and d not in sig]
-                        if missing_decos:
-                            sig = f"{' '.join(missing_decos)} {sig}"
-                    doc = _extract_python_docstring(m) if lang == "python" else None
-                    sym = CodeSymbol(
-                        name=cname,
-                        kind=kind_label,
-                        file_path=rel_path,
-                        line_start=dec_start + line_offset,
-                        line_end=rng.end.line + 1 + line_offset,
-                        docstring=doc,
-                        signature=sig,
+                if not cname:
+                    continue
+                rng = m.range()
+                dec_start, dec_list = self._extract_decorator_info(m, lang)
+                hdr_sig = node_header_sig(m, rng)
+                if ck == "type_spec":
+                    type_node = m.field("type")
+                    type_kind = type_node.kind() if type_node is not None else ""
+                    kind_label = (
+                        "interface" if "interface" in type_kind else ("struct" if "struct" in type_kind else "class")
                     )
-                    if lang == "rust" and _is_rust_test_or_private_mod_item(m):
-                        sym.is_public = False
-                        sym.is_boundary_export = False
+                    sig = f"type {hdr_sig}"
+                elif lang == "kotlin":
+                    kind_label = "interface" if any(c.kind() == "interface" for c in m.children()) else "class"
+                    sig = hdr_sig
+                elif lang == "rust":
+                    kind_label = {"struct_item": "struct", "enum_item": "enum", "trait_item": "interface"}.get(
+                        ck, "class"
+                    )
+                    sig = hdr_sig
+                elif lang in ("c", "cpp"):
+                    kind_label = (
+                        "struct" if ck == "struct_specifier" else ("enum" if ck == "enum_specifier" else "class")
+                    )
+                    sig = hdr_sig
+                elif lang == "csharp":
+                    kind_label = {
+                        "interface_declaration": "interface",
+                        "struct_declaration": "struct",
+                        "enum_declaration": "enum",
+                    }.get(ck, "class")
+                    sig = hdr_sig
+                elif lang == "php":
+                    kind_label = (
+                        "interface"
+                        if ck in ("interface_declaration", "trait_declaration")
+                        else ("enum" if ck == "enum_declaration" else "class")
+                    )
+                    sig = hdr_sig
+                elif lang == "swift":
+                    if ck == "protocol_declaration":
+                        kind_label = "interface"
+                    elif any(c.kind() == "struct" for c in m.children()):
+                        kind_label = "struct"
+                    elif any(c.kind() == "enum" for c in m.children()):
+                        kind_label = "enum"
                     else:
-                        sym.is_public = _evaluate_symbol_visibility(
-                            sym,
-                            ast_node=m,
-                            py_dunder_all=py_dunder_all,
-                            ts_exports=ts_exports,
-                            class_is_public=class_is_public,
-                        )
-                        sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
-                    class_is_public[cname] = bool(class_is_public.get(cname, False) or sym.is_public)
-                    symbols.append(sym)
-                    class_nodes.setdefault(cname, m)
-                    class_ranges.append((cname, m.range().start.line, m.range().end.line))
-                    if lang == "csharp" and ck == "record_declaration":
-                        plist = m.field("parameters") or next(
-                            (ch for ch in m.children() if ch.kind() == "parameter_list"),
-                            None,
-                        )
-                        if plist is not None:
-                            for param in plist.children():
-                                if param.kind() != "parameter":
-                                    continue
-                                pname = self._node_name(param, lang)
-                                if not pname:
-                                    continue
-                                prng = param.range()
-                                ptxt = re.sub(r"\s+", " ", param.text().strip())
-                                psig = f"{'public' if sym.is_public else 'internal'} {ptxt}"
-                                psym = CodeSymbol(
+                        kind_label = "class"
+                    sig = hdr_sig
+                else:
+                    kind_label = (
+                        "interface"
+                        if ("interface" in ck or "type_alias" in ck)
+                        else ("enum" if "enum" in ck else "class")
+                    )
+                    sig = hdr_sig
+                if kind_label == "interface" and ck != "type_alias_declaration":
+                    interface_or_trait_names.add(cname)
+                    sig = f"{sig}{_extract_interface_member_summary(m, ck, lang)}"
+                if lang in ("typescript", "tsx", "javascript", "jsx"):
+                    parent = m.parent()
+                    if parent is not None and parent.kind() == "ambient_declaration":
+                        if not sig.startswith("declare "):
+                            sig = f"declare {sig}"
+                        parent = parent.parent()
+                    if parent is not None and parent.kind() == "export_statement" and not sig.startswith("export "):
+                        sig = f"export {sig}"
+                if dec_list:
+                    missing_decos = [d for d in dec_list if not sig.startswith(d) and d not in sig]
+                    if missing_decos:
+                        sig = f"{' '.join(missing_decos)} {sig}"
+                doc = _extract_python_docstring(m) if lang == "python" else None
+                sym = CodeSymbol(
+                    name=cname,
+                    kind=kind_label,
+                    file_path=rel_path,
+                    line_start=dec_start + line_offset,
+                    line_end=rng.end.line + 1 + line_offset,
+                    docstring=doc,
+                    signature=sig,
+                )
+                if lang == "rust" and _is_rust_test_or_private_mod_item(m):
+                    sym.is_public = False
+                    sym.is_boundary_export = False
+                else:
+                    sym.is_public = _evaluate_symbol_visibility(
+                        sym,
+                        ast_node=m,
+                        py_dunder_all=py_dunder_all,
+                        ts_exports=ts_exports,
+                        class_is_public=class_is_public,
+                    )
+                    sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
+                class_is_public[cname] = bool(class_is_public.get(cname, False) or sym.is_public)
+                symbols.append(sym)
+                class_nodes.setdefault(cname, m)
+                class_ranges.append((cname, m.range().start.line, m.range().end.line))
+                if lang == "csharp" and ck == "record_declaration":
+                    plist = m.field("parameters") or next(
+                        (ch for ch in m.children() if ch.kind() == "parameter_list"),
+                        None,
+                    )
+                    if plist is not None:
+                        for param in plist.children():
+                            if param.kind() != "parameter":
+                                continue
+                            pname = self._node_name(param, lang)
+                            if not pname:
+                                continue
+                            prng = param.range()
+                            ptxt = re.sub(r"\s+", " ", param.text().strip())
+                            psig = f"{'public' if sym.is_public else 'internal'} {ptxt}"
+                            symbols.append(
+                                CodeSymbol(
                                     name=pname,
                                     kind="method",
                                     file_path=rel_path,
@@ -390,29 +350,41 @@ class AstGrepIndexer(BaseAstIndexer):
                                     is_public=bool(sym.is_public),
                                     is_boundary_export=bool(sym.is_public),
                                 )
-                                symbols.append(psym)
+                            )
+        return class_nodes, class_ranges, class_is_public, interface_or_trait_names
 
-        # 2. Functions & Methods
+    def _extract_sg_callable_symbols(
+        self,
+        *,
+        node: Any,
+        rel_path: str,
+        lang: str,
+        line_offset: int,
+        symbols: list[CodeSymbol],
+        node_header_sig: Any,
+        py_dunder_all: set[str] | None,
+        ts_exports: set[str] | None,
+        class_nodes: dict[str, Any],
+        class_ranges: list[tuple[str, int, int]],
+        class_is_public: dict[str, bool],
+        interface_or_trait_names: set[str],
+    ) -> None:
+        """Extract top-level functions, methods, and C# members across all supported Tree-sitter languages."""
+        ts_fn_kinds = [
+            "function_signature",
+            "method_signature",
+            "abstract_method_signature",
+            "function_declaration",
+            "generator_function_declaration",
+            "method_definition",
+        ]
+        js_fn_kinds = ["function_declaration", "generator_function_declaration", "method_definition"]
         fn_kinds = {
             "python": ["function_definition"],
-            "typescript": [
-                "function_signature",
-                "method_signature",
-                "abstract_method_signature",
-                "function_declaration",
-                "generator_function_declaration",
-                "method_definition",
-            ],
-            "tsx": [
-                "function_signature",
-                "method_signature",
-                "abstract_method_signature",
-                "function_declaration",
-                "generator_function_declaration",
-                "method_definition",
-            ],
-            "javascript": ["function_declaration", "generator_function_declaration", "method_definition"],
-            "jsx": ["function_declaration", "generator_function_declaration", "method_definition"],
+            "typescript": ts_fn_kinds,
+            "tsx": ts_fn_kinds,
+            "javascript": js_fn_kinds,
+            "jsx": js_fn_kinds,
             "rust": ["function_signature_item", "function_item"],
             "go": ["function_declaration", "method_declaration", "method_elem"],
             "java": ["method_declaration"],
@@ -447,8 +419,7 @@ class AstGrepIndexer(BaseAstIndexer):
                     mod_tokens = {ch.text().strip() for ch in m.children() if ch.kind() == "modifier"}
                     if not (mod_tokens & {"public", "internal"}) or "private" in mod_tokens:
                         continue
-                # Skip nested local helper functions and methods inside field initializers / anonymous classes / class-nested object literals
-                if _is_nested_callable_node(m, lang, all_fn_kinds):
+                if _is_nested_callable_node(m, lang, self._SG_ALL_FN_KINDS):
                     continue
 
                 fname = self._node_name(m, lang)
@@ -457,7 +428,6 @@ class AstGrepIndexer(BaseAstIndexer):
                 rng = m.range()
                 dec_start, dec_list = self._extract_decorator_info(m, lang)
 
-                # Determine innermost parent class if any
                 parent_cls = None
                 best_span: int | None = None
                 m_start_ln = rng.start.line
@@ -503,13 +473,11 @@ class AstGrepIndexer(BaseAstIndexer):
                                     parent_cls = type_tokens[-1]
                             break
                         anc_impl = anc_impl.parent()
-
                 elif parent_cls is None and lang == "cpp":
                     decl_name = _extract_c_declarator_name(m)
                     if decl_name and "::" in decl_name:
                         qual_prefix = decl_name.rsplit("::", 1)[0]
-                        qual_prefix_no_tpl = _strip_nested_angle_brackets(qual_prefix)
-                        qual_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", qual_prefix_no_tpl)
+                        qual_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", _strip_nested_angle_brackets(qual_prefix))
                         for qtok in reversed(qual_tokens):
                             if qtok in class_nodes:
                                 parent_cls = qtok
@@ -527,7 +495,7 @@ class AstGrepIndexer(BaseAstIndexer):
                         continue
 
                 kind_label = "method" if parent_cls or "method" in fk else "function"
-                sig = _node_header_sig(m, rng)
+                sig = node_header_sig(m, rng)
                 if lang == "csharp" and fk in (
                     "property_declaration",
                     "event_declaration",
@@ -649,91 +617,191 @@ class AstGrepIndexer(BaseAstIndexer):
                     sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
                 symbols.append(sym)
 
-        if lang in ("typescript", "tsx", "javascript", "jsx"):
-            seen_fn_names = {s.name for s in symbols if s.kind == "function" and not s.parent_symbol}
-            seen_top_names = {s.name for s in symbols if not s.parent_symbol}
-            callable_val_kinds = (
-                "arrow_function",
-                "function_expression",
-                "function",
-                "generator_function",
-            )
-            fn_like_kinds = all_fn_kinds | set(callable_val_kinds)
-            is_js_ts_module = sfc_lang is None
-            for vdecl in node.find_all(kind="variable_declarator"):
-                val_node = _unwrap_js_parens(vdecl.field("value")) if is_js_ts_module else vdecl.field("value")
-                name_node = vdecl.field("name")
-                is_callable = val_node is not None and val_node.kind() in callable_val_kinds
-                if is_js_ts_module and (name_node is None or name_node.kind() != "identifier"):
-                    is_callable = False
-                if not is_callable and not is_js_ts_module:
+    def _extract_sg_js_ts_module_symbols(
+        self,
+        *,
+        node: Any,
+        rel_path: str,
+        lang: str,
+        line_offset: int,
+        sfc_lang: str | None,
+        symbols: list[CodeSymbol],
+        node_header_sig: Any,
+        py_dunder_all: set[str] | None,
+        ts_exports: set[str] | None,
+        class_is_public: dict[str, bool],
+    ) -> None:
+        """Extract JS/TS module-level variable/arrow declarators, CommonJS exports, and Vue/Svelte SFC props."""
+        seen_fn_names = {s.name for s in symbols if s.kind == "function" and not s.parent_symbol}
+        seen_top_names = {s.name for s in symbols if not s.parent_symbol}
+        callable_val_kinds = ("arrow_function", "function_expression", "function", "generator_function")
+        fn_like_kinds = self._SG_ALL_FN_KINDS | set(callable_val_kinds)
+        is_js_ts_module = sfc_lang is None
+        for vdecl in node.find_all(kind="variable_declarator"):
+            val_node = _unwrap_js_parens(vdecl.field("value")) if is_js_ts_module else vdecl.field("value")
+            name_node = vdecl.field("name")
+            is_callable = val_node is not None and val_node.kind() in callable_val_kinds
+            if is_js_ts_module and (name_node is None or name_node.kind() != "identifier"):
+                is_callable = False
+            if not is_callable and not is_js_ts_module:
+                continue
+            anc = vdecl.parent()
+            nested_in_fn_or_cls = False
+            stmt_node = vdecl
+            is_exported_decl = False
+            while anc is not None:
+                akind = anc.kind()
+                if akind in fn_like_kinds or akind in ("class_declaration", "class_body"):
+                    nested_in_fn_or_cls = True
+                    break
+                if not is_callable and akind not in (
+                    "program",
+                    "lexical_declaration",
+                    "variable_declaration",
+                    "export_statement",
+                    "ambient_declaration",
+                ):
+                    nested_in_fn_or_cls = True
+                    break
+                if akind in ("lexical_declaration", "variable_declaration"):
+                    stmt_node = anc
+                elif akind == "export_statement":
+                    stmt_node = anc
+                    is_exported_decl = True
+                anc = anc.parent()
+            if nested_in_fn_or_cls:
+                continue
+            names = [self._node_name(vdecl, lang)] if is_callable else _ts_variable_binding_names(vdecl)
+            for fname in names:
+                if not fname:
                     continue
-                anc = vdecl.parent()
-                nested_in_fn_or_cls = False
-                stmt_node = vdecl
-                is_exported_decl = False
-                while anc is not None:
-                    akind = anc.kind()
-                    if akind in fn_like_kinds or akind in ("class_declaration", "class_body"):
-                        nested_in_fn_or_cls = True
-                        break
-                    if not is_callable and akind not in (
-                        "program",
-                        "lexical_declaration",
-                        "variable_declaration",
-                        "export_statement",
-                        "ambient_declaration",
+                if is_callable and fname in seen_fn_names:
+                    continue
+                if not is_callable and fname in seen_top_names:
+                    continue
+                if is_callable:
+                    seen_fn_names.add(fname)
+                seen_top_names.add(fname)
+                rng = stmt_node.range() if is_callable else vdecl.range()
+                if is_callable:
+                    dp = vdecl.parent()
+                    sig_node = (
+                        vdecl
+                        if dp is not None and sum(1 for c in dp.children() if c.kind() == "variable_declarator") > 1
+                        else stmt_node
+                    )
+                    sig = node_header_sig(
+                        sig_node,
+                        sig_node.range(),
+                        body_node_override=val_node.field("body") if val_node is not None else None,
+                    )
+                else:
+                    sig = _compact_variable_signature(vdecl.text())
+                if is_exported_decl and not sig.startswith("export "):
+                    sig = f"export {sig}"
+                sym = CodeSymbol(
+                    name=fname,
+                    kind="function" if is_callable else "variable",
+                    file_path=rel_path,
+                    line_start=rng.start.line + 1 + line_offset,
+                    line_end=rng.end.line + 1 + line_offset,
+                    parent_symbol=None,
+                    signature=sig,
+                )
+                sym.is_public = _evaluate_symbol_visibility(
+                    sym,
+                    ast_node=stmt_node,
+                    py_dunder_all=py_dunder_all,
+                    ts_exports=ts_exports,
+                    class_is_public=class_is_public,
+                )
+                sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
+                symbols.append(sym)
+
+        if is_js_ts_module:
+            for stmt in node.children():
+                if stmt.kind() != "expression_statement":
+                    continue
+                assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
+                if assign is None:
+                    continue
+                left = assign.field("left")
+                right = assign.field("right")
+                if left is None or right is None or left.kind() != "member_expression":
+                    continue
+                left_text = left.text().strip()
+                cjs_entries: list[tuple[str, bool, Any, str]] = []
+                if left_text == "module.exports":
+                    rhs = _unwrap_js_parens(right)
+                    if rhs is not None and rhs.kind() == "object":
+                        for prop in rhs.children():
+                            if prop.kind() != "pair":
+                                continue
+                            key = prop.field("key")
+                            pval = _unwrap_js_parens(prop.field("value"))
+                            if key is not None and key.kind() in ("property_identifier", "identifier"):
+                                kname = key.text().strip()
+                                is_fn = pval is not None and (
+                                    pval.kind() in callable_val_kinds
+                                    or (pval.kind() == "identifier" and pval.text().strip() in seen_fn_names)
+                                )
+                                cjs_body = (
+                                    pval.field("body")
+                                    if (is_fn and pval is not None and pval.kind() in callable_val_kinds)
+                                    else None
+                                )
+                                psig = (
+                                    node_header_sig(prop, prop.range(), body_node_override=cjs_body)
+                                    if is_fn
+                                    else _compact_variable_signature(prop.text())
+                                )
+                                cjs_entries.append((kname, is_fn, prop, psig))
+                else:
+                    obj = left.field("object")
+                    prop_node = left.field("property")
+                    if (
+                        obj is not None
+                        and prop_node is not None
+                        and obj.text().strip() in ("exports", "module.exports")
+                        and prop_node.kind() == "property_identifier"
                     ):
-                        nested_in_fn_or_cls = True
-                        break
-                    if akind in ("lexical_declaration", "variable_declaration"):
-                        stmt_node = anc
-                    elif akind == "export_statement":
-                        stmt_node = anc
-                        is_exported_decl = True
-                    anc = anc.parent()
-                if nested_in_fn_or_cls:
-                    continue
-                names = [self._node_name(vdecl, lang)] if is_callable else _ts_variable_binding_names(vdecl)
-                for fname in names:
-                    if not fname:
-                        continue
-                    if is_callable and fname in seen_fn_names:
-                        continue
-                    if not is_callable and fname in seen_top_names:
-                        continue
-                    if is_callable:
-                        seen_fn_names.add(fname)
-                    seen_top_names.add(fname)
-                    rng = stmt_node.range() if is_callable else vdecl.range()
-                    if is_callable:
-                        dp = vdecl.parent()
-                        sig_node = (
-                            vdecl
-                            if dp is not None and sum(1 for c in dp.children() if c.kind() == "variable_declarator") > 1
-                            else stmt_node
+                        ename = prop_node.text().strip()
+                        rhs = _unwrap_js_parens(right)
+                        is_fn = rhs is not None and (
+                            rhs.kind() in callable_val_kinds
+                            or (rhs.kind() == "identifier" and rhs.text().strip() in seen_fn_names)
                         )
-                        sig = _node_header_sig(
-                            sig_node,
-                            sig_node.range(),
-                            body_node_override=val_node.field("body") if val_node is not None else None,
+                        cjs_body = (
+                            rhs.field("body")
+                            if (is_fn and rhs is not None and rhs.kind() in callable_val_kinds)
+                            else None
                         )
-                    else:
-                        sig = _compact_variable_signature(vdecl.text())
-                    if is_exported_decl and not sig.startswith("export "):
-                        sig = f"export {sig}"
+                        esig = (
+                            node_header_sig(stmt, stmt.range(), body_node_override=cjs_body)
+                            if is_fn
+                            else _compact_variable_signature(stmt.text())
+                        )
+                        cjs_entries.append((ename, is_fn, stmt, esig))
+
+                for ename, is_fn, target_node, esig in cjs_entries:
+                    if not ename or ename in seen_top_names:
+                        continue
+                    seen_top_names.add(ename)
+                    if is_fn:
+                        seen_fn_names.add(ename)
+                    erng = target_node.range()
                     sym = CodeSymbol(
-                        name=fname,
-                        kind="function" if is_callable else "variable",
+                        name=ename,
+                        kind="function" if is_fn else "variable",
                         file_path=rel_path,
-                        line_start=rng.start.line + 1 + line_offset,
-                        line_end=rng.end.line + 1 + line_offset,
+                        line_start=erng.start.line + 1 + line_offset,
+                        line_end=erng.end.line + 1 + line_offset,
                         parent_symbol=None,
-                        signature=sig,
+                        signature=esig,
                     )
                     sym.is_public = _evaluate_symbol_visibility(
                         sym,
-                        ast_node=stmt_node,
+                        ast_node=target_node,
                         py_dunder_all=py_dunder_all,
                         ts_exports=ts_exports,
                         class_is_public=class_is_public,
@@ -741,132 +809,41 @@ class AstGrepIndexer(BaseAstIndexer):
                     sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
                     symbols.append(sym)
 
-            # CommonJS direct / aliased module-level exports: exports.NAME = ..., module.exports.NAME = ...,
-            # and module.exports = { key: expr } for symbols not already declared at top level.
-            if is_js_ts_module:
-                for stmt in node.children():
-                    if stmt.kind() != "expression_statement":
-                        continue
-                    assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
-                    if assign is None:
-                        continue
-                    left = assign.field("left")
-                    right = assign.field("right")
-                    if left is None or right is None or left.kind() != "member_expression":
-                        continue
-                    left_text = left.text().strip()
-                    cjs_entries: list[tuple[str, bool, Any, str]] = []
-                    if left_text == "module.exports":
-                        rhs = _unwrap_js_parens(right)
-                        if rhs is not None and rhs.kind() == "object":
-                            for prop in rhs.children():
-                                if prop.kind() == "pair":
-                                    key = prop.field("key")
-                                    pval = _unwrap_js_parens(prop.field("value"))
-                                    if key is not None and key.kind() in ("property_identifier", "identifier"):
-                                        kname = key.text().strip()
-                                        is_fn = pval is not None and (
-                                            pval.kind() in callable_val_kinds
-                                            or (pval.kind() == "identifier" and pval.text().strip() in seen_fn_names)
-                                        )
-                                        cjs_body = (
-                                            pval.field("body")
-                                            if (is_fn and pval is not None and pval.kind() in callable_val_kinds)
-                                            else None
-                                        )
-                                        psig = (
-                                            _node_header_sig(prop, prop.range(), body_node_override=cjs_body)
-                                            if is_fn
-                                            else _compact_variable_signature(prop.text())
-                                        )
-                                        cjs_entries.append((kname, is_fn, prop, psig))
-                    else:
-                        obj = left.field("object")
-                        prop_node = left.field("property")
-                        if (
-                            obj is not None
-                            and prop_node is not None
-                            and obj.text().strip() in ("exports", "module.exports")
-                            and prop_node.kind() == "property_identifier"
-                        ):
-                            ename = prop_node.text().strip()
-                            rhs = _unwrap_js_parens(right)
-                            is_fn = rhs is not None and (
-                                rhs.kind() in callable_val_kinds
-                                or (rhs.kind() == "identifier" and rhs.text().strip() in seen_fn_names)
-                            )
-                            cjs_body = (
-                                rhs.field("body")
-                                if (is_fn and rhs is not None and rhs.kind() in callable_val_kinds)
-                                else None
-                            )
-                            esig = (
-                                _node_header_sig(stmt, stmt.range(), body_node_override=cjs_body)
-                                if is_fn
-                                else _compact_variable_signature(stmt.text())
-                            )
-                            cjs_entries.append((ename, is_fn, stmt, esig))
-
-                    for ename, is_fn, target_node, esig in cjs_entries:
-                        if not ename or ename in seen_top_names:
-                            continue
-                        seen_top_names.add(ename)
-                        if is_fn:
-                            seen_fn_names.add(ename)
-                        erng = target_node.range()
-                        sym = CodeSymbol(
-                            name=ename,
-                            kind="function" if is_fn else "variable",
-                            file_path=rel_path,
-                            line_start=erng.start.line + 1 + line_offset,
-                            line_end=erng.end.line + 1 + line_offset,
-                            parent_symbol=None,
-                            signature=esig,
-                        )
-                        sym.is_public = _evaluate_symbol_visibility(
-                            sym,
-                            ast_node=target_node,
-                            py_dunder_all=py_dunder_all,
-                            ts_exports=ts_exports,
-                            class_is_public=class_is_public,
-                        )
-                        sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
-                        symbols.append(sym)
-
-            if sfc_lang == "vue":
-                for call in node.find_all(kind="call_expression"):
-                    fn_node = call.field("function")
-                    if fn_node is not None and fn_node.text().strip() == "defineProps":
-                        crng = call.range()
-                        csig = re.sub(r"\s+", " ", call.text().strip())
-                        sym = CodeSymbol(
+        if sfc_lang == "vue":
+            for call in node.find_all(kind="call_expression"):
+                fn_node = call.field("function")
+                if fn_node is not None and fn_node.text().strip() == "defineProps":
+                    crng = call.range()
+                    symbols.append(
+                        CodeSymbol(
                             name="defineProps",
                             kind="interface",
                             file_path=rel_path,
                             line_start=crng.start.line + 1 + line_offset,
                             line_end=crng.end.line + 1 + line_offset,
-                            signature=csig,
+                            signature=re.sub(r"\s+", " ", call.text().strip()),
                             is_public=True,
                             is_boundary_export=True,
                         )
-                        symbols.append(sym)
-            elif sfc_lang == "svelte":
-                for exp in node.find_all(kind="export_statement"):
-                    if not re.match(r"^export\s+let\b", exp.text().strip()):
-                        continue
-                    erng = exp.range()
-                    esig = _node_header_sig(exp, erng)
-                    direct_vds = [
-                        vd
-                        for decl_ch in exp.children()
-                        if decl_ch.kind() in ("lexical_declaration", "variable_declaration")
-                        for vd in decl_ch.children()
-                        if vd.kind() == "variable_declarator"
-                    ]
-                    for vd in direct_vds:
-                        pname = self._node_name(vd, lang)
-                        if pname:
-                            sym = CodeSymbol(
+                    )
+        elif sfc_lang == "svelte":
+            for exp in node.find_all(kind="export_statement"):
+                if not re.match(r"^export\s+let\b", exp.text().strip()):
+                    continue
+                erng = exp.range()
+                esig = node_header_sig(exp, erng)
+                direct_vds = [
+                    vd
+                    for decl_ch in exp.children()
+                    if decl_ch.kind() in ("lexical_declaration", "variable_declaration")
+                    for vd in decl_ch.children()
+                    if vd.kind() == "variable_declarator"
+                ]
+                for vd in direct_vds:
+                    pname = self._node_name(vd, lang)
+                    if pname:
+                        symbols.append(
+                            CodeSymbol(
                                 name=pname,
                                 kind="interface",
                                 file_path=rel_path,
@@ -876,20 +853,92 @@ class AstGrepIndexer(BaseAstIndexer):
                                 is_public=True,
                                 is_boundary_export=True,
                             )
-                            symbols.append(sym)
+                        )
 
+    def _extract_sg_symbols_from_block(
+        self,
+        rel_path: str,
+        content: str,
+        lang: str,
+        *,
+        line_offset: int = 0,
+        sfc_lang: str | None = None,
+    ) -> list[CodeSymbol]:
+        parse_content = _blank_cpp_export_macros(content) if lang in ("c", "cpp") else content
+        try:
+            root = SgRoot(parse_content, lang)
+            node = root.root()
+        except (RuntimeError, ValueError):
+            return []
+
+        symbols: list[CodeSymbol] = []
+        content_lines = content.splitlines()
+        parse_lines = parse_content.splitlines() if parse_content is not content else content_lines
+        py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=node) if lang == "python" else None
+        ts_exports = (
+            _extract_ts_exported_names(content, ts_root=node, lang=lang)
+            if lang in ("typescript", "tsx", "javascript", "jsx")
+            else None
+        )
+
+        def _node_header_sig(ast_node: Any, rng_obj: Any, *, body_node_override: Any = None) -> str:
+            _ = rng_obj
+            return _extract_node_header_signature(
+                ast_node,
+                lang=lang,
+                content_lines=content_lines,
+                parse_lines=parse_lines,
+                body_node_override=body_node_override,
+            )
+
+        class_nodes, class_ranges, class_is_public, interface_or_trait_names = self._extract_sg_type_symbols(
+            node=node,
+            rel_path=rel_path,
+            lang=lang,
+            line_offset=line_offset,
+            symbols=symbols,
+            node_header_sig=_node_header_sig,
+            py_dunder_all=py_dunder_all,
+            ts_exports=ts_exports,
+        )
+        self._extract_sg_callable_symbols(
+            node=node,
+            rel_path=rel_path,
+            lang=lang,
+            line_offset=line_offset,
+            symbols=symbols,
+            node_header_sig=_node_header_sig,
+            py_dunder_all=py_dunder_all,
+            ts_exports=ts_exports,
+            class_nodes=class_nodes,
+            class_ranges=class_ranges,
+            class_is_public=class_is_public,
+            interface_or_trait_names=interface_or_trait_names,
+        )
+        if lang in ("typescript", "tsx", "javascript", "jsx"):
+            self._extract_sg_js_ts_module_symbols(
+                node=node,
+                rel_path=rel_path,
+                lang=lang,
+                line_offset=line_offset,
+                sfc_lang=sfc_lang,
+                symbols=symbols,
+                node_header_sig=_node_header_sig,
+                py_dunder_all=py_dunder_all,
+                ts_exports=ts_exports,
+                class_is_public=class_is_public,
+            )
         self._extract_polyglot_constants_and_types(
             node=node,
             rel_path=rel_path,
             lang=lang,
             line_offset=line_offset,
             symbols=symbols,
-            all_fn_kinds=all_fn_kinds,
+            all_fn_kinds=self._SG_ALL_FN_KINDS,
             py_dunder_all=py_dunder_all,
             ts_exports=ts_exports,
             class_is_public=class_is_public,
         )
-
         return symbols
 
     def _extract_polyglot_constants_and_types(

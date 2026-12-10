@@ -335,6 +335,401 @@ def _extract_spring_mapping_path_from_node(
     return ""
 
 
+def _emit_python_http_endpoints(sg_root: Any, consts: dict[str, str], emit_node: Any) -> None:
+    """Extract FastAPI/APIRouter, Flask/Blueprint, and Starlette HTTP endpoints from a Python ``SgRoot``."""
+    router_prefixes: dict[str, str] = {}
+    for assign in sg_root.find_all(kind="assignment"):
+        left = assign.field("left")
+        right = assign.field("right")
+        if left is None or right is None or right.kind() != "call":
+            continue
+        fn = right.field("function")
+        args_n = right.field("arguments")
+        if fn is None or args_n is None or fn.text().rsplit(".", 1)[-1].strip() not in ("APIRouter", "Blueprint"):
+            continue
+        _, kw_args = _extract_py_call_pos_and_kw(args_n)
+        pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
+        pref_lit = _unquote_str_token(pref_n.text())[0] if pref_n is not None else ""
+        r_key = re.sub(r"\s+", "", left.text())
+        router_prefixes[r_key] = pref_lit or ""
+        if "." in r_key:
+            router_prefixes.setdefault(r_key.rsplit(".", 1)[-1], pref_lit or "")
+
+    for call in sg_root.find_all(kind="call"):
+        fn = call.field("function")
+        args_n = call.field("arguments")
+        if fn is None or fn.kind() != "attribute" or args_n is None:
+            continue
+        attr_n = fn.field("attribute")
+        if attr_n is None or attr_n.text().strip() not in ("include_router", "register_blueprint"):
+            continue
+        pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+        r_node = kw_args.get("router") or (pos_args[0] if pos_args else None)
+        pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
+        if r_node is not None and pref_n is not None:
+            rname = re.sub(r"\s+", "", r_node.text())
+            inc_lit, _ = _unquote_str_token(pref_n.text())
+            if inc_lit and rname in router_prefixes:
+                inc_p = inc_lit.rstrip("/")
+                sub_p = router_prefixes[rname].lstrip("/")
+                router_prefixes[rname] = f"{inc_p}/{sub_p}".rstrip("/") if sub_p else inc_p
+
+    def _resolve_py_route_path(pos_args: list[Any], kw_args: dict[str, Any], prefix: str) -> tuple[str, str]:
+        path_node = kw_args.get("path") or (pos_args[0] if pos_args else None)
+        if path_node is None:
+            return "", ""
+        raw_txt = path_node.text().strip()
+        lit, is_t = _unquote_str_token(raw_txt)
+        if lit is not None and not is_t:
+            return _join_http_paths(prefix, lit), lit
+        return _eval_url_node(path_node, consts, {}, base_prefix=prefix), raw_txt
+
+    def _extract_py_methods(kw_args: dict[str, Any]) -> list[str]:
+        meth_node = kw_args.get("methods")
+        if meth_node is None:
+            return ["GET"]
+        verbs = [
+            lit.strip()
+            for str_n in meth_node.find_all(kind="string")
+            if (lit := _unquote_str_token(str_n.text())[0]) and lit.strip().isalpha()
+        ]
+        return verbs or ["GET"]
+
+    seen_dec_calls: set[tuple[int, int]] = set()
+    for dec in sg_root.find_all(kind="decorator"):
+        call_n = next((c for c in dec.children() if c.kind() == "call"), None)
+        if call_n is None:
+            continue
+        fn = call_n.field("function")
+        args_n = call_n.field("arguments")
+        if fn is None or fn.kind() != "attribute" or args_n is None or not _has_closing_paren(args_n):
+            continue
+        obj_n, attr_n = fn.field("object"), fn.field("attribute")
+        if obj_n is None or attr_n is None:
+            continue
+        verb_or_route = attr_n.text().strip().lower()
+        if verb_or_route not in _PY_ROUTE_DECORATOR_VERBS:
+            continue
+        seen_dec_calls.add((call_n.range().start.index, call_n.range().end.index))
+        obj = re.sub(r"\s+", "", obj_n.text())
+        pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+        prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
+        full_path, raw_p = _resolve_py_route_path(pos_args, kw_args, prefix)
+        if not full_path:
+            continue
+        if verb_or_route in ("route", "api_route"):
+            for v in _extract_py_methods(kw_args):
+                emit_node(v, full_path, raw_p, dec)
+        else:
+            emit_node(verb_or_route, full_path, raw_p, dec)
+
+    for call in sg_root.find_all(kind="call"):
+        if (call.range().start.index, call.range().end.index) in seen_dec_calls:
+            continue
+        fn = call.field("function")
+        args_n = call.field("arguments")
+        if fn is None or args_n is None or not _has_closing_paren(args_n):
+            continue
+        if fn.kind() == "attribute":
+            obj_n, attr_n = fn.field("object"), fn.field("attribute")
+            if obj_n is not None and attr_n is not None and attr_n.text().strip() in ("add_api_route", "add_route"):
+                obj = re.sub(r"\s+", "", obj_n.text())
+                pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+                prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
+                full_path, raw_p = _resolve_py_route_path(pos_args, kw_args, prefix)
+                if full_path:
+                    for v in _extract_py_methods(kw_args):
+                        emit_node(v, full_path, raw_p, call)
+                continue
+        if fn.text().rsplit(".", 1)[-1].strip() == "Route":
+            pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
+            if len(pos_args) + len(kw_args) >= 2:
+                norm_p, raw_p = _resolve_py_route_path(pos_args, kw_args, "")
+                if norm_p:
+                    for v in _extract_py_methods(kw_args):
+                        emit_node(v, norm_p, raw_p, call)
+
+
+def _emit_ts_js_http_endpoints(
+    sg_root: Any,
+    suffix: str,
+    content: str,
+    consts: dict[str, str],
+    helpers: dict[str, tuple[str, str]],
+    clients: dict[str, str],
+    emit_node: Any,
+) -> None:
+    """Extract NestJS controller and Express/Fastify/Hono/Koa HTTP endpoints from a TS/JS ``SgRoot``."""
+    all_ts_consts = _collect_all_ts_string_consts(sg_root, consts)
+
+    def _resolve_nest_node(expr_node: Any) -> str:
+        cur = _unwrap_ts_expr_node(expr_node)
+        if cur is None:
+            return ""
+        if cur.kind() == "array":
+            items = [c for c in cur.children() if c.is_named()]
+            cur = _unwrap_ts_expr_node(items[0]) if items else None
+            if cur is None:
+                return ""
+        raw_t = cur.text().strip()
+        lit, is_t = _unquote_str_token(raw_t)
+        if lit is not None:
+            return _expand_template_text(lit, all_ts_consts) if is_t else lit
+        if raw_t in all_ts_consts:
+            return all_ts_consts[raw_t]
+        return _eval_url_node(cur, all_ts_consts, helpers, "")
+
+    ts_cls_kinds = (
+        ("class_declaration",)
+        if suffix in (".js", ".mjs", ".cjs")
+        else ("class_declaration", "abstract_class_declaration")
+    )
+    for ck in ts_cls_kinds:
+        for cls_node in sg_root.find_all(kind=ck):
+            ctrl_prefix: str | None = None
+            for dec in _ts_class_decorators(cls_node):
+                dname, dargs = _ts_decorator_call_info(dec)
+                if dname != "Controller" or dargs is None:
+                    continue
+                if not dargs:
+                    ctrl_prefix = ""
+                else:
+                    first_a = _unwrap_ts_expr_node(dargs[0])
+                    if first_a is not None and first_a.kind() == "object":
+                        p_val = _extract_js_object_prop_node(first_a, "path")
+                        ctrl_prefix = _resolve_nest_node(p_val) if p_val is not None else ""
+                    else:
+                        ctrl_prefix = _resolve_nest_node(dargs[0])
+                break
+            if ctrl_prefix is None:
+                continue
+            for _mnode, mdecs in _ts_class_method_decorator_groups(cls_node):
+                for dec in mdecs:
+                    dname, dargs = _ts_decorator_call_info(dec)
+                    if dargs is None or dname.upper() not in _HTTP_METHODS:
+                        continue
+                    sub_path = _resolve_nest_node(dargs[0]) if dargs else ""
+                    emit_node(dname, _join_http_paths(ctrl_prefix, sub_path), sub_path or "/", dec)
+
+    router_mounts: dict[str, str] = {}
+    for decl in sg_root.find_all(kind="variable_declarator"):
+        n_node, v_node = decl.field("name"), decl.field("value")
+        if n_node is None or v_node is None or n_node.kind() != "identifier" or v_node.kind() != "call_expression":
+            continue
+        fn, args_n = v_node.field("function"), v_node.field("arguments")
+        if fn is None or fn.kind() != "member_expression" or args_n is None:
+            continue
+        prop = fn.field("property")
+        if prop is None or prop.text().strip() != "basePath" or "Hono" not in fn.field("object").text():
+            continue
+        arg_nodes = [c for c in args_n.children() if c.is_named()]
+        if arg_nodes and (lit := _unquote_str_token(arg_nodes[0].text())[0]):
+            router_mounts[n_node.text().strip()] = lit
+
+    for call in sg_root.find_all(kind="call_expression"):
+        fn, args_n = call.field("function"), call.field("arguments")
+        if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
+            continue
+        prop = fn.field("property")
+        if prop is None:
+            continue
+        pname = prop.text().strip()
+        if pname in ("use", "route"):
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
+                lit, _ = _unquote_str_token(arg_nodes[0].text())
+                if lit:
+                    router_mounts[arg_nodes[1].text().strip()] = lit
+            continue
+        if pname not in _TS_HTTP_VERBS_LOWER:
+            continue
+        if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
+            continue
+        call_start = call.range().start.index
+        if call_start > 0 and content[:call_start].rstrip().endswith("."):
+            continue
+        type_args = call.field("type_arguments")
+        if type_args is not None and type_args.find(kind="ERROR") is not None:
+            continue
+        recv = _resolve_ts_ast_receiver(fn.field("object"))
+        if recv is None:
+            continue
+        full_obj, leaf_obj = recv
+        if (
+            full_obj in clients
+            or leaf_obj in clients
+            or full_obj in _TS_NON_ROUTER_RECEIVERS
+            or leaf_obj in _TS_NON_ROUTER_RECEIVERS
+        ):
+            continue
+        arg_nodes = [c for c in args_n.children() if c.is_named()]
+        if len(arg_nodes) < 2:
+            continue
+        last_arg = _unwrap_ts_expr_node(arg_nodes[-1])
+        if last_arg is not None and last_arg.kind() == "object":
+            continue
+        mount_pref = router_mounts.get(full_obj) or router_mounts.get(leaf_obj, "")
+        raw_p = _eval_url_node(arg_nodes[0], consts, helpers, mount_pref)
+        if raw_p:
+            lit, _ = _unquote_str_token(arg_nodes[0].text())
+            emit_node(pname, raw_p, lit or arg_nodes[0].text().strip(), call)
+
+
+def _emit_go_http_endpoints(sg_root: Any, emit_node: Any) -> None:
+    """Extract Go net/http HandleFunc, Gin, Echo, and Chi HTTP endpoints from a Go ``SgRoot``."""
+    go_groups: dict[str, str] = {}
+    for assign_kind in ("short_var_declaration", "assignment_statement", "var_spec"):
+        for stmt in sg_root.find_all(kind=assign_kind):
+            left = stmt.field("left") or stmt.field("name")
+            right = stmt.field("right") or stmt.field("value")
+            if left is None or right is None:
+                continue
+            lhs_ident = left.find(kind="identifier") if left.kind() != "identifier" else left
+            call_n = right.find(kind="call_expression") if right.kind() != "call_expression" else right
+            if lhs_ident is None or call_n is None:
+                continue
+            fn, args_n = call_n.field("function"), call_n.field("arguments")
+            if fn is None or fn.kind() != "selector_expression" or args_n is None:
+                continue
+            fld, opnd = fn.field("field"), fn.field("operand")
+            if fld is None or opnd is None or fld.text().strip() != "Group":
+                continue
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if arg_nodes and (lit := _unquote_str_token(arg_nodes[0].text())[0]):
+                go_groups[lhs_ident.text().strip()] = _join_http_paths(go_groups.get(opnd.text().strip(), ""), lit)
+
+    for call in sg_root.find_all(kind="call_expression"):
+        fn, args_n = call.field("function"), call.field("arguments")
+        if fn is None or args_n is None or not _has_closing_paren(args_n):
+            continue
+        arg_nodes = [c for c in args_n.children() if c.is_named()]
+        if not arg_nodes:
+            continue
+        if (fn.kind() == "identifier" and fn.text().strip() == "HandleFunc") or (
+            fn.kind() == "selector_expression"
+            and fn.field("field") is not None
+            and fn.field("field").text().strip() == "HandleFunc"
+        ):
+            pat, _ = _unquote_str_token(arg_nodes[0].text())
+            if pat:
+                pat = pat.strip()
+                m_verb = _GO_HANDLE_VERB_RE.match(pat)
+                verb, route_p = (m_verb.group(1), m_verb.group(2)) if m_verb else ("GET", pat)
+                emit_node(verb, normalize_http_route_path(route_p), pat, call)
+            continue
+        if fn.kind() != "selector_expression":
+            continue
+        opnd, fld = fn.field("operand"), fn.field("field")
+        if opnd is None or fld is None:
+            continue
+        verb = fld.text().strip()
+        if verb not in _GO_HTTP_VERBS:
+            continue
+        obj = opnd.text().strip()
+        if (obj not in go_groups and obj in _GO_NON_ROUTER_RECEIVERS) or len(arg_nodes) < 2:
+            continue
+        raw_p, _ = _unquote_str_token(arg_nodes[0].text())
+        if raw_p is None or raw_p.startswith(("http://", "https://")):
+            continue
+        if (not raw_p.startswith("/") and obj not in go_groups) or _unquote_str_token(arg_nodes[1].text())[
+            0
+        ] is not None:
+            continue
+        emit_node(verb, _join_http_paths(go_groups.get(obj, ""), raw_p), raw_p, call)
+
+
+def _emit_rust_or_jvm_http_endpoints(
+    sg_root: Any,
+    suffix: str,
+    consts: dict[str, str],
+    struct_syms: list[CodeSymbol],
+    emit_node: Any,
+) -> None:
+    """Extract Rust (axum/actix-web) or Java/Kotlin (Spring) HTTP endpoints from an ``SgRoot``."""
+    if suffix == ".rs":
+        for attr_item in sg_root.find_all(kind="attribute_item"):
+            attr = next((c for c in attr_item.children() if c.kind() == "attribute"), None)
+            if attr is None:
+                continue
+            name_node = next(
+                (c for c in attr.children() if c.kind() in ("identifier", "scoped_identifier")),
+                None,
+            )
+            tt = next((c for c in attr.children() if c.kind() == "token_tree"), None)
+            if name_node is None or tt is None:
+                continue
+            short = name_node.text().rsplit("::", 1)[-1].strip().lower()
+            if short not in _TS_HTTP_VERBS_LOWER:
+                continue
+            str_lit = tt.find(kind="string_literal")
+            if str_lit is not None and (raw_p := _unquote_str_token(str_lit.text())[0]):
+                emit_node(short, normalize_http_route_path(raw_p), raw_p, attr_item)
+
+        for call in sg_root.find_all(kind="call_expression"):
+            fn, args_n = call.field("function"), call.field("arguments")
+            if fn is None or fn.kind() != "field_expression" or args_n is None or not _has_closing_paren(args_n):
+                continue
+            fld = fn.field("field")
+            if fld is None or fld.text().strip() != "route":
+                continue
+            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            if len(arg_nodes) < 2 or not (raw_p := _unquote_str_token(arg_nodes[0].text())[0]):
+                continue
+            verbs: list[str] = []
+            for sub_call in [arg_nodes[1], *arg_nodes[1].find_all(kind="call_expression")]:
+                if sub_call.kind() != "call_expression" or (sfn := sub_call.field("function")) is None:
+                    continue
+                if sfn.kind() == "field_expression":
+                    sfld = sfn.field("field")
+                    v = sfld.text().strip().lower() if sfld is not None else ""
+                else:
+                    v = sfn.text().rsplit("::", 1)[-1].strip().lower()
+                if v in _TS_HTTP_VERBS_LOWER:
+                    verbs.append(v)
+            for v in list(dict.fromkeys(verbs)) or ["GET"]:
+                emit_node(v, normalize_http_route_path(raw_p), raw_p, call)
+        return
+
+    is_kotlin = suffix in (".kt", ".kts")
+    cls_kinds = (
+        ("class_declaration",) if is_kotlin else ("class_declaration", "record_declaration", "interface_declaration")
+    )
+    meth_kind = "function_declaration" if is_kotlin else "method_declaration"
+    cls_prefixes: dict[str, str] = {}
+    for ck in cls_kinds:
+        for cls_node in sg_root.find_all(kind=ck):
+            name_n = cls_node.field("name") or next(
+                (c for c in cls_node.children() if c.kind() in ("type_identifier", "identifier", "simple_identifier")),
+                None,
+            )
+            if name_n is None:
+                continue
+            cname = name_n.text().strip()
+            for ann in _jvm_direct_annotations(cls_node):
+                short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
+                if short == "RequestMapping" and args_n is not None:
+                    cls_prefixes[cname] = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+
+    for mnode in sg_root.find_all(kind=meth_kind):
+        parent_cls = _enclosing_parent_at_line(struct_syms, mnode.range().start.line + 1)
+        for ann in _jvm_direct_annotations(mnode):
+            short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
+            m_sp = _SPRING_MAPPING_VERB_RE.match(short)
+            if m_sp is not None:
+                sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                emit_node(
+                    m_sp.group(1), _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p), sub_p or "/", ann
+                )
+            elif short == "RequestMapping" and args_n is not None:
+                methods = list(dict.fromkeys(_SPRING_REQ_METHOD_RE.findall(args_n.text())))
+                if not methods:
+                    continue
+                sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
+                for meth in methods:
+                    emit_node(meth, full_p, sub_p or "/", ann)
+
+
 def _extract_polyglot_http_endpoints(
     indexer: Any,
     p: Path,
@@ -344,25 +739,8 @@ def _extract_polyglot_http_endpoints(
 ) -> list[CodeSymbol]:
     suffix = p.suffix.lower()
     rel_posix = p.as_posix()
-    supported = {
-        ".py",
-        ".ts",
-        ".tsx",
-        ".js",
-        ".jsx",
-        ".mjs",
-        ".cjs",
-        ".mts",
-        ".cts",
-        ".go",
-        ".rs",
-        ".java",
-        ".kt",
-        ".kts",
-        ".cs",
-        ".csx",
-    }
-    if suffix not in supported or not content:
+    ts_exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+    if suffix not in {".py", *ts_exts, ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".csx"} or not content:
         return []
 
     is_next_route = bool(_NEXT_APP_ROUTE_RE.search(rel_posix))
@@ -375,16 +753,7 @@ def _extract_polyglot_http_endpoints(
             and "add_route" not in content
         ):
             return []
-        if suffix in (
-            ".ts",
-            ".tsx",
-            ".js",
-            ".jsx",
-            ".mjs",
-            ".cjs",
-            ".mts",
-            ".cts",
-        ) and not _TS_HTTP_ENDPOINT_HINT_RE.search(content):
+        if suffix in ts_exts and not _TS_HTTP_ENDPOINT_HINT_RE.search(content):
             return []
         if suffix == ".go" and "HandleFunc" not in content and not any(f".{v}(" in content for v in _GO_HTTP_VERBS):
             return []
@@ -428,7 +797,6 @@ def _extract_polyglot_http_endpoints(
         rng = ast_node.range()
         _emit_lines(method, norm_path, raw_sig, rng.start.line + 1, rng.end.line + 1)
 
-    # 1. Next.js App Router: app/**/route.{ts,tsx,js,jsx,mjs}
     m_next = _NEXT_APP_ROUTE_RE.search(rel_posix)
     if m_next:
         raw_segs = [
@@ -452,451 +820,30 @@ def _extract_polyglot_http_endpoints(
                             _emit_node(n_node.text().strip(), next_path, raw_sig, exp)
         return results
 
-    # 2. Python: FastAPI / APIRouter, Flask / Blueprint, Starlette Route
     if suffix == ".py":
-        router_prefixes: dict[str, str] = {}
-        for assign in sg_root.find_all(kind="assignment"):
-            left = assign.field("left")
-            right = assign.field("right")
-            if left is None or right is None or right.kind() != "call":
+        _emit_python_http_endpoints(sg_root, consts, _emit_node)
+    elif suffix in ts_exts:
+        _emit_ts_js_http_endpoints(sg_root, suffix, content, consts, helpers, clients, _emit_node)
+    elif suffix == ".go":
+        _emit_go_http_endpoints(sg_root, _emit_node)
+    elif suffix in (".rs", ".java", ".kt", ".kts"):
+        _emit_rust_or_jvm_http_endpoints(sg_root, suffix, consts, struct_syms, _emit_node)
+    else:
+        for ep in _extract_aspnet_core_endpoints(content, struct_syms, root=sg_root):
+            if (f"{ep.method} {ep.path}", ep.line_start) in seen:
                 continue
-            fn = right.field("function")
-            args_n = right.field("arguments")
-            if fn is None or args_n is None:
-                continue
-            if fn.text().rsplit(".", 1)[-1].strip() not in ("APIRouter", "Blueprint"):
-                continue
-            _, kw_args = _extract_py_call_pos_and_kw(args_n)
-            pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
-            pref_lit = _unquote_str_token(pref_n.text())[0] if pref_n is not None else ""
-            r_key = re.sub(r"\s+", "", left.text())
-            router_prefixes[r_key] = pref_lit or ""
-            if "." in r_key:
-                router_prefixes.setdefault(r_key.rsplit(".", 1)[-1], pref_lit or "")
-
-        for call in sg_root.find_all(kind="call"):
-            fn = call.field("function")
-            args_n = call.field("arguments")
-            if fn is None or fn.kind() != "attribute" or args_n is None:
-                continue
-            attr_n = fn.field("attribute")
-            if attr_n is None or attr_n.text().strip() not in ("include_router", "register_blueprint"):
-                continue
-            pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
-            r_node = kw_args.get("router") or (pos_args[0] if pos_args else None)
-            pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
-            if r_node is not None and pref_n is not None:
-                rname = re.sub(r"\s+", "", r_node.text())
-                inc_lit, _ = _unquote_str_token(pref_n.text())
-                if inc_lit and rname in router_prefixes:
-                    inc_p = inc_lit.rstrip("/")
-                    sub_p = router_prefixes[rname].lstrip("/")
-                    router_prefixes[rname] = f"{inc_p}/{sub_p}".rstrip("/") if sub_p else inc_p
-
-        def _resolve_py_route_path(pos_args: list[Any], kw_args: dict[str, Any], prefix: str) -> tuple[str, str]:
-            path_node = kw_args.get("path") or (pos_args[0] if pos_args else None)
-            if path_node is None:
-                return "", ""
-            raw_txt = path_node.text().strip()
-            lit, is_t = _unquote_str_token(raw_txt)
-            if lit is not None and not is_t:
-                return _join_http_paths(prefix, lit), lit
-            resolved = _eval_url_node(path_node, consts, {}, base_prefix=prefix)
-            return resolved, raw_txt
-
-        def _extract_py_methods(kw_args: dict[str, Any]) -> list[str]:
-            meth_node = kw_args.get("methods")
-            if meth_node is None:
-                return ["GET"]
-            verbs: list[str] = []
-            for str_n in meth_node.find_all(kind="string"):
-                lit, _ = _unquote_str_token(str_n.text())
-                if lit and lit.strip().isalpha():
-                    verbs.append(lit.strip())
-            return verbs or ["GET"]
-
-        seen_dec_calls: set[tuple[int, int]] = set()
-        for dec in sg_root.find_all(kind="decorator"):
-            call_n = next((c for c in dec.children() if c.kind() == "call"), None)
-            if call_n is None:
-                continue
-            fn = call_n.field("function")
-            args_n = call_n.field("arguments")
-            if fn is None or fn.kind() != "attribute" or args_n is None or not _has_closing_paren(args_n):
-                continue
-            obj_n = fn.field("object")
-            attr_n = fn.field("attribute")
-            if obj_n is None or attr_n is None:
-                continue
-            verb_or_route = attr_n.text().strip().lower()
-            if verb_or_route not in _PY_ROUTE_DECORATOR_VERBS:
-                continue
-            seen_dec_calls.add((call_n.range().start.index, call_n.range().end.index))
-            obj = re.sub(r"\s+", "", obj_n.text())
-            pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
-            prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
-            full_path, raw_p = _resolve_py_route_path(pos_args, kw_args, prefix)
-            if not full_path:
-                continue
-            if verb_or_route in ("route", "api_route"):
-                for v in _extract_py_methods(kw_args):
-                    _emit_node(v, full_path, raw_p, dec)
-            else:
-                _emit_node(verb_or_route, full_path, raw_p, dec)
-
-        for call in sg_root.find_all(kind="call"):
-            if (call.range().start.index, call.range().end.index) in seen_dec_calls:
-                continue
-            fn = call.field("function")
-            args_n = call.field("arguments")
-            if fn is None or args_n is None or not _has_closing_paren(args_n):
-                continue
-            if fn.kind() == "attribute":
-                obj_n = fn.field("object")
-                attr_n = fn.field("attribute")
-                if obj_n is None or attr_n is None:
-                    continue
-                aname = attr_n.text().strip()
-                if aname in ("add_api_route", "add_route"):
-                    obj = re.sub(r"\s+", "", obj_n.text())
-                    pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
-                    prefix = router_prefixes.get(obj) or router_prefixes.get(obj.rsplit(".", 1)[-1], "")
-                    full_path, raw_p = _resolve_py_route_path(pos_args, kw_args, prefix)
-                    if full_path:
-                        for v in _extract_py_methods(kw_args):
-                            _emit_node(v, full_path, raw_p, call)
-                    continue
-            short_fn = fn.text().rsplit(".", 1)[-1].strip()
-            if short_fn == "Route":
-                pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
-                if len(pos_args) + len(kw_args) >= 2:
-                    norm_p, raw_p = _resolve_py_route_path(pos_args, kw_args, "")
-                    if norm_p:
-                        for v in _extract_py_methods(kw_args):
-                            _emit_node(v, norm_p, raw_p, call)
-        return results
-
-    # 3. TS/JS: NestJS Controllers + Express / Fastify / Hono / Koa
-    if suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):
-        all_ts_consts = _collect_all_ts_string_consts(sg_root, consts)
-
-        def _resolve_nest_node(expr_node: Any) -> str:
-            cur = _unwrap_ts_expr_node(expr_node)
-            if cur is None:
-                return ""
-            if cur.kind() == "array":
-                items = [c for c in cur.children() if c.is_named()]
-                if not items:
-                    return ""
-                cur = _unwrap_ts_expr_node(items[0])
-                if cur is None:
-                    return ""
-            raw_t = cur.text().strip()
-            lit, is_t = _unquote_str_token(raw_t)
-            if lit is not None:
-                return _expand_template_text(lit, all_ts_consts) if is_t else lit
-            if raw_t in all_ts_consts:
-                return all_ts_consts[raw_t]
-            return _eval_url_node(cur, all_ts_consts, helpers, "")
-
-        ts_cls_kinds = (
-            ("class_declaration",)
-            if suffix in (".js", ".mjs", ".cjs")
-            else ("class_declaration", "abstract_class_declaration")
-        )
-        for ck in ts_cls_kinds:
-            for cls_node in sg_root.find_all(kind=ck):
-                cdecs = _ts_class_decorators(cls_node)
-                ctrl_prefix: str | None = None
-                for dec in cdecs:
-                    dname, dargs = _ts_decorator_call_info(dec)
-                    if dname != "Controller" or dargs is None:
-                        continue
-                    if not dargs:
-                        ctrl_prefix = ""
-                    else:
-                        first_a = _unwrap_ts_expr_node(dargs[0])
-                        if first_a is not None and first_a.kind() == "object":
-                            p_val = _extract_js_object_prop_node(first_a, "path")
-                            ctrl_prefix = _resolve_nest_node(p_val) if p_val is not None else ""
-                        else:
-                            ctrl_prefix = _resolve_nest_node(dargs[0])
-                    break
-                if ctrl_prefix is None:
-                    continue
-                for _mnode, mdecs in _ts_class_method_decorator_groups(cls_node):
-                    for dec in mdecs:
-                        dname, dargs = _ts_decorator_call_info(dec)
-                        if dargs is None or dname.upper() not in _HTTP_METHODS:
-                            continue
-                        sub_path = _resolve_nest_node(dargs[0]) if dargs else ""
-                        full_p = _join_http_paths(ctrl_prefix, sub_path)
-                        _emit_node(dname, full_p, sub_path or "/", dec)
-
-        # Router mounts (Hono .basePath & Express/Hono app.use/app.route)
-        router_mounts: dict[str, str] = {}
-        for decl in sg_root.find_all(kind="variable_declarator"):
-            n_node = decl.field("name")
-            v_node = decl.field("value")
-            if n_node is None or v_node is None or n_node.kind() != "identifier" or v_node.kind() != "call_expression":
-                continue
-            fn = v_node.field("function")
-            args_n = v_node.field("arguments")
-            if fn is None or fn.kind() != "member_expression" or args_n is None:
-                continue
-            prop = fn.field("property")
-            if prop is None or prop.text().strip() != "basePath":
-                continue
-            if "Hono" not in fn.field("object").text():
-                continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
-            if arg_nodes:
-                lit, _ = _unquote_str_token(arg_nodes[0].text())
-                if lit:
-                    router_mounts[n_node.text().strip()] = lit
-
-        for call in sg_root.find_all(kind="call_expression"):
-            fn = call.field("function")
-            args_n = call.field("arguments")
-            if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
-                continue
-            prop = fn.field("property")
-            if prop is None:
-                continue
-            pname = prop.text().strip()
-            if pname in ("use", "route"):
-                arg_nodes = [c for c in args_n.children() if c.is_named()]
-                if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
-                    lit, _ = _unquote_str_token(arg_nodes[0].text())
-                    if lit:
-                        router_mounts[arg_nodes[1].text().strip()] = lit
-                continue
-            if pname not in _TS_HTTP_VERBS_LOWER:
-                continue
-            if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
-                continue
-            call_start = call.range().start.index
-            if call_start > 0 and content[:call_start].rstrip().endswith("."):
-                continue
-            type_args = call.field("type_arguments")
-            if type_args is not None and type_args.find(kind="ERROR") is not None:
-                continue
-            recv = _resolve_ts_ast_receiver(fn.field("object"))
-            if recv is None:
-                continue
-            full_obj, leaf_obj = recv
-            if (
-                full_obj in clients
-                or leaf_obj in clients
-                or full_obj in _TS_NON_ROUTER_RECEIVERS
-                or leaf_obj in _TS_NON_ROUTER_RECEIVERS
-            ):
-                continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
-            if len(arg_nodes) < 2:
-                continue
-            last_arg = _unwrap_ts_expr_node(arg_nodes[-1])
-            if last_arg is not None and last_arg.kind() == "object":
-                continue
-            mount_pref = router_mounts.get(full_obj) or router_mounts.get(leaf_obj, "")
-            raw_p = _eval_url_node(arg_nodes[0], consts, helpers, mount_pref)
-            if raw_p:
-                lit, _ = _unquote_str_token(arg_nodes[0].text())
-                _emit_node(pname, raw_p, lit or arg_nodes[0].text().strip(), call)
-        return results
-
-    # 4. Go: net/http HandleFunc, Gin, Echo, Chi
-    if suffix == ".go":
-        go_groups: dict[str, str] = {}
-        for assign_kind in ("short_var_declaration", "assignment_statement", "var_spec"):
-            for stmt in sg_root.find_all(kind=assign_kind):
-                left = stmt.field("left") or stmt.field("name")
-                right = stmt.field("right") or stmt.field("value")
-                if left is None or right is None:
-                    continue
-                lhs_ident = left.find(kind="identifier") if left.kind() != "identifier" else left
-                call_n = right.find(kind="call_expression") if right.kind() != "call_expression" else right
-                if lhs_ident is None or call_n is None:
-                    continue
-                fn = call_n.field("function")
-                args_n = call_n.field("arguments")
-                if fn is None or fn.kind() != "selector_expression" or args_n is None:
-                    continue
-                fld = fn.field("field")
-                opnd = fn.field("operand")
-                if fld is None or opnd is None or fld.text().strip() != "Group":
-                    continue
-                arg_nodes = [c for c in args_n.children() if c.is_named()]
-                if arg_nodes:
-                    lit, _ = _unquote_str_token(arg_nodes[0].text())
-                    if lit:
-                        parent_p = go_groups.get(opnd.text().strip(), "")
-                        go_groups[lhs_ident.text().strip()] = _join_http_paths(parent_p, lit)
-
-        for call in sg_root.find_all(kind="call_expression"):
-            fn = call.field("function")
-            args_n = call.field("arguments")
-            if fn is None or args_n is None or not _has_closing_paren(args_n):
-                continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
-            if not arg_nodes:
-                continue
-            if (fn.kind() == "identifier" and fn.text().strip() == "HandleFunc") or (
-                fn.kind() == "selector_expression"
-                and fn.field("field") is not None
-                and fn.field("field").text().strip() == "HandleFunc"
-            ):
-                pat, _ = _unquote_str_token(arg_nodes[0].text())
-                if pat:
-                    pat = pat.strip()
-                    m_verb = _GO_HANDLE_VERB_RE.match(pat)
-                    verb, route_p = (m_verb.group(1), m_verb.group(2)) if m_verb else ("GET", pat)
-                    _emit_node(verb, normalize_http_route_path(route_p), pat, call)
-                continue
-            if fn.kind() != "selector_expression":
-                continue
-            opnd = fn.field("operand")
-            fld = fn.field("field")
-            if opnd is None or fld is None:
-                continue
-            verb = fld.text().strip()
-            if verb not in _GO_HTTP_VERBS:
-                continue
-            obj = opnd.text().strip()
-            if obj not in go_groups and obj in _GO_NON_ROUTER_RECEIVERS:
-                continue
-            if len(arg_nodes) < 2:
-                continue
-            raw_p, _ = _unquote_str_token(arg_nodes[0].text())
-            if raw_p is None or raw_p.startswith(("http://", "https://")):
-                continue
-            if not raw_p.startswith("/") and obj not in go_groups:
-                continue
-            if _unquote_str_token(arg_nodes[1].text())[0] is not None:
-                continue
-            _emit_node(verb, _join_http_paths(go_groups.get(obj, ""), raw_p), raw_p, call)
-        return results
-
-    # 5. Rust: axum Router::route & actix-web attributes
-    if suffix == ".rs":
-        for attr_item in sg_root.find_all(kind="attribute_item"):
-            attr = next((c for c in attr_item.children() if c.kind() == "attribute"), None)
-            if attr is None:
-                continue
-            name_node = next(
-                (c for c in attr.children() if c.kind() in ("identifier", "scoped_identifier")),
-                None,
-            )
-            tt = next((c for c in attr.children() if c.kind() == "token_tree"), None)
-            if name_node is None or tt is None:
-                continue
-            short = name_node.text().rsplit("::", 1)[-1].strip().lower()
-            if short not in _TS_HTTP_VERBS_LOWER:
-                continue
-            str_lit = tt.find(kind="string_literal")
-            if str_lit is not None:
-                raw_p, _ = _unquote_str_token(str_lit.text())
-                if raw_p:
-                    _emit_node(short, normalize_http_route_path(raw_p), raw_p, attr_item)
-
-        for call in sg_root.find_all(kind="call_expression"):
-            fn = call.field("function")
-            args_n = call.field("arguments")
-            if fn is None or fn.kind() != "field_expression" or args_n is None or not _has_closing_paren(args_n):
-                continue
-            fld = fn.field("field")
-            if fld is None or fld.text().strip() != "route":
-                continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
-            if len(arg_nodes) < 2:
-                continue
-            raw_p, _ = _unquote_str_token(arg_nodes[0].text())
-            if not raw_p:
-                continue
-            verbs: list[str] = []
-            for sub_call in [arg_nodes[1], *arg_nodes[1].find_all(kind="call_expression")]:
-                if sub_call.kind() != "call_expression":
-                    continue
-                sfn = sub_call.field("function")
-                if sfn is None:
-                    continue
-                if sfn.kind() == "field_expression":
-                    sfld = sfn.field("field")
-                    v = sfld.text().strip().lower() if sfld is not None else ""
-                else:
-                    v = sfn.text().rsplit("::", 1)[-1].strip().lower()
-                if v in _TS_HTTP_VERBS_LOWER:
-                    verbs.append(v)
-            for v in list(dict.fromkeys(verbs)) or ["GET"]:
-                _emit_node(v, normalize_http_route_path(raw_p), raw_p, call)
-        return results
-
-    # 6. Java / Kotlin: Spring @RequestMapping + @GetMapping/@PostMapping/...
-    if suffix in (".java", ".kt", ".kts"):
-        is_kotlin = suffix in (".kt", ".kts")
-        cls_kinds = (
-            ("class_declaration",)
-            if is_kotlin
-            else ("class_declaration", "record_declaration", "interface_declaration")
-        )
-        meth_kind = "function_declaration" if is_kotlin else "method_declaration"
-
-        cls_prefixes: dict[str, str] = {}
-        for ck in cls_kinds:
-            for cls_node in sg_root.find_all(kind=ck):
-                name_n = cls_node.field("name") or next(
-                    (
-                        c
-                        for c in cls_node.children()
-                        if c.kind() in ("type_identifier", "identifier", "simple_identifier")
-                    ),
-                    None,
+            seen.add((f"{ep.method} {ep.path}", ep.line_start))
+            results.append(
+                CodeSymbol(
+                    name=f"{ep.method} {ep.path}",
+                    kind="http_endpoint",
+                    file_path=str(p),
+                    line_start=ep.line_start,
+                    line_end=ep.line_end,
+                    signature=ep.raw_signature or ep.path,
+                    parent_symbol=ep.parent_symbol,
                 )
-                if name_n is None:
-                    continue
-                cname = name_n.text().strip()
-                for ann in _jvm_direct_annotations(cls_node):
-                    short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
-                    if short == "RequestMapping" and args_n is not None:
-                        cls_prefixes[cname] = _extract_spring_mapping_path_from_node(
-                            args_n, consts, is_kotlin=is_kotlin
-                        )
-
-        for mnode in sg_root.find_all(kind=meth_kind):
-            parent_cls = _enclosing_parent_at_line(struct_syms, mnode.range().start.line + 1)
-            for ann in _jvm_direct_annotations(mnode):
-                short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
-                m_sp = _SPRING_MAPPING_VERB_RE.match(short)
-                if m_sp is not None:
-                    sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
-                    full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-                    _emit_node(m_sp.group(1), full_p, sub_p or "/", ann)
-                elif short == "RequestMapping" and args_n is not None:
-                    methods = list(dict.fromkeys(_SPRING_REQ_METHOD_RE.findall(args_n.text())))
-                    if not methods:
-                        continue
-                    sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
-                    full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
-                    for meth in methods:
-                        _emit_node(meth, full_p, sub_p or "/", ann)
-        return results
-
-    # 7. C# ASP.NET Core: [Route] + [HttpGet]/[HttpPost] + Minimal APIs MapGet/MapPost
-    for ep in _extract_aspnet_core_endpoints(content, struct_syms, root=sg_root):
-        if (f"{ep.method} {ep.path}", ep.line_start) in seen:
-            continue
-        seen.add((f"{ep.method} {ep.path}", ep.line_start))
-        results.append(
-            CodeSymbol(
-                name=f"{ep.method} {ep.path}",
-                kind="http_endpoint",
-                file_path=str(p),
-                line_start=ep.line_start,
-                line_end=ep.line_end,
-                signature=ep.raw_signature or ep.path,
-                parent_symbol=ep.parent_symbol,
             )
-        )
     return results
 
 

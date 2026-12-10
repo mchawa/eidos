@@ -109,6 +109,14 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "eidos.core.spec.contracts.cli_python",
         ),
     ),
+    (
+        "CMP-SPEC-VALIDATOR",
+        "eidos.core.spec.validator",
+        (
+            "eidos.core.spec.references",
+            "eidos.core.spec.test_bindings",
+        ),
+    ),
 )
 
 DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -386,6 +394,15 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_has_csharp_xunit_skip_attr",
         ),
     },
+    "eidos.core.spec.validator": {
+        "eidos.core.spec.references": (
+            "is_entity_id",
+            "_DYNAMIC_ENTITY_ID_PREFIXES",
+            "_ENTITY_ID_TOKEN_RE",
+            "_ID_PATTERN_PREFIX_RE",
+        ),
+        "eidos.core.spec.test_bindings": ("TEST_SYMBOL_CACHE",),
+    },
 }
 
 # Facade functions that intentionally wrap submodules to forward module-level monkeypatch hooks.
@@ -490,6 +507,13 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "classify_rust_visibility",
         "extract_ts_exported_bindings",
         "is_rust_test_or_private_mod_item",
+    ),
+    "eidos.core.spec.validator": (
+        "SpecValidator",
+        "evaluate_import_boundaries",
+        "is_entity_id",
+        "_extract_prefixes_from_schema",
+        "_DYNAMIC_ENTITY_ID_PREFIXES",
     ),
 }
 
@@ -941,3 +965,45 @@ def test_ast_indexer_delegation_shims() -> None:
     assert go_fn is not None
     subtests = AstGrepIndexer._extract_go_subtests(go_fn, go_src.splitlines())
     assert any(name == "sub" for name, *_ in subtests)
+
+
+def test_inv_spec_validator_modular_decomposition() -> None:
+    """INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION: acyclic SpecValidator modules (< 1,200 LOC) and < 500 LOC core functions."""
+    from eidos.core.spec import references, test_bindings, validator
+
+    assert validator.is_entity_id is references.is_entity_id
+    assert validator._extract_prefixes_from_schema is references.extract_prefixes_from_schema
+    assert validator._DYNAMIC_ENTITY_ID_PREFIXES is references._DYNAMIC_ENTITY_ID_PREFIXES
+    assert validator.SpecValidator._TEST_SYMBOL_CACHE is test_bindings.TEST_SYMBOL_CACHE
+
+    repo_root = Path(__file__).resolve().parents[1]
+    validator_files = (
+        repo_root / "src" / "eidos" / "core" / "spec" / "validator.py",
+        repo_root / "src" / "eidos" / "core" / "spec" / "references.py",
+        repo_root / "src" / "eidos" / "core" / "spec" / "test_bindings.py",
+    )
+    for mod_path in validator_files:
+        loc = len(mod_path.read_text(encoding="utf-8").splitlines())
+        assert loc < MAX_DECOMPOSED_LOC, f"{mod_path.name} exceeded {MAX_DECOMPOSED_LOC} LOC: {loc}"
+
+    for leaf_path in validator_files[1:]:
+        tree = ast.parse(leaf_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module != "eidos.core.spec.validator", f"Reverse import in {leaf_path.name}"
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name != "eidos.core.spec.validator", f"Reverse import in {leaf_path.name}"
+
+    function_capped_files = (
+        *validator_files,
+        repo_root / "src" / "eidos" / "core" / "index" / "ast" / "indexer.py",
+        repo_root / "src" / "eidos" / "portal" / "generator.py",
+        repo_root / "src" / "eidos" / "core" / "index" / "http" / "ast_http.py",
+    )
+    for mod_path in function_capped_files:
+        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_loc = (node.end_lineno or node.lineno) - node.lineno + 1
+                assert fn_loc < 500, f"{mod_path.name}::{node.name} exceeded 500 LOC ({fn_loc})"

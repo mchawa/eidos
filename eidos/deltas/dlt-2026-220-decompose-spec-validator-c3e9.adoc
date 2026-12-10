@@ -1,0 +1,61 @@
+---
+type: delta/mutation
+id: DLT-2026-220-DECOMPOSE-SPEC-VALIDATOR-C3E9
+title: "Decompose SpecValidator into Acyclic Reference and Test-Binding Modules and Slim High-LOC Core Functions"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Decompose the 2,012-line src/eidos/core/spec/validator.py monolith (the highest-churn backend module) into three strictly acyclic < 1,200 LOC modules (validator.py, references.py, test_bindings.py) while keeping 100% backwards-compatible SpecValidator facade parity, and extract focused in-file helpers from the three largest Python functions (> 500 LOC) across ast/indexer.py, portal/generator.py, and http/ast_http.py."
+mutations:
+  - operation: modify
+    target: CMP-SPEC-VALIDATOR
+    details: "Add src/eidos/core/spec/references.py and src/eidos/core/spec/test_bindings.py to source_path, record DEC-SPEC-VALIDATOR-MODULAR-DECOMPOSITION in decisions, and document the three-module SpecValidator decomposition."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/spec/references.py"
+          - "src/eidos/core/spec/test_bindings.py"
+        decisions.id:
+          - "DEC-SPEC-VALIDATOR-MODULAR-DECOMPOSITION"
+      body:
+        contains:
+          - "references.py"
+          - "test_bindings.py"
+          - "DEC-SPEC-VALIDATOR-MODULAR-DECOMPOSITION"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE from 1.29.0 to 1.30.0 and add INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION."
+    expect:
+      frontmatter:
+        version: "1.30.0"
+        technical.invariants.id:
+          - "INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION"
+      body:
+        contains:
+          - "INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION"
+  - operation: add
+    target: INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION
+    details: "Bind INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION on CAP-LIVING-SPEC-ENGINE to tests/test_pipeline_facade_parity.py::test_inv_spec_validator_modular_decomposition."
+    expect:
+      frontmatter:
+        rule: "references.py"
+        test_binding: "tests/test_pipeline_facade_parity.py::test_inv_spec_validator_modular_decomposition"
+vcs:
+  branch: main
+  base_commit: 08ba1a0598fef6cfebe2e47e7838660fd58c4a76
+---
+= SpecDelta: Decompose `SpecValidator` into Acyclic Reference and Test-Binding Modules and Slim High-LOC Core Functions
+:toc: left
+
+== Problem Statement
+
+`src/eidos/core/spec/validator.py` has grown to 2,012 LOC across 30 recent commits, mixing bundled schema loading, `x-eidos-ref` and `.adoc` cross-reference validation, polyglot AST `test_binding` symbol verification, and a 339-line `validate_directory` orchestration pipeline inside a single class. Separately, three core backend functions remain above 500 LOC (`_extract_sg_symbols_from_block` at 749 LOC in `ast/indexer.py`, `get_portal_data` at 694 LOC in `portal/generator.py`, and `_extract_polyglot_http_endpoints` at 563 LOC in `http/ast_http.py`).
+
+== Proposed Changes
+
+* **`CMP-SPEC-VALIDATOR` (`DEC-SPEC-VALIDATOR-MODULAR-DECOMPOSITION`)**: Split `src/eidos/core/spec/validator.py` into three strictly acyclic `< 1,200` LOC modules with zero reverse imports:
+** `src/eidos/core/spec/references.py`: Owns dynamic entity-ID prefix extraction (`extract_prefixes_from_schema`, `is_entity_id`), raw config root & contained `.adoc` reference resolution (`resolve_raw_config_roots`, `resolve_contained_adoc_ref`, `schema_error_key`), catalog/sibling indexing (`index_catalog_and_sibling_entities`), `x-eidos-ref` and dict `.adoc` reference validation (`check_eidos_ref`, `validate_schema_references`, `check_dict_references`, `warn_if_deprecated_dependency`), and architectural placement invariants (`validate_architectural_invariants`).
+** `src/eidos/core/spec/test_bindings.py`: Owns polyglot AST test-symbol caching and lookup (`TEST_SYMBOL_CACHE`, `extract_cached_test_symbols`, `test_symbol_exists`), active `test_binding` enforcement (`validate_test_bindings`), and source/contract/surface path verification (`validate_source_and_contract_paths`).
+** `src/eidos/core/spec/validator.py`: Retains `SpecValidator` and `evaluate_import_boundaries` as a `< 1,000` LOC backwards-compatible facade with exact re-export identity (`is_entity_id`, `_extract_prefixes_from_schema`, `_DYNAMIC_ENTITY_ID_PREFIXES`, `_TEST_SYMBOL_CACHE`), decomposing `validate_directory` into focused stage helpers.
+* **In-File Decomposition of Top 3 High-LOC Backend Functions**: Extract cohesive private in-file helpers inside `src/eidos/core/index/ast/indexer.py`, `src/eidos/portal/generator.py`, and `src/eidos/core/index/http/ast_http.py` so every function across those modules and `CMP-SPEC-VALIDATOR` stays strictly `< 500` LOC without changing public APIs or adding modules.
+* **Governance & Invariant**: Register `("CMP-SPEC-VALIDATOR", "eidos.core.spec.validator", ("eidos.core.spec.references", "eidos.core.spec.test_bindings"))` in `tests/test_pipeline_facade_parity.py` and bind `INV-SPEC-VALIDATOR-MODULAR-DECOMPOSITION` on `CAP-LIVING-SPEC-ENGINE` (`1.29.0` -> `1.30.0`) to `tests/test_pipeline_facade_parity.py::test_inv_spec_validator_modular_decomposition`.
