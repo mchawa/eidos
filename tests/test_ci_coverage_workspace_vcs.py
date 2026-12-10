@@ -266,16 +266,18 @@ def test_context_globs_bracket_helpers_and_edge_cases(tmp_path: Path, monkeypatc
     unreadable_dir.mkdir(parents=True)
     ok_dir.mkdir(parents=True)
 
+    unreadable_resolved = unreadable_dir.resolve()
+    ok_resolved = ok_dir.resolve()
     real_stat = Path.stat
     real_iterdir = Path.iterdir
 
     def _flaky_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self == unreadable_dir.resolve():
+        if self in (unreadable_dir, unreadable_resolved):
             raise PermissionError("simulated stat error")
         return real_stat(self, *args, **kwargs)
 
     def _flaky_iterdir(self: Path) -> Any:
-        if self == ok_dir:
+        if self in (ok_dir, ok_resolved):
             raise PermissionError("simulated iterdir error")
         return real_iterdir(self)
 
