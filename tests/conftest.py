@@ -17,7 +17,7 @@ def pytest_sessionstart(session) -> None:
     if not eidos_dir.is_dir():
         return
     with contextlib.suppress(Exception):
-        from eidos.core.index.graph_index import get_architectural_index
+        from eidos.core.index.graph.graph_index import get_architectural_index
 
         idx = get_architectural_index(eidos_dir=eidos_dir)
         idx.sync()

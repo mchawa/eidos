@@ -14,7 +14,7 @@ from eidos.core.index.eval_harness import (
     evaluate_retrieval_from_git_history,
     normalize_eval_query,
 )
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 
 runner = CliRunner()
 

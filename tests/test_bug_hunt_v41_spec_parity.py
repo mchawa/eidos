@@ -5,21 +5,15 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
-from eidos.core.spec.cli_contract_parity import (
+from eidos.core.spec.contracts.cli import (
     _extract_python_cli_model,
     verify_cli_contract_commands,
     verify_cli_contract_commands_multi,
 )
-from eidos.core.spec.contract_parity import ContractParityValidator
-from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
-from eidos.core.spec.models import (
-    SpecDocument,
-    ValidationReport,
-    infer_entity_type_from_path,
-)
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.parity import ContractParityValidator
+from eidos.core.spec.contracts.source_parity import (
     _extract_brace_body,
     extract_mcp_symbols_from_text,
     verify_code_interface_contract,
@@ -27,6 +21,12 @@ from eidos.core.spec.source_contract_parity import (
     verify_polyglot_cli_contract,
     verify_trpc_contract,
     verify_websocket_contract,
+)
+from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
+from eidos.core.spec.models import (
+    SpecDocument,
+    ValidationReport,
+    infer_entity_type_from_path,
 )
 from eidos.core.spec.surface_validator import (
     PUBLIC_SURFACE_EXTRACTOR_VERSION,

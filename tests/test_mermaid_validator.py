@@ -11,7 +11,7 @@ import types
 from pathlib import Path
 
 import eidos.core.spec.mermaid_validator as mv
-from eidos.core.index.storage import (
+from eidos.core.index.graph.storage import (
     _advisory_db_lock,
     ensure_cache_schema,
     load_mermaid_validation_cache,

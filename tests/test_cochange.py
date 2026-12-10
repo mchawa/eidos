@@ -12,22 +12,22 @@ import pytest
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.cochange import (
-    get_git_cochange_status,
-    is_cochange_dirty,
-    project_component_cochange_edges,
-    query_cochanged_files,
-    read_git_head_sha,
-    sync_git_cochange,
-)
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.storage import (
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import (
     _MANAGED_TABLES,
     EMBEDDING_SCHEMA_VERSION,
     SCHEMA_VERSION,
     ensure_cache_schema,
     open_cache_connection,
     upsert_edge,
+)
+from eidos.core.index.sync.cochange import (
+    get_git_cochange_status,
+    is_cochange_dirty,
+    project_component_cochange_edges,
+    query_cochanged_files,
+    read_git_head_sha,
+    sync_git_cochange,
 )
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.delta_engine import create_delta, detect_delta_conflicts
@@ -422,8 +422,8 @@ def test_cochange_context_budget_config_opt_out_and_honest_empty(tmp_path: Path,
     attachment across anchor/guardrails/deep, _state_signature accuracy, Honest Empty Slices, deleted-file
     filtering, --no-cochange / eidos.yaml context.cochange / EIDOS_COCHANGE_ENABLED opt-out & rebuild."""
     from eidos.core.index.context import get_context_slice
-    from eidos.core.index.context_memories import _resolve_git_head_sha
-    from eidos.core.index.context_models import ArchitecturalContextSlice
+    from eidos.core.index.context.memories import _resolve_git_head_sha
+    from eidos.core.index.context.models import ArchitecturalContextSlice
     from eidos.core.workspace.config import CochangeConfig, load_repo_config_with_sources
 
     # Base ArchitecturalContextSlice omits empty co_changed_files
@@ -479,7 +479,7 @@ def test_cochange_context_budget_config_opt_out_and_honest_empty(tmp_path: Path,
 
     # 2. Genuine tight-budget exhaustion: co_changed_files is shed to [] before displacing ANY component,
     # invariant, or anchored memory
-    from eidos.core.index.context_models import TieredContextSlice
+    from eidos.core.index.context.models import TieredContextSlice
 
     sl_tight_no_cc = idx.get_tiered_context_slice(
         files=["src/backend/api.py"], tier="guardrails", use_semantic=False, include_cochange=False
@@ -712,7 +712,7 @@ def test_cochange_edge_cases_detached_head_dedup_decay_and_status_modes(tmp_path
 
 def test_cochange_defensive_fallbacks_and_parser(tmp_path: Path) -> None:
     """Cover malformed .git/HEAD fallback, parser edge cases, and corrupt/empty SQLite state resilience."""
-    from eidos.core.index.cochange import _parse_git_log_name_only, _resolve_git_dirs
+    from eidos.core.index.sync.cochange import _parse_git_log_name_only, _resolve_git_dirs
 
     # Malformed .git file (missing gitdir:)
     bad_git = tmp_path / "bad_git"
@@ -783,7 +783,7 @@ def test_cochange_audit_hardening_git_error_chunking_overflow_and_timestamps(
     incremental window-overflow full rebuild, and non-monotonic committer timestamps."""
     import os
 
-    from eidos.core.index import cochange as cc_mod
+    from eidos.core.index.sync import cochange as cc_mod
 
     repo = tmp_path / "hardening_repo"
     eidos_dir = _init_cochange_repo(repo)

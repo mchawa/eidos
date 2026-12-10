@@ -18,7 +18,7 @@ targets:
     - src/eidos/core/lifecycle/delta_engine.py
     - src/eidos/core/workspace/config.py
     - src/eidos/plugin/installer.py
-    - src/eidos/core/lifecycle/memory_format.py
+    - src/eidos/core/lifecycle/memory/format.py
     - src/eidos/core/workspace/project.py
 verified_at: "2026-12-10"
 verified_commit: befffc5a1903fdb83b90356624a542d19d34d407

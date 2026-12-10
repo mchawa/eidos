@@ -5,30 +5,24 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.sync import sync_index
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
-from eidos.core.spec.cli_contract_parity import (
+from eidos.core.spec.contracts.cli import (
     _is_typer_registrar_function,
     verify_cli_contract_commands,
 )
-from eidos.core.spec.contract_parity import (
+from eidos.core.spec.contracts.parity import (
     ContractParityValidator,
     _strip_route_query_string,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.parser import (
-    extract_asciidoc_section_summary,
-    parse_spec_file,
-    scan_asciidoc_h2_sections,
-)
-from eidos.core.spec.schema_contract_parity import (
+from eidos.core.spec.contracts.schema import (
     _parse_asciidoc_cols_count,
     _split_asciidoc_table_cells,
     iter_asciidoc_section_rows,
     strip_c_comments,
 )
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _extract_brace_body,
     _extract_rust_clap_arg_flags,
     _extract_trpc_procedures_with_paths,
@@ -36,6 +30,12 @@ from eidos.core.spec.source_contract_parity import (
     verify_code_interface_contract,
     verify_polyglot_cli_contract,
     verify_trpc_contract,
+)
+from eidos.core.spec.models import SpecDocument, ValidationReport
+from eidos.core.spec.parser import (
+    extract_asciidoc_section_summary,
+    parse_spec_file,
+    scan_asciidoc_h2_sections,
 )
 
 

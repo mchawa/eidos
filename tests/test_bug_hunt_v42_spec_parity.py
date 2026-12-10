@@ -7,11 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from eidos.core.spec.cli_contract_parity import verify_cli_contract_commands
-from eidos.core.spec.contract_parity import ContractParityValidator
-from eidos.core.spec.mermaid_validator import _is_quickjs_available, validate_mermaid_diagram
-from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
-from eidos.core.spec.schema_contract_parity import (
+from eidos.core.spec.contracts.cli import verify_cli_contract_commands
+from eidos.core.spec.contracts.parity import ContractParityValidator
+from eidos.core.spec.contracts.schema import (
     _parse_asciidoc_cols_count,
     check_forward_and_reverse_symbols,
     iter_asciidoc_section_rows,
@@ -20,7 +18,7 @@ from eidos.core.spec.schema_contract_parity import (
     verify_sql_ddl_contract,
     verify_wsdl_contract,
 )
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _extract_brace_body,
     _extract_trpc_procedures_from_chunk,
     _skip_rust_raw_string,
@@ -32,6 +30,8 @@ from eidos.core.spec.source_contract_parity import (
     verify_trpc_contract,
     verify_websocket_contract,
 )
+from eidos.core.spec.mermaid_validator import _is_quickjs_available, validate_mermaid_diagram
+from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
 from eidos.core.spec.surface_validator import (
     PUBLIC_SURFACE_EXTRACTOR_VERSION,
     PublicSurfaceValidator,

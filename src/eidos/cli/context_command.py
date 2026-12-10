@@ -17,8 +17,8 @@ from eidos.cli._shared import (
     resolve_param_from_config,
     route_git_diff_subproject,
 )
-from eidos.core.index.context_globs import split_brace_aware_csv
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.context.globs import split_brace_aware_csv
+from eidos.core.index.graph.graph_index import get_architectural_index
 
 _VALID_CONTEXT_TIERS: tuple[str, ...] = ("anchor", "guardrails", "deep")
 
@@ -141,7 +141,7 @@ def context_cmd(
         elif ws_dirs and not has_eidos_markers(Path("eidos")) and not component and not task:
             diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"
             if json_output:
-                from eidos.core.index.context_models import TieredContextSlice
+                from eidos.core.index.context.models import TieredContextSlice
 
                 typer.echo(TieredContextSlice(tier=tier_norm, query={"diff": diff_label}).to_json())
             else:
@@ -165,7 +165,7 @@ def context_cmd(
 
     resolved_eidos = eidos_dir.resolve()
     if uncommitted or base is not None:
-        from eidos.core.index.context_models import TieredContextSlice
+        from eidos.core.index.context.models import TieredContextSlice
         from eidos.vcs.diff import GitResolutionError, get_git_diff_files
 
         diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"

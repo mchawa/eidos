@@ -10,37 +10,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from eidos.core.index.affected_tests import (
-    TIER_AST_TEST_CONSUMER,
-    TIER_DIRECT_INVARIANT,
-    _normalize_test_binding,
-    compute_affected_tests,
-)
-from eidos.core.index.ast_http import (
-    _blank_comments_outside_strings,
-    _eval_url_expr,
-    _expand_template_text,
-    _unquote_str_token,
-    collect_aspnet_core_controller_bases,
-    extract_http_endpoints_with_metadata,
-)
-from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.ast_preprocess import (
+from eidos.core.index.ast.indexer import get_ast_indexer
+from eidos.core.index.ast.preprocess import (
     _strip_commented_out_code_blocks,
     _strip_leading_decorators_from_signature,
     blank_comments_outside_strings,
     collect_ast_non_comment_idents,
     matches_bound_test_symbol,
-)
-from eidos.core.index.cochange import _parse_git_log_name_only, _resolve_git_dirs, read_git_head_sha
-from eidos.core.index.code_graph import (
-    _CodeOwnershipResolver,
-    _normalize_rel_path,
-    build_php_composer_context_from_db,
-    build_polyglot_import_context,
-    build_reverse_test_import_map,
-    load_component_to_container_map,
-    resolve_unindexed_file_owners,
 )
 from eidos.core.index.context import (
     _has_glob_magic as ctx_has_glob_magic,
@@ -52,20 +28,23 @@ from eidos.core.index.context import (
 from eidos.core.index.context import (
     expand_brace_globs as ctx_expand_brace_globs,
 )
-from eidos.core.index.context_globs import _GLOB_EXCLUDED_DIRS, _has_glob_magic, expand_brace_globs
-from eidos.core.index.context_memories import (
+from eidos.core.index.context.globs import _GLOB_EXCLUDED_DIRS, _has_glob_magic, expand_brace_globs
+from eidos.core.index.context.memories import (
     _resolve_git_head_sha,
     _scan_memory_h2_sections,
     evaluate_memory_freshness,
     extract_memory_sections,
 )
-from eidos.core.index.fts_query import execute_fts_query, find_symbol_in_db
-from eidos.core.index.graph_index import get_architectural_index
-from eidos.core.index.hotspots import _normalize_bound_test_file, compute_architectural_hotspots
-from eidos.core.index.http_linker import _extract_contract_http_routes
-from eidos.core.index.semantic import _semantic_sync_lock
-from eidos.core.index.spec_edges import index_test_bindings
-from eidos.core.index.storage import (
+from eidos.core.index.graph.affected_tests import (
+    TIER_AST_TEST_CONSUMER,
+    TIER_DIRECT_INVARIANT,
+    _normalize_test_binding,
+    compute_affected_tests,
+)
+from eidos.core.index.graph.fts_query import execute_fts_query, find_symbol_in_db
+from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.index.graph.hotspots import _normalize_bound_test_file, compute_architectural_hotspots
+from eidos.core.index.graph.storage import (
     SQLITE_IN_CHUNK,
     _acquire_os_file_lock,
     _release_os_file_lock,
@@ -89,8 +68,29 @@ from eidos.core.index.storage import (
     save_spec_validation_cache,
     save_test_binding_cache,
 )
+from eidos.core.index.graph.traversal import query_spec_catalog_in_db
+from eidos.core.index.http.ast_http import (
+    _blank_comments_outside_strings,
+    _eval_url_expr,
+    _expand_template_text,
+    _unquote_str_token,
+    collect_aspnet_core_controller_bases,
+    extract_http_endpoints_with_metadata,
+)
+from eidos.core.index.http.linker import _extract_contract_http_routes
+from eidos.core.index.semantic import _semantic_sync_lock
 from eidos.core.index.sync import _check_php_composer_dirty, _compute_php_composer_manifests_sha256
-from eidos.core.index.traversal import query_spec_catalog_in_db
+from eidos.core.index.sync.cochange import _parse_git_log_name_only, _resolve_git_dirs, read_git_head_sha
+from eidos.core.index.sync.code_graph import (
+    _CodeOwnershipResolver,
+    _normalize_rel_path,
+    build_php_composer_context_from_db,
+    build_polyglot_import_context,
+    build_reverse_test_import_map,
+    load_component_to_container_map,
+    resolve_unindexed_file_owners,
+)
+from eidos.core.index.sync.spec_edges import index_test_bindings
 from eidos.core.workspace.project import STANDARD_EXCLUDED_DIRS
 from eidos.vcs.consumers import _load_file_tokens, find_untouched_consumers
 from eidos.vcs.diff import (
@@ -216,14 +216,16 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     # 1. CNT-EIDOS-INDEX must have zero imports of CNT-EIDOS-VCS, CLI, Portal, or Plugin
     index_dir = Path(__file__).resolve().parent.parent / "src" / "eidos" / "core" / "index"
     forbidden = ("eidos.vcs", "eidos.cli", "eidos.portal", "eidos.plugin")
-    for py_file in sorted(index_dir.glob("*.py")):
+    for py_file in sorted(index_dir.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    assert not alias.name.startswith(forbidden), f"{py_file.name} imports {alias.name}"
+                    assert not alias.name.startswith(forbidden), (
+                        f"{py_file.relative_to(index_dir)} imports {alias.name}"
+                    )
             elif isinstance(node, ast.ImportFrom) and node.module:
-                assert not node.module.startswith(forbidden), f"{py_file.name} imports {node.module}"
+                assert not node.module.startswith(forbidden), f"{py_file.relative_to(index_dir)} imports {node.module}"
 
     # 2. Capped iterative brace-glob expansion & O(N) _has_glob_magic (no O(2^k) blowup)
     adversarial_pat = "src/" + "{a,b}" * 20 + "/mod.py"
@@ -1018,7 +1020,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
         raise RuntimeError("simulated tree-sitter failure")
 
     with monkeypatch.context() as mp:
-        mp.setattr("eidos.core.index.ast_preprocess.SgRoot", _broken_sg_root)
+        mp.setattr("eidos.core.index.ast.preprocess.SgRoot", _broken_sg_root)
         assert collect_ast_non_comment_idents("x = 1\n", ".py") == set()
         fallback_consumers = find_untouched_consumers(
             idx=php_idx,

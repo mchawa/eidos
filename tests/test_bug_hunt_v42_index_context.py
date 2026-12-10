@@ -10,22 +10,22 @@ from typing import Any
 import orjson
 import pytest
 
-from eidos.core.index import semantic_model as sem_model
-from eidos.core.index import semantic_sync as sem_sync
-from eidos.core.index.affected_tests import compute_affected_tests
-from eidos.core.index.code_graph import _CodeOwnershipResolver
-from eidos.core.index.context_models import TieredContextSlice
-from eidos.core.index.fts_query import generate_repo_map_from_db
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.hotspots import compute_architectural_hotspots
-from eidos.core.index.spec_edges import _validate_contained_spec_path
-from eidos.core.index.storage import ensure_cache_schema
-from eidos.core.index.traversal import (
+from eidos.core.index.context.models import TieredContextSlice
+from eidos.core.index.graph.affected_tests import compute_affected_tests
+from eidos.core.index.graph.fts_query import generate_repo_map_from_db
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.hotspots import compute_architectural_hotspots
+from eidos.core.index.graph.storage import ensure_cache_schema
+from eidos.core.index.graph.traversal import (
     compute_governance_health,
     execute_k_hop_traversal,
     resolve_blast_radius_targets,
     resolve_symbol_or_path_in_db,
 )
+from eidos.core.index.semantic import model as sem_model
+from eidos.core.index.semantic import sync as sem_sync
+from eidos.core.index.sync.code_graph import _CodeOwnershipResolver
+from eidos.core.index.sync.spec_edges import _validate_contained_spec_path
 
 
 def _inv(suffix: str) -> str:
@@ -1064,7 +1064,7 @@ def test_bug_11_http_linker_2col_rest_http_tables_and_inactive_contracts(tmp_pat
         conn = idx._get_connection()
 
         # Verify all 4 2-column routes extracted from CTR-ORDERS (including 2nd and 4th rows)
-        from eidos.core.index.http_linker import _extract_contract_http_routes
+        from eidos.core.index.http.linker import _extract_contract_http_routes
 
         routes = _extract_contract_http_routes(conn, repo)
         for verb, path in (

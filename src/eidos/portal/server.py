@@ -19,7 +19,7 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.storage import get_cached_spec_document
+from eidos.core.index.graph.storage import get_cached_spec_document
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,

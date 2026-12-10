@@ -5,14 +5,13 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from eidos.core.spec.cli_contract_parity import (
+from eidos.core.spec.contracts.cli import (
     _extract_dotted_module_attr,
     _extract_python_cli_model,
     verify_cli_contract_commands,
     verify_cli_contract_commands_multi,
 )
-from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _extract_brace_body,
     _extract_rust_clap_arg_flags,
     _extract_trpc_procedures_with_paths,
@@ -24,6 +23,7 @@ from eidos.core.spec.source_contract_parity import (
     verify_trpc_contract,
     verify_websocket_contract,
 )
+from eidos.core.spec.models import SpecDocument, ValidationReport
 
 
 def _write(path: Path, text: str) -> Path:

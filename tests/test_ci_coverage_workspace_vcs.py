@@ -15,7 +15,7 @@ import pytest
 import eidos.core.lifecycle.audit as audit_mod
 import eidos.core.workspace.project_paths as project_paths_mod
 import eidos.vcs.snapshot as snapshot_mod
-from eidos.core.index.context_globs import (
+from eidos.core.index.context.globs import (
     _choose_head_seg,
     _expand_single_context_file_pattern,
     _glob_with_literal_brackets,
@@ -212,7 +212,7 @@ def test_project_resolve_spec_and_repo_roots_handles_py311_py312_symlink_loop(
 
 
 # ---------------------------------------------------------------------------
-# Task 2.1: src/eidos/core/index/context_globs.py coverage
+# Task 2.1: src/eidos/core/index/context/globs.py coverage
 # ---------------------------------------------------------------------------
 
 
@@ -564,7 +564,7 @@ def test_audit_engine_edge_paths_and_classifications(tmp_path: Path, monkeypatch
 
     # Now delete ephemeral.py after indexing, create a brand-new unindexed delta + unindexed allowed file,
     # and simulate OSError when opening extra.py
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     idx = get_architectural_index(repo_root=repo, eidos_dir=eidos_dir)
     idx.sync()

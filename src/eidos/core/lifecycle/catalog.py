@@ -11,7 +11,7 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.storage import get_cached_spec_document
+from eidos.core.index.graph.storage import get_cached_spec_document
 from eidos.core.spec.models import DOC_TYPE_TO_PREFIX, VALID_SPEC_TYPES
 from eidos.core.spec.parser import (
     YamlError,
@@ -733,7 +733,7 @@ def _build_spec_catalog_with_invariants(
     from eidos.core.workspace.project import resolve_spec_and_repo_roots
 
     resolved_eidos, repo_root = resolve_spec_and_repo_roots(eidos_dir)
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     idx = get_architectural_index(eidos_dir=resolved_eidos, repo_root=repo_root)
     return idx.get_spec_catalog(eidos_dir=eidos_dir, bypass_debounce=True)

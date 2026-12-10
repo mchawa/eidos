@@ -18,48 +18,48 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "CMP-INCREMENTAL-SYNC-ENGINE",
         "eidos.core.index.sync",
-        ("eidos.core.index.sync_dirty",),
+        ("eidos.core.index.sync.dirty",),
     ),
     (
         "CMP-MEMORY-ENGINE",
-        "eidos.core.lifecycle.memory_engine",
+        "eidos.core.lifecycle.memory",
         (
-            "eidos.core.lifecycle.memory_format",
-            "eidos.core.lifecycle.memory_overlaps",
+            "eidos.core.lifecycle.memory.format",
+            "eidos.core.lifecycle.memory.overlaps",
         ),
     ),
     (
         "CMP-HTTP-TOPOLOGY-LINKER",
-        "eidos.core.index.ast_http",
+        "eidos.core.index.http.ast_http",
         (
-            "eidos.core.index.ast_http_expr",
-            "eidos.core.index.ast_http_frameworks",
+            "eidos.core.index.http.expr",
+            "eidos.core.index.http.frameworks",
         ),
     ),
     (
         "CMP-AST-SYMBOL-INDEXER",
-        "eidos.core.index.ast_indexer",
+        "eidos.core.index.ast.indexer",
         (
-            "eidos.core.index.ast_constants",
-            "eidos.core.index.ast_references",
-            "eidos.core.index.ast_test_spans",
+            "eidos.core.index.ast.constants",
+            "eidos.core.index.ast.references",
+            "eidos.core.index.ast.test_spans",
         ),
     ),
     (
         "CMP-AST-SYMBOL-INDEXER",
-        "eidos.core.index.ast_preprocess",
+        "eidos.core.index.ast.preprocess",
         (
-            "eidos.core.index.ast_lexers",
-            "eidos.core.index.ast_signatures",
-            "eidos.core.index.ast_visibility",
+            "eidos.core.index.ast.lexers",
+            "eidos.core.index.ast.signatures",
+            "eidos.core.index.ast.visibility",
         ),
     ),
     (
         "CMP-SEMANTIC-EMBEDDING-ENGINE",
         "eidos.core.index.semantic",
         (
-            "eidos.core.index.semantic_model",
-            "eidos.core.index.semantic_sync",
+            "eidos.core.index.semantic.model",
+            "eidos.core.index.semantic.sync",
         ),
     ),
     (
@@ -74,10 +74,10 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "CMP-CONTRACT-PARITY-VALIDATOR",
-        "eidos.core.spec.source_contract_parity",
+        "eidos.core.spec.contracts.source_parity",
         (
-            "eidos.core.spec.source_contract_rpc",
-            "eidos.core.spec.source_contract_cli",
+            "eidos.core.spec.contracts.source_rpc",
+            "eidos.core.spec.contracts.source_cli",
         ),
     ),
 )
@@ -89,7 +89,7 @@ DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
 # Canonical facade exports that must remain importable on the primary facade module.
 FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
     "eidos.core.index.sync": {
-        "eidos.core.index.sync_dirty": (
+        "eidos.core.index.sync.dirty": (
             "IndexSyncStats",
             "check_index_dirty",
             "reconcile_code_ownership",
@@ -99,8 +99,8 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_check_php_composer_dirty",
         ),
     },
-    "eidos.core.lifecycle.memory_engine": {
-        "eidos.core.lifecycle.memory_format": (
+    "eidos.core.lifecycle.memory": {
+        "eidos.core.lifecycle.memory.format": (
             "VALID_MEMORY_CATEGORIES",
             "VALID_MEMORY_STATUSES",
             "VALID_MEMORY_PROMOTE_KINDS",
@@ -109,7 +109,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_derive_memory_summary",
             "_extract_raw_memory_sections",
         ),
-        "eidos.core.lifecycle.memory_overlaps": (
+        "eidos.core.lifecycle.memory.overlaps": (
             "DUP_MEMORY_BM25_THRESHOLD",
             "SPEC_OVERLAP_BM25_THRESHOLD",
             "DUP_MEMORY_SEMANTIC_THRESHOLD",
@@ -118,14 +118,14 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_audit_overlaps_for_active_memories",
         ),
     },
-    "eidos.core.index.ast_http": {
-        "eidos.core.index.ast_http_expr": (
+    "eidos.core.index.http.ast_http": {
+        "eidos.core.index.http.expr": (
             "normalize_http_route_path",
             "HttpEndpointMeta",
             "_eval_url_expr",
             "_join_http_paths",
         ),
-        "eidos.core.index.ast_http_frameworks": (
+        "eidos.core.index.http.frameworks": (
             "collect_aspnet_core_controller_bases",
             "_extract_aspnet_core_endpoints",
             "_enrich_fastapi_endpoint_auth",
@@ -133,22 +133,22 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_enrich_spring_endpoint_auth",
         ),
     },
-    "eidos.core.index.ast_indexer": {
-        "eidos.core.index.ast_constants": (
+    "eidos.core.index.ast.indexer": {
+        "eidos.core.index.ast.constants": (
             "extract_polyglot_constants_and_types",
             "_compact_variable_signature",
         ),
-        "eidos.core.index.ast_references": (
+        "eidos.core.index.ast.references": (
             "extract_polyglot_references",
             "extract_sg_references_from_block",
         ),
-        "eidos.core.index.ast_test_spans": (
+        "eidos.core.index.ast.test_spans": (
             "extract_test_file_cache_payload",
             "iter_test_function_spans",
         ),
     },
     "eidos.core.index.semantic": {
-        "eidos.core.index.semantic_model": (
+        "eidos.core.index.semantic.model": (
             "HARRIER_MODEL_ID",
             "HARRIER_HF_REVISION",
             "HARRIER_ARTIFACT_MANIFEST",
@@ -171,7 +171,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_SESSION_CACHE",
             "_CUSTOM_ENCODE_FNS",
         ),
-        "eidos.core.index.semantic_sync": (
+        "eidos.core.index.semantic.sync": (
             "SEMANTIC_SYNC_COMPLETE_KEY",
             "SEMANTIC_SYNC_LOG_NAME",
             "is_semantic_index_complete",
@@ -239,8 +239,8 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "resolve_spec_and_repo_roots",
         ),
     },
-    "eidos.core.spec.source_contract_parity": {
-        "eidos.core.spec.source_contract_rpc": (
+    "eidos.core.spec.contracts.source_parity": {
+        "eidos.core.spec.contracts.source_rpc": (
             "verify_trpc_contract",
             "verify_mcp_contract",
             "extract_mcp_symbols_from_text",
@@ -248,13 +248,13 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_extract_trpc_procedures_with_paths",
             "_extract_trpc_procedures_from_chunk",
         ),
-        "eidos.core.spec.source_contract_cli": (
+        "eidos.core.spec.contracts.source_cli": (
             "verify_polyglot_cli_contract",
             "_extract_rust_clap_arg_flags",
         ),
     },
-    "eidos.core.index.ast_preprocess": {
-        "eidos.core.index.ast_lexers": (
+    "eidos.core.index.ast.preprocess": {
+        "eidos.core.index.ast.lexers": (
             "blank_comments_outside_strings",
             "_blank_cpp_export_macros",
             "_blank_disabled_preproc_blocks",
@@ -262,7 +262,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_strip_commented_out_code_blocks",
             "_normalize_ext",
         ),
-        "eidos.core.index.ast_signatures": (
+        "eidos.core.index.ast.signatures": (
             "classify_python_module_constant_or_type",
             "_extract_node_header_signature",
             "_extract_header_signature",
@@ -277,7 +277,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_extract_interface_member_summary",
             "_C_CONTROL_KEYWORDS",
         ),
-        "eidos.core.index.ast_visibility": (
+        "eidos.core.index.ast.visibility": (
             "classify_rust_visibility",
             "extract_ts_exported_bindings",
             "is_rust_test_or_private_mod_item",
@@ -293,24 +293,24 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
 
 # Facade functions that intentionally wrap submodules to forward module-level monkeypatch hooks.
 WRAPPED_FACADE_HOOKS: dict[tuple[str, str], str] = {
-    ("eidos.core.index.semantic", "get_semantic_engine"): "eidos.core.index.semantic_model",
-    ("eidos.core.index.semantic", "encode_semantic_query"): "eidos.core.index.semantic_model",
-    ("eidos.core.index.semantic", "setup_semantic_model"): "eidos.core.index.semantic_model",
-    ("eidos.core.index.semantic", "_read_last_semantic_worker_error"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "get_semantic_index_status"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "sync_spec_embeddings"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "_passes_detached_worker_preflight"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "_maybe_trigger_semantic_catchup_for_query"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "_refresh_stale_embeddings_for_query"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "_run_detached_semantic_worker"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.semantic", "_spawn_detached_semantic_worker"): "eidos.core.index.semantic_sync",
-    ("eidos.core.index.ast_indexer", "extract_test_file_cache_payload"): "eidos.core.index.ast_test_spans",
+    ("eidos.core.index.semantic", "get_semantic_engine"): "eidos.core.index.semantic.model",
+    ("eidos.core.index.semantic", "encode_semantic_query"): "eidos.core.index.semantic.model",
+    ("eidos.core.index.semantic", "setup_semantic_model"): "eidos.core.index.semantic.model",
+    ("eidos.core.index.semantic", "_read_last_semantic_worker_error"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "get_semantic_index_status"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "sync_spec_embeddings"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "_passes_detached_worker_preflight"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "_maybe_trigger_semantic_catchup_for_query"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "_refresh_stale_embeddings_for_query"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "_run_detached_semantic_worker"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.semantic", "_spawn_detached_semantic_worker"): "eidos.core.index.semantic.sync",
+    ("eidos.core.index.ast.indexer", "extract_test_file_cache_payload"): "eidos.core.index.ast.test_spans",
 }
 
 # Primary facade-owned public callables/classes that must remain available directly on each facade module.
 FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
     "eidos.core.index.sync": ("sync_index", "check_index_dirty"),
-    "eidos.core.lifecycle.memory_engine": (
+    "eidos.core.lifecycle.memory": (
         "add_memory",
         "update_memory",
         "list_memories",
@@ -324,7 +324,7 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "find_memory_by_id_or_path",
         "resolve_promotion_target",
     ),
-    "eidos.core.index.ast_http": (
+    "eidos.core.index.http.ast_http": (
         "extract_http_endpoints_with_metadata",
         "_extract_polyglot_http_endpoints",
         "_extract_polyglot_http_requests",
@@ -332,7 +332,7 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "HttpEndpointMeta",
         "collect_aspnet_core_controller_bases",
     ),
-    "eidos.core.index.ast_indexer": (
+    "eidos.core.index.ast.indexer": (
         "AstGrepIndexer",
         "get_ast_indexer",
         "extract_test_file_cache_payload",
@@ -350,7 +350,7 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "check_not_symlink",
         "atomic_write_bytes",
     ),
-    "eidos.core.spec.source_contract_parity": (
+    "eidos.core.spec.contracts.source_parity": (
         "verify_code_interface_contract",
         "verify_websocket_contract",
         "find_auth_contradictions",
@@ -360,7 +360,7 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "extract_json_rpc_methods_from_text",
         "verify_polyglot_cli_contract",
     ),
-    "eidos.core.index.ast_preprocess": (
+    "eidos.core.index.ast.preprocess": (
         "AST_LANGUAGE_MAP",
         "CodeSymbol",
         "TestFunctionBinding",
@@ -378,10 +378,22 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
 }
 
 
+def _resolve_module_source_path(repo_root: Path, mod_name: str) -> Path:
+    """Resolve a dotted module path to its ``.py`` file or package ``__init__.py``."""
+    rel_base = repo_root / "src" / mod_name.replace(".", "/")
+    py_file = rel_base.with_suffix(".py")
+    if py_file.is_file():
+        return py_file
+    init_file = rel_base / "__init__.py"
+    if init_file.is_file():
+        return init_file
+    return py_file
+
+
 def _collect_all_eidos_imports(file_path: Path, current_module: str, *, include_local: bool = True) -> set[str]:
     """Collect ``eidos.*`` imports (including ``importlib.import_module`` targets when ``include_local=True``)."""
     tree = ast.parse(file_path.read_text(encoding="utf-8"))
-    pkg_parts = current_module.split(".")[:-1]
+    pkg_parts = current_module.split(".") if file_path.name == "__init__.py" else current_module.split(".")[:-1]
     nodes = ast.walk(tree) if include_local else tree.body
     imported: set[str] = set()
     for node in nodes:
@@ -475,7 +487,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
 
     # 1. Every decomposed facade and internal submodule exists on disk and stays strictly below 1,200 LOC.
     for mod_name in all_decomposed_modules:
-        py_path = repo_root / "src" / (mod_name.replace(".", "/") + ".py")
+        py_path = _resolve_module_source_path(repo_root, mod_name)
         assert py_path.is_file(), f"Missing decomposed module file: {py_path}"
         line_count = len(py_path.read_text(encoding="utf-8").splitlines())
         assert line_count < MAX_DECOMPOSED_LOC, (
@@ -495,7 +507,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
     for cmp_id, facade_mod, submods in DECOMPOSED_FACADE_GROUPS:
         declared_paths = comp_specs.get(cmp_id, set())
         for mod_name in (facade_mod, *submods):
-            expected_rel = "src/" + mod_name.replace(".", "/") + ".py"
+            expected_rel = _resolve_module_source_path(repo_root, mod_name).relative_to(repo_root).as_posix()
             assert expected_rel in declared_paths, (
                 f"INV-DECOMPOSED-CORE-PIPELINE-FACADES: {cmp_id} missing {expected_rel} in source_path"
             )
@@ -511,7 +523,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
             )
         for submod_name in submods:
             submod = importlib.import_module(submod_name)
-            sub_py = repo_root / "src" / (submod_name.replace(".", "/") + ".py")
+            sub_py = _resolve_module_source_path(repo_root, submod_name)
             dynamic_public = _collect_public_top_level_defs(sub_py)
             contract_syms = set(FACADE_EXPORT_CONTRACTS.get(facade_name, {}).get(submod_name, ()))
             for sym in sorted(dynamic_public | contract_syms):
@@ -553,14 +565,14 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
         for sym in primary_syms:
             assert hasattr(facade_mod, sym), f"Facade {facade_name} missing primary symbol {sym}"
 
-    ast_idx_cls = importlib.import_module("eidos.core.index.ast_indexer").AstGrepIndexer
+    ast_idx_cls = importlib.import_module("eidos.core.index.ast.indexer").AstGrepIndexer
     for method_name in ("extract_symbols", "extract_references", "list_test_functions", "extract_imports"):
         assert callable(getattr(ast_idx_cls, method_name))
 
     # Verify ALL shared mutable caches/locks preserve exact object identity across facades and submodules.
     sem_facade = importlib.import_module("eidos.core.index.semantic")
-    sem_model = importlib.import_module("eidos.core.index.semantic_model")
-    sem_sync = importlib.import_module("eidos.core.index.semantic_sync")
+    sem_model = importlib.import_module("eidos.core.index.semantic.model")
+    sem_sync = importlib.import_module("eidos.core.index.semantic.sync")
     assert sem_facade._SESSION_CACHE is sem_model._SESSION_CACHE
     assert sem_facade._CUSTOM_ENCODE_FNS is sem_model._CUSTOM_ENCODE_FNS
     assert sem_facade._CUSTOM_ENCODE_FNS is sem_sync._CUSTOM_ENCODE_FNS
@@ -571,7 +583,7 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
     assert proj_facade._SUBPROJECT_ROOTS_LOCK is proj_git._SUBPROJECT_ROOTS_LOCK
 
     sync_facade = importlib.import_module("eidos.core.index.sync")
-    code_graph = importlib.import_module("eidos.core.index.code_graph")
+    code_graph = importlib.import_module("eidos.core.index.sync.code_graph")
     assert sync_facade._SOURCE_AST_MEM_CACHE is code_graph._SOURCE_AST_MEM_CACHE
     assert sync_facade._TEST_BINDING_MEM_CACHE is code_graph._TEST_BINDING_MEM_CACHE
 
@@ -593,11 +605,11 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
         f"INV-DECOMPOSED-CORE-PIPELINE-FACADES: Top-level circular import detected: {' -> '.join(top_cycle)}"
     )
 
-    # 4b. Acyclic import DAG across all 18 decomposed modules (including function-local & importlib imports).
+    # 4b. Acyclic import DAG across all decomposed modules (including function-local & importlib imports).
     decomposed_set = set(all_decomposed_modules)
     adj: dict[str, set[str]] = {m: set() for m in all_decomposed_modules}
     for mod_name in all_decomposed_modules:
-        py_path = repo_root / "src" / (mod_name.replace(".", "/") + ".py")
+        py_path = _resolve_module_source_path(repo_root, mod_name)
         for imp in _collect_all_eidos_imports(py_path, mod_name, include_local=True):
             if imp in decomposed_set and imp != mod_name:
                 adj[mod_name].add(imp)
@@ -622,9 +634,9 @@ def test_facade_monkeypatch_propagation_hooks(tmp_path: Path, monkeypatch: pytes
     """Verify monkeypatching primary facade attributes propagates cleanly into extracted submodules."""
     import sqlite3
 
-    import eidos.core.index.ast_indexer as ast_idx_mod
+    import eidos.core.index.ast.indexer as ast_idx_mod
     import eidos.core.index.semantic as sem_mod
-    from eidos.core.index.storage import ensure_cache_schema
+    from eidos.core.index.graph.storage import ensure_cache_schema
 
     # 1. semantic.py -> semantic_model.py / semantic_sync.py forwarding hooks
     eidos_dir = tmp_path / "eidos"
@@ -684,8 +696,8 @@ def test_memory_overlaps_edge_cases_and_fallback(tmp_path: Path, monkeypatch) ->
     import struct
 
     import eidos.core.index.semantic as sem_mod
-    from eidos.core.index.storage import ensure_cache_schema
-    from eidos.core.lifecycle import memory_overlaps as ov_mod
+    from eidos.core.index.graph.storage import ensure_cache_schema
+    from eidos.core.lifecycle.memory import overlaps as ov_mod
 
     # Empty active_entries short-circuits cleanly.
     assert ov_mod._audit_overlaps_for_active_memories(None, []) == ([], [])
@@ -784,7 +796,7 @@ def test_ast_indexer_delegation_shims() -> None:
     """Exercise AstGrepIndexer static/class delegation shims to ast_references and ast_test_spans."""
     from ast_grep_py import SgRoot
 
-    from eidos.core.index.ast_indexer import AstGrepIndexer
+    from eidos.core.index.ast.indexer import AstGrepIndexer
 
     indexer = AstGrepIndexer()
 

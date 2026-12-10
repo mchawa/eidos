@@ -18,7 +18,7 @@ targets:
     - src/eidos/core/workspace/project.py
     - src/eidos/vcs/snapshot.py
     - src/eidos/cli/_shared.py
-    - src/eidos/core/index/sync.py
+    - src/eidos/core/index/sync/__init__.py
     - src/eidos/portal/server.py
 verified_at: "2026-12-06"
 verified_commit: e03aad02265a38c121cd4443e35c01fdd239bcf6

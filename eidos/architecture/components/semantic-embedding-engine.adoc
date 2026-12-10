@@ -5,14 +5,14 @@ title: SemanticEmbeddingEngine
 container: CNT-EIDOS-INDEX
 status: active
 source_path:
-  - src/eidos/core/index/semantic.py
-  - src/eidos/core/index/semantic_model.py
-  - src/eidos/core/index/semantic_sync.py
+  - src/eidos/core/index/semantic/__init__.py
+  - src/eidos/core/index/semantic/model.py
+  - src/eidos/core/index/semantic/sync.py
 decisions:
   - id: DEC-SEMANTIC-EMBEDDING-SCHEMA-BUMP-CONTRACT
     title: "Bump EMBEDDING_SCHEMA_VERSION in storage.py on Any Harrier Vector-Space Change"
-    decision: "Any edit to HARRIER_MODEL_ID, HARRIER_HF_REVISION, HARRIER_EMBEDDING_DIM, HARRIER_DOC_MAX_LENGTH, HARRIER_STS_INSTRUCTION, vector normalization/dtype, or format_spec_embedding_document() MUST bump EMBEDDING_SCHEMA_VERSION in src/eidos/core/index/storage.py without importing semantic.py from storage.py."
-    rationale: "CMP-GRAPH-STORAGE preserves spec_embeddings across unrelated SQLite SCHEMA_VERSION bumps when EMBEDDING_SCHEMA_VERSION matches (DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION); recording this contract directly on CMP-SEMANTIC-EMBEDDING-ENGINE ensures eidos context -f src/eidos/core/index/semantic.py --tier guardrails surfaces it before vector-space edits."
+    decision: "Any edit to HARRIER_MODEL_ID, HARRIER_HF_REVISION, HARRIER_EMBEDDING_DIM, HARRIER_DOC_MAX_LENGTH, HARRIER_STS_INSTRUCTION, vector normalization/dtype, or format_spec_embedding_document() MUST bump EMBEDDING_SCHEMA_VERSION in src/eidos/core/index/graph/storage.py without importing semantic.py from storage.py."
+    rationale: "CMP-GRAPH-STORAGE preserves spec_embeddings across unrelated SQLite SCHEMA_VERSION bumps when EMBEDDING_SCHEMA_VERSION matches (DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION); recording this contract directly on CMP-SEMANTIC-EMBEDDING-ENGINE ensures eidos context -f src/eidos/core/index/semantic/__init__.py --tier guardrails surfaces it before vector-space edits."
     rejected_alternatives:
       - option: "Document the bump contract only in AsciiDoc body prose or CNT-EIDOS-INDEX decisions"
         reason_rejected: "Guardrails context slicing omits component body prose and compacts secondary container decisions, hiding the bump requirement when editing semantic.py."
@@ -22,7 +22,7 @@ decisions:
 :toc: left
 
 == Responsibility
-Encapsulates the opt-in local Harrier-OSS-v1-0.6B ONNX semantic embedding engine (`eidos-ai[semantic]`), content-addressed `spec_embeddings` persistence, sub-millisecond SQLite `BLOB` + NumPy BLAS cosine similarity scanning, and zero-regression gated Hybrid Reciprocal Rank Fusion (`DEC-INDEX-HYBRID-SEMANTIC-RRF`) across three acyclic modules: ONNX model provisioning, dead-GQA pruning, and session engine (`semantic_model.py`), batch embedding sync, worker lockfile coordination, and detached background catch-up (`semantic_sync.py`), and the backwards-compatible facade, CLI progress reporter, cosine scan, and Hybrid RRF fusion (`semantic.py`).
+Encapsulates the opt-in local Harrier-OSS-v1-0.6B ONNX semantic embedding engine (`eidos-ai[semantic]`), content-addressed `spec_embeddings` persistence, sub-millisecond SQLite `BLOB` + NumPy BLAS cosine similarity scanning, and zero-regression gated Hybrid Reciprocal Rank Fusion (`DEC-INDEX-HYBRID-SEMANTIC-RRF`) across three acyclic modules: ONNX model provisioning, dead-GQA pruning, and session engine (`semantic/model.py`), batch embedding sync, worker lockfile coordination, and detached background catch-up (`semantic/sync.py`), and the backwards-compatible facade, CLI progress reporter, cosine scan, and Hybrid RRF fusion (`semantic/__init__.py`).
 
 == Key Responsibilities & Collaborators
 * **Pinned SHA-256 Verified Downloads, Config Mirror URL, Shared Git-Root Cache & Dead GQA Output Pruning (`DEC-INDEX-FLOCK-WAL-AND-PINNED-ONNX`)**: Resolves the Harrier model cache directory via `resolve_semantic_model_dir(eidos_dir)` to `<git_root>/eidos/.cache/models/harrier-oss-v1-0.6b` when inside a Git repository, resolves optional `context.semantic.variant` (or `EIDOS_SEMANTIC_VARIANT`) and strictly HTTP(S)-only `context.semantic.model_mirror_url` from `<eidos_dir>/eidos.yaml` inside `setup_semantic_model` (rejecting `file://`, non-HTTP schemes, and embedded credentials), threads the configured `variant` preference into `_detect_installed_variant`, `get_semantic_engine`, and `get_semantic_index_status` so multi-variant caches select the configured variant first, pins `HARRIER_HF_REVISION` to an immutable 40-character HuggingFace commit SHA, unconditionally enforces `Content-Length` byte counts and pinned per-artifact SHA-256 digests (`HARRIER_ARTIFACT_MANIFEST`) across both default HuggingFace and custom mirror downloads before atomic promotion, checks all 3 required `fp32` files (including `model.onnx_data_1`) in `_detect_installed_variant`, enforces `direction="right"` padding (`HARRIER_DOC_MAX_LENGTH = 4096`), prunes unconsumed `present_k_dummy`/`present_v_dummy` outputs, and sets `enable_cpu_mem_arena = False`.
@@ -38,5 +38,5 @@ Encapsulates the opt-in local Harrier-OSS-v1-0.6B ONNX semantic embedding engine
 
 == Design Constraints & Operational Notes
 * **100% Deterministic Fallback (`POL-ZERO-AI-CALL-DEPENDENCY`, `INV-AGENT-HYBRID-SEMANTIC-FALLBACK`)**: When `onnxruntime`/`tokenizers` are not installed or `spec_embeddings` is empty, all retrieval operations bypass `SemanticEmbeddingEngine` in `< 0.01 ms` and fall back deterministically to FTS5 BM25.
-* **Cross-Component `EMBEDDING_SCHEMA_VERSION` Bump Contract (`DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION`, `INV-INDEX-EMBEDDINGS-SCHEMA-PRESERVATION`)**: Because `CMP-GRAPH-STORAGE` preserves `spec_embeddings` across unrelated `SCHEMA_VERSION` bumps whenever `EMBEDDING_SCHEMA_VERSION` in `src/eidos/core/index/storage.py` matches, any change to `HARRIER_MODEL_ID`, `HARRIER_HF_REVISION`, `HARRIER_EMBEDDING_DIM`, `HARRIER_DOC_MAX_LENGTH`, `HARRIER_STS_INSTRUCTION`, vector normalization/dtype, or `format_spec_embedding_document()` MUST bump `EMBEDDING_SCHEMA_VERSION` in `storage.py` so incompatible embeddings are dropped and rebuilt cleanly.
+* **Cross-Component `EMBEDDING_SCHEMA_VERSION` Bump Contract (`DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION`, `INV-INDEX-EMBEDDINGS-SCHEMA-PRESERVATION`)**: Because `CMP-GRAPH-STORAGE` preserves `spec_embeddings` across unrelated `SCHEMA_VERSION` bumps whenever `EMBEDDING_SCHEMA_VERSION` in `src/eidos/core/index/graph/storage.py` matches, any change to `HARRIER_MODEL_ID`, `HARRIER_HF_REVISION`, `HARRIER_EMBEDDING_DIM`, `HARRIER_DOC_MAX_LENGTH`, `HARRIER_STS_INSTRUCTION`, vector normalization/dtype, or `format_spec_embedding_document()` MUST bump `EMBEDDING_SCHEMA_VERSION` in `graph/storage.py` so incompatible embeddings are dropped and rebuilt cleanly.
 

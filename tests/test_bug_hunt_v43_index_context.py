@@ -11,30 +11,30 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.cochange import (
-    _is_static_ignored_cochange_path,
-    _resolve_eidos_rel_prefix,
-    sync_git_cochange,
-)
-from eidos.core.index.context_globs import (
+from eidos.core.index.context.globs import (
     _expand_context_file_pattern,
     _glob_with_literal_brackets,
 )
-from eidos.core.index.context_memories import _check_target_paths, evaluate_memory_freshness
-from eidos.core.index.context_models import TieredContextSlice
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.spec_edges import (
-    _declared_invariant_test_binding_files,
-    _resolve_contained_code_file,
-    _validate_contained_spec_path,
-)
-from eidos.core.index.storage import ensure_cache_schema
-from eidos.core.index.traversal import (
+from eidos.core.index.context.memories import _check_target_paths, evaluate_memory_freshness
+from eidos.core.index.context.models import TieredContextSlice
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import ensure_cache_schema
+from eidos.core.index.graph.traversal import (
     _resolve_php_fqcn_query,
     compute_governance_health,
     execute_k_hop_traversal,
     resolve_blast_radius_targets,
     resolve_symbol_or_path_in_db,
+)
+from eidos.core.index.sync.cochange import (
+    _is_static_ignored_cochange_path,
+    _resolve_eidos_rel_prefix,
+    sync_git_cochange,
+)
+from eidos.core.index.sync.spec_edges import (
+    _declared_invariant_test_binding_files,
+    _resolve_contained_code_file,
+    _validate_contained_spec_path,
 )
 from eidos.core.workspace.project_paths import (
     is_test_binding_path_allowed,

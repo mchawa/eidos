@@ -4,23 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.preprocess import (
+    _blank_cpp_export_macros,
+    _extract_header_signature,
+    _extract_ts_exported_names,
+)
+from eidos.core.index.ast.references import extract_callee_leaf, extract_polyglot_references
 from eidos.core.index.ast_diff import (
     boundary_symbol_map,
     diff_public_symbols,
     public_symbol_map,
 )
-from eidos.core.index.ast_http import (
+from eidos.core.index.http.ast_http import (
     _extract_polyglot_http_requests,
     extract_http_endpoints_with_metadata,
 )
-from eidos.core.index.ast_http_expr import _extract_ts_http_method
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_preprocess import (
-    _blank_cpp_export_macros,
-    _extract_header_signature,
-    _extract_ts_exported_names,
-)
-from eidos.core.index.ast_references import extract_callee_leaf, extract_polyglot_references
+from eidos.core.index.http.expr import _extract_ts_http_method
 
 # ---------------------------------------------------------------------------
 # Bug 13: TS/JS local aliased exports vs barrel re-exports

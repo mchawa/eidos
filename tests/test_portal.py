@@ -830,7 +830,7 @@ def test_portal_zero_node_subprocess_http_endpoints_mermaid_and_build_assets(tmp
     import urllib.request
     from http.server import HTTPServer
 
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.portal.builder import build_static_portal
@@ -2338,7 +2338,7 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
     import socket
     from http import HTTPStatus
 
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
     import eidos.vcs.drift as drift_mod
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.portal.server import (
@@ -3041,7 +3041,7 @@ def test_portal_team_memory_payload_crosslinks_and_empty_state(tmp_path: Path) -
     import orjson
 
     from eidos.core.lifecycle.initializer import init_repository
-    from eidos.core.lifecycle.memory_engine import add_memory, archive_memory, promote_memory
+    from eidos.core.lifecycle.memory import add_memory, archive_memory, promote_memory
     from eidos.portal.assets import get_portal_html_template
     from eidos.portal.builder import build_static_portal
     from eidos.portal.generator import get_portal_data
@@ -3468,7 +3468,7 @@ def test_portal_data_resilient_to_concurrent_index_eviction_and_catalog_bypass(
        get_portal_data never reuses a rotated local sqlite3.Connection across arch_idx calls."""
     import threading
 
-    from eidos.core.index import graph_index as gi
+    from eidos.core.index.graph import graph_index as gi
     from eidos.core.lifecycle.catalog import _build_spec_catalog_with_invariants
     from eidos.core.lifecycle.scaffolder import list_specs
     from eidos.portal.generator import get_portal_data

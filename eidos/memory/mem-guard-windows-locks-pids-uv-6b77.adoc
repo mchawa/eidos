@@ -10,8 +10,8 @@ targets:
     - CMP-GRAPH-STORAGE
     - CMP-SEMANTIC-EMBEDDING-ENGINE
   paths:
-    - src/eidos/core/index/semantic.py
-    - src/eidos/core/index/storage.py
+    - src/eidos/core/index/semantic/__init__.py
+    - src/eidos/core/index/graph/storage.py
     - tests/test_semantic_index.py
     - tests/test_index_lock_contention.py
 verified_at: "2026-12-05"

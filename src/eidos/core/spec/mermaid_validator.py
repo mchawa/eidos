@@ -942,7 +942,7 @@ def validate_mermaid_blocks(
     if preloaded_cache is not None:
         cache_map = dict(preloaded_cache)
     elif db_path is not None:
-        from eidos.core.index.storage import load_mermaid_validation_cache
+        from eidos.core.index.graph.storage import load_mermaid_validation_cache
 
         cache_map = load_mermaid_validation_cache(db_path, engine_version)
     else:
@@ -1013,7 +1013,7 @@ def validate_mermaid_blocks(
         )
 
     if managed_db and db_path is not None and new_rows:
-        from eidos.core.index.storage import save_mermaid_validation_cache
+        from eidos.core.index.graph.storage import save_mermaid_validation_cache
 
         save_mermaid_validation_cache(db_path, new_rows)
 

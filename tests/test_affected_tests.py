@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.affected_tests import (
+from eidos.core.index.graph.affected_tests import (
     TIER_AST_TEST_CONSUMER,
     TIER_DIRECT_INVARIANT,
     TIER_DOWNSTREAM_INVARIANT,
@@ -20,7 +20,7 @@ from eidos.core.index.affected_tests import (
     compute_affected_tests,
     format_affected_tests,
 )
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.report import generate_remediation_prompt
 
@@ -250,7 +250,9 @@ def _build_affected_tests_repo(repo: Path) -> Path:
 def test_affected_test_selection_tiers_formatting_and_drift_advisory(tmp_path: Path, monkeypatch) -> None:
     """INV-DRIFT-AFFECTED-TESTS: deterministic 4-tier affected test selection, formatting, monorepo aggregation, and non-blocking drift advisory."""
     # 0. Architectural boundary guard: affected_tests.py MUST have zero vcs/cli/portal/plugin imports
-    aff_src = Path(__file__).resolve().parent.parent / "src" / "eidos" / "core" / "index" / "affected_tests.py"
+    aff_src = (
+        Path(__file__).resolve().parent.parent / "src" / "eidos" / "core" / "index" / "graph" / "affected_tests.py"
+    )
     tree = ast.parse(aff_src.read_text(encoding="utf-8"))
     forbidden_prefixes = ("eidos.vcs", "eidos.cli", "eidos.portal", "eidos.plugin")
     for node in ast.walk(tree):
@@ -498,11 +500,11 @@ def test_affected_tests_monorepo_routing_and_drift_aggregation(tmp_path: Path, m
 
 def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeypatch) -> None:
     """Verify sibling isolation, unsynced spec-only drift, deleted test exclusion, Go same-package tests, C# namespaces, symbol_references, and formatters."""
-    from eidos.core.index.affected_tests import (
+    from eidos.core.index.graph.affected_tests import (
         _normalize_test_binding,
         _parse_json_dict,
     )
-    from eidos.core.index.storage import open_cache_connection
+    from eidos.core.index.graph.storage import open_cache_connection
 
     assert _parse_json_dict(None) == {}
     assert _parse_json_dict("{invalid") == {}

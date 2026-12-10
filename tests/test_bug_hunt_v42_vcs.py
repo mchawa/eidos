@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.vcs.consumers import _extract_file_change_summary
 from eidos.vcs.diff import classify_changed_files, collect_polyglot_test_files
 from eidos.vcs.drift import detect_drift

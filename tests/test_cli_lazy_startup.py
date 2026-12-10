@@ -22,7 +22,7 @@ from eidos.cli.main import (
     LazyTyperGroup,
     app,
 )
-from eidos.core.spec.cli_contract_parity import verify_cli_contract_commands, verify_cli_contract_commands_multi
+from eidos.core.spec.contracts.cli import verify_cli_contract_commands, verify_cli_contract_commands_multi
 from eidos.core.spec.models import SpecDocument, ValidationReport
 
 runner = CliRunner()

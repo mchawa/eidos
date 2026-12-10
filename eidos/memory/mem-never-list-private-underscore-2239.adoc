@@ -13,11 +13,11 @@ targets:
     - CMP-MEMORY-ENGINE
     - CMP-SEMANTIC-EMBEDDING-ENGINE
   paths:
-    - src/eidos/core/index/ast_preprocess.py
-    - src/eidos/core/index/semantic.py
-    - src/eidos/core/index/sync.py
-    - src/eidos/core/index/ast_http.py
-    - src/eidos/core/lifecycle/memory_engine.py
+    - src/eidos/core/index/ast/preprocess.py
+    - src/eidos/core/index/semantic/__init__.py
+    - src/eidos/core/index/sync/__init__.py
+    - src/eidos/core/index/http/ast_http.py
+    - src/eidos/core/lifecycle/memory/__init__.py
 verified_at: "2026-12-06"
 verified_commit: 222f623888f6144a938c68df1d060616c0ee8072
 ---

@@ -16,7 +16,7 @@ import eidos.cli.drift_commands as drift_cmd_mod
 from eidos.cli._shared import resolve_cli_eidos_dir, resolve_cli_repo_root
 from eidos.cli.main import app
 from eidos.cli.spec_commands import _load_validate_repo_config
-from eidos.core.index.graph_index import _INDEX_INSTANCES
+from eidos.core.index.graph.graph_index import _INDEX_INSTANCES
 from eidos.core.lifecycle.changelog import ChangelogGenerator
 from eidos.core.workspace.config import CONFIG_FILENAME
 from eidos.core.workspace.project import (

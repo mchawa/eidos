@@ -9,27 +9,27 @@ from pathlib import Path
 
 import pytest
 
-from eidos.core.index.affected_tests import compute_affected_tests
-from eidos.core.index.context_globs import (
+from eidos.core.index.context.globs import (
     _expand_context_file_pattern,
     _glob_with_literal_brackets,
     _is_char_class_bracket_segment,
 )
-from eidos.core.index.context_memories import (
+from eidos.core.index.context.memories import (
     _best_path_anchor_score,
     _check_target_paths,
     evaluate_memory_freshness,
 )
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.spec_edges import (
+from eidos.core.index.graph.affected_tests import compute_affected_tests
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import build_spec_path_resolver, parse_json_dict
+from eidos.core.index.graph.traversal import compute_governance_health
+from eidos.core.index.sync.dirty import _extract_test_include_targets
+from eidos.core.index.sync.spec_edges import (
     _declared_invariant_test_binding_files,
     _resolve_and_prune_dangling_spec_edges,
     _resolve_contained_spec_file,
     _validate_contained_spec_path,
 )
-from eidos.core.index.storage import build_spec_path_resolver, parse_json_dict
-from eidos.core.index.sync_dirty import _extract_test_include_targets
-from eidos.core.index.traversal import compute_governance_health
 from eidos.core.workspace.project_git import discover_polyglot_test_files, get_tracked_files
 from eidos.core.workspace.project_paths import (
     is_test_binding_path_allowed,

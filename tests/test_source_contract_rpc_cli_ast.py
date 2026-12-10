@@ -7,11 +7,10 @@ from pathlib import Path
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import eidos.core.spec.source_contract_cli as cli_mod
-import eidos.core.spec.source_contract_parity as facade_mod
-import eidos.core.spec.source_contract_rpc as rpc_mod
-from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.source_contract_cli import (
+import eidos.core.spec.contracts.source_cli as cli_mod
+import eidos.core.spec.contracts.source_parity as facade_mod
+import eidos.core.spec.contracts.source_rpc as rpc_mod
+from eidos.core.spec.contracts.source_cli import (
     _extract_cs_cli_ast,
     _extract_go_cobra_cli_ast,
     _extract_js_ts_cli_ast,
@@ -20,18 +19,19 @@ from eidos.core.spec.source_contract_cli import (
     _sg_parse_cli_root,
     verify_polyglot_cli_contract,
 )
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _sg_parse_root,
     extract_json_rpc_methods_from_text,
     extract_mcp_symbols_from_text,
     verify_mcp_contract,
     verify_trpc_contract,
 )
-from eidos.core.spec.source_contract_rpc import (
+from eidos.core.spec.contracts.source_rpc import (
     _extract_trpc_file_procedures_ast,
     _extract_trpc_procedures_from_chunk,
     _sg_parse_rpc_root,
 )
+from eidos.core.spec.models import SpecDocument, ValidationReport
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -67,17 +67,17 @@ def test_inv_contract_parity_rpc_cli_ast_decomposition(tmp_path: Path) -> None:
     """Verify INV-CONTRACT-PARITY-RPC-CLI-AST-DECOMPOSITION: SgRoot/Python-AST RPC & CLI extraction, comment/string immunity, <1,200 LOC, and exact facade parity."""
     # 1. Structural proof: <1,200 LOC, SgRoot/_parse_python_ast usage, acyclic imports, and exact facade identity
     for rel in (
-        "src/eidos/core/spec/source_contract_parity.py",
-        "src/eidos/core/spec/source_contract_rpc.py",
-        "src/eidos/core/spec/source_contract_cli.py",
+        "src/eidos/core/spec/contracts/source_parity.py",
+        "src/eidos/core/spec/contracts/source_rpc.py",
+        "src/eidos/core/spec/contracts/source_cli.py",
     ):
         src = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert len(src.splitlines()) < 1200, f"{rel} exceeds 1,200 LOC"
         assert "SgRoot" in src, f"{rel} must use SgRoot"
-        if rel != "src/eidos/core/spec/source_contract_parity.py":
-            assert "source_contract_parity" not in src, f"{rel} must not reverse-import facade"
+        if rel != "src/eidos/core/spec/contracts/source_parity.py":
+            assert "source_parity" not in src, f"{rel} must not reverse-import facade"
 
-    rpc_src = (REPO_ROOT / "src/eidos/core/spec/source_contract_rpc.py").read_text(encoding="utf-8")
+    rpc_src = (REPO_ROOT / "src/eidos/core/spec/contracts/source_rpc.py").read_text(encoding="utf-8")
     assert "_parse_python_ast" in rpc_src
 
     for sym in (

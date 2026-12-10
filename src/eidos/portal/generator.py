@@ -476,9 +476,9 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     )
     system_id = (sys_doc["id"] if sys_doc else None) or getattr(project, "system_id", "SYS-001")
 
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.index.graph.traversal import compute_governance_health
     from eidos.core.index.sync import build_spec_path_resolver
-    from eidos.core.index.traversal import compute_governance_health
 
     arch_idx = get_architectural_index(eidos_dir=eidos_path, repo_root=repo_root_resolved)
     now_mono = time.monotonic()
@@ -935,7 +935,7 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
     if raw_memories:
         import logging
 
-        from eidos.core.lifecycle.memory_engine import audit_memories, list_memories
+        from eidos.core.lifecycle.memory import audit_memories, list_memories
 
         try:
             mem_body_by_id = {str(m.get("id") or ""): str(m.get("body") or "") for m in raw_memories if m.get("id")}

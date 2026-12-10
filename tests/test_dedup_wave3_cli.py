@@ -784,9 +784,9 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     import eidos.core.workspace.project as project_mod
     from eidos.cli._shared import _dir_matches_glob_variants, _glob_with_py312_recursive_star
     from eidos.cli.index_commands import _expand_affected_test_file_targets
-    from eidos.core.index.context_globs import _expand_single_context_file_pattern
-    from eidos.core.index.context_memories import _check_target_paths
-    from eidos.core.index.storage import ensure_cache_schema
+    from eidos.core.index.context.globs import _expand_single_context_file_pattern
+    from eidos.core.index.context.memories import _check_target_paths
+    from eidos.core.index.graph.storage import ensure_cache_schema
     from eidos.core.spec.surface_validator import _safe_glob
     from eidos.core.workspace.project import (
         _safe_is_dir,
@@ -893,7 +893,7 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     import http.client
     import threading
 
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.index.sync import _extract_test_include_targets, sync_index
     from eidos.core.spec.design_validation import validate_design_systems
     from eidos.core.spec.models import ValidationReport

@@ -17,7 +17,7 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.storage import json_dumps
+from eidos.core.index.graph.storage import json_dumps
 from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
 from eidos.core.workspace.project import has_brace_glob, match_path_pattern
 from eidos.vcs.diff import _get_file_versions
@@ -170,7 +170,7 @@ class _SymbolMapCache:
             if content is None or not self.supports(cf):
                 self._raw_symbols[key] = []
             else:
-                from eidos.core.index.ast_indexer import get_ast_indexer
+                from eidos.core.index.ast.indexer import get_ast_indexer
 
                 self._raw_symbols[key] = get_ast_indexer().extract_symbols(Path(cf), content)
         return self._raw_symbols[key]
@@ -390,13 +390,25 @@ def _filter_sibling_relocated_symbols(
     smap: _SymbolMapCache,
     idx: Any = None,
 ) -> list[str]:
-    """Exclude symbols relocated to sibling source_path files owned by the exact same component/container (INV-DRIFT-DIFF-AWARE-COVERAGE)."""
+    """Exclude symbols relocated to sibling or child-component source_path files under the same owner (INV-DRIFT-DIFF-AWARE-COVERAGE)."""
     if not removed_symbol_names:
         return []
     cf_norm = cf.replace("\\", "/")
+    valid_owner_ids: set[str] = {cid} if cid else set()
+    conn = None
+    if idx is not None and cid:
+        try:
+            conn = idx._get_connection()
+            child_rows = conn.execute(
+                "SELECT source_id FROM edges WHERE target_id = ? AND rel_type = 'part_of';",
+                (cid,),
+            ).fetchall()
+            valid_owner_ids.update(str(r[0]).strip() for r in child_rows if r[0])
+        except (sqlite3.Error, OSError) as exc:
+            _logger.debug("Skipping child component lookup due to SQLite error: %s", exc)
     present_in_siblings: set[str] = set()
     for other_cf, other_cid, _ in all_comp_mappings:
-        if other_cid != cid or other_cf.replace("\\", "/") == cf_norm:
+        if other_cid not in valid_owner_ids or other_cf.replace("\\", "/") == cf_norm:
             continue
         if not smap.supports(other_cf):
             continue
@@ -414,16 +426,15 @@ def _filter_sibling_relocated_symbols(
                         present_in_siblings.add(f"{parent}.{base}")
 
     remaining = [s for s in removed_symbol_names if s not in present_in_siblings]
-    if remaining and idx is not None and cid:
+    if remaining and conn is not None and valid_owner_ids:
         try:
-            conn = idx._get_connection()
             rows = conn.execute(
                 """
                 SELECT DISTINCT symbol, parent_symbol FROM code_symbols
-                WHERE entity_id = ? AND file_path != ? AND is_test = 0
+                WHERE entity_id IN (SELECT value FROM json_each(?)) AND file_path != ? AND is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request');
                 """,
-                (cid, cf_norm),
+                (orjson.dumps(sorted(valid_owner_ids)).decode("utf-8"), cf_norm),
             ).fetchall()
             for r in rows:
                 sym = _strip_overload_suffix(str(r["symbol"] or ""))

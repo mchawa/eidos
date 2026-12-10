@@ -15,7 +15,7 @@ from eidos.core.lifecycle.catalog import find_spec_by_id_or_path, resolve_safe_a
 from eidos.core.lifecycle.delta_engine import apply_delta
 from eidos.core.lifecycle.delta_verifier import _resolve_delta_lookup
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_format import _derive_memory_summary, sanitize_memory_asciidoc_body
+from eidos.core.lifecycle.memory.format import _derive_memory_summary, sanitize_memory_asciidoc_body
 from eidos.core.lifecycle.scaffolder import create_spec
 from eidos.core.spec.parser import parse_spec_file
 from eidos.plugin import installer as installer_mod

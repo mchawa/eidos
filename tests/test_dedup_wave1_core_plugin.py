@@ -19,7 +19,7 @@ from eidos.core.lifecycle.catalog import (
 from eidos.core.lifecycle.delta_engine import create_delta, delete_delta, set_delta_status
 from eidos.core.lifecycle.delta_verifier import _strip_spec_comments
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_engine import (
+from eidos.core.lifecycle.memory import (
     _load_normalized_spec_embeddings,
     add_memory,
     archive_memory,
@@ -28,7 +28,19 @@ from eidos.core.lifecycle.memory_engine import (
     update_memory,
     verify_memory,
 )
-from eidos.core.spec.contract_parity import ContractParityValidator
+from eidos.core.spec.contracts.parity import ContractParityValidator
+from eidos.core.spec.contracts.schema import (
+    collect_protocol_source_files,
+    iter_contract_interface_sections,
+    iter_section_lines_with_auth_column,
+    load_contract_mapping_file,
+)
+from eidos.core.spec.contracts.source_parity import (
+    extract_json_rpc_methods_from_text,
+    extract_mcp_symbols_from_text,
+    find_auth_contradictions,
+    verify_websocket_contract,
+)
 from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
 from eidos.core.spec.parser import (
     extract_asciidoc_section_summary,
@@ -39,18 +51,6 @@ from eidos.core.spec.parser import (
     scan_asciidoc_h2_sections,
     split_yaml_inline_comment,
     strip_asciidoc_comments,
-)
-from eidos.core.spec.schema_contract_parity import (
-    collect_protocol_source_files,
-    iter_contract_interface_sections,
-    iter_section_lines_with_auth_column,
-    load_contract_mapping_file,
-)
-from eidos.core.spec.source_contract_parity import (
-    extract_json_rpc_methods_from_text,
-    extract_mcp_symbols_from_text,
-    find_auth_contradictions,
-    verify_websocket_contract,
 )
 from eidos.core.spec.surface_validator import (
     PublicSurfaceValidator,
@@ -1117,7 +1117,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
     import sqlite3
     import struct
 
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     idx_mem = get_architectural_index(repo_root=real_repo, eidos_dir=eidos_dir)
     idx_mem.sync(force=True)

@@ -4,26 +4,26 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eidos.core.index.ast_diff import (
-    _extract_overload_param_suffix,
-    diff_public_symbols,
-    has_structural_changes,
-)
-from eidos.core.index.ast_http import extract_http_endpoints_with_metadata
-from eidos.core.index.ast_http_expr import (
-    _eval_url_expr,
-    _unquote_str_token,
-    normalize_http_route_path,
-)
-from eidos.core.index.ast_indexer import AstGrepIndexer, extract_test_file_cache_payload
-from eidos.core.index.ast_preprocess import (
+from eidos.core.index.ast.indexer import AstGrepIndexer, extract_test_file_cache_payload
+from eidos.core.index.ast.preprocess import (
     _extract_header_signature,
     _strip_commented_out_code_blocks,
     _strip_leading_decorators_from_signature,
     blank_comments_outside_strings,
 )
-from eidos.core.index.ast_references import extract_polyglot_references
-from eidos.core.index.ast_test_spans import iter_test_function_spans, scan_and_strip_ts_calls
+from eidos.core.index.ast.references import extract_polyglot_references
+from eidos.core.index.ast.test_spans import iter_test_function_spans, scan_and_strip_ts_calls
+from eidos.core.index.ast_diff import (
+    _extract_overload_param_suffix,
+    diff_public_symbols,
+    has_structural_changes,
+)
+from eidos.core.index.http.ast_http import extract_http_endpoints_with_metadata
+from eidos.core.index.http.expr import (
+    _eval_url_expr,
+    _unquote_str_token,
+    normalize_http_route_path,
+)
 
 
 def _inv(suffix: str) -> str:

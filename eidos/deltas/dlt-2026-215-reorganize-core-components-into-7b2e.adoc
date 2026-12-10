@@ -1,0 +1,223 @@
+---
+type: delta/mutation
+id: DLT-2026-215-REORGANIZE-CORE-COMPONENTS-INTO-7B2E
+title: "Reorganize Multi-File Core Components into Component-Aligned Python Subpackages"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate flat prefixed module sprawl across src/eidos/core/index/ (35 flat files), src/eidos/core/spec/ (6 contract-parity modules), and src/eidos/core/lifecycle/ (3 memory modules) by grouping multi-file component clusters (>= 3 files) into clean Python subpackages mapped onto their owning C4 Level 3 CMP-* components (ast/, http/, context/, sync/, semantic/, graph/, contracts/, memory/) with zero leftover flat shim files, establishing DEC-ARCH-COMPONENT-SUBPACKAGES as the standing package-layout rule while preserving 100% behavioral, coverage, and import-boundary parity."
+mutations:
+  - operation: modify
+    target: ARCH-EIDOS
+    details: "Record DEC-ARCH-COMPONENT-SUBPACKAGES in ARCH-EIDOS decisions establishing the >= 3 files component subpackage layout convention (package-as-facade __init__.py for single-named facades and container-owned docstring-only __init__.py for multi-module component/subsystem subpackages)."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-ARCH-COMPONENT-SUBPACKAGES"
+  - operation: modify
+    target: CNT-EIDOS-INDEX
+    details: "Update CNT-EIDOS-INDEX prose to reflect the six subpackages under src/eidos/core/index/ (ast/, http/, context/, sync/, semantic/, graph/) alongside top-level ast_diff.py and eval_harness.py."
+    expect:
+      body:
+        contains:
+          - "ast/indexer.py"
+          - "graph/storage.py"
+          - "http/ast_http.py"
+          - "sync/dirty.py"
+          - "context/globs.py"
+          - "semantic/model.py"
+  - operation: modify
+    target: CNT-EIDOS-CORE
+    details: "Update CNT-EIDOS-CORE prose to reflect src/eidos/core/spec/contracts/ and src/eidos/core/lifecycle/memory/."
+    expect:
+      body:
+        contains:
+          - "contracts/parity.py"
+          - "memory/__init__.py"
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Relocate the 10 AST symbol-indexer modules into src/eidos/core/index/ast/ (indexer.py, preprocess.py, lexers.py, signatures.py, visibility.py, imports.py, constants.py, references.py, test_spans.py, php.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/ast/indexer.py"
+          - "src/eidos/core/index/ast/preprocess.py"
+          - "src/eidos/core/index/ast/lexers.py"
+          - "src/eidos/core/index/ast/signatures.py"
+          - "src/eidos/core/index/ast/visibility.py"
+          - "src/eidos/core/index/ast/imports.py"
+          - "src/eidos/core/index/ast/constants.py"
+          - "src/eidos/core/index/ast/references.py"
+          - "src/eidos/core/index/ast/test_spans.py"
+          - "src/eidos/core/index/ast/php.py"
+      body:
+        contains:
+          - "ast/preprocess.py"
+  - operation: modify
+    target: CMP-HTTP-TOPOLOGY-LINKER
+    details: "Relocate the 4 HTTP topology modules into src/eidos/core/index/http/ (ast_http.py, expr.py, frameworks.py, linker.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/http/ast_http.py"
+          - "src/eidos/core/index/http/expr.py"
+          - "src/eidos/core/index/http/frameworks.py"
+          - "src/eidos/core/index/http/linker.py"
+      body:
+        contains:
+          - "http/ast_http.py"
+  - operation: modify
+    target: CMP-TIERED-CONTEXT-COMPRESSOR
+    details: "Relocate the 4 tiered context slicing modules into package-as-facade src/eidos/core/index/context/ (__init__.py, globs.py, models.py, memories.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/context/__init__.py"
+          - "src/eidos/core/index/context/globs.py"
+          - "src/eidos/core/index/context/models.py"
+          - "src/eidos/core/index/context/memories.py"
+      body:
+        contains:
+          - "context/__init__.py"
+  - operation: modify
+    target: CMP-INCREMENTAL-SYNC-ENGINE
+    details: "Relocate the 5 incremental sync modules into package-as-facade src/eidos/core/index/sync/ (__init__.py, dirty.py, code_graph.py, spec_edges.py, cochange.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/sync/__init__.py"
+          - "src/eidos/core/index/sync/dirty.py"
+          - "src/eidos/core/index/sync/code_graph.py"
+          - "src/eidos/core/index/sync/spec_edges.py"
+          - "src/eidos/core/index/sync/cochange.py"
+      body:
+        contains:
+          - "sync/__init__.py"
+  - operation: modify
+    target: CMP-SEMANTIC-EMBEDDING-ENGINE
+    details: "Relocate the 3 semantic embedding modules into package-as-facade src/eidos/core/index/semantic/ (__init__.py, model.py, sync.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/semantic/__init__.py"
+          - "src/eidos/core/index/semantic/model.py"
+          - "src/eidos/core/index/semantic/sync.py"
+      body:
+        contains:
+          - "semantic/__init__.py"
+  - operation: modify
+    target: CMP-GRAPH-STORAGE
+    details: "Relocate storage.py and graph_index.py into src/eidos/core/index/graph/ and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/graph/storage.py"
+          - "src/eidos/core/index/graph/graph_index.py"
+      body:
+        contains:
+          - "graph/storage.py"
+  - operation: modify
+    target: CMP-GRAPH-TRAVERSAL-ENGINE
+    details: "Relocate traversal.py, hotspots.py, and affected_tests.py into src/eidos/core/index/graph/ and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/index/graph/traversal.py"
+          - "src/eidos/core/index/graph/hotspots.py"
+          - "src/eidos/core/index/graph/affected_tests.py"
+      body:
+        contains:
+          - "graph/traversal.py"
+  - operation: modify
+    target: CMP-FTS-QUERY-ENGINE
+    details: "Relocate fts_query.py into src/eidos/core/index/graph/fts_query.py and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path: "src/eidos/core/index/graph/fts_query.py"
+      body:
+        contains:
+          - "graph/fts_query.py"
+  - operation: modify
+    target: CMP-CONTRACT-PARITY-VALIDATOR
+    details: "Relocate the 6 contract parity modules into src/eidos/core/spec/contracts/ (parity.py, cli.py, schema.py, source_parity.py, source_rpc.py, source_cli.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/spec/contracts/parity.py"
+          - "src/eidos/core/spec/contracts/cli.py"
+          - "src/eidos/core/spec/contracts/schema.py"
+          - "src/eidos/core/spec/contracts/source_parity.py"
+          - "src/eidos/core/spec/contracts/source_rpc.py"
+          - "src/eidos/core/spec/contracts/source_cli.py"
+      body:
+        contains:
+          - "contracts/parity.py"
+  - operation: modify
+    target: CMP-MEMORY-ENGINE
+    details: "Relocate the 3 team memory modules into package-as-facade src/eidos/core/lifecycle/memory/ (__init__.py, format.py, overlaps.py) and update source_path and prose."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/lifecycle/memory/__init__.py"
+          - "src/eidos/core/lifecycle/memory/format.py"
+          - "src/eidos/core/lifecycle/memory/overlaps.py"
+      body:
+        contains:
+          - "memory/__init__.py"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Patch-bump CAP-LIVING-SPEC-ENGINE from 1.28.0 to 1.28.1 and update explicit relocated module paths in invariants and prose."
+    expect:
+      frontmatter:
+        version: "1.28.1"
+      body:
+        contains:
+          - "contracts/source_rpc.py"
+          - "contracts/source_cli.py"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Patch-bump CAP-AST-CODE-GRAPH from 1.23.0 to 1.23.1 and update explicit relocated module paths in invariants and prose."
+    expect:
+      frontmatter:
+        version: "1.23.1"
+      body:
+        contains:
+          - "ast/lexers.py"
+          - "http/ast_http.py"
+vcs:
+  branch: main
+  base_commit: 694ca91541d84e487d1c70ee8bf6a3f9a38443c3
+---
+= SpecDelta: Reorganize Multi-File Core Components into Component-Aligned Python Subpackages
+:toc: left
+
+== Problem Statement
+
+Following the modular decompositions across `DLT-2026-139`, `DLT-2026-211`, `DLT-2026-212`, `DLT-2026-213`, and `DLT-2026-214`, `src/eidos/core/index/` accumulated **35 flat `.py` files** with repeated filename prefixes (`ast_*`, `ast_http_*`, `context_*`, `sync_*`, `semantic_*`), while `src/eidos/core/spec/` accumulated 6 `*_contract_*` files and `src/eidos/core/lifecycle/` accumulated 3 `memory_*` files. Navigating the filesystem requires mentally grouping flat prefixes that already correspond to disjoint C4 Level 3 `CMP-*` components.
+
+== Proposed Package Architecture (`DEC-ARCH-COMPONENT-SUBPACKAGES`)
+
+Reorganize multi-file core component clusters (`>= 3` modules) into clean Python subpackages with zero leftover flat shim files:
+
+* **`src/eidos/core/index/ast/`** (`CMP-AST-SYMBOL-INDEXER`): `indexer.py`, `preprocess.py`, `lexers.py`, `signatures.py`, `visibility.py`, `imports.py`, `constants.py`, `references.py`, `test_spans.py`, `php.py` (with docstring-only `__init__.py` owned by `CNT-EIDOS-INDEX`).
+* **`src/eidos/core/index/http/`** (`CMP-HTTP-TOPOLOGY-LINKER`): `ast_http.py`, `expr.py`, `frameworks.py`, `linker.py` (with docstring-only `__init__.py` owned by `CNT-EIDOS-INDEX`).
+* **`src/eidos/core/index/context/`** (`CMP-TIERED-CONTEXT-COMPRESSOR`, package-as-facade): `__init__.py` (formerly `context.py`), `globs.py`, `models.py`, `memories.py`.
+* **`src/eidos/core/index/sync/`** (`CMP-INCREMENTAL-SYNC-ENGINE`, package-as-facade): `__init__.py` (formerly `sync.py`), `dirty.py`, `code_graph.py`, `spec_edges.py`, `cochange.py`.
+* **`src/eidos/core/index/semantic/`** (`CMP-SEMANTIC-EMBEDDING-ENGINE`, package-as-facade): `__init__.py` (formerly `semantic.py`), `model.py`, `sync.py`.
+* **`src/eidos/core/index/graph/`** (disjoint graph storage/traversal/FTS components with docstring-only `__init__.py` owned by `CNT-EIDOS-INDEX`): `storage.py` and `graph_index.py` (`CMP-GRAPH-STORAGE`), `traversal.py`, `hotspots.py`, and `affected_tests.py` (`CMP-GRAPH-TRAVERSAL-ENGINE`), and `fts_query.py` (`CMP-FTS-QUERY-ENGINE`).
+* **Top-level single-file components in `src/eidos/core/index/`**: `ast_diff.py` (`CMP-AST-DIFF-CLASSIFIER`) and `eval_harness.py` (`CMP-RETRIEVAL-EVAL-HARNESS`).
+* **`src/eidos/core/spec/contracts/`** (`CMP-CONTRACT-PARITY-VALIDATOR`): `parity.py`, `cli.py`, `schema.py`, `source_parity.py`, `source_rpc.py`, `source_cli.py` (with docstring-only `__init__.py` owned by `CNT-EIDOS-CORE`).
+* **`src/eidos/core/lifecycle/memory/`** (`CMP-MEMORY-ENGINE`, package-as-facade): `__init__.py` (formerly `memory_engine.py`), `format.py`, `overlaps.py`.
+
+Going forward (`DEC-ARCH-COMPONENT-SUBPACKAGES`), whenever a C4 component decomposes into `>= 3` Python modules, place them in a dedicated component subpackage instead of adding prefixed flat sibling files.
+
+== Implementation Plan
+
+1. **Relocate Source Modules (`git mv`) & Add Package Markers**:
+   * Create `ast/`, `http/`, `context/`, `sync/`, `semantic/`, `graph/` under `src/eidos/core/index/`, `contracts/` under `src/eidos/core/spec/`, and `memory/` under `src/eidos/core/lifecycle/`, moving all 39 modules via `git mv` and adding docstring-only `__init__.py` markers (zero Eidos-self identifiers under `INV-ENGINE-GENERICITY`) for `ast/`, `http/`, `graph/`, and `contracts/`.
+2. **Rewrite Imports, String Monkeypatch Targets & Architecture Parity Tests**:
+   * Update all Python imports, `importlib.import_module(...)` targets, and string-based `monkeypatch.setattr` / path assertions across `src/` and `tests/`.
+   * Extend `tests/test_pipeline_facade_parity.py` and `tests/test_modular_architecture.py` to resolve package-as-facade `__init__.py` modules alongside `.py` modules while preserving `< 1,200` LOC caps, exact identity re-exports, shared cache identity, acyclic DAG verification, and disjoint `CMP-*` `source_path` enforcement.
+3. **Update Living Specifications, Documentation & Verify All Gates**:
+   * Update `ARCH-EIDOS`, `CNT-EIDOS-INDEX`, `CNT-EIDOS-CORE`, all 10 relocated `CMP-*` specs, `CAP-LIVING-SPEC-ENGINE` (`1.28.1`), `CAP-AST-CODE-GRAPH` (`1.23.1`), `docs/`, and active `MEM-*` path targets where applicable.
+   * Verify `pytest` (100% pass + `> 90.0%` coverage), portal Vitest (`asciidoc.test.ts` 0 warnings), `ruff`, `ty`, `eidos validate --json` (0 errors, 0 warnings), `eidos delta verify`, `eidos delta apply`, `eidos delta audit --strict`, and `eidos drift --uncommitted --json` (`is_clean: true`).

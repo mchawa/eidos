@@ -9,7 +9,7 @@ targets:
   entities:
     - CMP-SEMANTIC-EMBEDDING-ENGINE
   paths:
-    - src/eidos/core/index/semantic.py
+    - src/eidos/core/index/semantic/__init__.py
     - tests/smoke_wheel_e2e.py
     - tests/test_validator.py
     - ".github/workflows/ci.yml"

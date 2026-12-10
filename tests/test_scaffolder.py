@@ -1004,7 +1004,7 @@ def test_foreign_repo_end_to_end_workflow(tmp_path):
     """Verify INV-FOREIGN-REPO-E2E: a non-Eidos polyglot repository initialized with eidos init runs the full lifecycle cleanly."""
     import subprocess
 
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
     from eidos.core.spec.parser import dump_spec_document
     from eidos.portal.builder import build_static_portal
 

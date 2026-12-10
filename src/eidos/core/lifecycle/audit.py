@@ -18,7 +18,7 @@ from typing import Any, ClassVar
 
 import orjson
 
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.sync import _FILE_TOKEN_RE
 from eidos.core.lifecycle.delta_verifier import _resolve_delta_lookup
 from eidos.core.spec.models import infer_entity_type_from_path

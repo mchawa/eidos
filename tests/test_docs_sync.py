@@ -119,7 +119,7 @@ def test_documentation_and_schemas_in_sync():
     # 5. Verify README.md reflects live native plugin target count and AST language count
     import re
 
-    from eidos.core.index.ast_indexer import AstGrepIndexer
+    from eidos.core.index.ast.indexer import AstGrepIndexer
     from eidos.plugin.installer import list_supported_targets
 
     readme_path = repo_root / "README.md"

@@ -16,17 +16,17 @@ import orjson
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.ast_indexer import (
+from eidos.core.index.ast.indexer import (
     AstGrepIndexer,
     get_ast_indexer,
 )
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 
 runner = CliRunner()
 
 
 def test_ts_and_js_exported_variable_bindings():
-    from eidos.core.index.ast_indexer import boundary_symbol_map, diff_public_symbols, public_symbol_map
+    from eidos.core.index.ast.indexer import boundary_symbol_map, diff_public_symbols, public_symbol_map
 
     base_source = (
         'export const LABEL = "ready", LIMIT = 10;\n'
@@ -169,8 +169,8 @@ def test_inv_index_optional_ast_fallback():
     assert isinstance(idx, AstGrepIndexer)
 
     # 1. Test Python symbol extraction on ast_preprocess.py & ast_indexer.py
-    py_path = Path("src/eidos/core/index/ast_preprocess.py")
-    symbols = idx.extract_symbols(py_path) + idx.extract_symbols(Path("src/eidos/core/index/ast_indexer.py"))
+    py_path = Path("src/eidos/core/index/ast/preprocess.py")
+    symbols = idx.extract_symbols(py_path) + idx.extract_symbols(Path("src/eidos/core/index/ast/indexer.py"))
     assert len(symbols) >= 10
     names = {s.name for s in symbols}
     assert "CodeSymbol" in names
@@ -207,12 +207,12 @@ def test_inv_index_polyglot_symbol_precision():
     assert any(s.name == "JS_LABEL" and s.kind == "variable" and s.is_public for s in js_exported)
 
     # Warm up symbol extractor to avoid one-off dynamic import overhead skewing latency
-    idx.extract_symbols(Path("src/eidos/core/index/ast_preprocess.py"))
+    idx.extract_symbols(Path("src/eidos/core/index/ast/preprocess.py"))
 
     # 1. Python file symbol precision
     t0 = time.perf_counter()
-    py_symbols = idx.extract_symbols(Path("src/eidos/core/index/ast_preprocess.py")) + idx.extract_symbols(
-        Path("src/eidos/core/index/ast_indexer.py")
+    py_symbols = idx.extract_symbols(Path("src/eidos/core/index/ast/preprocess.py")) + idx.extract_symbols(
+        Path("src/eidos/core/index/ast/indexer.py")
     )
     py_ms = (time.perf_counter() - t0) * 1000
     max_py_ms = 400.0 if is_instrumented else 50.0
@@ -307,7 +307,7 @@ def test_inv_index_polyglot_symbol_precision():
     assert cpp_by_name["Build"].parent_symbol == "RenderGraph"
 
     # 5. Interface/trait member signature structural diffs across TS, Go, Rust, Java, and C#
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         INV_OR_POL_TOKEN_RE,
         boundary_symbol_map,
         has_structural_changes,
@@ -572,7 +572,7 @@ def test_inv_index_ai_repo_map_budget():
     assert "# 🗺️ Structural Code Graph (Repo Map)" in repo_map
 
     # Centrality + public-surface ranking keeps late-alphabetical hubs under tight token budgets
-    from eidos.core.index.ast_preprocess import CodeSymbol
+    from eidos.core.index.ast.preprocess import CodeSymbol
 
     synthetic_files: dict[str, list[CodeSymbol]] = {
         f"src/a_leaf_{i:02d}.py": [
@@ -658,9 +658,9 @@ def test_architectural_index_find_symbol_and_repo_map():
     assert any(
         mod in repo_map
         for mod in (
-            "src/eidos/core/index/storage.py",
-            "src/eidos/core/index/ast_indexer.py",
-            "src/eidos/core/index/graph_index.py",
+            "src/eidos/core/index/graph/storage.py",
+            "src/eidos/core/index/ast/indexer.py",
+            "src/eidos/core/index/graph/graph_index.py",
             "src/eidos/core/workspace/project.py",
         )
     )
@@ -702,7 +702,7 @@ def test_cli_repo_map_and_find_symbol():
 
 def test_classify_design_changes_categories():
     """Verify DLT-2026-030: frontend diffs are classified into token / ui_contract / body_only."""
-    from eidos.core.index.ast_indexer import classify_design_changes
+    from eidos.core.index.ast.indexer import classify_design_changes
 
     # Non-design file
     assert classify_design_changes("a", "b", "src/app.py")[0] == "none"
@@ -761,7 +761,7 @@ def test_classify_design_changes_categories():
 
 def test_has_structural_changes_unchanged_after_refactor():
     """INV-DRIFT-DIFF-AWARE-COVERAGE: has_structural_changes keeps its contract after delegating to diff_public_symbols."""
-    from eidos.core.index.ast_indexer import diff_public_symbols, has_structural_changes
+    from eidos.core.index.ast.indexer import diff_public_symbols, has_structural_changes
 
     old = "def keep(a):\n    return a\n\n\ndef gone():\n    return 1\n\n\ndef _private():\n    return 0\n"
     new = "def keep(a, b):\n    return a\n\n\ndef added():\n    return 1\n\n\nclass Fresh:\n    def go(self):\n        return 1\n"
@@ -787,7 +787,7 @@ def test_has_structural_changes_unchanged_after_refactor():
 
 def test_polyglot_language_native_visibility_rules():
     """Verify DLT-2026-055 & INV-DRIFT-DIFF-AWARE-COVERAGE: language-native visibility rules across TS/JS, Go, Rust, Java/Kotlin, and Python __all__."""
-    from eidos.core.index.ast_indexer import has_structural_changes, public_symbol_map
+    from eidos.core.index.ast.indexer import has_structural_changes, public_symbol_map
 
     # 1. TypeScript: non-exported helper is private; exported function is public
     ts_old = "export function fetchUser(id: string): string {\n  return id;\n}\n"
@@ -881,7 +881,7 @@ def test_polyglot_language_native_visibility_rules():
 
 def test_polyglot_rust_java_ts_bindings_and_fallback_delegation(tmp_path):
     """Verify Rust struct/enum/trait/impl extraction, polyglot test binding extraction, repo-map truncation, and error-tolerant Python parsing."""  # eidos:fixture
-    from eidos.core.index.ast_indexer import AstGrepIndexer
+    from eidos.core.index.ast.indexer import AstGrepIndexer
 
     # 1. Rust struct, enum, trait, and impl method extraction
     rs_code = (
@@ -983,7 +983,7 @@ def test_polyglot_rust_java_ts_bindings_and_fallback_delegation(tmp_path):
     assert "test_first" in listed and "test_second" in listed
 
     # 7. _extract_python_dunder_all_from_source, _evaluate_symbol_visibility, and _is_public_symbol edge cases
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         CodeSymbol,
         _evaluate_symbol_visibility,
         _extract_python_dunder_all_from_source,
@@ -1094,7 +1094,7 @@ def test_polyglot_rust_java_ts_bindings_and_fallback_delegation(tmp_path):
 
 def test_dlt_2026_083_polyglot_fallback_and_block_comment_stripping(tmp_path):
     """Verify AstGrepIndexer extracts symbols across C/C++/C#/Ruby/PHP/Swift/Vue/Svelte while ignoring block-commented declarations."""
-    from eidos.core.index.ast_indexer import AstGrepIndexer, boundary_symbol_map
+    from eidos.core.index.ast.indexer import AstGrepIndexer, boundary_symbol_map
 
     indexer = AstGrepIndexer()
 
@@ -1247,7 +1247,7 @@ def test_dlt_2026_083_polyglot_fallback_and_block_comment_stripping(tmp_path):
 
 def test_decorator_aware_symbol_signatures_and_line_start():
     """Verify DLT-2026-089: AstGrepIndexer includes decorators/attributes in line_start and signature."""
-    from eidos.core.index.ast_indexer import AstGrepIndexer, diff_public_symbols
+    from eidos.core.index.ast.indexer import AstGrepIndexer, diff_public_symbols
 
     py_v1 = (
         "from dataclasses import dataclass\n\n"
@@ -1324,7 +1324,7 @@ def test_decorator_aware_symbol_signatures_and_line_start():
 
 def test_polyglot_parameterized_and_subtest_extraction():
     """Verify DLT-2026-089: test.each/it.each/Deno.test (TS/JS), t.Run (Go), and #[tokio::test]/#[rstest]/#[test_case] (Rust)."""
-    from eidos.core.index.ast_indexer import AstGrepIndexer
+    from eidos.core.index.ast.indexer import AstGrepIndexer
 
     inv_p = "INV" + "-"
     ts_tests = (
@@ -1421,7 +1421,7 @@ def test_polyglot_parameterized_and_subtest_extraction():
 
 def test_ts_js_arrow_functions_and_function_expressions_extraction():
     """Verify Bug 15c: AstGrepIndexer extracts TS/JS arrow functions and function expressions."""
-    from eidos.core.index.ast_indexer import AstGrepIndexer, diff_public_symbols
+    from eidos.core.index.ast.indexer import AstGrepIndexer, diff_public_symbols
 
     ts_code_v1 = (
         "export const fetchUserProfile = async (userId: string): Promise<string> => {\n"
@@ -1458,7 +1458,7 @@ def test_ts_js_arrow_functions_and_function_expressions_extraction():
 
 def test_ast_imports_ignore_docstrings_and_rust_lifetime_signatures():
     """Verify DLT-2026-096: AST-based extract_imports ignores docstring/comment fake imports and Rust lifetime headers strip body blocks cleanly."""
-    from eidos.core.index.ast_indexer import AstGrepIndexer, has_structural_changes
+    from eidos.core.index.ast.indexer import AstGrepIndexer, has_structural_changes
 
     indexer = AstGrepIndexer()
 
@@ -1499,7 +1499,7 @@ def test_ast_imports_ignore_docstrings_and_rust_lifetime_signatures():
 
 def test_deep_review_polyglot_ast_refinements():
     """Verify deep-review refinements across polyglot imports, SFC test unwrapping, docstrings, __all__ +=, Ruby singleton visibility, 15-param headers, and AST UI contracts."""
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         AstGrepIndexer,
         boundary_symbol_map,
         classify_design_changes,
@@ -1576,7 +1576,7 @@ def test_deep_review_polyglot_ast_refinements():
         "crate::r#match::eval",
     ]
 
-    from eidos.core.index.code_graph import (
+    from eidos.core.index.sync.code_graph import (
         discover_rust_crate_map,
         resolve_import_target_file,
         resolve_import_target_files,
@@ -1680,7 +1680,7 @@ def test_deep_review_polyglot_ast_refinements():
 
 def test_all_ast_languages_and_corner_cases(tmp_path: Path) -> None:
     """Comprehensive verification across all 17 AstGrepIndexer languages (20 extensions) and corner cases."""
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         AstGrepIndexer,
         _extract_ts_exported_names,
         _strip_leading_decorators_from_signature,
@@ -1946,7 +1946,7 @@ def test_all_ast_languages_and_corner_cases(tmp_path: Path) -> None:
 
     # 7. Overload param disambiguation with generics/escaped quotes, duplicate overload keys,
     #    boundary re-exports, and block-comment eidos:fixture suppression
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         CodeSymbol,
         _build_overload_safe_symbol_map,
         _extract_overload_param_suffix,
@@ -2079,8 +2079,8 @@ def test_ast_diff_normalizes_cli_help_kwargs_only():
 
 def test_php_namespace_symbols_fingerprints_imports_and_tests(tmp_path: Path) -> None:
     """Verify INV-PHP-AST-SYMBOLS-AND-IMPORTS: namespace-qualified PHP symbols (PHP 7.4-8.5), normalized fingerprints, imports/includes, fail-closed syntax errors, and PHPUnit/Pest discovery."""
+    from eidos.core.index.ast.indexer import AstGrepIndexer, extract_test_file_cache_payload
     from eidos.core.index.ast_diff import has_structural_changes
-    from eidos.core.index.ast_indexer import AstGrepIndexer, extract_test_file_cache_payload
 
     indexer = AstGrepIndexer()
     inv_p = "INV" + "-"

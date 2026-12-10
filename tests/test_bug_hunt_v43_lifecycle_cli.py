@@ -19,7 +19,7 @@ import eidos.cli.index_commands as index_cmd_mod
 import eidos.cli.portal_commands as portal_cmd_mod
 from eidos.cli.index_commands import _is_php_fqcn_query
 from eidos.cli.main import app
-from eidos.core.index.graph_index import _INDEX_INSTANCES
+from eidos.core.index.graph.graph_index import _INDEX_INSTANCES
 from eidos.core.lifecycle.archiver import archive_deltas
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.catalog import (

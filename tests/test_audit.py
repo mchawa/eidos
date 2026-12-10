@@ -221,7 +221,7 @@ tombstone:
 
 def test_delta_audit_classifications_graph_violation_and_strict_cli(tmp_path):
     """Verify active GraphViolation detection, inline_exempt, historical_ledger, cleanup_routine, governed container leak classification, and --strict CLI exit code."""
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     eidos_dir = tmp_path / "eidos"
     cnt_dir = eidos_dir / "architecture" / "containers"
@@ -476,7 +476,7 @@ def test_audit_does_not_flag_replacement_entities_in_remove_details(tmp_path):
 
 def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patterns(tmp_path):
     """A9: path-based remove targets, explorations & rejected deltas as historical ledgers, and safe tombstone pattern matching."""
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     eidos_dir = tmp_path / "eidos"
     cmp_dir = eidos_dir / "architecture" / "components"
@@ -570,7 +570,7 @@ def test_a9_audit_path_targets_explorations_rejected_deltas_and_tombstone_patter
 def test_dlt_2026_107_index_driven_spec_scoped_deletion_audit(tmp_path):
     """DLT-2026-107: Verify file_tokens_fts index-driven discovery, unowned file exclusion (POL-GIT-SOURCE-OF-TRUTH),
     polyglot container source_path & contract specification_file governance, and dotted token matching."""
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     eidos_dir = tmp_path / "eidos"
     cnt_dir = eidos_dir / "architecture" / "containers"

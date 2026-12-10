@@ -21,9 +21,9 @@ from eidos.cli._shared import (
     has_eidos_markers,
     resolve_cli_eidos_dir,
 )
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_deltas
-from eidos.core.lifecycle.memory_engine import list_memories
+from eidos.core.lifecycle.memory import list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import (
     CONFIG_FILENAME,

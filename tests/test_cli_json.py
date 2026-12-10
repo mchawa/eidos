@@ -392,7 +392,7 @@ def test_cli_contract_json_and_create_flags(tmp_path):
     assert len(dash_data["by_status"]["in_review"]) == 1
 
     # 5. index search --json
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     try:
         runner.invoke(app, ["index", "sync", "--path", str(eidos_dir)])

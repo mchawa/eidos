@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.storage import get_cached_spec_document
+from eidos.core.index.graph.storage import get_cached_spec_document
 from eidos.core.lifecycle.archiver import (
     _extract_exploration_section as _extract_exploration_section,
 )

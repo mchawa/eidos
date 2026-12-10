@@ -9,6 +9,18 @@ from pathlib import Path
 from eidos.core.spec.parser import parse_spec_file
 
 
+def _resolve_module_file(repo_root: Path, mod: str) -> Path:
+    """Resolve a dotted module name to its ``.py`` file or package ``__init__.py``."""
+    base = repo_root / "src" / mod.replace(".", "/")
+    py_file = base.with_suffix(".py")
+    if py_file.is_file():
+        return py_file
+    init_file = base / "__init__.py"
+    if init_file.is_file():
+        return init_file
+    return py_file
+
+
 def _collect_internal_eidos_imports(file_path: Path) -> set[str]:
     """Return all top-level ``eidos.*`` module paths imported statically inside ``file_path``."""
     tree = ast.parse(file_path.read_text(encoding="utf-8"))
@@ -107,7 +119,7 @@ def test_modular_component_boundaries_and_facade_parity():
         for mod, src_cmp in module_to_cmp.items():
             if src_cmp not in cnt_cmps:
                 continue
-            rel_py = repo_root / "src" / (mod.replace(".", "/") + ".py")
+            rel_py = _resolve_module_file(repo_root, mod)
             if not rel_py.is_file():
                 continue
             for imp_mod in _collect_internal_eidos_imports(rel_py):
@@ -119,24 +131,24 @@ def test_modular_component_boundaries_and_facade_parity():
 
     # Verify CNT-EIDOS-INDEX decomposed submodules avoid query <-> sync and ast_indexer <-> ast_diff/ast_http cycles
     index_modules = [
-        "eidos.core.index.ast_preprocess",
-        "eidos.core.index.ast_imports",
-        "eidos.core.index.ast_indexer",
-        "eidos.core.index.ast_http",
+        "eidos.core.index.ast.preprocess",
+        "eidos.core.index.ast.imports",
+        "eidos.core.index.ast.indexer",
+        "eidos.core.index.http.ast_http",
         "eidos.core.index.ast_diff",
-        "eidos.core.index.http_linker",
-        "eidos.core.index.code_graph",
-        "eidos.core.index.spec_edges",
+        "eidos.core.index.http.linker",
+        "eidos.core.index.sync.code_graph",
+        "eidos.core.index.sync.spec_edges",
         "eidos.core.index.sync",
-        "eidos.core.index.fts_query",
-        "eidos.core.index.traversal",
-        "eidos.core.index.context_globs",
-        "eidos.core.index.context_models",
+        "eidos.core.index.graph.fts_query",
+        "eidos.core.index.graph.traversal",
+        "eidos.core.index.context.globs",
+        "eidos.core.index.context.models",
         "eidos.core.index.context",
     ]
     idx_adj: dict[str, set[str]] = {m: set() for m in index_modules}
     for mod in index_modules:
-        fp = repo_root / "src" / (mod.replace(".", "/") + ".py")
+        fp = _resolve_module_file(repo_root, mod)
         assert fp.is_file(), f"Missing decomposed index module: {fp}"
         for imp_mod in _collect_internal_eidos_imports(fp):
             if imp_mod in idx_adj and imp_mod != mod:
@@ -147,9 +159,9 @@ def test_modular_component_boundaries_and_facade_parity():
     # 3. Backward-compatible public facade re-exports resolve identically to their canonical owning modules
     facade_checks = [
         ("eidos.core.spec.validator", "evaluate_import_boundaries", "eidos.core.spec.boundary_validator"),
-        ("eidos.core.index.ast_indexer", "normalize_http_route_path", "eidos.core.index.ast_http"),
-        ("eidos.core.index.ast_indexer", "has_structural_changes", "eidos.core.index.ast_diff"),
-        ("eidos.core.index.ast_indexer", "classify_design_changes", "eidos.core.index.ast_diff"),
+        ("eidos.core.index.ast.indexer", "normalize_http_route_path", "eidos.core.index.http.ast_http"),
+        ("eidos.core.index.ast.indexer", "has_structural_changes", "eidos.core.index.ast_diff"),
+        ("eidos.core.index.ast.indexer", "classify_design_changes", "eidos.core.index.ast_diff"),
         ("eidos.core.lifecycle.delta_engine", "verify_delta_mutations", "eidos.core.lifecycle.delta_verifier"),
         ("eidos.core.lifecycle.delta_engine", "archive_deltas", "eidos.core.lifecycle.archiver"),
         ("eidos.portal.generator", "_generate_c4_context_mermaid", "eidos.portal.mermaid"),
@@ -169,27 +181,27 @@ def test_decomposed_index_submodule_edge_cases(tmp_path):
     """Exercise edge cases across ast_http, context_globs, code_graph, ast_imports, and sync submodules."""
     import sqlite3
 
-    from eidos.core.index.ast_http import (
+    from eidos.core.index.ast.indexer import get_ast_indexer
+    from eidos.core.index.context.globs import (
+        _expand_context_file_pattern,
+        _expand_single_context_file_pattern,
+        split_brace_aware_csv,
+    )
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.storage import ensure_cache_schema
+    from eidos.core.index.http.ast_http import (
         _eval_url_expr,
         _join_http_paths,
         normalize_http_route_path,
     )
-    from eidos.core.index.ast_indexer import get_ast_indexer
-    from eidos.core.index.code_graph import (
+    from eidos.core.index.sync import _is_governed_source_file, check_index_dirty, reconcile_code_ownership
+    from eidos.core.index.sync.code_graph import (
         _CodeOwnershipResolver,
         _find_import_line,
         _normalize_rel_path,
         index_source_file,
         store_code_symbols,
     )
-    from eidos.core.index.context_globs import (
-        _expand_context_file_pattern,
-        _expand_single_context_file_pattern,
-        split_brace_aware_csv,
-    )
-    from eidos.core.index.graph_index import ArchitecturalIndex
-    from eidos.core.index.storage import ensure_cache_schema
-    from eidos.core.index.sync import _is_governed_source_file, check_index_dirty, reconcile_code_ownership
 
     # 1. ast_http edge cases (concatenated URLs, full URLs, empty/non-path strings)
     assert normalize_http_route_path("") == ""

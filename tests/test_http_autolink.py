@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eidos.core.index.ast_indexer import AstGrepIndexer, get_ast_indexer, normalize_http_route_path
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.ast.indexer import AstGrepIndexer, get_ast_indexer, normalize_http_route_path
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.scaffolder import create_spec
 from eidos.core.spec.parser import dump_spec_document, parse_spec_file

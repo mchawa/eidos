@@ -8,12 +8,12 @@ from ast_grep_py import SgRoot
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import eidos.core.index.ast_lexers as lexers_mod
-import eidos.core.index.ast_preprocess as facade_mod
-import eidos.core.index.ast_signatures as sigs_mod
-import eidos.core.index.ast_visibility as vis_mod
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_lexers import (
+import eidos.core.index.ast.lexers as lexers_mod
+import eidos.core.index.ast.preprocess as facade_mod
+import eidos.core.index.ast.signatures as sigs_mod
+import eidos.core.index.ast.visibility as vis_mod
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.lexers import (
     _blank_disabled_preproc_blocks,
     _collect_sg_comment_spans,
     _normalize_cs_empty_raw_strings,
@@ -21,13 +21,13 @@ from eidos.core.index.ast_lexers import (
     _strip_commented_out_code_blocks,
     blank_comments_outside_strings,
 )
-from eidos.core.index.ast_preprocess import AST_LANGUAGE_MAP, CodeSymbol
-from eidos.core.index.ast_signatures import (
+from eidos.core.index.ast.preprocess import AST_LANGUAGE_MAP, CodeSymbol
+from eidos.core.index.ast.signatures import (
     _extract_header_signature,
     _extract_node_header_signature,
     _strip_leading_decorators_from_signature,
 )
-from eidos.core.index.ast_visibility import (
+from eidos.core.index.ast.visibility import (
     _evaluate_symbol_visibility,
     _extract_ast_node_modifiers,
     _extract_signature_modifiers_ast,
@@ -62,25 +62,25 @@ def test_inv_ast_preprocess_decomposed_facade() -> None:
     """Verify INV-AST-PREPROCESS-DECOMPOSED-FACADE: acyclic <1,200 LOC modules, SgRoot comment blanking & SgNode signatures, AST visibility, dead scanner deletion, and exact facade parity."""
     # 1. Structural proof: <1,200 LOC, SgRoot usage, zero reverse imports, dead scanners deleted
     for rel in (
-        "src/eidos/core/index/ast_preprocess.py",
-        "src/eidos/core/index/ast_lexers.py",
-        "src/eidos/core/index/ast_signatures.py",
-        "src/eidos/core/index/ast_visibility.py",
-        "src/eidos/core/index/ast_indexer.py",
+        "src/eidos/core/index/ast/preprocess.py",
+        "src/eidos/core/index/ast/lexers.py",
+        "src/eidos/core/index/ast/signatures.py",
+        "src/eidos/core/index/ast/visibility.py",
+        "src/eidos/core/index/ast/indexer.py",
     ):
         src = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert len(src.splitlines()) < 1200, f"{rel} exceeds 1,200 LOC"
         assert "SgRoot" in src or "_sg_parse_root_safe" in src
 
-    lex_src = (REPO_ROOT / "src/eidos/core/index/ast_lexers.py").read_text(encoding="utf-8")
-    sig_src = (REPO_ROOT / "src/eidos/core/index/ast_signatures.py").read_text(encoding="utf-8")
-    vis_src = (REPO_ROOT / "src/eidos/core/index/ast_visibility.py").read_text(encoding="utf-8")
-    assert "ast_preprocess" not in lex_src
-    assert "ast_signatures" not in lex_src
-    assert "ast_visibility" not in lex_src
-    assert "ast_preprocess" not in sig_src
-    assert "ast_visibility" not in sig_src
-    assert "ast_preprocess" not in vis_src
+    lex_src = (REPO_ROOT / "src/eidos/core/index/ast/lexers.py").read_text(encoding="utf-8")
+    sig_src = (REPO_ROOT / "src/eidos/core/index/ast/signatures.py").read_text(encoding="utf-8")
+    vis_src = (REPO_ROOT / "src/eidos/core/index/ast/visibility.py").read_text(encoding="utf-8")
+    assert "eidos.core.index.ast.preprocess" not in lex_src
+    assert "eidos.core.index.ast.signatures" not in lex_src
+    assert "eidos.core.index.ast.visibility" not in lex_src
+    assert "eidos.core.index.ast.preprocess" not in sig_src
+    assert "eidos.core.index.ast.visibility" not in sig_src
+    assert "eidos.core.index.ast.preprocess" not in vis_src
 
     for retired in (
         "_is_inside_ts_class_body",

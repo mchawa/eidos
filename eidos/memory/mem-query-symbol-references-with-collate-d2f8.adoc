@@ -11,9 +11,9 @@ targets:
     - CMP-GRAPH-TRAVERSAL-ENGINE
     - CMP-TIERED-CONTEXT-COMPRESSOR
   paths:
-    - src/eidos/core/index/storage.py
-    - src/eidos/core/index/traversal.py
-    - src/eidos/core/index/context.py
+    - src/eidos/core/index/graph/storage.py
+    - src/eidos/core/index/graph/traversal.py
+    - src/eidos/core/index/context/__init__.py
 verified_at: "2026-12-06"
 verified_commit: 222f623888f6144a938c68df1d060616c0ee8072
 ---

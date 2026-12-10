@@ -16,8 +16,8 @@ from eidos.cli.main import app
 from eidos.core.lifecycle.changelog import ChangelogGenerator
 from eidos.core.lifecycle.delta_engine import create_delta
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_engine import add_memory, update_memory
-from eidos.core.lifecycle.memory_format import (
+from eidos.core.lifecycle.memory import add_memory, update_memory
+from eidos.core.lifecycle.memory.format import (
     _derive_memory_summary,
     _resolve_repo_root,
     sanitize_memory_asciidoc_body,

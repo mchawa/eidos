@@ -18,7 +18,7 @@ from eidos.cli.main import app
 from eidos.core.lifecycle.archiver import archive_deltas
 from eidos.core.lifecycle.delta_engine import create_delta
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_engine import add_memory
+from eidos.core.lifecycle.memory import add_memory
 from eidos.core.workspace.project import load_project
 from eidos.core.workspace.project_git import clear_subproject_roots_cache, discover_nested_subproject_roots
 from eidos.plugin.installer import AGENTS_MD_FILENAME, install_plugin

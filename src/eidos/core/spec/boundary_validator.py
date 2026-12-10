@@ -200,7 +200,7 @@ def evaluate_import_boundaries(
         return [], []
 
     if documents is None:
-        from eidos.core.index.storage import get_cached_spec_document
+        from eidos.core.index.graph.storage import get_cached_spec_document
 
         docs_loaded: list[SpecDocument] = []
         for fp in sorted(eff_spec.rglob("*.adoc")):
@@ -261,7 +261,7 @@ def evaluate_import_boundaries(
     if not arch_specs and not cnt_bounds and not cmp_bounds:
         return [], []
 
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
     from eidos.core.index.sync import sync_index
 
     idx = get_architectural_index(repo_root=eff_repo, eidos_dir=eff_spec)

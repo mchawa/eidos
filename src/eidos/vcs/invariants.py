@@ -17,14 +17,14 @@ from typing import Any
 
 import orjson
 
-from eidos.core.index.ast_indexer import (
+from eidos.core.index.ast.indexer import (
     _has_function_level_fixture,
     _strip_commented_out_code_blocks,
     extract_test_file_cache_payload,
     scan_and_strip_ts_calls,
 )
-from eidos.core.index.ast_preprocess import matches_bound_test_symbol
-from eidos.core.index.storage import (
+from eidos.core.index.ast.preprocess import matches_bound_test_symbol
+from eidos.core.index.graph.storage import (
     get_cached_spec_document,
     load_spec_validation_cache,
     load_test_binding_cache,
@@ -316,7 +316,7 @@ def _load_or_update_test_binding_cache(
                 continue
 
         if ast_idx is None:
-            from eidos.core.index.ast_indexer import get_ast_indexer
+            from eidos.core.index.ast.indexer import get_ast_indexer
 
             ast_idx = get_ast_indexer()
 
@@ -385,7 +385,7 @@ def _verify_single_invariant(
                 return []
             if uses_cached_entries:
                 if ast_idx is None:
-                    from eidos.core.index.ast_indexer import get_ast_indexer
+                    from eidos.core.index.ast.indexer import get_ast_indexer
 
                     ast_idx = get_ast_indexer()
                 st_mtime_ns = tb_path.stat().st_mtime_ns if tb_path.exists() else 0
@@ -416,7 +416,7 @@ def _verify_single_invariant(
         pattern = _inv_token_pattern(iid)
         if tb_func:
             if ast_idx is None:
-                from eidos.core.index.ast_indexer import get_ast_indexer
+                from eidos.core.index.ast.indexer import get_ast_indexer
 
                 ast_idx = get_ast_indexer()
             funcs = _filter_valid_test_functions(
@@ -433,7 +433,7 @@ def _verify_single_invariant(
                 return []
             return list(dict.fromkeys([f"{tb_file}::{tb_func}", *inv_to_test_funcs.get(iid, [])]))
         if Path(tb_file).suffix.lower() == ".php":
-            from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+            from eidos.core.index.ast.indexer import extract_test_file_cache_payload
 
             _, php_tokens, _, _ = extract_test_file_cache_payload(tb_file, file_content, ast_idx)
             return list(dict.fromkeys([tb_file, *inv_to_test_funcs.get(iid, [])])) if iid in php_tokens else []
@@ -457,7 +457,7 @@ def _verify_single_invariant(
                 if pattern is None:
                     pattern = _inv_token_pattern(iid)
                 if Path(tpath).suffix.lower() == ".php":
-                    from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+                    from eidos.core.index.ast.indexer import extract_test_file_cache_payload
 
                     _, php_tokens, _, _ = extract_test_file_cache_payload(tpath, str(entry), ast_idx)
                     if iid in php_tokens:
@@ -511,7 +511,7 @@ def detect_orphan_invariants(
     source_ref: str | None = None,
 ) -> list[tuple[str, str]]:
     """Find INV-* tokens referenced in tests that do not exist in any living specification."""
-    from eidos.core.index.ast_indexer import get_ast_indexer
+    from eidos.core.index.ast.indexer import get_ast_indexer
 
     effective_known_ids = set(known_invariant_ids) | _collect_pre_apply_delta_invariant_ids(eidos_dir, repo_root)
     orphans: list[tuple[str, str]] = []
@@ -734,7 +734,7 @@ def get_living_specs_catalog(eidos_dir: Path, repo_root: Path | None = None) -> 
     except ValueError:
         eidos_prefix = resolved_eidos.name or "eidos"
 
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     idx = get_architectural_index(repo_root=effective_root, eidos_dir=resolved_eidos)
     entities = idx.get_entities()
@@ -805,9 +805,9 @@ def recommend_invariants_for_unbound_tests(
     use_semantic: bool = True,
 ) -> dict[str, list[dict[str, Any]]]:
     """Recommend candidate ``INV-*`` bindings for unbound test functions using de-compounded BM25 + optional Hybrid RRF."""
-    from eidos.core.index.ast_indexer import INVARIANT_PATTERN
-    from eidos.core.index.fts_query import split_identifier
-    from eidos.core.index.graph_index import ArchitecturalIndex, get_architectural_index
+    from eidos.core.index.ast.indexer import INVARIANT_PATTERN
+    from eidos.core.index.graph.fts_query import split_identifier
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex, get_architectural_index
 
     if isinstance(index_or_repo_root, ArchitecturalIndex):
         idx = index_or_repo_root
@@ -824,7 +824,7 @@ def recommend_invariants_for_unbound_tests(
 
     test_targets: list[tuple[str, str, str, str]] = []
     if unbound_tests is None:
-        from eidos.core.index.ast_indexer import get_ast_indexer
+        from eidos.core.index.ast.indexer import get_ast_indexer
 
         idx._ensure_synced()
         conn = idx._get_connection()

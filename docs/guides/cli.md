@@ -507,7 +507,7 @@ Deterministically select diff-scoped affected tests across four provenance tiers
 ```bash
 eidos index affected-tests
 eidos index affected-tests --uncommitted --format pytest
-eidos index affected-tests --file src/eidos/core/index/hotspots.py --format paths
+eidos index affected-tests --file src/eidos/core/index/graph/hotspots.py --format paths
 eidos index affected-tests --base origin/main --head HEAD --no-cochange --json
 eidos index affected-tests --cochange --format vitest
 eidos index affected-tests --format go

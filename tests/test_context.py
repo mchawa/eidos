@@ -156,7 +156,7 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
         repo_root=tmp_path / "mini_repo",
     )
     assert {"CNT-SVC-A", "CNT-SVC-B"} <= {c["id"] for c in mini_sl.components}
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     if gi._INDEX_INSTANCE is not None:
         gi._INDEX_INSTANCE.close()
@@ -415,7 +415,7 @@ def test_context_slice_non_eidos_project_fallback(tmp_path):
     assert any(p["id"] == "POL-SEC-001" for p in res.policies)
     # Policy invariants should be included
     assert any(i["id"] == "INV-NO-PASSWORD-LOG" for i in res.invariants)
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     if gi._INDEX_INSTANCE is not None:
         gi._INDEX_INSTANCE.close()
@@ -464,7 +464,7 @@ def test_context_slice_invariants_policy_id(tmp_path):
     policy_invs = [inv for inv in res.invariants if inv.get("policy_id") == "POL-RET-001"]
     assert len(policy_invs) == 1
     assert policy_invs[0]["id"] == "INV-DATA-RETENTION-90D"
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     if gi._INDEX_INSTANCE is not None:
         gi._INDEX_INSTANCE.close()
@@ -554,7 +554,7 @@ def test_context_slice_includes_decisions_and_tiered_markdown():
 
 def test_inv_context_token_compression():
     """Verify INV-CONTEXT-TOKEN-COMPRESSION: tiered context slicing enforces strict token budgets across Markdown and JSON, projects tier-scoped fields in to_dict(), and returns an honest empty slice on unmatched explicit queries."""
-    from eidos.core.index.graph_index import TIER_TOKEN_BUDGETS
+    from eidos.core.index.graph.graph_index import TIER_TOKEN_BUDGETS
 
     # 1. Enforce token budgets across anchor (<=300), guardrails (<=1000), and deep (<=2500)
     for tier, max_budget in TIER_TOKEN_BUDGETS.items():
@@ -621,7 +621,7 @@ def test_inv_context_token_compression():
     assert any(c["id"] == "CAP-AST-CODE-GRAPH" for c in repo_map_sl.capabilities)
 
     # 5. Progressive prose compression compresses verbose rules/decisions before evicting direct invariants
-    from eidos.core.index.graph_index import TieredContextSlice
+    from eidos.core.index.graph.graph_index import TieredContextSlice
 
     synthetic_sl = TieredContextSlice(
         query={"task": "synthetic"},
@@ -698,7 +698,7 @@ def test_progressive_compression_stages_and_inline_component_context(tmp_path):
 
     import pytest
 
-    from eidos.core.index.graph_index import TIER_TOKEN_BUDGETS, TieredContextSlice
+    from eidos.core.index.graph.graph_index import TIER_TOKEN_BUDGETS, TieredContextSlice
 
     # 1. Stage 1 evicts non-primary 1-hop components, Stage 2 evicts non-direct invariants, Stage 3 caps direct invariants
     heavy_sl = TieredContextSlice(
@@ -847,7 +847,7 @@ def test_file_slice_compacts_before_eviction_and_respects_all_tier_budgets() -> 
     inline component (CAP-AST-CODE-GRAPH -> CMP-AST-SYMBOL-INDEXER), and stays within anchor/guardrails/deep budgets
     in both Markdown and JSON."""
     for tier, budget in [("anchor", 300), ("guardrails", 1000), ("deep", 2500)]:
-        sl = get_context_slice(files=["src/eidos/core/index/ast_indexer.py"], tier=tier)
+        sl = get_context_slice(files=["src/eidos/core/index/ast/indexer.py"], tier=tier)
         md = sl.to_markdown()
         js = sl.to_json()
         assert sl.token_estimate <= budget, f"{tier} token_estimate={sl.token_estimate} > {budget}"
@@ -924,7 +924,7 @@ def test_context_brace_globs_and_csv_splitting(tmp_path, monkeypatch) -> None:
 
     from eidos.cli.main import app
     from eidos.core.index.context import expand_brace_globs, split_brace_aware_csv
-    from eidos.core.index.graph_index import _close_singleton_index
+    from eidos.core.index.graph.graph_index import _close_singleton_index
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -1014,7 +1014,7 @@ def test_context_uncommitted_and_base_diff_slicing(tmp_path) -> None:
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.graph_index import _INDEX_INSTANCES
+    from eidos.core.index.graph.graph_index import _INDEX_INSTANCES
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -1101,8 +1101,8 @@ def test_context_uncommitted_and_base_diff_slicing(tmp_path) -> None:
 
 def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
     """Verify INV-CONTEXT-GUARDRAIL-INVARIANT-RETENTION: live-repo catalog-agnostic guardrails smoke check, hermetic AST test-to-source coupling and ID specificity ranking precedence, zero code_couplings pollution, metadata backfill, and secondary compaction headroom."""
-    from eidos.core.index.code_graph import build_module_to_file_map, resolve_import_target_file
-    from eidos.core.index.graph_index import TIER_TOKEN_BUDGETS, ArchitecturalIndex, TieredContextSlice
+    from eidos.core.index.graph.graph_index import TIER_TOKEN_BUDGETS, ArchitecturalIndex, TieredContextSlice
+    from eidos.core.index.sync.code_graph import build_module_to_file_map, resolve_import_target_file
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -1405,9 +1405,9 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
     import subprocess
     from pathlib import Path
 
-    from eidos.core.index.context_memories import extract_memory_sections
-    from eidos.core.index.context_models import TIER_TOKEN_BUDGETS, TieredContextSlice
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.context.memories import extract_memory_sections
+    from eidos.core.index.context.models import TIER_TOKEN_BUDGETS, TieredContextSlice
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.lifecycle.initializer import init_repository
 
     # Direct extract_memory_sections checks (including ignoring '== ' inside AsciiDoc listing blocks)
@@ -1901,7 +1901,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
 def test_context_structural_tie_breaking_for_capabilities_and_policies(tmp_path):  # eidos:fixture
     """Verify DLT-2026-175: tied 1-hop capabilities rank by shared architectural links and invariant breadth, and policies rank by severity, top-capability affinity, and reach rather than raw alphabetical ID."""
     from eidos.core.index.context import build_tiered_context_slice
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
 
     repo = tmp_path / "tie_break_repo"
     eidos_dir = repo / "eidos"
@@ -1981,9 +1981,9 @@ def test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symb
         _resolve_task_symbol_and_path_components,
         build_tiered_context_slice,
     )
-    from eidos.core.index.context_models import TieredContextSlice
-    from eidos.core.index.graph_index import TIER_TOKEN_BUDGETS, ArchitecturalIndex
-    from eidos.core.index.spec_edges import _collect_entity_fts_tokens
+    from eidos.core.index.context.models import TieredContextSlice
+    from eidos.core.index.graph.graph_index import TIER_TOKEN_BUDGETS, ArchitecturalIndex
+    from eidos.core.index.sync.spec_edges import _collect_entity_fts_tokens
 
     repo = tmp_path / "task_recall_repo"
     eidos_dir = repo / "eidos"

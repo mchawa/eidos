@@ -7,28 +7,28 @@ import os
 import threading
 from pathlib import Path
 
-from eidos.core.index.ast_diff import classify_design_changes, has_structural_changes
-from eidos.core.index.ast_http import extract_http_endpoints_with_metadata
-from eidos.core.index.ast_http_expr import (
-    _eval_url_expr,
-    _extract_js_object_prop_value,
-)
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_preprocess import (
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.preprocess import (
     _extract_header_signature,
     blank_comments_outside_strings,
 )
-from eidos.core.index.ast_references import extract_callee_leaf, extract_polyglot_references
-from eidos.core.index.ast_test_spans import iter_test_function_spans
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.ast.references import extract_callee_leaf, extract_polyglot_references
+from eidos.core.index.ast.test_spans import iter_test_function_spans
+from eidos.core.index.ast_diff import classify_design_changes, has_structural_changes
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.http.ast_http import extract_http_endpoints_with_metadata
+from eidos.core.index.http.expr import (
+    _eval_url_expr,
+    _extract_js_object_prop_value,
+)
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
-from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
-from eidos.core.spec.models import SpecDocument
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     verify_code_interface_contract,
     verify_mcp_contract,
     verify_trpc_contract,
 )
+from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
+from eidos.core.spec.models import SpecDocument
 from eidos.core.spec.validator import SpecValidator, ValidationReport
 from eidos.portal.builder import _build_chunked_bootstrap_payload, build_static_portal
 from eidos.portal.generator import get_portal_data

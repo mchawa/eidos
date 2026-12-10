@@ -10,10 +10,10 @@ targets:
     - CMP-INCREMENTAL-SYNC-ENGINE
     - CMP-TIERED-CONTEXT-COMPRESSOR
   paths:
-    - src/eidos/core/index/sync.py
-    - src/eidos/core/index/code_graph.py
-    - src/eidos/core/index/sync_dirty.py
-    - src/eidos/core/index/context_globs.py
+    - src/eidos/core/index/sync/__init__.py
+    - src/eidos/core/index/sync/code_graph.py
+    - src/eidos/core/index/sync/dirty.py
+    - src/eidos/core/index/context/globs.py
 verified_at: "2026-12-08"
 verified_commit: e4ae70ac78529aa3b871ba17082130e76ea72dea
 ---

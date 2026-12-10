@@ -12,18 +12,18 @@ from typing import Any, ClassVar
 import orjson
 from ast_grep_py import SgRoot
 
+from eidos.core.index.ast.indexer import get_ast_indexer
+from eidos.core.index.ast.preprocess import _parse_python_ast
+from eidos.core.index.ast.visibility import _is_rust_test_or_private_mod_item
 from eidos.core.index.ast_diff import (
     AST_DIFF_EXTS,
     _extract_python_dunder_all_from_source,
     _is_component_surface_symbol,
     _is_public_symbol,
 )
-from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.ast_preprocess import _parse_python_ast
-from eidos.core.index.ast_visibility import _is_rust_test_or_private_mod_item
+from eidos.core.spec.contracts.schema import strip_fenced_code_blocks
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
 from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
-from eidos.core.spec.schema_contract_parity import strip_fenced_code_blocks
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _glob_with_py312_recursive_star,
@@ -236,7 +236,7 @@ class PublicSurfaceValidator:
     @classmethod
     def hydrate_persistent_cache(cls, db_path: Path) -> int:
         """Batch-hydrate the in-memory Public Surface LRU cache from SQLite public_surface_cache (non-blocking)."""
-        from eidos.core.index.storage import load_public_surface_cache
+        from eidos.core.index.graph.storage import load_public_surface_cache
 
         rows = load_public_surface_cache(db_path, extractor_version=cls._PUBLIC_SURFACE_EXTRACTOR_VERSION)
         loaded = 0
@@ -259,7 +259,7 @@ class PublicSurfaceValidator:
         """Opportunistically persist newly extracted Public Surface entries to SQLite public_surface_cache."""
         if not cls._PENDING_PERSIST_ROWS:
             return 0
-        from eidos.core.index.storage import save_public_surface_cache
+        from eidos.core.index.graph.storage import save_public_surface_cache
 
         rows = list(cls._PENDING_PERSIST_ROWS.values())
         cls._PENDING_PERSIST_ROWS.clear()

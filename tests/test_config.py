@@ -24,8 +24,8 @@ from typer.testing import CliRunner
 
 from eidos.cli._shared import resolve_param_from_config
 from eidos.cli.main import app
-from eidos.core.index.context_memories import evaluate_memory_freshness, resolve_memory_freshness_batch
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.context.memories import evaluate_memory_freshness, resolve_memory_freshness_batch
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.semantic import setup_semantic_model
 from eidos.core.index.sync import check_index_dirty, sync_index
 from eidos.core.lifecycle.initializer import init_repository
@@ -1158,7 +1158,7 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
 
     # Non-vacuous context.budgets verification: tightening anchor budget actually drives _enforce_token_budget pruning
     from eidos.core.index.context import build_tiered_context_slice
-    from eidos.core.index.graph_index import ArchitecturalIndex as _ArchIdx
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex as _ArchIdx
 
     _b_idx = _ArchIdx(repo_root=repo, eidos_dir=eidos_dir)
     try:
@@ -1668,7 +1668,7 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
 ) -> None:
     """Regression suite covering DLT-2026-178 security, isolation, glob, hook, sync, and CLI audit findings."""
     _clear_config_env(monkeypatch)
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.index.sync import sync_index
     from eidos.core.spec.validator import SpecValidator
     from eidos.core.workspace.config import (

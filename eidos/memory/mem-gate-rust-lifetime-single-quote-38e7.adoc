@@ -10,8 +10,8 @@ targets:
     - CMP-AST-SYMBOL-INDEXER
     - CMP-HTTP-TOPOLOGY-LINKER
   paths:
-    - src/eidos/core/index/ast_preprocess.py
-    - src/eidos/core/index/ast_http_expr.py
+    - src/eidos/core/index/ast/preprocess.py
+    - src/eidos/core/index/http/expr.py
 verified_at: "2026-12-10"
 verified_commit: befffc5a1903fdb83b90356624a542d19d34d407
 ---

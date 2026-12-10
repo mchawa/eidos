@@ -14,8 +14,8 @@ import pytest
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.storage import (
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import (
     _advisory_db_lock,
     _db_lock_path,
     _format_lock_wait_message,

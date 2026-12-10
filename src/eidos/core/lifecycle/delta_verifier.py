@@ -1490,7 +1490,7 @@ def detect_delta_conflicts(
     active_records.sort(key=lambda r: r["id"])
 
     if include_blast_radius and len(active_records) >= 2:
-        from eidos.core.index.graph_index import get_architectural_index
+        from eidos.core.index.graph.graph_index import get_architectural_index
 
         spec_root, repo_root = resolve_spec_and_repo_roots(eidos_dir)
         idx = get_architectural_index(repo_root=repo_root, eidos_dir=spec_root)

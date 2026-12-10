@@ -7,22 +7,21 @@ from pathlib import Path
 
 import pytest
 
-import eidos.core.index.storage as storage_mod
-from eidos.core.spec.cli_contract_parity import (
+import eidos.core.index.graph.storage as storage_mod
+from eidos.core.spec.contracts.cli import (
     _extract_python_cli_model,
     verify_cli_contract_commands,
     verify_cli_contract_commands_multi,
 )
-from eidos.core.spec.contract_parity import ContractParityValidator
-from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.schema_contract_parity import (
+from eidos.core.spec.contracts.parity import ContractParityValidator
+from eidos.core.spec.contracts.schema import (
     _match_triple_or_raw_quote_end,
     iter_asciidoc_section_rows,
     strip_c_comments,
     verify_avro_contract,
     verify_sql_ddl_contract,
 )
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _extract_brace_body,
     _extract_signalr_hub_methods_ast,
     _extract_trpc_procedures_with_paths,
@@ -31,6 +30,7 @@ from eidos.core.spec.source_contract_parity import (
     verify_trpc_contract,
     verify_websocket_contract,
 )
+from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.surface_validator import (
     PUBLIC_SURFACE_EXTRACTOR_VERSION,
     PublicSurfaceValidator,

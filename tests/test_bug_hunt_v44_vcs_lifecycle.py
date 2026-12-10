@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-import eidos.core.index.graph_index as _graph_index_mod
+import eidos.core.index.graph.graph_index as _graph_index_mod
 from eidos.core.lifecycle.audit import AuditEngine, _tombstone_pattern_matches
 from eidos.core.lifecycle.delta_verifier import (
     _inspect_delta_git_creation,
@@ -23,13 +23,13 @@ from eidos.core.lifecycle.delta_verifier import (
     verify_delta_mutations,
 )
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_engine import (
+from eidos.core.lifecycle.memory import (
     add_memory,
     archive_memory,
     find_memory_by_id_or_path,
     update_memory,
 )
-from eidos.core.lifecycle.memory_format import _check_memory_write_dirs_not_symlink
+from eidos.core.lifecycle.memory.format import _check_memory_write_dirs_not_symlink
 from eidos.core.lifecycle.scaffolder import (
     _is_contract_target_mapped,
     create_spec,

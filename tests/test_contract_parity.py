@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from eidos.core.index.ast_http import extract_http_endpoints_with_metadata
-from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.http_linker import _derive_http_request_edges, _extract_contract_http_routes
+from eidos.core.index.ast.indexer import get_ast_indexer
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.http.ast_http import extract_http_endpoints_with_metadata
+from eidos.core.index.http.linker import _derive_http_request_edges, _extract_contract_http_routes
 from eidos.core.spec.validator import SpecValidator
 
 
@@ -465,7 +465,7 @@ public static class Program {
 
 def test_overlapping_component_source_paths_and_base_controller_inheritance(tmp_path: Path) -> None:
     """Verify INV-OVERLAPPING-SOURCE-PATH-AND-BASE-CONTROLLER-PARITY: overlapping CMP-*.source_path warnings and cross-file ASP.NET Core base controller inheritance."""
-    from eidos.core.index.ast_http import collect_aspnet_core_controller_bases
+    from eidos.core.index.http.ast_http import collect_aspnet_core_controller_bases
 
     ws = tmp_path / "overlap_and_base_ws"
     eidos_dir = ws / "eidos"

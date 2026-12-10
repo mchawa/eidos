@@ -13,8 +13,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from eidos.core.index.code_graph import resolve_unindexed_file_owners
-from eidos.core.index.storage import is_active_entity_status
+from eidos.core.index.graph.storage import is_active_entity_status
+from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.workspace.config import CONFIG_FILENAME, EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
@@ -844,8 +844,8 @@ def map_code_to_components(
     if not eidos_dir.exists():
         return []
 
-    from eidos.core.index.graph_index import get_architectural_index
-    from eidos.core.index.traversal import resolve_symbol_or_path_in_db
+    from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.index.graph.traversal import resolve_symbol_or_path_in_db
 
     idx = get_architectural_index(repo_root=repo_root, eidos_dir=eidos_dir)
     components = idx.get_components()

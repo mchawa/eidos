@@ -11,9 +11,9 @@ targets:
     - CMP-GRAPH-STORAGE
     - CMP-INVARIANT-TRACEABILITY-VERIFIER
   paths:
-    - src/eidos/core/index/storage.py
-    - src/eidos/core/index/ast_test_spans.py
-    - src/eidos/core/index/ast_indexer.py
+    - src/eidos/core/index/graph/storage.py
+    - src/eidos/core/index/ast/test_spans.py
+    - src/eidos/core/index/ast/indexer.py
     - src/eidos/vcs/invariants.py
 verified_at: "2026-12-08"
 verified_commit: e4ae70ac78529aa3b871ba17082130e76ea72dea
@@ -23,7 +23,7 @@ verified_commit: e4ae70ac78529aa3b871ba17082130e76ea72dea
 
 == Guidance
 
-Whenever you change how ast_test_spans.py or extract_test_file_cache_payload strips skipped tests, suite headers, or comments when computing cached file_tokens or spans, bump _TEST_BINDING_CACHE_VERSION in src/eidos/core/index/storage.py and keep tests/test_dotnet_polyglot_fixes.py in sync. Keep vcs/invariants.py delegating TS/JS call stripping to scan_and_strip_ts_calls so live fallback and cached sync never diverge.
+Whenever you change how ast_test_spans.py or extract_test_file_cache_payload strips skipped tests, suite headers, or comments when computing cached file_tokens or spans, bump _TEST_BINDING_CACHE_VERSION in src/eidos/core/index/graph/storage.py and keep tests/test_dotnet_polyglot_fixes.py in sync. Keep vcs/invariants.py delegating TS/JS call stripping to scan_and_strip_ts_calls so live fallback and cached sync never diverge.
 
 == Why
 

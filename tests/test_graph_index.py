@@ -17,7 +17,7 @@ from pathlib import Path
 import orjson
 import pytest
 
-from eidos.core.index.graph_index import (
+from eidos.core.index.graph.graph_index import (
     ArchitecturalIndex,
     TieredContextSlice,
     find_repo_root,
@@ -502,7 +502,7 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         assert r_inc.exit_code == 0 and "INCOMPLETE" in r_inc.stdout
     finally:
         iso_idx.close()
-        import eidos.core.index.graph_index as gi
+        import eidos.core.index.graph.graph_index as gi
 
         cached_iso = gi._INDEX_INSTANCES.pop(iso_eidos.resolve(), None)
         if cached_iso is not None:
@@ -894,14 +894,14 @@ def test_find_symbol_returns_source_location(tmp_path, temp_index):
         idx.close()
 
     real = [m for m in temp_index.find_symbol("ArchitecturalIndex") if m["symbol"] == "ArchitecturalIndex"]
-    assert real and real[0]["location"]["file"] == "src/eidos/core/index/graph_index.py"
+    assert real and real[0]["location"]["file"] == "src/eidos/core/index/graph/graph_index.py"
     assert real[0]["location"]["line_start"] <= real[0]["location"]["line_end"]
 
 
 def test_repo_map_warm_index_does_not_parse_sources(tmp_path, monkeypatch):
     """INV-SYMBOL-LOCATION-FIDELITY: a warm repo map is built from SQLite with zero AST extraction calls."""
-    from eidos.core.index import ast_indexer
-    from eidos.core.index.ast_indexer import get_ast_indexer
+    from eidos.core.index.ast import indexer as ast_indexer
+    from eidos.core.index.ast.indexer import get_ast_indexer
 
     repo, _src, _spec = _make_symbol_repo(tmp_path, "mapnrepo")
     (repo / "src" / "pkg" / "second.py").write_text("def other():\n    return 2\n", encoding="utf-8")
@@ -1422,7 +1422,7 @@ def test_task_retrieval_indexes_invariants_and_filters_types(tmp_path):
     """INV-AGENT-TASK-RETRIEVAL-COVERAGE: task retrieval indexes child invariants, de-compounds identifiers,
     weights columns positionally, keeps SpecDeltas out of slice slots, resolves matched domains, and purges stale
     invariant FTS rows on incremental sync."""
-    from eidos.core.index.graph_index import FTS_COLUMN_WEIGHTS, build_fts_match_query, split_identifier
+    from eidos.core.index.graph.graph_index import FTS_COLUMN_WEIGHTS, build_fts_match_query, split_identifier
 
     repo = tmp_path / "retrieval"
     eidos_dir = repo / "eidos"
@@ -1563,7 +1563,7 @@ def test_task_retrieval_indexes_invariants_and_filters_types(tmp_path):
 def test_inv_index_incremental_parity(tmp_path, monkeypatch):
     """Verify INV-INDEX-INCREMENTAL-PARITY: mtime refresh on SHA-256 match, single-pass dirty_state handoff,
     path-keyed entity/edge/FTS eviction on spec ID rename, duplicate ID collision rejection, and unified SQLite schema_version."""
-    from eidos.core.index.graph_index import SCHEMA_VERSION, open_cache_connection
+    from eidos.core.index.graph.graph_index import SCHEMA_VERSION, open_cache_connection
     from eidos.core.spec.validator import SpecValidator
     from eidos.vcs.drift import extract_invariants_and_verify
 
@@ -1805,8 +1805,8 @@ def test_readonly_warm_cache_open_db_path_singleton_and_custom_repo_root(tmp_pat
     """DLT-2026-067: Verify open_cache_connection performs zero DDL/DML writes on warm cache hits,
     get_architectural_index invalidates and closes old singleton when db_path changes, and custom
     spec roots resolve repo_root via find_repo_root."""
-    from eidos.core.index.graph_index import get_architectural_index
-    from eidos.core.index.storage import open_cache_connection
+    from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.index.graph.storage import open_cache_connection
 
     # 1. Warm cache open performs zero DDL/DML write statements
     db1 = tmp_path / "db1.sqlite"
@@ -1816,7 +1816,7 @@ def test_readonly_warm_cache_open_db_path_singleton_and_custom_repo_root(tmp_pat
     executed_sql: list[str] = []
     conn_warm = open_cache_connection(db1)
     conn_warm.set_trace_callback(executed_sql.append)
-    from eidos.core.index.storage import ensure_cache_schema
+    from eidos.core.index.graph.storage import ensure_cache_schema
 
     ensure_cache_schema(conn_warm)
     conn_warm.close()
@@ -1943,8 +1943,8 @@ def test_deep_review_subsystem_2_incremental_edges_fts_and_transient_sqlite_erro
 
     import pytest
 
-    from eidos.core.index.ast_indexer import CodeSymbol, _evaluate_symbol_visibility
-    from eidos.core.index.storage import open_cache_connection
+    from eidos.core.index.ast.indexer import CodeSymbol, _evaluate_symbol_visibility
+    from eidos.core.index.graph.storage import open_cache_connection
 
     # 1. Transient lock OperationalError does NOT delete existing SQLite db file
     db_file = tmp_path / "locked.db"
@@ -2193,7 +2193,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         idx.close()
 
     # 6. CLI eidos index status --json
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     try:
         runner = CliRunner()
@@ -2211,8 +2211,8 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
 def test_dlt_2026_083_fts_and_boost_hub_suppression_and_token_calibration(tmp_path):
     """Verify DLT-2026-083: two-tier FTS5 AND coordination boost, hop >= 2 organizational hub suppression, and structural token estimation."""
     from eidos.core.index.context import TieredContextSlice
-    from eidos.core.index.fts_query import build_fts_match_query
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.fts_query import build_fts_match_query
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
 
@@ -2290,7 +2290,7 @@ def test_dlt_2026_086_unified_cache_and_vcs_shim_removal(tmp_path: Path, monkeyp
     and complete removal of _accepts_kwarg / sys.modules.get('eidos.vcs.drift') shims from src/eidos/vcs/."""
     import inspect
 
-    from eidos.core.index import storage as storage_mod
+    from eidos.core.index.graph import storage as storage_mod
     from eidos.core.lifecycle import catalog as catalog_mod
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
@@ -2362,7 +2362,7 @@ def test_dlt_2026_088_single_pass_scandir_dirty_check(tmp_path: Path) -> None:
     outside top_code_dirs."""
     import os
 
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -2594,7 +2594,7 @@ def test_incremental_spec_sync_skips_unchanged_test_reparse_and_scopes_fts(tmp_p
         conn = idx._get_connection()
 
         # Spy on get_ast_indexer().extract_symbols to ensure unchanged test_perf.py is NOT re-parsed on a spec-only edit
-        from eidos.core.index.ast_indexer import get_ast_indexer
+        from eidos.core.index.ast.indexer import get_ast_indexer
 
         ast_idx = get_ast_indexer()
         parsed_files: list[str] = []
@@ -2640,11 +2640,11 @@ def test_incremental_spec_sync_skips_unchanged_test_reparse_and_scopes_fts(tmp_p
 
 def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: Path) -> None:
     """Verify DLT-2026-097 FTS query alignment, inline CMP-*/DEC-* exact-ID boost, traversal overrides, and ArchitecturalIndex facade."""
-    from eidos.core.index.ast_indexer import AstGrepIndexer
-    from eidos.core.index.fts_query import _ENTITY_ID_TOKEN_RE
-    from eidos.core.index.graph_index import _resolve_index_paths
-    from eidos.core.index.storage import SCHEMA_VERSION
-    from eidos.core.index.traversal import _FILE_QUERY_EXTS
+    from eidos.core.index.ast.indexer import AstGrepIndexer
+    from eidos.core.index.graph.fts_query import _ENTITY_ID_TOKEN_RE
+    from eidos.core.index.graph.graph_index import _resolve_index_paths
+    from eidos.core.index.graph.storage import SCHEMA_VERSION
+    from eidos.core.index.graph.traversal import _FILE_QUERY_EXTS
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -2815,7 +2815,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
 
 def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path) -> None:
     """Verify DLT-2026-104 SCHEMA_VERSION migration, build_spec_path_resolver, complete edge coverage, get_spec_catalog, and compute_delta_impact."""  # eidos:fixture
-    from eidos.core.index.storage import SCHEMA_VERSION, ensure_cache_schema
+    from eidos.core.index.graph.storage import SCHEMA_VERSION, ensure_cache_schema
     from eidos.core.index.sync import build_spec_path_resolver
     from eidos.core.lifecycle.catalog import _build_spec_catalog_with_invariants
     from eidos.core.lifecycle.delta_engine import create_delta
@@ -3184,7 +3184,7 @@ def test_dlt_2026_114_blast_radius_symbol_and_path_resolution() -> None:
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     repo_root = Path(__file__).resolve().parent.parent
     eidos_dir = repo_root / "eidos"
@@ -3211,8 +3211,8 @@ def test_dlt_2026_114_blast_radius_symbol_and_path_resolution() -> None:
     assert idx.resolve_blast_radius_targets("eidos/system.adoc") == ["SYS-EIDOS"]
 
     # Disjoint query engine files resolve cleanly to their single owning CMP-* seeds (DLT-2026-139)
-    assert idx.resolve_blast_radius_targets("src/eidos/core/index/fts_query.py") == ["CMP-FTS-QUERY-ENGINE"]
-    assert idx.resolve_blast_radius_targets("src/eidos/core/index/traversal.py") == ["CMP-GRAPH-TRAVERSAL-ENGINE"]
+    assert idx.resolve_blast_radius_targets("src/eidos/core/index/graph/fts_query.py") == ["CMP-FTS-QUERY-ENGINE"]
+    assert idx.resolve_blast_radius_targets("src/eidos/core/index/graph/traversal.py") == ["CMP-GRAPH-TRAVERSAL-ENGINE"]
     assert idx.resolve_blast_radius_targets("src/eidos/core/index/__init__.py") == ["CNT-EIDOS-INDEX"]
 
     # 4. AST code symbol resolution
@@ -3263,14 +3263,14 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
 
     import pytest
 
-    import eidos.core.index.storage as storage_mod
+    import eidos.core.index.graph.storage as storage_mod
     import eidos.core.index.sync as sync_mod
-    from eidos.core.index.graph_index import (
+    from eidos.core.index.graph.graph_index import (
         _INDEX_INSTANCES,
         _close_singleton_index,
         get_architectural_index,
     )
-    from eidos.core.index.storage import (
+    from eidos.core.index.graph.storage import (
         _PARSED_SPEC_MEM_CACHE,
         _advisory_db_lock,
         _db_lock_path,
@@ -3664,7 +3664,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.storage import (
+    from eidos.core.index.graph.storage import (
         SCHEMA_VERSION,
         allowed_provenances_for_confidence,
         normalize_confidence_level,
@@ -3925,7 +3925,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         assert "Invalid min_confidence" in br_bad_rich.stdout
     finally:
         idx.close()
-        import eidos.core.index.graph_index as gi
+        import eidos.core.index.graph.graph_index as gi
 
         gi._INDEX_INSTANCES.pop(eidos_dir.resolve(), None)
 
@@ -4119,7 +4119,7 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         assert "Governance Health Scorecard" in get_portal_html_template()
     finally:
         idx.close()
-        import eidos.core.index.graph_index as gi
+        import eidos.core.index.graph.graph_index as gi
 
         gi._INDEX_INSTANCES.pop(eidos_dir.resolve(), None)
 
@@ -4211,7 +4211,7 @@ def test_index_governance_health_excludes_generated_files_and_splits_surface(tmp
         assert parsed["source_ownership"]["coverage_pct"] == 100.0
     finally:
         idx.close()
-        import eidos.core.index.graph_index as gi
+        import eidos.core.index.graph.graph_index as gi
 
         gi._INDEX_INSTANCES.pop(eidos_dir.resolve(), None)
 
@@ -4222,15 +4222,15 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     import subprocess
     from datetime import date, timedelta
 
-    import eidos.core.index.context_memories as cm
-    import eidos.core.index.graph_index as gi
-    from eidos.core.index.context_memories import (
+    import eidos.core.index.context.memories as cm
+    import eidos.core.index.graph.graph_index as gi
+    from eidos.core.index.context.memories import (
         DEFAULT_MEMORY_COMMIT_DRIFT_THRESHOLD,
         _resolve_git_head_sha,
         evaluate_memory_freshness,
         resolve_memory_freshness_batch,
     )
-    from eidos.core.index.storage import (
+    from eidos.core.index.graph.storage import (
         _MANAGED_TABLES,
         SCHEMA_VERSION,
         _db_lock_path,
@@ -4725,7 +4725,7 @@ def test_index_close_skips_active_foreign_thread_connection_safely(tmp_path):
 
 def test_repo_map_ranks_by_code_couplings_centrality_and_degrades_gracefully(tmp_path):
     """Verify INV-INDEX-AI-REPO-MAP-BUDGET: generate_repo_map_from_db prioritizes high fan-in hub files over alphabetical path order."""
-    from eidos.core.index.fts_query import generate_repo_map_from_db
+    from eidos.core.index.graph.fts_query import generate_repo_map_from_db
     from eidos.core.lifecycle.initializer import init_repository
 
     repo = tmp_path / "centrality_repo"
@@ -4956,8 +4956,8 @@ def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, mo
 
 def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_path: Path) -> None:
     """Verify INV-PHP-COMPOSER-GRAPH-AND-LOOKUP: Composer PSR-4/PSR-0/classmap/files + include resolution, code_couplings, composer.json dirty invalidation, and :: symbol/Pest lookup."""
-    from eidos.core.index.graph_index import ArchitecturalIndex
-    from eidos.core.index.storage import SCHEMA_VERSION
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.storage import SCHEMA_VERSION
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
 
@@ -5121,12 +5121,12 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
         assert ("CNT-API", "CNT-BOOTSTRAP") not in scoped_deps
 
         # Direct PSR-0, literal include, containment, ws_exclude, nested_roots, malformed composer.json, and repo_root=None coverage
-        from eidos.core.index.code_graph import (
+        from eidos.core.index.sync import _compute_php_composer_manifests_sha256
+        from eidos.core.index.sync.code_graph import (
             discover_php_composer_context,
             resolve_import_target_file,
             resolve_import_target_files,
         )
-        from eidos.core.index.sync import _compute_php_composer_manifests_sha256
 
         (repo / "src" / "Psr0" / "Pkg").mkdir(parents=True)
         (repo / "src" / "Psr0" / "Pkg" / "Sub.php").write_text("<?php\nclass Pkg_Sub {}\n", encoding="utf-8")

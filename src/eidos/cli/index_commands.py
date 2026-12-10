@@ -30,9 +30,9 @@ from eidos.cli._shared import (
     resolve_param_from_config,
     route_git_diff_subproject,
 )
-from eidos.core.index.context_globs import split_brace_aware_csv
-from eidos.core.index.graph_index import get_architectural_index
-from eidos.core.index.storage import normalize_confidence_level, provenance_to_confidence
+from eidos.core.index.context.globs import split_brace_aware_csv
+from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.index.graph.storage import normalize_confidence_level, provenance_to_confidence
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _safe_is_file,
@@ -1288,7 +1288,7 @@ def index_affected_tests_cmd(
     ),
 ):
     """Select deterministic diff-scoped affected tests across invariant bindings, AST test imports, downstream dependents, and co-change siblings."""
-    from eidos.core.index.affected_tests import SUPPORTED_AFFECTED_TEST_FORMATS, format_affected_tests
+    from eidos.core.index.graph.affected_tests import SUPPORTED_AFFECTED_TEST_FORMATS, format_affected_tests
     from eidos.vcs.diff import GitResolutionError, get_git_diff_files
 
     if fmt is not None and fmt.strip().lower() not in SUPPORTED_AFFECTED_TEST_FORMATS:

@@ -10,9 +10,9 @@ from pathlib import Path
 import orjson
 import pytest
 
-from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.storage import save_test_binding_cache
+from eidos.core.index.ast.indexer import get_ast_indexer
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import save_test_binding_cache
 from eidos.core.spec.models import ValidationReport
 from eidos.core.workspace.config import DEFAULT_CONFIG
 from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS

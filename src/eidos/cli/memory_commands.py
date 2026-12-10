@@ -28,7 +28,7 @@ from eidos.cli._shared import (
     resolve_param_from_config,
     route_git_diff_subproject,
 )
-from eidos.core.lifecycle.memory_engine import (
+from eidos.core.lifecycle.memory import (
     add_memory,
     archive_memory,
     audit_memories,

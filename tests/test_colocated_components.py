@@ -22,7 +22,7 @@ Verifies:
 
 import pytest
 
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.lifecycle.scaffolder import create_spec
 from eidos.core.spec.parser import parse_spec_file
 from eidos.core.spec.validator import SpecValidator

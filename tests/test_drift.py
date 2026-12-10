@@ -1863,7 +1863,7 @@ def test_test_binding_cache_warm_drift_and_invalidation(tmp_path, monkeypatch):
     import os
     import sqlite3
 
-    from eidos.core.index.ast_indexer import get_ast_indexer
+    from eidos.core.index.ast.indexer import get_ast_indexer
     from eidos.vcs.drift import detect_orphan_invariants, extract_invariants_and_verify
 
     ast_indexer_cls = type(get_ast_indexer())
@@ -2533,7 +2533,7 @@ def test_real_git_structural_and_design_drift_and_cache_mtime_hit(tmp_path):
 
     import pytest
 
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
     from eidos.vcs.diff import GitResolutionError
     from eidos.vcs.drift import detect_drift
     from eidos.vcs.invariants import _load_or_update_test_binding_cache
@@ -3614,7 +3614,7 @@ def test_group_c4_incremental_sync_design_eviction_ownership_component_ref_and_c
     import os
     import time
 
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
 
     repo = tmp_path / "c4_repo"
     eidos_dir = repo / "eidos"
@@ -3802,13 +3802,13 @@ def test_deep_audit_group_c_c1_through_c10(tmp_path: Path) -> None:
     import os
     import time
 
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         INV_OR_POL_TOKEN_RE as _INV_OR_POL_TOKEN_RE,
     )
-    from eidos.core.index.ast_indexer import (
+    from eidos.core.index.ast.indexer import (
         _has_function_level_fixture,
     )
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.spec.models import FrontmatterModel
     from eidos.vcs.diff import _discover_container_package_paths
     from eidos.vcs.invariants import (
@@ -4018,7 +4018,7 @@ def test_dlt_2026_110_batch_git_slug_ids_and_unified_test_binding_cache(tmp_path
 
     import orjson
 
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
     from eidos.core.lifecycle.delta_engine import create_delta, generate_collision_free_delta_id
     from eidos.core.lifecycle.initializer import init_repository
@@ -4290,7 +4290,7 @@ def test_dlt_2026_113_body_only_attribution_strict_mode_and_stale_removed_symbol
 def test_invariants_catalog_recommendations_and_uncached_branches(tmp_path: Path, monkeypatch) -> None:
     """Cover get_living_specs_catalog, recommend_invariants_for_unbound_tests input forms,
     and uncached / file-level / unanchored _verify_single_invariant branches."""  # eidos:fixture
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.lifecycle.initializer import init_repository
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
@@ -5215,7 +5215,7 @@ def test_uic_invariants_planned_delta_verify_and_skipped_test_rejection(tmp_path
     #    and evicts temporary eidos_head_* snapshot instances from gi._INDEX_INSTANCES
     import subprocess
 
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     cr_repo = tmp_path / "commit_range_delta_repo"
     cr_repo.mkdir()
@@ -5262,7 +5262,7 @@ def test_executable_import_boundaries_and_ratchet_baseline(tmp_path: Path) -> No
     import orjson
     from typer.testing import CliRunner
 
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
     from eidos.cli.main import app
     from eidos.vcs.report import generate_remediation_prompt
 
@@ -6306,7 +6306,7 @@ def test_drift_untouched_consumers_advisory_and_barrels(tmp_path: Path):
 
     # Verify code_couplings deduplicated Go package import to 1 coupling per importing file -> target component
     # and recorded cross-crate Rust ast_import coupling (CMP-RS-APP -> CMP-RS-CORE).
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     gr_idx = get_architectural_index(repo_root=go_rs_repo, eidos_dir=gr_eidos)
     gr_conn = gr_idx._get_connection()
@@ -6332,7 +6332,7 @@ def test_drift_affected_memories_advisory_isolation(tmp_path: Path) -> None:
 
     from eidos.cli.main import app
     from eidos.core.lifecycle.initializer import init_repository
-    from eidos.core.lifecycle.memory_engine import add_memory, archive_memory
+    from eidos.core.lifecycle.memory import add_memory, archive_memory
 
     def _run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
@@ -6927,3 +6927,131 @@ def test_php_public_surface_validation_declaration_drift_and_disabled_test_rejec
     assert _verify_single_invariant(inv_skip, "tests/BillingTest.php", repo, raw_map, {}) == []
     assert _verify_single_invariant(inv_ok, None, repo, raw_map, {}) == ["tests/BillingTest.php"]
     assert _verify_single_invariant(inv_skip, None, repo, raw_map, {}) == []
+
+
+def test_filter_sibling_relocated_symbols_includes_child_components_not_other_containers(tmp_path: Path) -> None:
+    """Relocating a CMP-* file into a subpackage inside its parent CNT-* must not trigger false stale_removed_symbol on CNT-*."""
+    import os
+    import sqlite3
+    import subprocess as sp
+
+    from eidos.vcs.structural import _filter_sibling_relocated_symbols, _SymbolMapCache
+
+    repo = tmp_path / "reloc_repo"
+    eidos_dir = repo / "eidos"
+    cnt_dir = eidos_dir / "architecture" / "containers"
+    cmp_dir = eidos_dir / "architecture" / "components"
+    src_app = repo / "src" / "app"
+    src_other = repo / "src" / "other"
+    for d in (cnt_dir, cmp_dir, src_app, src_other):
+        d.mkdir(parents=True, exist_ok=True)
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    sp.run(["git", "init"], cwd=repo, env=git_env, check=True, capture_output=True)
+    (eidos_dir / "system.adoc").write_text(
+        "---\ntype: product/system\nid: SYS-RELOC\ntitle: Reloc\nstatus: active\narchetypes:\n  - library\n---\n= Reloc\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-RELOC\ntitle: Arch\nstatus: active\nc4_context:\n  actors: []\n  external_systems: []\n---\n= Arch\n",
+        encoding="utf-8",
+    )
+    cnt_app = cnt_dir / "app.adoc"
+    cnt_app.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-APP\n"
+        "title: App\n"
+        "status: active\n"
+        "container_type: library\n"
+        "runtime: Python 3.12\n"
+        "source_path: src/app\n"
+        "---\n"
+        "= App\n\n"
+        "Uses `StorageEngine` in `storage.py`.\n",
+        encoding="utf-8",
+    )
+    (cnt_dir / "other.adoc").write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-OTHER\n"
+        "title: Other\n"
+        "status: active\n"
+        "container_type: library\n"
+        "runtime: Python 3.12\n"
+        "source_path: src/other\n"
+        "---\n"
+        "= Other\n",
+        encoding="utf-8",
+    )
+    cmp_storage = cmp_dir / "storage.adoc"
+    cmp_storage.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-STORAGE\n"
+        "title: Storage\n"
+        "status: active\n"
+        "container: CNT-APP\n"
+        "source_path: src/app/storage.py\n"
+        "---\n"
+        "= Storage\n\n"
+        "== Public Surface\n"
+        "* `StorageEngine`\n",
+        encoding="utf-8",
+    )
+    (src_app / "storage.py").write_text("class StorageEngine:\n    pass\n", encoding="utf-8")
+    (src_other / "keep.py").write_text("def keep() -> int:\n    return 1\n", encoding="utf-8")
+    sp.run(["git", "add", "."], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "baseline"], cwd=repo, env=git_env, check=True, capture_output=True)
+
+    # 1. Move src/app/storage.py -> src/app/graph/storage.py inside child CMP-STORAGE of CNT-APP
+    (src_app / "graph").mkdir()
+    sp.run(["git", "mv", "src/app/storage.py", "src/app/graph/storage.py"], cwd=repo, env=git_env, check=True)
+    cmp_storage.write_text(
+        cmp_storage.read_text(encoding="utf-8").replace("src/app/storage.py", "src/app/graph/storage.py"),
+        encoding="utf-8",
+    )
+    cnt_app.write_text(
+        cnt_app.read_text(encoding="utf-8").replace("`storage.py`", "`graph/storage.py`"),
+        encoding="utf-8",
+    )
+    res_moved = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert res_moved.is_clean is True
+    assert res_moved.drift_detected is False
+    assert not any(r.get("rule") == "stale_removed_symbol" for r in res_moved.trivially_covered_files)
+
+    # 2. Negative control: moving StorageEngine into unrelated CNT-OTHER MUST still flag stale_removed_symbol on CNT-APP
+    sp.run(["git", "mv", "src/app/graph/storage.py", "src/other/storage.py"], cwd=repo, env=git_env, check=True)
+    cmp_storage.write_text(
+        cmp_storage.read_text(encoding="utf-8")
+        .replace("container: CNT-APP", "container: CNT-OTHER")
+        .replace("src/app/graph/storage.py", "src/other/storage.py"),
+        encoding="utf-8",
+    )
+    res_cross_cnt = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert res_cross_cnt.drift_detected is True
+    assert any(
+        r.get("file") == "src/app/storage.py" and r.get("rule") == "stale_removed_symbol"
+        for r in res_cross_cnt.trivially_covered_files
+    )
+
+    # 3. Graceful fallback when edges lookup raises sqlite3.OperationalError
+    class _BrokenIdx:
+        def _get_connection(self):
+            raise sqlite3.OperationalError("edges missing")
+
+    smap = _SymbolMapCache({"src/app/storage.py": ("class StorageEngine:\n    pass\n", None)})
+    assert _filter_sibling_relocated_symbols(
+        ["StorageEngine"],
+        cf="src/app/storage.py",
+        cid="CNT-APP",
+        all_comp_mappings=[("src/app/storage.py", "CNT-APP", "eidos/architecture/containers/app.adoc")],
+        smap=smap,
+        idx=_BrokenIdx(),
+    ) == ["StorageEngine"]

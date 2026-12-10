@@ -11,13 +11,12 @@ from typing import Any
 
 import pytest
 
-from eidos.core.index.code_graph import restore_code_mappings
-from eidos.core.index.context_globs import _expand_context_file_pattern
-from eidos.core.index.context_memories import evaluate_memory_freshness
-from eidos.core.index.fts_query import find_symbol_in_db
-from eidos.core.index.graph_index import ArchitecturalIndex, _resolve_index_paths
-from eidos.core.index.hotspots import compute_architectural_hotspots
-from eidos.core.index.storage import (
+from eidos.core.index.context.globs import _expand_context_file_pattern
+from eidos.core.index.context.memories import evaluate_memory_freshness
+from eidos.core.index.graph.fts_query import find_symbol_in_db
+from eidos.core.index.graph.graph_index import ArchitecturalIndex, _resolve_index_paths
+from eidos.core.index.graph.hotspots import compute_architectural_hotspots
+from eidos.core.index.graph.storage import (
     _TEST_BINDING_CACHE_VERSION,
     _advisory_db_lock,
     _db_lock_path,
@@ -25,7 +24,7 @@ from eidos.core.index.storage import (
     _is_schema_current,
     open_cache_connection,
 )
-from eidos.core.index.traversal import (
+from eidos.core.index.graph.traversal import (
     _extract_symbol_query_targets,
     compute_governance_health,
     execute_incoming_references,
@@ -34,6 +33,7 @@ from eidos.core.index.traversal import (
     resolve_blast_radius_targets,
     resolve_symbol_or_path_in_db,
 )
+from eidos.core.index.sync.code_graph import restore_code_mappings
 
 
 def _write_file(path: Path, content: str) -> Path:

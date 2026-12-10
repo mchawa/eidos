@@ -18,10 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.code_graph import resolve_unindexed_file_owners
 from eidos.core.index.context import build_tiered_context_slice
-from eidos.core.index.fts_query import execute_fts_query
-from eidos.core.index.storage import is_active_entity_status, parse_json_dict
+from eidos.core.index.graph.fts_query import execute_fts_query
+from eidos.core.index.graph.storage import is_active_entity_status, parse_json_dict
+from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import (
     discover_nested_subproject_prefixes,

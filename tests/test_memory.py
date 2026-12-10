@@ -12,10 +12,10 @@ import pytest
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.semantic import SEMANTIC_SYNC_COMPLETE_KEY, pack_embedding_f32
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_engine import (
+from eidos.core.lifecycle.memory import (
     add_memory,
     archive_memory,
     audit_memories,
@@ -420,7 +420,7 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     assert res_auto["targets"]["entities"] == ["CMP-CORE-DB"]
 
     # Auto-summary falls back to title when guidance is empty or code-block-only; auto_entities=False skips inference
-    from eidos.core.lifecycle.memory_engine import _derive_memory_summary, _extract_raw_memory_sections
+    from eidos.core.lifecycle.memory import _derive_memory_summary, _extract_raw_memory_sections
 
     assert _derive_memory_summary("T", "[source,bash]\n----\necho hi\n----\n\n## Heading summary") == "Heading summary"
     assert _derive_memory_summary("T", "---\n== Adoc Heading") == "Adoc Heading"
@@ -1103,17 +1103,17 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.context_memories import (
+    from eidos.core.index.context.memories import (
         _check_target_paths,
         attach_context_memories,
         resolve_memory_freshness_batch,
     )
-    from eidos.core.index.graph_index import get_architectural_index
-    from eidos.core.index.storage import load_memory_freshness_cache, save_memory_freshness_cache
+    from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.index.graph.storage import load_memory_freshness_cache, save_memory_freshness_cache
     from eidos.core.lifecycle.audit import AuditEngine
     from eidos.core.lifecycle.delta_verifier import detect_delta_conflicts
     from eidos.core.lifecycle.initializer import init_repository
-    from eidos.core.lifecycle.memory_engine import (
+    from eidos.core.lifecycle.memory import (
         add_memory,
         archive_memory,
         audit_memories,

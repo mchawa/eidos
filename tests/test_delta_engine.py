@@ -9,7 +9,7 @@ import orjson
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.storage import ensure_cache_schema, open_cache_connection
+from eidos.core.index.graph.storage import ensure_cache_schema, open_cache_connection
 from eidos.core.lifecycle.catalog import (
     _build_spec_catalog,
     _build_spec_catalog_with_invariants,
@@ -1345,7 +1345,7 @@ def test_dlt_2026_080_cross_ref_collision_resolution_and_cli_slug(tmp_path):
 
 def test_dlt_2026_083_baseline_retention_across_schema_rebuild(tmp_path):
     """Verify ensure_cache_schema drops retired/unmanaged tables and rebuilds stateless cache tables."""
-    from eidos.core.index.storage import _MANAGED_TABLES, SCHEMA_VERSION
+    from eidos.core.index.graph.storage import _MANAGED_TABLES, SCHEMA_VERSION
 
     init_repository(tmp_path)
     eidos_dir = tmp_path / "eidos"
@@ -1632,7 +1632,7 @@ def test_delta_and_exploration_archive_lifecycle(tmp_path: Path):
     """Verify INV-DELTA-EXPLORATION-ARCHIVE-LEDGER: subdirectory partitioning, .adoc slimming, and cross-ref integrity."""
     import pytest
 
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
     from eidos.core.spec.validator import SpecValidator
 
     ws = tmp_path / "archive-ws"
@@ -2267,7 +2267,7 @@ def test_delta_parallel_target_and_blast_radius_conflicts(tmp_path: Path) -> Non
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.graph_index import _INDEX_INSTANCES
+    from eidos.core.index.graph.graph_index import _INDEX_INSTANCES
     from eidos.core.lifecycle.delta_engine import detect_delta_conflicts
 
     ws = tmp_path / "conflicts_ws"

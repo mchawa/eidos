@@ -14,7 +14,7 @@ import pytest
 
 import eidos.core.workspace.project as project_mod
 import eidos.vcs.drift as drift_mod
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.sync import sync_index
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.workspace.assets import render_spec_template

@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from eidos.cli._shared import has_eidos_markers, resolve_cli_eidos_dir
 from eidos.cli.main import app
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.index.semantic import resolve_semantic_model_dir
 from eidos.core.index.sync import check_index_dirty, sync_index
 from eidos.core.lifecycle.delta_engine import apply_delta, create_delta, verify_delta_mutations

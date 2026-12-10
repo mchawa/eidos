@@ -498,7 +498,7 @@ def list_specs(
     if not eidos_dir.exists():
         return []
 
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.graph.graph_index import get_architectural_index
 
     eidos_resolved = eidos_dir.resolve()
     idx = get_architectural_index(eidos_dir=eidos_dir)
@@ -1395,10 +1395,10 @@ def discover_repository_blueprint(
                         continue
                     if _has_modern_http_route_hint(suffix, content):
                         if http_indexer is None:
-                            from eidos.core.index.ast_indexer import get_ast_indexer
+                            from eidos.core.index.ast.indexer import get_ast_indexer
 
                             http_indexer = get_ast_indexer()
-                        from eidos.core.index.ast_http import extract_http_endpoints_with_metadata
+                        from eidos.core.index.http.ast_http import extract_http_endpoints_with_metadata
 
                         endpoints = extract_http_endpoints_with_metadata(http_indexer, full_file, content)
                         if endpoints:

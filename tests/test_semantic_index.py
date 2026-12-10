@@ -12,7 +12,7 @@ from pathlib import Path
 import orjson
 import pytest
 
-from eidos.core.index.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
 
 
 def _touch_later(path: Path, offset: float = 5.0) -> None:
@@ -28,7 +28,7 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.fts_query import build_fts_match_query, expand_architectural_synonyms
+    from eidos.core.index.graph.fts_query import build_fts_match_query, expand_architectural_synonyms
     from eidos.core.index.semantic import (
         HARRIER_DOC_MAX_LENGTH,
         HARRIER_EMBEDDING_DIM,
@@ -564,7 +564,7 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
     from rich.console import Console
 
     import eidos.core.index.semantic as sem_mod
-    from eidos.core.index.graph_index import ArchitecturalIndex
+    from eidos.core.index.graph.graph_index import ArchitecturalIndex
     from eidos.core.index.semantic import (
         _CUSTOM_ENCODE_FNS,
         _SESSION_CACHE,
@@ -896,7 +896,7 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
 def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypatch) -> None:
     """Verify INV-SEMANTIC-COMPLETE-RRF-GATE: interrupted mid-batch sync_spec_embeddings sets semantic_sync_complete='0',
     is_semantic_index_complete returns False, and execute_fts_query falls back deterministically to FTS5 BM25 until a full sync completes."""
-    from eidos.core.index.fts_query import execute_fts_query
+    from eidos.core.index.graph.fts_query import execute_fts_query
     from eidos.core.index.semantic import (
         HARRIER_EMBEDDING_DIM,
         SEMANTIC_SYNC_COMPLETE_KEY,
@@ -1077,7 +1077,7 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypat
         assert catchup_calls == []
     finally:
         idx.close()
-        import eidos.core.index.graph_index as gi
+        import eidos.core.index.graph.graph_index as gi
         import eidos.core.index.semantic as sem_mod
 
         gi._INDEX_INSTANCES.pop(eidos_dir.resolve(), None)
@@ -1088,9 +1088,8 @@ def test_spec_embeddings_preserved_across_schema_migration_and_invalidated_on_em
     tmp_path, monkeypatch
 ):
     """Verify INV-INDEX-EMBEDDINGS-SCHEMA-PRESERVATION: atomic guarded spec_embeddings preservation and invalidation."""
-    from eidos.core.index import storage as storage_mod
-    from eidos.core.index.semantic import HARRIER_MODEL_ID, is_semantic_index_complete
-    from eidos.core.index.storage import (
+    from eidos.core.index.graph import storage as storage_mod
+    from eidos.core.index.graph.storage import (
         EMBEDDING_SCHEMA_VERSION,
         SCHEMA_VERSION,
         _is_schema_current,
@@ -1099,6 +1098,7 @@ def test_spec_embeddings_preserved_across_schema_migration_and_invalidated_on_em
         ensure_cache_schema,
         open_cache_connection,
     )
+    from eidos.core.index.semantic import HARRIER_MODEL_ID, is_semantic_index_complete
 
     repo = tmp_path / "emb_mig_repo"
     eidos_dir = repo / "eidos"

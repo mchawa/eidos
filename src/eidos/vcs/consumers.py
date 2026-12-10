@@ -18,14 +18,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.indexer import AstGrepIndexer, get_ast_indexer
+from eidos.core.index.ast.preprocess import _collect_ast_non_comment_idents_optional, _parse_python_ast
 from eidos.core.index.ast_diff import AST_DIFF_EXTS
-from eidos.core.index.ast_indexer import AstGrepIndexer, get_ast_indexer
-from eidos.core.index.ast_preprocess import _collect_ast_non_comment_idents_optional, _parse_python_ast
-from eidos.core.index.code_graph import (
+from eidos.core.index.graph.storage import iter_sqlite_chunks
+from eidos.core.index.sync.code_graph import (
     build_polyglot_import_context,
     resolve_import_target_files,
 )
-from eidos.core.index.storage import iter_sqlite_chunks
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.core.workspace.project import normalize_rel_path
 from eidos.vcs.structural import _boundary_removed_keys, _clean_symbol_name

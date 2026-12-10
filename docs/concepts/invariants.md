@@ -92,7 +92,7 @@ The pairing of `POL-*` and `INV-*` was designed to solve three critical challeng
 
 ## 5. How Polyglot Invariant Verification Works Under the Hood
 
-When `eidos drift` runs, `CMP-DRIFT-DETECTOR` (`src/eidos/vcs/invariants.py`) and `CMP-AST-SYMBOL-INDEXER` (`src/eidos/core/index/ast_indexer.py`) statically verify every declared `INV-*` binding across **6 language families** without executing arbitrary code:
+When `eidos drift` runs, `CMP-DRIFT-DETECTOR` (`src/eidos/vcs/invariants.py`) and `CMP-AST-SYMBOL-INDEXER` (`src/eidos/core/index/ast/indexer.py`) statically verify every declared `INV-*` binding across **6 language families** without executing arbitrary code:
 
 1. **Supported Languages**: Python (`.py`), TypeScript/JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`), Go (`_test.go`), Rust (`.rs`), Java (`.java`), and Kotlin (`.kt`, `.kts`).
 2. **Supported Binding Formats**:

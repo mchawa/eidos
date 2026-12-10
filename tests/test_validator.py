@@ -141,7 +141,7 @@ def test_validate_eidos_specifications(validator, tmp_path):
     flat_errs2 = "\n".join(msg for msgs in ib_rep2.schema_errors.values() for msg in msgs)
     assert "Import boundary violation [ARCH-IB-001.tier_rules.core.deny(presentation)]" in flat_errs2
     assert "src/core/svc.py:1 -> src/ui/view.py" in flat_errs2
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
 
     gi._INDEX_INSTANCES.pop(ib_eidos.resolve(), None)
 
@@ -2730,7 +2730,7 @@ def test_dlt_2026_086_fault_tolerant_frontmatter_model_and_cache_isolation(
     """DLT-2026-086 (# eidos:fixture): FrontmatterModel gracefully coerces incomplete/malformed nested fields
     (null technical block, shorthand invariant strings, inline components, non-dict decisions)
     without raising pydantic.ValidationError, and get_cached_spec_document isolates post-parse errors."""
-    from eidos.core.index.storage import get_cached_spec_document
+    from eidos.core.index.graph.storage import get_cached_spec_document
     from eidos.core.spec.models import FrontmatterModel
 
     # 1. Fault-tolerant FrontmatterModel coercion on malformed/partial dicts
@@ -3176,7 +3176,7 @@ def test_group_b_regressions_b1_through_b8(tmp_path: Path, validator: SpecValida
     """Regression suite for Group B bugs (B1 through B8)."""  # eidos:fixture
     import subprocess
 
-    from eidos.core.index.storage import clone_spec_document, get_cached_spec_document
+    from eidos.core.index.graph.storage import clone_spec_document, get_cached_spec_document
     from eidos.core.spec.parser import _parse_spec_content, parse_spec_file
     from eidos.core.workspace.project import (
         extract_entity_paths,
@@ -4914,8 +4914,8 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     from typer.testing import CliRunner
 
     from eidos.cli.main import app
-    from eidos.core.index.ast_indexer import get_ast_indexer
-    from eidos.core.index.graph_index import get_architectural_index
+    from eidos.core.index.ast.indexer import get_ast_indexer
+    from eidos.core.index.graph.graph_index import get_architectural_index
     from eidos.core.index.sync import index_test_bindings
     from eidos.core.lifecycle.audit import AuditEngine
     from eidos.core.lifecycle.catalog import (
@@ -5268,7 +5268,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     scaf_idx.close()
     monkeypatch.undo()
 
-    # 8. src/eidos/core/index/sync.py & src/eidos/core/lifecycle/audit.py & delta_engine.py & vcs/diff.py & vcs/drift.py & plugin/installer.py
+    # 8. src/eidos/core/index/sync/__init__.py & src/eidos/core/lifecycle/audit.py & delta_engine.py & vcs/diff.py & vcs/drift.py & plugin/installer.py
     git_ws = tmp_path / "cov_git_ws"
     git_ws.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=git_ws, check=True)
@@ -6002,8 +6002,8 @@ def test_persistent_public_surface_symbol_cache_hit_invalidation_and_nonblocking
     import os
     import time
 
-    from eidos.core.index.ast_indexer import AstGrepIndexer
-    from eidos.core.index.storage import (
+    from eidos.core.index.ast.indexer import AstGrepIndexer
+    from eidos.core.index.graph.storage import (
         _db_lock_path,
         load_public_surface_cache,
         save_public_surface_cache,

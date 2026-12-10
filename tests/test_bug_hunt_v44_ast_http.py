@@ -4,26 +4,26 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eidos.core.index.ast_diff import (
-    boundary_symbol_map,
-    diff_public_symbols,
-    public_symbol_map,
-)
-from eidos.core.index.ast_http import (
-    _extract_polyglot_http_endpoints,
-    _extract_polyglot_http_requests,
-    collect_aspnet_core_controller_bases,
-    extract_http_endpoints_with_metadata,
-)
-from eidos.core.index.ast_http_frameworks import _extract_cs_base_names
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_preprocess import (
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.preprocess import (
     _blank_cpp_export_macros,
     _extract_header_signature,
     _extract_ts_exported_names,
     blank_comments_outside_strings,
 )
-from eidos.core.index.ast_references import extract_polyglot_references
+from eidos.core.index.ast.references import extract_polyglot_references
+from eidos.core.index.ast_diff import (
+    boundary_symbol_map,
+    diff_public_symbols,
+    public_symbol_map,
+)
+from eidos.core.index.http.ast_http import (
+    _extract_polyglot_http_endpoints,
+    _extract_polyglot_http_requests,
+    collect_aspnet_core_controller_bases,
+    extract_http_endpoints_with_metadata,
+)
+from eidos.core.index.http.frameworks import _extract_cs_base_names
 
 # ---------------------------------------------------------------------------
 # Bug 10: TS typed axios.create / ky.extend / no-arg & variable-arg clients

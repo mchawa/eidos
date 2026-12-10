@@ -11,38 +11,38 @@ from pathlib import Path
 import orjson
 import pytest
 
-from eidos.core.index.affected_tests import TIER_GIT_COCHANGE_SIBLING_TESTS, compute_affected_tests
-from eidos.core.index.ast_diff import diff_public_symbols, has_structural_changes, public_symbol_map
-from eidos.core.index.ast_http import (
-    _blank_comments_outside_strings,
-    collect_aspnet_core_controller_bases,
-    extract_http_endpoints_with_metadata,
-)
-from eidos.core.index.ast_indexer import (
+from eidos.core.index.ast.indexer import (
     AstGrepIndexer,
     _has_function_level_fixture,
     extract_test_file_cache_payload,
     get_ast_indexer,
 )
-from eidos.core.index.ast_php import _php_literal, extract_php_imports
-from eidos.core.index.ast_preprocess import (
+from eidos.core.index.ast.php import _php_literal, extract_php_imports
+from eidos.core.index.ast.preprocess import (
     _blank_disabled_preproc_blocks,
     _extract_python_dunder_all_from_source,
 )
-from eidos.core.index.code_graph import build_module_to_file_map, resolve_import_target_file
+from eidos.core.index.ast_diff import diff_public_symbols, has_structural_changes, public_symbol_map
 from eidos.core.index.context import build_tiered_context_slice, get_context_slice
-from eidos.core.index.context_globs import _expand_context_file_pattern, split_brace_aware_csv
-from eidos.core.index.context_models import TieredContextSlice
+from eidos.core.index.context.globs import _expand_context_file_pattern, split_brace_aware_csv
+from eidos.core.index.context.models import TieredContextSlice
 from eidos.core.index.eval_harness import evaluate_retrieval_from_git_history
-from eidos.core.index.fts_query import execute_fts_query
-from eidos.core.index.graph_index import ArchitecturalIndex, get_architectural_index
-from eidos.core.index.semantic import pack_embedding_f32, query_semantic_embeddings
-from eidos.core.index.storage import _immediate_write_transaction, ensure_cache_schema, open_cache_connection
-from eidos.core.index.traversal import (
+from eidos.core.index.graph.affected_tests import TIER_GIT_COCHANGE_SIBLING_TESTS, compute_affected_tests
+from eidos.core.index.graph.fts_query import execute_fts_query
+from eidos.core.index.graph.graph_index import ArchitecturalIndex, get_architectural_index
+from eidos.core.index.graph.storage import _immediate_write_transaction, ensure_cache_schema, open_cache_connection
+from eidos.core.index.graph.traversal import (
     compute_governance_health,
     execute_k_hop_traversal,
     query_spec_catalog_in_db,
 )
+from eidos.core.index.http.ast_http import (
+    _blank_comments_outside_strings,
+    collect_aspnet_core_controller_bases,
+    extract_http_endpoints_with_metadata,
+)
+from eidos.core.index.semantic import pack_embedding_f32, query_semantic_embeddings
+from eidos.core.index.sync.code_graph import build_module_to_file_map, resolve_import_target_file
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -867,7 +867,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
     """Verify traversal instr/json_each/.eidos/max_imports, FTS IGNORECASE/ESCAPE/json_each, and Tier 4 Go tests."""
     # Guardrail #4: affected_tests.py must never import eidos.vcs
     aff_src = (
-        Path(__file__).resolve().parent.parent / "src" / "eidos" / "core" / "index" / "affected_tests.py"
+        Path(__file__).resolve().parent.parent / "src" / "eidos" / "core" / "index" / "graph" / "affected_tests.py"
     ).read_text(encoding="utf-8")
     aff_tree = ast.parse(aff_src)
     for node in ast.walk(aff_tree):

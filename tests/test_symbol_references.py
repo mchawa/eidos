@@ -10,10 +10,15 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_preprocess import MAX_REFS_PER_FILE, is_valid_reference_name
-from eidos.core.index.graph_index import get_architectural_index
-from eidos.core.index.storage import _MANAGED_TABLES, SCHEMA_VERSION, ensure_cache_schema, provenance_to_confidence
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.preprocess import MAX_REFS_PER_FILE, is_valid_reference_name
+from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.index.graph.storage import (
+    _MANAGED_TABLES,
+    SCHEMA_VERSION,
+    ensure_cache_schema,
+    provenance_to_confidence,
+)
 from eidos.vcs.drift import detect_drift
 
 runner = CliRunner()

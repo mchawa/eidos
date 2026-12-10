@@ -15,11 +15,11 @@ from eidos.cli._shared import (
 )
 from eidos.cli.main import app
 from eidos.cli.plugin_commands import _load_plugin_repo_config
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.code_graph import build_module_to_file_map
-from eidos.core.index.context_globs import _expand_single_context_file_pattern
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.spec_edges import _SOURCE_AST_MEM_CACHE, index_test_bindings
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.context.globs import _expand_single_context_file_pattern
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.sync.code_graph import build_module_to_file_map
+from eidos.core.index.sync.spec_edges import _SOURCE_AST_MEM_CACHE, index_test_bindings
 from eidos.core.lifecycle.archiver import archive_deltas, archive_explorations
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.catalog import _build_spec_catalog_with_invariants

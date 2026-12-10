@@ -13,13 +13,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.context_memories import (
+from eidos.core.index.context.memories import (
     _extract_target_lists,
     _normalize_target_path,
     resolve_memory_freshness_batch,
 )
-from eidos.core.index.graph_index import get_architectural_index
-from eidos.core.index.storage import get_cached_spec_document, iter_sqlite_chunks
+from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.index.graph.storage import get_cached_spec_document, iter_sqlite_chunks
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.spec.validator import SpecValidator, ValidationReport
@@ -348,7 +348,7 @@ def detect_drift(
     workspace: WorkspaceContext | None = None,
 ) -> DriftCheckResult:
     """Run drift detection: evaluate spec-code synchronization, schema validation, and invariant check."""
-    import eidos.core.index.graph_index as gi
+    import eidos.core.index.graph.graph_index as gi
     from eidos.core.index.ast_diff import DESIGN_EXTS, STYLE_EXTS, classify_design_changes, has_structural_changes
     from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, verify_delta_mutations
     from eidos.core.workspace.project import normalize_rel_path
@@ -644,8 +644,11 @@ def detect_drift(
             if (eval_eidos.exists() and not eidos_symlink_or_escape)
             else None
         )
-        if idx is not None and snap_root is not None:
-            idx.sync()
+        if idx is not None:
+            if snap_root is not None:
+                idx.sync()
+            elif hasattr(idx, "_ensure_synced"):
+                idx._ensure_synced(bypass_debounce=True)
 
         # 2. Extract declared targets from active deltas (excluding rejected or pre-existing applied deltas)
         from eidos.core.spec.models import FrontmatterModel

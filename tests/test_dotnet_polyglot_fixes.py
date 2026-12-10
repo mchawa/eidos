@@ -13,20 +13,20 @@ import orjson
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.ast_indexer import (
+from eidos.core.index.ast.indexer import (
     _is_component_surface_symbol,
     _is_public_symbol,
     _strip_commented_out_code_blocks,
     get_ast_indexer,
 )
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.semantic import _is_semantic_sync_locked_by_other, _semantic_sync_lock, sync_spec_embeddings
-from eidos.core.index.storage import (
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import (
     _advisory_db_lock,
     load_test_binding_cache,
     open_cache_connection,
     save_test_binding_cache,
 )
+from eidos.core.index.semantic import _is_semantic_sync_locked_by_other, _semantic_sync_lock, sync_spec_embeddings
 from eidos.core.index.sync import check_index_dirty
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import is_dotnet_bin_dir, is_polyglot_test_file
@@ -788,7 +788,7 @@ def test_orphan_invariants_ignores_commented_out_csharp_blocks_and_invoice_numbe
 
     assert load_test_binding_cache(db_path) == {}
     with contextlib.closing(open_cache_connection(db_path)) as conn:
-        from eidos.core.index.storage import _TEST_BINDING_CACHE_VERSION
+        from eidos.core.index.graph.storage import _TEST_BINDING_CACHE_VERSION
 
         ver_row = conn.execute("SELECT value FROM metadata WHERE key = 'test_binding_cache_ver';").fetchone()
         assert ver_row is not None and ver_row[0] == _TEST_BINDING_CACHE_VERSION

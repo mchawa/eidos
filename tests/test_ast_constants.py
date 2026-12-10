@@ -5,12 +5,12 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
+from eidos.core.index.ast.indexer import get_ast_indexer
+from eidos.core.index.ast.preprocess import classify_python_module_constant_or_type
 from eidos.core.index.ast_diff import _normalize_constant_signature_for_diff, diff_public_symbols
-from eidos.core.index.ast_indexer import get_ast_indexer
-from eidos.core.index.ast_preprocess import classify_python_module_constant_or_type
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.storage import SCHEMA_VERSION
-from eidos.core.index.traversal import resolve_symbol_or_path_in_db
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import SCHEMA_VERSION
+from eidos.core.index.graph.traversal import resolve_symbol_or_path_in_db
 from eidos.core.spec.surface_validator import PUBLIC_SURFACE_EXTRACTOR_VERSION
 
 

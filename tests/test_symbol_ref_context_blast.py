@@ -14,14 +14,14 @@ from eidos.core.index.context import (
     _resolve_task_symbol_path_and_ref_hits,
     build_tiered_context_slice,
 )
-from eidos.core.index.context_models import TIER_TOKEN_BUDGETS
-from eidos.core.index.graph_index import ArchitecturalIndex
-from eidos.core.index.storage import (
+from eidos.core.index.context.models import TIER_TOKEN_BUDGETS
+from eidos.core.index.graph.graph_index import ArchitecturalIndex
+from eidos.core.index.graph.storage import (
     EDGE_PROVENANCE_PRECEDENCE,
     PROVENANCE_TO_CONFIDENCE,
     allowed_provenances_for_confidence,
 )
-from eidos.core.index.traversal import (
+from eidos.core.index.graph.traversal import (
     _extract_symbol_query_targets,
     _project_symbol_reference_callers,
     execute_k_hop_traversal,

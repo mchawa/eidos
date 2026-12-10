@@ -12,7 +12,7 @@ targets:
     - CMP-LIFECYCLE-SCAFFOLDER
     - CMP-PORTAL-GENERATOR
   paths:
-    - src/eidos/core/index/graph_index.py
+    - src/eidos/core/index/graph/graph_index.py
     - src/eidos/portal/generator.py
     - src/eidos/core/lifecycle/catalog.py
     - src/eidos/core/lifecycle/scaffolder.py

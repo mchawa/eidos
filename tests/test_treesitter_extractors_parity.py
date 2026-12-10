@@ -5,12 +5,18 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from eidos.core.index.ast_http import (
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.preprocess import CodeSymbol
+from eidos.core.index.ast.visibility import (
+    _is_component_surface_symbol,
+    classify_rust_visibility,
+)
+from eidos.core.index.http.ast_http import (
     _extract_polyglot_http_endpoints,
     _extract_polyglot_http_requests,
     extract_http_endpoints_with_metadata,
 )
-from eidos.core.index.ast_http_expr import (
+from eidos.core.index.http.expr import (
     _eval_url_expr,
     _extract_balanced_token_snippets,
     _extract_js_object_prop_value,
@@ -21,19 +27,13 @@ from eidos.core.index.ast_http_expr import (
     _unquote_str_token,
     normalize_http_route_path,
 )
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_preprocess import CodeSymbol
-from eidos.core.index.ast_visibility import (
-    _is_component_surface_symbol,
-    classify_rust_visibility,
-)
-from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _extract_code_interface_symbols_ast,
     _extract_signalr_hub_methods_ast,
     verify_code_interface_contract,
     verify_websocket_contract,
 )
+from eidos.core.spec.models import SpecDocument, ValidationReport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,10 +60,10 @@ def _make_contract_doc(tmp_path: Path, cid: str, protocol: str, spec_file: str, 
 def test_inv_treesitter_http_and_contract_extractors(tmp_path: Path) -> None:
     """Verify INV-TREESITTER-HTTP-AND-CONTRACT-EXTRACTORS: SgRoot usage, <1200 LOC, spoofing immunity, and polyglot parity."""
     # 1. Structural proof: all HTTP extractor modules and source_contract_parity.py use SgRoot and respect LOC cap
-    http_expr_src = (REPO_ROOT / "src/eidos/core/index/ast_http_expr.py").read_text(encoding="utf-8")
-    http_fw_src = (REPO_ROOT / "src/eidos/core/index/ast_http_frameworks.py").read_text(encoding="utf-8")
-    http_main_src = (REPO_ROOT / "src/eidos/core/index/ast_http.py").read_text(encoding="utf-8")
-    scp_src = (REPO_ROOT / "src/eidos/core/spec/source_contract_parity.py").read_text(encoding="utf-8")
+    http_expr_src = (REPO_ROOT / "src/eidos/core/index/http/expr.py").read_text(encoding="utf-8")
+    http_fw_src = (REPO_ROOT / "src/eidos/core/index/http/frameworks.py").read_text(encoding="utf-8")
+    http_main_src = (REPO_ROOT / "src/eidos/core/index/http/ast_http.py").read_text(encoding="utf-8")
+    scp_src = (REPO_ROOT / "src/eidos/core/spec/contracts/source_parity.py").read_text(encoding="utf-8")
 
     assert "from ast_grep_py import SgRoot" in http_expr_src
     assert "_parse_sg_root" in http_fw_src

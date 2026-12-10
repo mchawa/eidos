@@ -9,8 +9,8 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.index.graph_index import get_architectural_index
-from eidos.core.index.hotspots import (
+from eidos.core.index.graph.graph_index import get_architectural_index
+from eidos.core.index.graph.hotspots import (
     compute_architectural_hotspots,
     detect_shadow_boundary_violations,
 )
@@ -474,12 +474,12 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
     """Verify allow-list isolation, direct CMP ratchet debt, max_imports=0, deprecated entities, ast_http exclusion, and deleted-file filtering."""
     import sqlite3
 
-    from eidos.core.index.hotspots import (
+    from eidos.core.index.graph.hotspots import (
         _normalize_bound_test_file,
         _parse_json_dict,
         _risk_level_for_score,
     )
-    from eidos.core.index.storage import open_cache_connection
+    from eidos.core.index.graph.storage import open_cache_connection
 
     assert _parse_json_dict(None) == {}
     assert _parse_json_dict("{bad-json") == {}

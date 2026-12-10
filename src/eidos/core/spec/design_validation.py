@@ -245,7 +245,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
     ):
         clients_dir = spec_root / "design" / "clients"
         if clients_dir.is_dir():
-            from eidos.core.index.storage import get_cached_spec_document
+            from eidos.core.index.graph.storage import get_cached_spec_document
 
             for clt_fp in sorted(clients_dir.rglob("*.adoc")):
                 if clt_fp.resolve() in client_paths_seen or clt_fp.is_symlink():

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.lifecycle.archiver import _resolve_safe_archive_dest, archive_deltas, archive_explorations
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.catalog import (
@@ -26,7 +26,7 @@ from eidos.core.lifecycle.delta_verifier import (
 )
 from eidos.core.lifecycle.design_engine import _validate_design_doc_id, build_design_spec
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory_engine import (
+from eidos.core.lifecycle.memory import (
     _has_symlink_component,
     _render_memory_body_from_sections,
     _unique_archive_dest,
@@ -41,22 +41,15 @@ from eidos.core.lifecycle.scaffolder import (
     discover_repository_blueprint,
 )
 from eidos.core.spec.boundary_validator import evaluate_import_boundaries
-from eidos.core.spec.cli_contract_parity import verify_cli_contract_commands_multi
-from eidos.core.spec.contract_parity import ContractParityValidator
-from eidos.core.spec.mermaid_validator import (
-    _validate_mermaid_structural,
-    extract_mermaid_blocks,
-    resolve_adoc_line_offset,
-)
-from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
-from eidos.core.spec.parser import dump_spec_document, parse_spec_file, safe_load_yaml
-from eidos.core.spec.schema_contract_parity import (
+from eidos.core.spec.contracts.cli import verify_cli_contract_commands_multi
+from eidos.core.spec.contracts.parity import ContractParityValidator
+from eidos.core.spec.contracts.schema import (
     iter_contract_interface_sections,
     strip_c_comments,
     strip_fenced_code_blocks,
     verify_avro_contract,
 )
-from eidos.core.spec.source_contract_parity import (
+from eidos.core.spec.contracts.source_parity import (
     _extract_signalr_hub_methods_ast,
     _strip_c_comments,
     extract_mcp_symbols_from_text,
@@ -64,6 +57,13 @@ from eidos.core.spec.source_contract_parity import (
     verify_polyglot_cli_contract,
     verify_websocket_contract,
 )
+from eidos.core.spec.mermaid_validator import (
+    _validate_mermaid_structural,
+    extract_mermaid_blocks,
+    resolve_adoc_line_offset,
+)
+from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
+from eidos.core.spec.parser import dump_spec_document, parse_spec_file, safe_load_yaml
 from eidos.core.spec.surface_validator import (
     PUBLIC_SURFACE_EXTRACTOR_VERSION,
     PublicSurfaceValidator,

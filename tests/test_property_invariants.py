@@ -11,13 +11,15 @@ from ast_grep_py import SgRoot
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from eidos.core.index import ast_preprocess, ast_visibility, context_globs
-from eidos.core.index.ast_visibility import (
+from eidos.core.index.ast import preprocess as ast_preprocess
+from eidos.core.index.ast import visibility as ast_visibility
+from eidos.core.index.ast.visibility import (
     classify_rust_visibility,
     extract_ts_exported_bindings,
     is_rust_test_or_private_mod_item,
 )
-from eidos.core.index.storage import build_spec_path_resolver, ensure_cache_schema
+from eidos.core.index.context import globs as context_globs
+from eidos.core.index.graph.storage import build_spec_path_resolver, ensure_cache_schema
 from eidos.core.workspace import project, project_globs, project_paths, workspace_context
 from eidos.core.workspace.project import (
     check_not_symlink,

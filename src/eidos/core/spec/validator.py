@@ -14,8 +14,8 @@ from typing import Any, ClassVar
 import jsonschema
 import orjson
 
+from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast_diff import AST_DIFF_EXTS
-from eidos.core.index.ast_indexer import get_ast_indexer
 from eidos.core.spec.boundary_validator import (
     _build_doc_path_to_id_map as _build_doc_path_to_id_map,
 )
@@ -28,8 +28,8 @@ from eidos.core.spec.boundary_validator import (
 from eidos.core.spec.boundary_validator import (
     validate_import_boundary_declarations,
 )
-from eidos.core.spec.cli_contract_parity import _parse_python_ast as _parse_python_ast
-from eidos.core.spec.contract_parity import ContractParityValidator
+from eidos.core.spec.contracts.cli import _parse_python_ast as _parse_python_ast
+from eidos.core.spec.contracts.parity import ContractParityValidator
 from eidos.core.spec.design_validation import VALID_DTCG_TYPES, validate_design_systems
 from eidos.core.spec.models import (
     ENTITY_ID_PREFIXES,
@@ -350,7 +350,7 @@ class SpecValidator:
 
         cached_rows: dict[str, sqlite3.Row] = {}
         if eidos_cache_root.exists():
-            from eidos.core.index.storage import (
+            from eidos.core.index.graph.storage import (
                 get_cached_spec_document,
                 load_spec_validation_cache,
                 save_spec_validation_cache,
@@ -358,7 +358,7 @@ class SpecValidator:
 
             cached_rows = load_spec_validation_cache(db_path)
         else:
-            from eidos.core.index.storage import (
+            from eidos.core.index.graph.storage import (
                 get_cached_spec_document,
                 save_spec_validation_cache,
             )
@@ -505,7 +505,7 @@ class SpecValidator:
                     for blk in extract_mermaid_blocks(doc.body):
                         mermaid_pairs.append((doc, blk))
         if mermaid_pairs:
-            from eidos.core.index.storage import (
+            from eidos.core.index.graph.storage import (
                 load_mermaid_validation_cache,
                 save_mermaid_validation_cache,
             )
@@ -675,7 +675,7 @@ class SpecValidator:
             and resolved_root.is_relative_to(spec_root)
             and ((spec_root / "system.adoc").is_file() or (spec_root / "architecture").is_dir())
         ):
-            from eidos.core.index.storage import get_cached_spec_document
+            from eidos.core.index.graph.storage import get_cached_spec_document
 
             scanned_paths = {d.file_path.resolve() for d in report.documents}
             for ext_fp in sorted(spec_root.rglob("*.adoc")):
@@ -940,7 +940,7 @@ class SpecValidator:
                     return
                 target_types = tuple(str(t) for t in (ref_meta.get("target_types") or ()))
                 if target_types and resolved_cand is not None:
-                    from eidos.core.index.storage import get_cached_spec_document
+                    from eidos.core.index.graph.storage import get_cached_spec_document
 
                     ref_doc, _, _ = get_cached_spec_document(resolved_cand)
                     actual_type = ref_doc.doc_type if ref_doc is not None else None
@@ -1627,7 +1627,7 @@ class SpecValidator:
         if suffix == ".php":
             return "::".join(symbol_parts) in get_ast_indexer().list_test_functions(test_file, source)
         if suffix in AST_DIFF_EXTS:
-            from eidos.core.index.ast_preprocess import matches_bound_test_symbol
+            from eidos.core.index.ast.preprocess import matches_bound_test_symbol
 
             unqualified_names, qualified_names = cls._extract_cached_test_symbols(test_file, raw_bytes, source)
             joined_colons = "::".join(symbol_parts)
@@ -1938,7 +1938,7 @@ class SpecValidator:
                             f"Invariant '{inv_id}' references symbol '{'::'.join(sym_parts)}' which does not exist in '{file_part}'{hint}"
                         )
                     elif resolved_tf.suffix.lower() == ".php":
-                        from eidos.core.index.ast_indexer import extract_test_file_cache_payload
+                        from eidos.core.index.ast.indexer import extract_test_file_cache_payload
 
                         php_funcs, php_file_tokens, _, _ = extract_test_file_cache_payload(
                             file_part, resolved_tf.read_text(encoding="utf-8", errors="replace")

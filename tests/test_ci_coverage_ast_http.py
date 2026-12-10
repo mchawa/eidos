@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from eidos.core.index.ast_http import (
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.http.ast_http import (
     _extract_polyglot_http_endpoints,
     _extract_polyglot_http_requests,
     collect_aspnet_core_controller_bases,
     extract_http_endpoints_with_metadata,
 )
-from eidos.core.index.ast_http_frameworks import (
+from eidos.core.index.http.frameworks import (
     _extract_cs_base_names,
     _parse_nestjs_auth_decorators,
     _parse_spring_auth_annotations,
 )
-from eidos.core.index.ast_indexer import AstGrepIndexer
 
 # ---------------------------------------------------------------------------
 # Python routes & docstring blanking edge cases (ast_http.py)

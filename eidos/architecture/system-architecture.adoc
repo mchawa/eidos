@@ -56,6 +56,16 @@ decisions:
       - option: "Split files internally without promoting distinct subsystems or resolving shared source_path collisions"
         reason_rejected: "Leaves C4 Level 3 component specs misrepresenting distinct subsystems and preserves overlapping CMP-* source_path bindings."
     graduated_from: DLT-2026-139-DECOMPOSE-MULTI-6350
+  - id: DEC-ARCH-COMPONENT-SUBPACKAGES
+    title: "Organize Multi-File Core Components (>= 3 Modules) into Component-Aligned Python Subpackages"
+    decision: "Group multi-file core component clusters (>= 3 modules) into dedicated Python subpackages mapped onto their owning C4 Level 3 components (src/eidos/core/index/{ast,http,context,sync,semantic,graph}/, src/eidos/core/spec/contracts/, and src/eidos/core/lifecycle/memory/) with zero leftover flat shim files: use package-as-facade __init__.py modules for single-named facades (context/, sync/, semantic/, memory/) and container-owned docstring-only __init__.py markers for multi-module component or subsystem subpackages (ast/, http/, graph/, contracts/), keeping single- and two-file components flat at their parent container directory."
+    rationale: "Eliminates flat filename-prefix sprawl across 35+ files in src/eidos/core/index/ and sibling core containers, mirrors C4 Level 3 component boundaries directly on disk without introducing redundant legacy shim files, and keeps intra-container imports acyclic and disjointly owned under INV-CORE-MODULAR-COMPONENT-COHESION."
+    rejected_alternatives:
+      - option: "Keep flat prefixed module names (ast_*, context_*, sync_*, semantic_*, *_contract_*, memory_*) at container root"
+        reason_rejected: "Accumulates 35+ flat files in core/index/ and forces engineers and agents to mentally group prefixed filenames instead of navigating C4-aligned directories."
+      - option: "Leave permanent flat backward-compatibility re-export shim modules behind after moving files"
+        reason_rejected: "Doubles file count and maintenance surface when internal eidos.core.* imports are not a public external contract (CTR-EIDOS-CLI is the public boundary)."
+    graduated_from: DLT-2026-215-REORGANIZE-CORE-COMPONENTS-INTO-7B2E
 ---
 = Eidos Global System Architecture (Arc42 & C4 Blueprint)
 :doctype: book

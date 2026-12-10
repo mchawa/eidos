@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from eidos.core.index.ast.indexer import AstGrepIndexer
+from eidos.core.index.ast.preprocess import (
+    _blank_cpp_export_macros,
+    _extract_header_signature,
+    _extract_sfc_script_blocks,
+    _extract_ts_exported_names,
+    _strip_commented_out_code_blocks,
+    blank_comments_outside_strings,
+    matches_bound_test_symbol,
+)
+from eidos.core.index.ast.test_spans import iter_test_function_spans
 from eidos.core.index.ast_diff import (
     PublicSymbolDiff,
     boundary_symbol_map,
@@ -13,22 +24,11 @@ from eidos.core.index.ast_diff import (
     has_structural_changes,
     public_symbol_map,
 )
-from eidos.core.index.ast_http import (
+from eidos.core.index.http.ast_http import (
     _extract_polyglot_http_endpoints,
     _extract_polyglot_http_requests,
     extract_http_endpoints_with_metadata,
 )
-from eidos.core.index.ast_indexer import AstGrepIndexer
-from eidos.core.index.ast_preprocess import (
-    _blank_cpp_export_macros,
-    _extract_header_signature,
-    _extract_sfc_script_blocks,
-    _extract_ts_exported_names,
-    _strip_commented_out_code_blocks,
-    blank_comments_outside_strings,
-    matches_bound_test_symbol,
-)
-from eidos.core.index.ast_test_spans import iter_test_function_spans
 
 
 def _inv(suffix: str) -> str:
