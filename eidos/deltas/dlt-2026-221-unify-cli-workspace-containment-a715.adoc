@@ -1,0 +1,100 @@
+---
+type: delta/mutation
+id: DLT-2026-221-UNIFY-CLI-WORKSPACE-CONTAINMENT-A715
+title: "Unify CLI Workspace Containment Behind Fail-Closed CliWorkspace and Hostile Matrix Tests"
+status: proposed
+intent:
+  kind: enabler
+  motivation: "Replace piecemeal per-command CLI symlink patches with containment by construction: individual Typer subcommands currently stitch together require_cli_eidos_dir, reject_symlinked_cli_eidos_dir, resolve_cli_repo_root, _resolve_cli_config_roots, load_cli_repo_config, and load_repo_config_with_errors over bare Path values, repeatedly causing symlink containment omissions (context, init, portal _resolve_portal_roots) and resolved-vs-unresolved Path mismatches on valid non-git projects beneath benign mount symlinks."
+mutations:
+  - operation: modify
+    target: CMP-CLI-APP
+    details: "Extract src/eidos/cli/_workspace.py (CliWorkspace, resolve_cli_workspace with typed strict_config and require_eidos modes, and multi-root CliWorkspace routing, < 1,200 LOC, preserving deferred lazy imports under INV-CLI-LAZY-SUBCOMMAND-STARTUP and re-exporting public symbols from _shared.py), add src/eidos/cli/_workspace.py to source_path, record DEC-CLI-FAIL-CLOSED-WORKSPACE-CHOKEPOINT, and bind INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT and INV-CLI-HOSTILE-WORKSPACE-MATRIX."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/cli/_workspace.py"
+        decisions.id:
+          - "DEC-CLI-FAIL-CLOSED-WORKSPACE-CHOKEPOINT"
+        invariants.id:
+          - "INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT"
+          - "INV-CLI-HOSTILE-WORKSPACE-MATRIX"
+      body:
+        contains:
+          - "_workspace.py"
+          - "CliWorkspace"
+          - "resolve_cli_workspace"
+          - "DEC-CLI-FAIL-CLOSED-WORKSPACE-CHOKEPOINT"
+          - "INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT"
+          - "INV-CLI-HOSTILE-WORKSPACE-MATRIX"
+  - operation: add
+    target: INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT
+    details: "Bind INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT on CMP-CLI-APP to tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_workspace_chokepoint_ast_guardrail."
+    expect:
+      frontmatter:
+        rule: "resolve_cli_workspace"
+        test_binding: "tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_workspace_chokepoint_ast_guardrail"
+  - operation: add
+    target: INV-CLI-HOSTILE-WORKSPACE-MATRIX
+    details: "Bind INV-CLI-HOSTILE-WORKSPACE-MATRIX on CMP-CLI-APP to tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_hostile_workspace_matrix."
+    expect:
+      frontmatter:
+        rule: "exit_code == 1"
+        test_binding: "tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_hostile_workspace_matrix"
+vcs:
+  branch: main
+  base_commit: a1fbd88a1a01dcb7922e21e92fcd42c4a915ccda
+---
+= SpecDelta: Unify CLI Workspace Containment Behind Fail-Closed CliWorkspace and Hostile Matrix Tests
+:toc: left
+
+== Problem Statement
+
+Across consecutive adversarial audits (`9f7959f`, `1c93a12`, and Scope C), piecemeal fixes repeatedly addressed the same root cause inside `CNT-EIDOS-CLI`—**opt-in workspace containment over bare `Path` objects**:
+
+1. **Opt-in per-subcommand symlink guards**: Every Typer command had to manually remember to invoke `reject_symlinked_cli_eidos_dir(eidos_dir, json_output=...)` after `require_cli_eidos_dir` or `resolve_cli_spec_target_and_dir`, and re-validate any secondary ascent such as `_resolve_portal_roots`. Whenever a command omitted or re-ordered a guard, symlinked `eidos/` directories bypassed containment.
+2. **Resolved vs. unresolved `Path` mixing on benign mount symlinks**: Passing an unresolved `eidos_dir` (`/mnt_link/service/eidos`) alongside a `.resolve()`d `repo_root` (`/real_mount/service`) caused non-git projects beneath benign symlinked mount parents to fail inconsistently across commands (`config show`, `context`, `portal` vs. `validate`, `doctor`, `drift`).
+3. **Unchecked special-case commands**: Commands that collect config errors into structured reports (`validate`, `doctor`, `drift`), run before `eidos/` exists (`init`, `config init`), work without an `eidos/` directory (`plugin`), or route across multiple monorepo sub-projects (`drift --uncommitted`) each maintained bespoke root/config loading paths.
+4. **Unverified coverage of future commands**: Hand-picked per-command tests could silently miss newly added CLI subcommands—or pass vacuously on Click usage errors (`exit_code == 2`) when required arguments were omitted.
+
+== Proposed Specification Changes
+
+=== 1. Single Fail-Closed `CliWorkspace` Chokepoint (`CMP-CLI-APP`, `src/eidos/cli/_workspace.py`)
+* Extract workspace discovery, containment, and config resolution out of `src/eidos/cli/_shared.py` (currently `966` LOC) into a dedicated module `src/eidos/cli/_workspace.py` (`< 1,200` LOC, added to `CMP-CLI-APP` `source_path`, re-exported from `_shared.py` with exact identity parity so `_shared.py` stays comfortably `< 800` LOC).
+* Introduce a frozen `CliWorkspace` dataclass and `resolve_cli_workspace(...)` entrypoint carrying:
+  - `raw_eidos_dir: Path` (unresolved lexical path preserved for symlink checks),
+  - `eidos_dir: Path` (validated specification root),
+  - `repo_root: Path` (governing project or sub-project repository root),
+  - `config_repo_root: Path` (ambient-mount-aligned boundary passed to `CMP-REPO-CONFIG`),
+  - `config: EidosConfig`, `config_path: Path | None`, `config_sources: dict[str, str]`, and `config_errors: tuple[str, ...]`.
+* Support explicit, typed caller modes on `resolve_cli_workspace(...)` so **every** CLI command uses the single chokepoint with zero bypasses or `# noqa` carve-outs:
+  - `strict_config: bool = True`: when `True`, translates `ConfigValidationError` into `fail_cli(..., exit_code=1)`; when `False` (used by `validate`, `doctor`, and `drift`), populates `ws.config_errors` cleanly without direct `load_repo_config_with_errors` calls in command modules.
+  - `require_eidos: bool = True`: when `True`, fails closed on rootless monorepos with `discovered_subprojects` hints; when `False` (used by `init`, `config init`, and `plugin`), permits missing `eidos/` while still enforcing fail-closed symlink and symlink-loop rejection on the target path.
+  - `allow_portal_ascent: bool = False`: when `True` (used by `portal serve`/`build`), performs subdirectory ascent and re-validates the resolved `spec_root` against symlinks and ambient mounts before loading config.
+  - Multi-root monorepo helper `route_git_diff_workspaces(...)` (replacing raw `Path` lists in `drift_commands.py` / `memory_commands.py`) returning validated `CliWorkspace` instances.
+* Enforce **fail-closed symlink and symlink-loop rejection inside `resolve_cli_workspace(...)` by default** while honoring benign mount-parent allowance (`_infer_ambient_mount_repo_root`).
+* Preserve deferred imports of `eidos.core.workspace.*` and `eidos.vcs.*` inside function bodies of `_workspace.py` and `_shared.py` so `INV-CLI-LAZY-SUBCOMMAND-STARTUP` cold startup latency and import isolation remain untouched.
+* Preserve backwards-compatible helper exports on `_shared.py` (`require_cli_eidos_dir`, `resolve_cli_spec_target_and_dir`, `reject_symlinked_cli_eidos_dir`, `load_cli_repo_config`, `load_cli_repo_config_with_sources`) delegating to `_workspace.py`.
+* Record `DEC-CLI-FAIL-CLOSED-WORKSPACE-CHOKEPOINT` in `CMP-CLI-APP`'s `decisions:` block documenting rejected alternatives (per-subcommand opt-in `reject_symlinked_cli_eidos_dir` guards; mutating process-global `os.chdir`; keeping all workspace resolution inside a >1,100-LOC `_shared.py`).
+
+=== 2. AST Chokepoint Guardrail & Auto-Discovered Hostile Workspace Matrix (`CMP-CLI-APP`)
+* Bind `INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT` directly on `CMP-CLI-APP` (`tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_workspace_chokepoint_ast_guardrail`): an AST static guardrail verifying every `src/eidos/cli/*_command*.py` module routes workspace and config resolution exclusively through `resolve_cli_workspace` / `route_git_diff_workspaces` (forbidding direct `load_repo_config*`, raw `_resolve_portal_roots`, or unchecked `resolve_cli_eidos_dir` calls outside `_workspace.py` and `_shared.py`).
+* Bind `INV-CLI-HOSTILE-WORKSPACE-MATRIX` directly on `CMP-CLI-APP` (`tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_hostile_workspace_matrix`): introspects `typer.main.get_command(app)` to enumerate **every** registered CLI command automatically (explicitly classifying and asserting non-workspace commands such as `info`, `spec schema`, and `config schema`), supplies valid minimal positional/option arguments for every workspace-aware command so Click never short-circuits with usage error `exit_code == 2`, and verifies four fixtures:
+  1. **Symlinked `eidos/ -> /outside`** (direct `-p` and subdirectory ascent): strictly asserts **`exit_code == 1`** (never `2`), asserts symlink rejection diagnostics appear in output/JSON, and confirms zero writes outside `repo_root`.
+  2. **Symlink loop `eidos -> eidos`**: strictly asserts **`exit_code == 1`** via `fail_cli` with zero uncaught `RuntimeError` or `OSError` tracebacks.
+  3. **Valid non-git project under benign symlinked mount parent (`/mnt_link/service/eidos`)**: succeeds cleanly across `config show`, `context`, `portal`, `validate`, `doctor`, `drift`, `spec`, `delta`, and `memory`.
+  4. **Custom spec directory (`-p custom_specs`) and `eidos_dir == repo_root`**: preserves accurate prefix resolution without corrupting or double-stripping paths.
+* Maintain `> 90.0%` per-file statement coverage and `>= 90.0%` diff-line coverage (`POL-STATEMENT-TEST-COVERAGE`, `INV-POL-STATEMENT-TEST-COVERAGE`) and exact `CTR-EIDOS-CLI` parity (zero CLI flag or exit-code breaking changes).
+
+== Implementation Plan
+
+1. **Extract `src/eidos/cli/_workspace.py` & Update `CMP-CLI-APP`**:
+   * Extract workspace/config resolution from `src/eidos/cli/_shared.py` into `src/eidos/cli/_workspace.py` (`CliWorkspace`, `resolve_cli_workspace` with `strict_config`, `require_eidos`, and `allow_portal_ascent` modes, and `route_git_diff_workspaces`, `< 1,200` LOC, deferred imports preserving `INV-CLI-LAZY-SUBCOMMAND-STARTUP`), re-exporting all existing public helpers from `_shared.py`.
+   * Update `CMP-CLI-APP` (`eidos/architecture/components/cli-app.adoc`) `source_path`, `== Public Surface`, `decisions:` (`DEC-CLI-FAIL-CLOSED-WORKSPACE-CHOKEPOINT`), and `invariants:` (`INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT`, `INV-CLI-HOSTILE-WORKSPACE-MATRIX`).
+2. **Migrate All 11 CLI Command Modules to `resolve_cli_workspace` (Body-Only Delegation)**:
+   * `src/eidos/cli/context_command.py`, `src/eidos/cli/portal_commands.py`, `src/eidos/cli/config_commands.py`, `src/eidos/cli/init_command.py` (body-only; no spec mutation) — replace ad-hoc root/symlink/config calls with `resolve_cli_workspace(...)` (`require_eidos=False` for `init`/`config init`, `allow_portal_ascent=True` for `portal`).
+   * `src/eidos/cli/spec_commands.py`, `src/eidos/cli/doctor_commands.py`, `src/eidos/cli/drift_commands.py` (body-only; no spec mutation) — migrate direct `load_repo_config_with_errors` and `resolve_cli_eidos_dir` calls to `resolve_cli_workspace(..., strict_config=False)` and `route_git_diff_workspaces(...)`.
+   * `src/eidos/cli/delta_commands.py`, `src/eidos/cli/memory_commands.py`, `src/eidos/cli/index_commands.py`, `src/eidos/cli/plugin_commands.py` (body-only; no spec mutation) — route through `resolve_cli_workspace(...)` (`require_eidos=False` for `plugin`) and remove redundant per-command `reject_symlinked_cli_eidos_dir` boilerplate.
+3. **AST Guardrail & Hostile Matrix Verification**:
+   * Create `tests/test_cli_hostile_workspace_matrix.py` implementing `test_inv_cli_workspace_chokepoint_ast_guardrail` (bound to `INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT`) and `test_inv_cli_hostile_workspace_matrix` (bound to `INV-CLI-HOSTILE-WORKSPACE-MATRIX`, enforcing `exit_code == 1` with minimal valid arguments for every discovered command).
+   * Refresh `vcs.base_commit` if rebased onto concurrent commits, then verify via `pytest --cov=src/eidos`, `ruff`, `ty check src/`, `eidos validate --json`, `eidos delta verify`, `eidos delta apply`, and `eidos drift --uncommitted --json`.

@@ -1,0 +1,156 @@
+---
+type: delta/mutation
+id: DLT-2026-222-HARDEN-FILE-WRITES-WITH-2F43
+title: "Harden File Writes with SafeFS Guardrail, Canonical Path Normalization, and Boundary Parser Fuzzing"
+status: proposed
+intent:
+  kind: enabler
+  motivation: "Replace piecemeal per-file symlink write patches and ad-hoc path normalizers with structural guarantees across Eidos core and portal: (1) consolidate existing atomic_write_bytes and new safe_mkdir/safe_write_text/safe_write_bytes/safe_unlink primitives into src/eidos/core/workspace/safe_fs.py backed by an AST CI write guardrail across all workspace writers; (2) unify duplicated repo-relative path and symlink-escape normalization behind canonical normalize_repo_rel_path in project_paths.py; and (3) fuzz adversarial boundary parsers (containment graphs, globs, Mermaid sanitization/highlighting, and YAML flow sequences) with deterministic Hypothesis and fast-check property suites."
+mutations:
+  - operation: modify
+    target: CMP-PROJECT-RESOLVER
+    details: "Create src/eidos/core/workspace/safe_fs.py (< 1,200 LOC, zero eidos.vcs.* imports) migrating atomic_write_bytes from project.py (upgraded to use safe_mkdir) alongside safe_mkdir, safe_write_bytes, safe_write_text, and safe_unlink; add canonical repo-root-anchored normalize_repo_rel_path in src/eidos/core/workspace/project_paths.py (distinct from pure lexical normalize_rel_path in project_globs.py); add src/eidos/core/workspace/safe_fs.py to source_path, re-export all public symbols with exact f_val is s_val identity on project.py, and record DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/workspace/safe_fs.py"
+        decisions.id:
+          - "DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES"
+      body:
+        contains:
+          - "safe_fs.py"
+          - "atomic_write_bytes"
+          - "safe_write_text"
+          - "safe_write_bytes"
+          - "safe_mkdir"
+          - "normalize_repo_rel_path"
+          - "DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES"
+  - operation: modify
+    target: CMP-PORTAL-BUILDER
+    details: "Replace local write helpers (_safe_write_portal_bytes and raw mkdir calls) in src/eidos/portal/builder.py with safe_fs (safe_mkdir, safe_write_text, safe_write_bytes), rejecting symlinked output_dir, subdirectories, and output targets."
+    expect:
+      body:
+        contains:
+          - "safe_fs"
+          - "symlink"
+  - operation: modify
+    target: CMP-REPO-INITIALIZER
+    details: "Route all skeleton directory creation, .gitkeep, eidos/.gitignore, system.adoc, and CI workflow writes in src/eidos/core/lifecycle/initializer.py through safe_fs (safe_mkdir, safe_write_text), refusing symlinked project_dir, eidos/, or target files."
+    expect:
+      body:
+        contains:
+          - "safe_fs"
+          - "symlink"
+  - operation: modify
+    target: CMP-PORTAL-ASSETS
+    details: "Guard frontend Mermaid edge/node parsing and entity decoding (c4Highlight.ts, c4NodeResolver.ts) with dev-only fast-check property fuzzing in src/eidos/portal/frontend/tests/property-mermaid-highlight.test.ts while preserving the <= 5 MiB air-gapped bundle budget."
+    expect:
+      body:
+        contains:
+          - "property-mermaid-highlight.test.ts"
+          - "fast-check"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE from 1.30.0 to 1.31.0 and bind INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL and INV-BOUNDARY-PARSER-PROPERTY-FUZZING."
+    expect:
+      frontmatter:
+        version: "1.31.0"
+        technical.invariants.id:
+          - "INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL"
+          - "INV-BOUNDARY-PARSER-PROPERTY-FUZZING"
+      body:
+        contains:
+          - "INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL"
+          - "INV-BOUNDARY-PARSER-PROPERTY-FUZZING"
+  - operation: add
+    target: INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL
+    details: "Bind INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL on CAP-LIVING-SPEC-ENGINE to tests/test_safe_fs_guardrail.py::test_inv_safe_fs_atomic_write_guardrail."
+    expect:
+      frontmatter:
+        rule: "safe_fs"
+        test_binding: "tests/test_safe_fs_guardrail.py::test_inv_safe_fs_atomic_write_guardrail"
+  - operation: add
+    target: INV-BOUNDARY-PARSER-PROPERTY-FUZZING
+    details: "Bind INV-BOUNDARY-PARSER-PROPERTY-FUZZING on CAP-LIVING-SPEC-ENGINE to tests/test_boundary_property_fuzz.py::test_inv_boundary_parser_property_fuzzing."
+    expect:
+      frontmatter:
+        rule: "Hypothesis"
+        test_binding: "tests/test_boundary_property_fuzz.py::test_inv_boundary_parser_property_fuzzing"
+  - operation: modify
+    target: CAP-LIVING-WEB-PORTAL
+    details: "Bump CAP-LIVING-WEB-PORTAL from 1.11.0 to 1.12.0 and bind INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ."
+    expect:
+      frontmatter:
+        version: "1.12.0"
+        technical.invariants.id:
+          - "INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ"
+      body:
+        contains:
+          - "INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ"
+  - operation: add
+    target: INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ
+    details: "Bind INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ on CAP-LIVING-WEB-PORTAL to tests/test_portal_safe_build_and_fuzz.py::test_inv_portal_safe_build_and_mermaid_fuzz."
+    expect:
+      frontmatter:
+        rule: "safe_fs"
+        test_binding: "tests/test_portal_safe_build_and_fuzz.py::test_inv_portal_safe_build_and_mermaid_fuzz"
+vcs:
+  branch: main
+  base_commit: a1fbd88a1a01dcb7922e21e92fcd42c4a915ccda
+---
+= SpecDelta: Harden File Writes with SafeFS Guardrail, Canonical Path Normalization, and Boundary Parser Fuzzing
+:toc: left
+
+== Problem Statement
+
+Even after introducing `WorkspaceContext` (`DLT-2026-212`) and patching individual write/parser defects across `9f7959f`, `1c93a12`, and Scope C, three recurring structural gaps remain:
+
+1. **Scattered raw filesystem writes & duplicate safe-write wrappers**: `atomic_write_bytes` already lives in `src/eidos/core/workspace/project.py` (with raw `path.parent.mkdir(parents=True, exist_ok=True)`), yet 14 workspace/output modules across `lifecycle/`, `portal/`, `plugin/`, and `workspace/` still issue raw `.write_text()`, `.write_bytes()`, `.mkdir()`, `.unlink()`, or local `_safe_write_*` wrappers—leaving any newly added write path vulnerable to symlink-overwrite bugs until manually audited.
+2. **Duplicated ad-hoc repo-relative path normalization**: `project_globs.py` provides pure lexical `normalize_rel_path`, while `cli/_shared.py`, `core/index/context/resolve.py`, and `core/lifecycle/audit.py` each maintain separate `repo_root`-anchored repeated-slash (`.//src/...`), `./`, `..`, and relative symlink-escape normalization loops.
+3. **Example-only testing on adversarial boundary parsers**: Hostile grammars—nested symlink + `..` containment graphs (`validate_contained_path`), Mermaid click/entity sanitization (`_sanitize_mermaid_block`), frontend Mermaid SVG parsing/decoding (`c4Highlight.ts`, `c4NodeResolver.ts`), POSIX/bracket/brace globs (`match_path_pattern`), and YAML flow sequences (`_scan_yaml_flow_sequence`, `_split_yaml_flow_items`)—continue to reveal edge cases when probed with adversarial inputs.
+
+== Proposed Specification Changes
+
+=== 1. Central `safe_fs.py` Contained Atomic Write Primitive & AST Guardrail (`CMP-PROJECT-RESOLVER`, `CMP-PORTAL-BUILDER`, `CMP-REPO-INITIALIZER`, `CAP-LIVING-SPEC-ENGINE`)
+* Create `src/eidos/core/workspace/safe_fs.py` (`< 1,200` LOC, zero `eidos.vcs.*` imports, added to `CMP-PROJECT-RESOLVER` `source_path`, registered in both `DECOMPOSED_FACADE_GROUPS["CMP-PROJECT-RESOLVER"]` and `FACADE_EXPORT_CONTRACTS["eidos.core.workspace.project"]["eidos.core.workspace.safe_fs"]` in `tests/test_pipeline_facade_parity.py`, with exact `f_val is s_val` identity re-exports on `src/eidos/core/workspace/project.py`):
+  - Migrate existing `atomic_write_bytes(path, data, *, root=None, default_mode=0o666, error_cls=ValueError)` from `project.py` into `safe_fs.py` and upgrade its `path.parent.mkdir(...)` to `safe_mkdir`.
+  - Expose `safe_mkdir(path: Path, *, root: Path | None = None, error_cls: type[Exception] = ValueError) -> Path` (walks every directory segment strictly below `root`, rejecting any existing symlink or non-directory component before creating missing subdirectories).
+  - Expose `safe_write_bytes(path: Path, data: bytes, *, root: Path | None = None, default_mode: int = 0o666, error_cls: type[Exception] = ValueError) -> Path` (canonical contained atomic writer sharing `atomic_write_bytes` mechanics: symlink-free parent validation, `O_NOFOLLOW | O_EXCL` sibling temp file, mode preservation, and atomic `os.replace()`), `safe_write_text(...)`, and `safe_unlink(path: Path, *, root: Path | None = None, missing_ok: bool = True, allow_symlink: bool = False, error_cls: type[Exception] = ValueError) -> bool`.
+* Migrate `CMP-PORTAL-BUILDER` (`src/eidos/portal/builder.py`, retiring any local `_safe_write_portal_bytes` duplicate and raw `mkdir` calls) and `CMP-REPO-INITIALIZER` (`src/eidos/core/lifecycle/initializer.py`), plus all remaining workspace writers (`scaffolder.py`, `changelog.py`, `archiver.py`, `delta_engine.py`, `catalog.py`, `design_engine.py`, `memory/format.py`, `config.py`, `plugin/installer.py`, `plugin/skills_lock.py`, `plugin/managed_block.py` — body-only internal delegation) onto `safe_fs`.
+* Record `DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES` on `CMP-PROJECT-RESOLVER` with rejected alternatives (keeping `atomic_write_bytes` separate from `safe_fs.py`; per-caller `is_symlink()` checks before `Path.write_text()`; POSIX-only `O_NOFOLLOW` without cross-platform atomic `os.replace()`).
+* Bind `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL` on `CAP-LIVING-SPEC-ENGINE` (`1.31.0`, `tests/test_safe_fs_guardrail.py::test_inv_safe_fs_atomic_write_guardrail`): an AST static CI guardrail failing if any module under `src/eidos/` outside `src/eidos/core/workspace/safe_fs.py` and the explicit, minimal 8-module cache/temp/build allowlist calls raw `.write_text(`, `.write_bytes(`, `.mkdir(`, `.unlink(`, or `open(..., "w"/"wb"/"a"/"x")`:
+  - **SQLite / index cache**: `src/eidos/core/index/graph/graph_index.py`, `src/eidos/core/index/graph/storage.py`
+  - **Semantic model cache / lock / stderr log**: `src/eidos/core/index/semantic/model.py`, `src/eidos/core/index/semantic/sync.py`
+  - **Ephemeral `tempfile` staging / Git snapshots**: `src/eidos/core/spec/mermaid_validator.py`, `src/eidos/vcs/snapshot.py`, `src/eidos/vcs/drift_stages.py`
+  - **Build-time asset compiler**: `src/eidos/portal/frontend/scripts/build_assets.py`
+
+=== 2. Canonical `repo_root`-Anchored Path Normalizer (`CMP-PROJECT-RESOLVER`)
+* Keep `normalize_rel_path` in `src/eidos/core/workspace/project_globs.py` strictly as the pure lexical POSIX string normalizer.
+* Add canonical `normalize_repo_rel_path(raw_path: str | Path, *, repo_root: Path | None = None, reject_escaping_symlinks: bool = False) -> tuple[str, bool]` (returning `(normalized_posix_rel, escaped)`) in `src/eidos/core/workspace/project_paths.py` (re-exported with exact identity parity on `project.py` and added to `FACADE_EXPORT_CONTRACTS["eidos.core.workspace.project"]["eidos.core.workspace.project_paths"]`), unifying backslash conversion, repeated-slash collapsing (`.//src/...`), leading `./` stripping, `..` resolution, and symlink/loop containment checks.
+* Delegate ad-hoc normalization loops inside `src/eidos/cli/_shared.py`, `src/eidos/core/index/context/resolve.py`, and `src/eidos/core/lifecycle/audit.py` to `normalize_repo_rel_path` (body-only; no spec mutation).
+
+=== 3. Boundary Parser & Containment Property-Based Fuzzing (`CMP-PORTAL-ASSETS`, `CAP-LIVING-SPEC-ENGINE`, `CAP-LIVING-WEB-PORTAL`)
+* Bind `INV-BOUNDARY-PARSER-PROPERTY-FUZZING` on `CAP-LIVING-SPEC-ENGINE` (`1.31.0`, `tests/test_boundary_property_fuzz.py::test_inv_boundary_parser_property_fuzzing`) using already-bundled dev-only `hypothesis` (`derandomize=True`, deterministic in CI):
+  1. **Containment oracle**: randomly generated temporary directory trees with nested symlinks, benign mount parents, and `..` traversals verifying `validate_contained_path` agrees with an independent step-by-step `lstat` oracle (zero escape-and-reenter bypasses, zero false positives on benign mount symlinks).
+  2. **Mermaid XSS & entity invariance**: randomized combinations of quotes, brackets, `&amp;`/`B&C;`, `#<dec>;`/`#x<hex>;`/`#<name>;` entities, `%%{init:...}%%`, YAML frontmatter, and `click` statements verifying `_sanitize_mermaid_block` (`src/eidos/portal/mermaid.py`, body-only if untouched) is idempotent, crash-free, never retains unsafe schemes or callbacks, and preserves safe `https://` URLs including URLs/tooltips containing `call`.
+  3. **Path & glob invariance**: randomized brackets, braces, POSIX ranges (`[--z]`, `[a--z]`), repeated slashes, and trailing `/` verifying zero `FutureWarning` and equivalence across `normalize_repo_rel_path`, `match_path_pattern`, and `match_pattern_with_literal_brackets`.
+  4. **YAML flow sequence invariance**: randomized nested `[...]` flow sequences with single/double quotes and apostrophes verifying `_scan_yaml_flow_sequence` and `_split_yaml_flow_items` never lose nested quoted commas or crash.
+* Bind `INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ` on `CAP-LIVING-WEB-PORTAL` (`1.12.0`, `tests/test_portal_safe_build_and_fuzz.py::test_inv_portal_safe_build_and_mermaid_fuzz`) verifying:
+  - `CMP-PORTAL-BUILDER` refuses symlinked `output_dir`, `assets/`, `specs/`, `index.html`, `data.json`, and `favicon.svg` across both chunked and `--single-file` builds via `safe_fs`; and
+  - Dev-only `fast-check` property suite `src/eidos/portal/frontend/tests/property-mermaid-highlight.test.ts` (`CMP-PORTAL-ASSETS`) fuzzes `parseMermaidEdges`, `matchSvgEdgeEndpoints`, and `buildHighlightOptions` (compact arrows, `-L-` edge IDs, hyphenated node IDs, out-of-range numeric HTML entities) with zero crashes and zero runtime bundle size increase (`<= 5 MiB`, `INV-PORTAL-AIR-GAPPED-BUNDLE`).
+* Maintain `> 90.0%` per-file statement coverage and `>= 90.0%` diff-line coverage (`POL-STATEMENT-TEST-COVERAGE`, `INV-POL-STATEMENT-TEST-COVERAGE`).
+
+== Implementation Plan
+
+1. **`safe_fs.py` & Canonical `normalize_repo_rel_path` (`CMP-PROJECT-RESOLVER`)**:
+   * Create `src/eidos/core/workspace/safe_fs.py` (`< 1,200` LOC, zero `eidos.vcs.*` imports), migrate `atomic_write_bytes` from `src/eidos/core/workspace/project.py` into `safe_fs.py`, add `safe_mkdir`, `safe_write_bytes`, `safe_write_text`, and `safe_unlink`, add `normalize_repo_rel_path` to `src/eidos/core/workspace/project_paths.py`, re-export all public functions with exact `f_val is s_val` identity on `project.py`, and register both in `DECOMPOSED_FACADE_GROUPS["CMP-PROJECT-RESOLVER"]` and `FACADE_EXPORT_CONTRACTS["eidos.core.workspace.project"]` in `tests/test_pipeline_facade_parity.py`.
+   * Update `CMP-PROJECT-RESOLVER` (`eidos/architecture/components/project-resolver.adoc`) `source_path`, `== Public Surface`, and `decisions:` (`DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES`).
+2. **Migrate All Workspace & Output Writers to `safe_fs` (`CMP-PORTAL-BUILDER`, `CMP-REPO-INITIALIZER`, plus Body-Only Consumers)**:
+   * Migrate `src/eidos/portal/builder.py` (`CMP-PORTAL-BUILDER`, deleting local `_safe_write_portal_bytes` duplicate) and `src/eidos/core/lifecycle/initializer.py` (`CMP-REPO-INITIALIZER`) to `safe_fs`, updating `eidos/architecture/components/portal-builder.adoc` and `eidos/architecture/components/repo-initializer.adoc`.
+   * Migrate all remaining workspace writers and ad-hoc path normalizers (body-only; no spec mutation) in `src/eidos/cli/_shared.py`, `src/eidos/core/workspace/config.py`, `src/eidos/core/lifecycle/scaffolder.py`, `src/eidos/core/lifecycle/changelog.py`, `src/eidos/core/lifecycle/archiver.py`, `src/eidos/core/lifecycle/audit.py`, `src/eidos/core/lifecycle/delta_engine.py`, `src/eidos/core/lifecycle/catalog.py`, `src/eidos/core/lifecycle/design_engine.py`, `src/eidos/core/lifecycle/memory/format.py`, `src/eidos/core/index/context/resolve.py`, `src/eidos/plugin/installer.py`, `src/eidos/plugin/skills_lock.py`, and `src/eidos/plugin/managed_block.py`.
+3. **AST Write Guardrail, Hypothesis & `fast-check` Fuzz Suites, and Capability Invariants**:
+   * Create `tests/test_safe_fs_guardrail.py::test_inv_safe_fs_atomic_write_guardrail` (bound to `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL` with the explicit 8-module cache/temp/build allowlist).
+   * Create `tests/test_boundary_property_fuzz.py::test_inv_boundary_parser_property_fuzzing` (bound to `INV-BOUNDARY-PARSER-PROPERTY-FUZZING`).
+   * Create `src/eidos/portal/frontend/tests/property-mermaid-highlight.test.ts` and `tests/test_portal_safe_build_and_fuzz.py::test_inv_portal_safe_build_and_mermaid_fuzz` (bound to `INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ`) and update `CMP-PORTAL-ASSETS` (`eidos/architecture/components/portal-assets.adoc`).
+   * Update `CAP-LIVING-SPEC-ENGINE` (`1.31.0`, `eidos/domains/spec-engine/capabilities/living-spec-engine.adoc`) and `CAP-LIVING-WEB-PORTAL` (`1.12.0`, `eidos/domains/experience-portal/capabilities/living-web-portal.adoc`).
+   * Refresh `vcs.base_commit` if rebased onto concurrent commits, then verify via `pytest --cov=src/eidos`, `pnpm test`, `ruff`, `ty check src/`, `eidos validate --json`, `eidos delta verify`, `eidos delta apply`, and `eidos drift --uncommitted --json`.
