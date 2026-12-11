@@ -497,6 +497,8 @@ def _collect_ast_non_comment_idents_optional(content: str, ext: str) -> set[str]
                 anc = nd.parent()
                 while anc is not None:
                     ak = anc.kind()
+                    if ak in ("interpolation", "template_substitution", "interpolated_expression"):
+                        break
                     if ak in _SKIP_SUBTREE_KINDS or (ak == "import_statement" and sg_lang == "python"):
                         in_skipped = True
                         break
@@ -520,8 +522,20 @@ def _extract_preceding_context(lines: list[str], start_line_1based: int) -> str:
     """Collect decorators, attributes, and comments immediately preceding a function definition."""
     collected: list[str] = []
     idx = start_line_1based - 2
+    in_block_comment = False
     while idx >= 0:
         stripped = lines[idx].strip()
+        if in_block_comment:
+            collected.append(stripped)
+            if "/*" in stripped:
+                in_block_comment = False
+            idx -= 1
+            continue
+        if stripped.endswith("*/") and ("/*" not in stripped or stripped.rfind("/*") > stripped.rfind("*/")):
+            collected.append(stripped)
+            in_block_comment = True
+            idx -= 1
+            continue
         if stripped.startswith(("#", "//", "/*", "*", "*/", "@", "#[")) or (
             stripped == "" and collected and collected[-1].startswith(("@", "#["))
         ):

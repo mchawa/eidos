@@ -4,7 +4,7 @@ id: CAP-SPEC-DELTA-MUTATIONS
 title: "SpecDelta Semantic Mutation Engine"
 domain: DOM-SPEC-ENGINE
 status: active
-version: "2.6.0"
+version: "2.7.0"
 
 business:
   personas:
@@ -53,7 +53,7 @@ technical:
       rule: "Lifecycle catalog, scaffolder, design, memory, audit, and SpecDelta engines must preserve YAML keys when plain scalars contain apostrophes or quotes in _set_frontmatter_scalar, reject path traversal and symlinks outside eidos_dir in create_spec and archive helpers while protecting root directories on rollback/delete, normalize baseline INV-* dicts via InvariantModel and preserve 0-byte Git blobs in _resolve_git_baseline_sha, require non-empty expect assertions and pure /{4,} AsciiDoc block-comment delimiters in verify_delta_mutations, resolve active specs ahead of archived specs using relative paths, and match normalized tombstone allowed_reasons paths on exact or directory boundaries."
       test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_lifecycle_and_delta_hardening"
     - id: INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP
-      rule: "Workspace, Lifecycle, and Plugin operations must enforce symlink rejection (including symlinked target roots and skills-lock removal), preserve existing file permissions (or apply umask-compatible 0o666 defaults instead of 0o600) across atomic writes to skills-lock.json, AGENTS.md/CLAUDE.md, and eidos/eidos.yaml, resolve Git worktree/HEAD/shallow state in CNT-EIDOS-CORE without upward imports into CNT-EIDOS-VCS, handle ambiguous SpecDelta prefixes cleanly in AuditEngine.audit_delta without uncaught ValueError, and parse SKILL.md frontmatter and .aider.conf.yml inline comments via canonical SpecParser primitives."
+      rule: "Workspace, Lifecycle, and Plugin operations must enforce symlink rejection (including symlinked target roots), preserve existing file permissions (or apply umask-compatible 0o666 defaults instead of 0o600) across atomic writes to AGENTS.md/CLAUDE.md and eidos/eidos.yaml, resolve Git worktree/HEAD/shallow state in CNT-EIDOS-CORE without upward imports into CNT-EIDOS-VCS, handle ambiguous SpecDelta prefixes cleanly in AuditEngine.audit_delta without uncaught ValueError, and parse SKILL.md frontmatter via canonical SpecParser primitives."
       test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_lifecycle_plugin_atomic_and_archive_dedup"
 ---
 = Capability: SpecDelta Semantic Mutation Engine

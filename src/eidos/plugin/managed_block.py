@@ -32,7 +32,7 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _TARGET_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SKILLS_DIR_RE = re.compile(r"^[^\s,:<>]+$")
 _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*$")
-_MARKER_NOTE = "· managed by `eidos plugin`; edits inside this block are overwritten"
+_MARKER_NOTE = "· managed by `eidos init`; edits inside this block are overwritten"
 
 
 class BlockStatus(enum.StrEnum):
@@ -305,7 +305,7 @@ def upsert_managed_block(
                 BlockStatus.MODIFIED,
                 path,
                 targets=dict(block.targets),
-                detail="block content was edited by hand; re-run 'eidos plugin install <target> --force' to overwrite",
+                detail="block content was edited by hand; re-run 'eidos init --force' to overwrite",
             )
         if text[block.start : block.end] == rendered:
             return BlockResult(BlockStatus.UNCHANGED, path, targets=targets)
@@ -375,7 +375,7 @@ def remove_managed_block(
                     BlockStatus.MODIFIED,
                     path,
                     targets=dict(block.targets),
-                    detail="block content was edited by hand; re-run 'eidos plugin install <target> --force' to overwrite",
+                    detail="block content was edited by hand; re-run 'eidos init --force' to overwrite",
                 )
             if content is None:
                 inner = block.inner

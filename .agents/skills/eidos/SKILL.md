@@ -4,185 +4,113 @@ description: "Keeps code, tests, and living architecture specs (eidos/) in sync 
 license: MIT
 metadata:
   author: mchawa
-  version: "3.2.0"
+  version: "4.0.0"
+  min_cli_version: "0.41.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
 
-This repo uses **Eidos** to keep `eidos/` specs, code, and tests synchronized. Follow these guardrails on every task.
+This repo uses **Eidos** to keep `eidos/` specs, code, and tests synchronized.
 
----
+## 1. Constitutional Guardrails
 
-## 1. Constitutional Guardrails (Non-Negotiable)
-
-1. **Single Source of Truth**: Domains, capabilities, personas, C4 containers/components, contracts, design systems, and policies live in `eidos/` as `.adoc` files with YAML frontmatter (§6).
-2. **Zero ADRs**: NEVER create standalone ADRs (`docs/adr/`, `eidos/adr/`, `ADR-*.md`). Record rationale and rejected alternatives in the owning spec's `decisions:` block (`CNT-*`, `CMP-*`, `CTR-*`, `CAP-*`), and govern architectural changes via SpecDeltas (`eidos/deltas/dlt-*.adoc`).
-3. **Dual Workflow Mode**: Select Direct or Planned Mode *before* writing code (§3).
-4. **Invariant-Test Traceability**: Every `INV-*` declares `test_binding: path/to/test_file::test_function`, and the bound test references its `INV-*` ID.
-5. **CLI-First Discovery & Scaffolding**: Run Eidos discovery (§2, `--json`) *before* raw reads or `grep`/`find`. Never hand-write specs or SpecDeltas: scaffold with `eidos spec create <type> <ID> --title "..."` or `eidos delta create --title "..." --slug --kind <kind>`, and check keys via `eidos spec schema <type> [--json]`.
-6. **Subagent Context Propagation**: If your harness supports subagents, pass the relevant `eidos context --json` slice in subagent prompts and instruct them to trust it without re-reading summarized `.adoc` files.
+1. **Single Source of Truth**: Specs live in `eidos/` as `.adoc` files with YAML frontmatter.
+2. **Zero ADRs**: Never create standalone ADRs (`ADR-*.md`). Record trade-offs in the owning spec's `decisions:` block and govern architectural changes via SpecDeltas (`eidos/deltas/dlt-*.adoc`).
+3. **Dual Workflow Mode**: Pick Direct or Planned Mode *before* writing code (§3).
+4. **Invariant-Test Traceability**: Every `INV-*` declares `test_binding: path/to/test_file::test_function`, and the bound test mentions its `INV-*` ID.
+5. **Right-Tool Discovery & Scaffolding**: Use `eidos context` / `eidos index` (`--json`) where grep is weak (§2); use `rg` / `git grep` freely for literal strings, paths, CLI flags, configs, docs, AsciiDoc prose, and uncommitted edits. Scaffold specs via `eidos spec create <type> <ID> --title "..."` or `eidos delta create --title "..." --kind <kind>` (pass opt-in `--slug` for a longer title slug), and inspect keys via `eidos spec schema <type> [--json]`.
+6. **Subagent Context Propagation**: Pass relevant `eidos context --json` slices to architectural, SpecDelta, or spec co-evolution subagents and instruct them to trust summaries for unchanged specs (read `.adoc` files directly when editing specs or inspecting full `DEC-*`/`INV-*` text). Read-only code-bug auditors do not need spec slices.
 7. **Zero Unreconciled Drift**: Never finish with failing schemas or drift (§5, Stage 1).
-8. **Mandatory Post-Implementation Adversarial Review**: Never finish without running `git diff` and an adversarial falsification review, fixing every finding before responding (§5, Stage 2).
+8. **Mandatory Adversarial Diff Review**: Inspect `git diff` adversarially and fix every finding before responding (§5, Stage 2).
 
----
+## 2. Step 1: Discovery & Code Graph (`eidos context` & `eidos index`)
 
-## 2. Step 1: Discovery-First Context & Code Graph Intelligence (`eidos context` & `eidos index`)
+Eidos's local SQLite + AST graph (`eidos/.cache/index.db`) resolves spec ownership, AST symbols, call sites, and cross-layer impact in milliseconds. In **multi-`eidos/` monorepos**, pass `-p <subproject>/eidos` (or run inside `<subproject>`) for `index`, `spec`, `delta`, `memory`, and `drift` (`context -f`, `blast-radius <path>`, `affected-tests`, and `drift --uncommitted` auto-route from root).
 
-**STOP before running blind `grep`, `find`, or reading random files.** Eidos's SQLite + AST graph (`eidos/.cache/index.db`) resolves files, symbols, specs, and dependencies in milliseconds. In **multi-`eidos/` monorepos**, pass `-p <subproject>/eidos` (or run inside `<subproject>`) for `index`, `spec`, `delta`, `memory`, and `drift` (`context -f`, `blast-radius <path>`, `affected-tests`, and `drift --uncommitted` auto-route from root).
+### 2.1 Tool Routing Matrix
 
-### 2.1 Mandatory Tool Replacement Matrix
-
-Orient, locate symbols, search specs, or assess impact with Eidos CLI **first**—even for attached `@[file]` paths (run `eidos context -f <attached_file> --json` before reading):
-
-| Instead of doing this... | ALWAYS run this Eidos command FIRST | Why |
+| Need | Eidos command | Why |
 | :--- | :--- | :--- |
-| Running `find` / `ls -R` or reading many files to orient | `eidos index repo-map --max-tokens 1500` | AST outline of all containers and modules (~85% fewer tokens). |
-| Grepping source files for a class, function, method, or route | `eidos index find-symbol "<SymbolName>" --json` | Exact `location.file` and `line_start`..`line_end` (pass to `read_file` instead of reading full files), plus `CNT-*` / `CMP-*`. |
-| Grepping for callers/usages of a symbol | `eidos index find-references "<SymbolName>" --json` | Exact AST `file:line_num` call sites, `caller_symbol`, and owning `CMP-*`/`CNT-*`. |
-| Grepping `eidos/` for domain concepts, rules, capabilities, or spikes | `eidos index search "<keywords>" --json` | BM25 + synonym search (optional hybrid semantic via `--semantic`) over specs, `DEC-*`, and `INV-*`. |
-| Editing or reviewing files/globs (including `@[file]`) without knowing governance | `eidos context -f "<path_or_glob>" --json` *(or `-f a,b` / `-t "<task>"` / `-c <ID>`)* | Owning `CNT-*`/`CMP-*`, `DOM-*`, `CAP-*`, `PER-*`, `POL-*`, `design`, `INV-*`, `DEC-*`, `CTR-*`, `co_changed_files` (`--no-cochange`), and `provenance_tags` (quote globs; trust without re-reading `.adoc`). |
-| Guessing what breaks when modifying an entity, symbol, or file | `eidos index blast-radius <SYMBOL_OR_PATH> --depth 2 --min-confidence derived --json` | Upstream/downstream k-hop dependents filtered by certainty (`observed`, `derived`, or default `inferred` incl. 1-hop `git_cochange`). |
-| Guessing which tests to run for your diff | `eidos index affected-tests --uncommitted --format pytest` *(or `vitest`/`go`/`paths`/`--json`)* | Deterministic 4-tier test targets (`INV-*`, AST test imports, downstream `INV-*`, co-change siblings). |
+| Cold-start repo orientation | `eidos index repo-map --max-tokens 1500` | Compact AST outline of containers and modules. |
+| Overloaded symbol definitions | `eidos index find-symbol "<SymbolName>" --json` | Exact `location.file` + `line_start`..`line_end` (pass to `read_file`) and owning `CNT-*`/`CMP-*`. |
+| Overloaded symbol callers | `eidos index find-references "<SymbolName>" --json` | Exact AST `file:line_num` call sites, `caller_symbol`, and owning `CMP-*`/`CNT-*`. |
+| Searching `eidos/` specs & decisions | `eidos index search "<keywords>" --json` | BM25 + synonym search (optional `--semantic`) over specs, `DEC-*`, and `INV-*`. |
+| Governance (once per task/subsystem, batched) | `eidos context -f a,b --json` *(or `-f "<glob>"` / `-c <ID>` / `-t "<task>"`)* | Owning `CNT-*`/`CMP-*`, `DOM-*`, `CAP-*`, `POL-*`, `design`, `INV-*`, `DEC-*`, `CTR-*`, `co_changed_files` (`--no-cochange`), and `provenance_tags`. Trust for unchanged specs; read `.adoc` files when editing specs or checking full `DEC-*`/`INV-*` text. |
+| Cross-layer impact | `eidos index blast-radius <SYMBOL_OR_PATH> --depth 2 --min-confidence derived --json` | K-hop dependents filtered by certainty (`observed`, `derived`, or default `inferred` incl. `git_cochange`). |
+| Fast inner-loop test selection in large/slow suites | `eidos index affected-tests --uncommitted --format pytest` *(or `vitest`/`go`/`paths`/`--json`)* | 4-tier test targets (`INV-*`, AST imports, downstream `INV-*`, co-change). Supplements—never replaces—obvious 1:1 test files or required full-suite/coverage runs. |
+
+**Use `rg` / `git grep` freely** for literal strings, file paths, CLI flags, YAML/TOML/CI configs, docs, AsciiDoc prose, and live uncommitted edits.
 
 ### 2.2 Context Slicing Tiers (`eidos context`)
 
-Choose the `--tier` flag matching your task scope:
-
-| Tier | Flag | Budget | Contents Included | When to Use |
+| Tier | Flag | Budget | Contents | Use When |
 | :--- | :--- | :--- | :--- | :--- |
-| **Anchor** | `--tier anchor` | `~140 tokens` | Owning `CNT-*` / `CMP-*`, runtime, `source_path`, bound domain, compact `DEC-*`, direct `CTR-*` signatures. | Quick single-file bug fixes, minor localized edits. |
-| **Guardrails** *(Default)* | `--tier guardrails` | `~300–900 tokens` | Anchor + `DEC-*` rationale, `domain_path`, `design` (`CLT-*`/`DS-*`), capabilities (`CAP-*` with `personas`, `policies`, `experience`), active `INV-*`, and `POL-*`. | Standard feature work, refactoring, test updates. |
-| **Deep** | `--tier deep` | `~500–1,500 tokens` | Guardrails + C4 Level 3 building blocks, full contract schemas, full policies, and downstream dependents. | Cross-container refactors, SpecDelta authoring, architectural reviews. |
+| **Anchor** | `--tier anchor` | `~140 tok` | Owning `CNT-*`/`CMP-*`, runtime, `source_path`, domain, compact `DEC-*`, `CTR-*` signatures. | Single-file fixes, localized edits. |
+| **Guardrails** *(Default)* | `--tier guardrails` | `~300–900 tok` | Anchor + `DEC-*` rationale, `domain_path`, `design` (`CLT-*`/`DS-*`), `CAP-*` (`personas`, `policies`, `experience`), active `INV-*`, `POL-*`. | Standard features, refactors, tests. |
+| **Deep** | `--tier deep` | `~500–1,500 tok` | Guardrails + Level 3 components, full contracts, full policies, downstream dependents. | Cross-container work, SpecDeltas, reviews. |
 
-```bash
-eidos index repo-map --max-tokens 1500
-eidos index find-symbol "JwtValidator" --json
-eidos index find-references "JwtValidator" --json
-eidos index search "authentication" --json
-eidos context -f src/auth/jwt_validator.py --json
-eidos context -f "apps/*/Dockerfile" --tier guardrails --json
-eidos context -c CNT-AUTH-SERVICE --tier guardrails --json
-eidos context -t "rate limiting and token expiration" --tier deep --json
-eidos index blast-radius CNT-AUTH-SERVICE --depth 2 --json
-eidos index affected-tests --uncommitted --json
-```
+## 3. Step 2: Select Workflow Mode
 
----
-
-## 3. Step 2: Select Your Workflow Mode
-
-Using Step 1 ownership and dependency insights (`eidos context`, `eidos index blast-radius`), classify the request *before* writing code:
-
-| Criteria | ⚡ Direct Mode (In-Place Co-Evolution) | 📐 Planned Mode (SpecDelta Lifecycle) |
+| Criteria | ⚡ Direct Mode (In-Place) | 📐 Planned Mode (SpecDelta) |
 | :--- | :--- | :--- |
-| **Typical Tasks** | Bug fixes, localized refactors, adding a helper/flag within an existing container, doc/test updates, UI polish. | New/removed containers (`CNT-*`) or components (`CMP-*`), breaking contract (`CTR-*`) changes, cross-domain features, new policies (`POL-*`). |
-| **Blast Radius** | Confined to 1 existing container/component (`eidos index blast-radius`); no breaking contract changes. | Spans multiple containers/domains or alters public interfaces/schemas. |
-| **Spec Mechanism** | Update `.adoc` specs in `eidos/` on structural changes (new/renamed/removed public symbols, files, `INV-*`, or `DEC-*`; skip on body-only fixes). | Create a SpecDelta (`eidos delta create`), implement code + spec changes, verify (`eidos delta verify`), and reconcile (`eidos delta apply`). |
-| **Verification** | `eidos drift --uncommitted --json` | `eidos delta verify <ID>`, `eidos delta apply <ID>`, `eidos drift --uncommitted --json` |
-
----
+| **Scope** | Localized fixes, internal helpers/flags within 1 container, doc/test/UI polish. | New/removed `CNT-*`/`CMP-*`, breaking `CTR-*` changes, cross-domain features, new `POL-*`. |
+| **Mechanism** | Update `.adoc` specs on structural changes (skip body-only fixes). | `eidos delta create` -> implement -> `eidos delta verify` -> `eidos delta apply`. |
+| **Gate** | `eidos drift --uncommitted --json` | `eidos delta verify <ID>`, `eidos delta apply <ID>`, `eidos drift --uncommitted --json` |
 
 ## 4. Step 3: Execute the Selected Workflow
 
-### Workflow A: Direct Mode Execution (`eidos drift`)
+### Workflow A: Direct Mode (`eidos drift`)
 
-1. **Slice Context & Locate Symbols**: Run `eidos context -f "<touched_file_or_glob>" --json` (plus `find-symbol` / `search` as needed) to resolve owning `CNT-*`/`CMP-*` and `INV-*`.
-2. **Implement Code & Tests**: Modify source code, update or add tests preserving `INV-*` references, and run targeted tests from `eidos index affected-tests`.
-3. **Co-Evolve Living Specs on Structural Changes** (skip on body-only fixes with no public symbol, file, contract, `INV-*`, or `DEC-*` change; see [references/spec.md](references/spec.md) or `eidos spec schema <type> [--json]`):
-   * **New internal module or file**: Update `source_path` in the owning `CNT-*` / `CMP-*` spec (or scaffold via `eidos spec create component <ID> --title "..."`).
-   * **New package/contract boundary export** (`__init__.py`, `index.ts`, `mod.rs`, `lib.rs`, `__all__`, or `specification_file`): Anchor the export or route in the owning/neighbor spec (`CNT-*`, `CMP-*`, `CTR-*`, or `CAP-*`).
-   * **Removed or renamed public symbol**: Remove or rename backticked symbol references in the owning `CNT-*`, `CMP-*` (`== Public Surface`), or `CTR-*` spec body (`stale_removed_symbol`).
-   * **Module-internal helper function**: Covered by a substantive update to the owning `CNT-*` / `CMP-*` spec—never pollute C4 specs with helper names (`trivially_covered_files`).
-   * **New invariant or design trade-off**: Add `INV-*` (`test_binding: file::func`) to `CAP-*` (`technical.invariants`) or top-level `invariants:` (`POL-*`/`CNT-*`/`CMP-*`), or add `DEC-*` under `decisions:`.
-   * **Domain vocabulary, persona, policy, or UI/design change**: Co-evolve bound `DOM-*` (`ubiquitous_language`), `PER-*`, `POL-*`, or `design/*` (`DS-*`, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`, `tokens.json`) specs surfaced by `eidos context`.
-4. **Verify Zero Drift**: Run `eidos drift --uncommitted --json` (`--strict` also requires 1-hop spec or bound test co-evolution on body-only edits).
+1. **Slice Context Once per Task/Subsystem**: Batch `eidos context -f a,b --json` (or `-c <ID>`) to resolve owning specs and `INV-*`; route symbol/literal searches per §2.1.
+2. **Implement Code & Tests**: Update code and tests preserving `INV-*` references; run obvious 1:1 tests (using `eidos index affected-tests` for fast inner-loop feedback in large suites, plus full-suite/coverage runs when required).
+3. **Co-Evolve Specs on Structural Changes** (skip body-only fixes; see [references/spec.md](references/spec.md) or `eidos spec schema <type> [--json]`):
+   * **New file/module**: Update `source_path` on owning `CNT-*`/`CMP-*` (or `eidos spec create component <ID> --title "..."`).
+   * **Boundary export / contract change**: Anchor public exports (`__init__.py`, `index.ts`, `mod.rs`, `lib.rs`, `__all__`, `specification_file`) in owning `CNT-*`/`CMP-*`/`CTR-*`/`CAP-*`.
+   * **Removed/renamed public symbol**: Update backticked symbols in `== Public Surface` / `CTR-*` (`stale_removed_symbol`).
+   * **Internal helpers**: Cover via substantive owning-spec updates—never list private helpers in `== Public Surface` (`trivially_covered_files`).
+   * **Invariants, decisions, or UX/domain shifts**: Add `INV-*` (`test_binding: file::func`) to `CAP-*` (`technical.invariants`) or `POL-*`/`CNT-*`/`CMP-*` (`invariants:`), record trade-offs in `decisions:`, and co-evolve affected `DOM-*`, `PER-*`, `POL-*`, or `design/*` specs.
+4. **Verify**: Run `eidos drift --uncommitted --json` (`--strict` also requires 1-hop spec or test co-evolution on body-only edits).
 
-### Workflow B: Planned Mode Execution (Read `references/plan.md`)
+### Workflow B: Planned Mode (Read `references/plan.md`)
 
-When introducing/removing containers or components, making breaking contract changes, or spanning domains, read [references/plan.md](references/plan.md):
-
-1. **Discover Scope & Blast Radius**:
-   ```bash
-   eidos context -t "<feature or architectural change>" --tier deep --json
-   eidos index blast-radius <TARGET-ENTITY-ID> --depth 2 --json
-   ```
-2. **Scaffold SpecDelta** (auto-generates ID, slug, and 4-hex suffix; commands accept short prefixes like `DLT-YYYY-NNN`):
+1. **Scope & Blast Radius**: Run `eidos context -t "<change>" --tier deep --json` and `eidos index blast-radius <TARGET-ENTITY-ID> --depth 2 --json`.
+2. **Scaffold SpecDelta** (auto-generates `DLT-YYYY-NNN` ID and 4-hex suffix; pass opt-in `--slug` for a longer title slug; commands accept short `DLT-YYYY-NNN` prefixes):
    ```bash
    eidos delta create --title "..." --kind <feature|enabler|bug>
    ```
-3. **Declare Mutations, Reconcile Plan & Self-Review**: Populate `mutations:` (`operation`, `target`, `expect: { body, frontmatter }`; `eidos spec schema delta`—never `affects:`/`blast_radius:`) and `== Problem Statement` / `== Proposed Specification Changes` / `== Implementation Plan`. Slice every planned file or **quoted** glob (`eidos context -f "<path_or_glob>" --tier guardrails --json` or `-f a,b`) to declare 1-hop owners (`CMP-*`, parent `CNT-*`, `CTR-*`, `CAP-*`) + `design/*` (`SYS-*`/`ARCH-*` cover only unmapped files), annotate unchanged parent/non-structural files inline (`(covered via parent CNT-*)` / `(body-only; no spec mutation)`) to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), verify live CLI flags/paths/symlinks, and run `references/plan.md` §3's 5-Dimension Review autonomously before presenting.
-4. **Implement Code, Specs & Tests**: Apply changes across code, `eidos/`, and `tests/`.
-5. **Verify & Apply**:
-   ```bash
-   eidos delta verify <DLT-ID> --json
-   eidos delta apply <DLT-ID>
-   ```
+3. **Declare Mutations & Reconcile Plan** (full rules in [references/plan.md](references/plan.md) §2.2–§3): Populate `mutations:` (`eidos spec schema delta`), batch-slice planned files and quoted globs (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json`) to map 1-hop owners (`SYS-*`/`ARCH-*` cover unmapped files only), annotate unchanged/non-structural files inline as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` to avoid `UNMODIFIED`, pair tests with `INV-*` (`expect.frontmatter: { rule, test_binding }`), and run the 5-Dimension Review autonomously before presenting.
+4. **Implement, Verify & Apply**: Apply code, `eidos/`, and `tests/` changes, then run `eidos delta verify <DLT-ID> --json` and `eidos delta apply <DLT-ID>`.
 
----
+## 5. Step 4: Pre-Completion Gate & Adversarial Diff Review
 
-## 5. Step 4: Pre-Completion Gate & Adversarial Gap Self-Review
-
-Before finishing, complete both verification stages:
-
-### Stage 1: Deterministic Engine Gate (`eidos drift`)
+### Stage 1: Deterministic Engine Gate
 
 ```bash
 eidos drift --uncommitted --json
 ```
 
-* **`eidos drift`** runs `eidos validate` internally (v1 schemas, `x-eidos-ref`, `source_path`/`specification_file`, `import_boundaries`, `== Public Surface`, bidirectional contract parity) plus Git diff ownership, workflow mode, substantive diff, `stale_removed_symbol`, `--strict` body drift, polyglot `INV-*` `test_binding`, and advisory `affected_tests`. (Use `eidos validate eidos --json` outside Git.)
-* **If `is_clean: false` or `drift_detected: true`**: Follow `remediation_suggestions`, `boundary_violations` (remove forbidden imports/HTTP calls or adjust `ratchet_baseline` via SpecDelta), and `validation_errors` until exit `0` (`ratchet_shrink_candidates` and `affected_tests` are advisory).
+`eidos drift` runs `eidos validate` internally (v1 schemas, `x-eidos-ref`, `source_path`/`specification_file`, `import_boundaries`, `== Public Surface`, bidirectional contract parity) plus AST diff ownership, `stale_removed_symbol`, `--strict` checks, polyglot `INV-*` `test_binding`, and advisory `affected_tests`. Fix `remediation_suggestions`, `boundary_violations`, and `validation_errors` until exit `0` (use `eidos validate eidos --json` outside Git).
 
-### Stage 2: Mandatory Post-Implementation Adversarial Diff Review
+### Stage 2: Mandatory Adversarial Diff Review
 
-**Before responding**, inspect your actual diff adversarially—never rely on memory:
+Inspect `git diff -- <file>` untruncated before responding—never rely on memory. On multi-file (`>=3`) or contract/schema edits, prefer delegating this read-only audit (`git diff`, `eidos drift --uncommitted --json`, plus `eidos context --uncommitted --json` when auditing spec co-evolution) to a fresh-context subagent:
 
-```bash
-git diff -- <file>   # inspect each modified file untruncated
-```
+1. **Completeness**: Zero `TODO`s, stubs, or partial paths.
+2. **Adversarial Falsification**: Probe at least 2 assumptions:
+   * *Heuristics & preconditions*: Regex/substring misfires on comments, prose, case, or dot-paths (`.github/`, `.agents/`), or skipped preconditions.
+   * *Sibling callers & shared state*: Check `untouched_consumers` from `eidos drift` plus callers (`eidos index find-references` or `rg`) of touched helpers, schemas, or tables.
+   * *Boundaries & fallbacks*: Empty/`None`/unmatched inputs, `IN (...)` batching, inheritance, and multi-container edge cases.
+3. **Contracts & Surface (`CTR-*`, `CMP-*`)**: Sync flags, routes, schemas, `== Public Surface`, docs, and SemVer.
+4. **Invariants & Tests (`INV-*`)**: Cover new diff branches and edge cases, verify tests would fail without the fix (no vacuous `isinstance`/loose `exit_code != 0` assertions or dead monkeypatches bypassing the real call path), and bind every `INV-*` (`test_binding: file::func`).
+5. **Decisions & Layers (`DEC-*`, `DOM-*`, `PER-*`, `POL-*`, `design/*`)**: Record trade-offs in `decisions:` and co-evolve affected specs.
+6. **Team Memory (`references/memory.md`)**: Save/update non-obvious gotchas or bug root causes via `eidos memory add --from-diff` / `eidos memory update`, and reconcile `stale`/`expired` `affected_memories`.
 
-On multi-file (`>=3`) or contract/schema edits, prefer delegating this read-only audit (`git diff`, `eidos context --uncommitted --json`, `eidos drift --uncommitted --json`) to a fresh-context subagent; **otherwise audit untruncated per-file diffs directly**:
+Fix every finding, re-run tests and `eidos drift --uncommitted --json`, then report gate status (`clean`).
 
-1. **Requirements Completeness**: Verify every requirement is met with zero `TODO`s, stubs, or partial paths.
-2. **Adversarial Falsification**: Break at least 2 assumptions in your diff:
-   * *Heuristics & preconditions*: Could regex/substring checks misfire on comments, prose, case, or dot-paths (`.github/`, `.agents/`), or skip downstream preconditions?
-   * *Sibling consumers & shared state*: Inspect `untouched_consumers` from `eidos drift` plus callers/usages (`eidos index find-references`) of touched helpers, schemas, or tables.
-   * *Boundaries & fallbacks*: Check empty/`None`/unmatched inputs, `IN (...)` batching, parent↔child inheritance, and multi-container edge cases.
-3. **Contract & Public Surface (`CTR-*`, `CMP-*`)**: Sync flags, routes, schemas, `== Public Surface`, and coupled clauses (exit codes, docs, SemVer).
-4. **Invariant & Diff-Line Tests (`INV-*`)**: Verify tests cover **newly added diff branches** and edge cases, binding every `INV-*` (`test_binding: file::func`).
-5. **Decisions & Co-Evolution (`DEC-*`, `DOM-*`, `PER-*`, `POL-*`, `design/*`)**: Record trade-offs in `decisions:` and co-evolve affected domain, persona, policy, or design specs.
-6. **Team Memory (`references/memory.md`)**: Check whether any non-obvious build/test/runtime/UI/tooling gotcha or bug root cause should be saved/updated via `eidos memory add --from-diff` / `eidos memory update`, and reconcile `stale`/`expired` `affected_memories`.
+## 6. Progressive Reference Guides
 
-**Autonomous Remediation**: Fix every finding, re-run tests and `eidos drift --uncommitted --json`, then report gate status (`clean`) and verified edge cases.
-
----
-
-## 6. Living Specification Directory Layout & Progressive Reference Guides
-
-```text
-eidos/
-├── system.adoc                          # C4 Level 1 System Context (SYS-*)
-├── architecture/
-│   ├── system-architecture.adoc         # Arc42 Sections 1-12 & C4 Level 2 Topology (ARCH-*)
-│   ├── containers/                      # C4 Level 2 Containers (CNT-*)
-│   ├── components/                      # Standalone C4 Level 3 Components (CMP-*)
-│   └── contracts/                       # Interface Contracts: OpenAPI, Protobuf, GraphQL, CLI (CTR-*)
-├── domains/<domain-slug>/
-│   ├── domain.adoc                      # Bounded Context & Ubiquitous Language (DOM-*)
-│   └── capabilities/                    # Functional Capabilities, JTBD & Invariants (CAP-*)
-├── design/                              # Optional Multi-Design Systems & Client UX
-│   ├── systems/<slug>/                  # Design Systems (DS-*), tokens.json & UI Components (UIC-*)
-│   ├── clients/<app>/                   # Client Apps (CLT-*) & Screen State Machines (SCR-*)
-│   └── flows/                           # User Interaction Flows (FLOW-*)
-├── personas/                            # Actor Personas (PER-*)
-├── policies/                            # System-wide Governance & NFR Policies (POL-*)
-├── memory/                              # Shared Team Operational Memories (MEM-*)
-├── explorations/                        # Technical Spikes & Feasibility Discovery (EXP-*)
-└── deltas/                              # SpecDelta Mutations (DLT-*)
-```
-
-Read the matching reference file on demand:
-* **[references/setup.md](references/setup.md)**: Installing `eidos`, `eidos init`, `eidos/eidos.yaml` (`eidos config`), `eidos plugin`, and `eidos doctor`.
-* **[references/spec.md](references/spec.md)**: Creating/editing `.adoc` specs under `eidos/` or binding `INV-*` to tests (`eidos spec`).
-* **[references/plan.md](references/plan.md)**: Planned Mode: `EXP-*` spikes, `DLT-*` SpecDeltas (`eidos delta`), `expect:` post-conditions, and 5-Dimension reviews.
+Read on demand:
+* **[references/setup.md](references/setup.md)**: Installing `eidos`, `eidos init`, `eidos/eidos.yaml` (`eidos config`), `npx skills` / `uvx npx-skills`, and `eidos doctor`.
+* **[references/spec.md](references/spec.md)**: Creating/editing `.adoc` specs under `eidos/` (layout, frontmatter schemas, `== Public Surface`) and binding `INV-*` to tests (`eidos spec`).
+* **[references/plan.md](references/plan.md)**: Planned Mode: `EXP-*` spikes, `DLT-*` SpecDeltas (`eidos delta`), `expect:` post-conditions, `tombstone:` audits, and 5-Dimension reviews.
 * **[references/ops.md](references/ops.md)**: Greenfield/brownfield extraction (`eidos init`, `eidos spec discover`), index health/hotspots/semantic ops, and `eidos portal`.
 * **[references/memory.md](references/memory.md)**: Corrections/gotchas, reconciling stale/expired memories, and auditing/promoting team notes (`eidos memory`).

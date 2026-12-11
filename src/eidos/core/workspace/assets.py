@@ -1,4 +1,4 @@
-"""Centralized asset locator and loader for Eidos schemas and plugin reference assets."""
+"""Centralized asset locator and loader for Eidos schemas and onboarding assets."""
 
 import re
 from pathlib import Path
@@ -35,7 +35,7 @@ def get_assets_root() -> Path:
     for candidate in candidates:
         if (
             (candidate / "schemas").is_dir()
-            or (candidate / "plugin_reference").is_dir()
+            or (candidate / "onboarding").is_dir()
             or (candidate / "portal").is_dir()
             or (candidate / "mermaid").is_dir()
         ):
@@ -73,9 +73,9 @@ def get_config_schema_path() -> Path:
     return get_assets_path("schemas/config/eidos-config.v1.schema.yaml")
 
 
-def get_plugin_reference_dir() -> Path:
-    """Return the directory containing the canonical Eidos Agent Skills reference."""
-    return get_assets_path("plugin_reference")
+def get_onboarding_assets_dir() -> Path:
+    """Return the directory containing bundled Eidos onboarding assets (VERSION and agents-md.md)."""
+    return get_assets_path("onboarding")
 
 
 def get_mermaid_bundle_path() -> Path:

@@ -454,7 +454,12 @@ class AuditEngine:
                         or Path(raw_target).is_absolute()
                         or (len(raw_target) >= 2 and raw_target[1] == ":")
                     )
-                    clean_p, _escaped = normalize_repo_rel_path(raw_target)
+                    if ".." in raw_target.split("/"):
+                        clean_p = re.sub(r"/{2,}", "/", raw_target)
+                        while clean_p.startswith("./"):
+                            clean_p = clean_p[2:]
+                    else:
+                        clean_p, _escaped = normalize_repo_rel_path(raw_target)
                     resolved_repo_root = _safe_resolve_or_none(self.repo_root)
                     resolved_eidos_dir = _safe_resolve_or_none(self.eidos_dir)
                     eidos_prefix = self._eidos_rel_prefix()
@@ -516,7 +521,13 @@ class AuditEngine:
                                 or ""
                             )
                     elif not is_abs_target and clean_no_prefix and not clean_no_prefix.startswith(".."):
-                        token_p = clean_no_prefix
+                        norm_tok, esc_tok = normalize_repo_rel_path(
+                            clean_no_prefix,
+                            repo_root=resolved_eidos_dir,
+                            reject_escaping_symlinks=(resolved_eidos_dir is not None),
+                        )
+                        if not esc_tok and norm_tok:
+                            token_p = norm_tok
                     if token_p:
                         search_tokens.add(token_p)
 

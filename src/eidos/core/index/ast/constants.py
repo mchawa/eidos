@@ -107,8 +107,7 @@ def extract_polyglot_constants_and_types(
             if lk in ("pattern_list", "tuple_pattern", "list_pattern"):
                 names: list[str] = []
                 for ch in lhs_node.children():
-                    if ch.kind() == "identifier":
-                        names.append(ch.text().strip())
+                    names.extend(_collect_py_assign_targets(ch))
                 return names
             return []
 
@@ -225,6 +224,14 @@ def extract_polyglot_constants_and_types(
             if args is not None:
                 for sym_lit in args.find_all(kind="simple_symbol"):
                     private_rb_consts.add((parent_scope, sym_lit.text().lstrip(":").strip()))
+                for delim_sym in args.find_all(kind="delimited_symbol"):
+                    sc = "".join(c.text() for c in delim_sym.children() if c.kind() == "string_content").strip()
+                    if sc:
+                        private_rb_consts.add((parent_scope, sc))
+                for bare_sym in args.find_all(kind="bare_symbol"):
+                    bs = bare_sym.text().strip()
+                    if bs:
+                        private_rb_consts.add((parent_scope, bs))
                 for str_lit in args.find_all(kind="string"):
                     sc = "".join(c.text() for c in str_lit.children() if c.kind() == "string_content").strip()
                     if sc:
@@ -314,11 +321,32 @@ def extract_polyglot_constants_and_types(
                 continue
             if not any(c.kind() == "value_binding_pattern" and c.text().strip() == "let" for c in prop.children()):
                 continue
-            sig = _compact_variable_signature(prop.text().strip())
-            for ch in prop.children():
-                if ch.kind() == "pattern":
+            prop_kids = list(prop.children())
+            patterns = [c for c in prop_kids if c.kind() == "pattern"]
+            if len(patterns) <= 1:
+                sig = _compact_variable_signature(prop.text().strip())
+                for ch in patterns:
                     for pname in _swift_pattern_names(ch):
                         _append_sym(pname, "constant", prop, sig)
+            else:
+                mods_prefix = " ".join(
+                    c.text().strip()
+                    for c in prop_kids
+                    if c.kind() in ("modifiers", "value_binding_pattern") and c.text().strip()
+                )
+                for idx_k, ch in enumerate(prop_kids):
+                    if ch.kind() != "pattern":
+                        continue
+                    type_part = ""
+                    for nxt in prop_kids[idx_k + 1 :]:
+                        if nxt.kind() == "pattern":
+                            break
+                        if nxt.kind() == "type_annotation":
+                            type_part = nxt.text().strip()
+                            break
+                    part_sig = _compact_variable_signature(f"{mods_prefix} {ch.text().strip()}{type_part}".strip())
+                    for pname in _swift_pattern_names(ch):
+                        _append_sym(pname, "constant", prop, part_sig)
         for ta in node.find_all(kind="typealias_declaration"):
             if _is_nested_inside(ta, forbidden):
                 continue

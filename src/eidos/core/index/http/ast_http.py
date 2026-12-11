@@ -77,7 +77,7 @@ _eval_url_expr = _eval_url_expr
 _join_http_paths = _join_http_paths
 
 _TS_HTTP_ENDPOINT_HINT_RE = re.compile(
-    r"@(?:Controller|Get|Post|Put|Patch|Delete|Options|Head)\b|\.(?:get|post|put|patch|delete|options|head)\s*[<(]"
+    r"@(?:[A-Za-z_$][\w$]*\.)*(?:Controller|Get|Post|Put|Patch|Delete|Options|Head)\b|\.(?:get|post|put|patch|delete|options|head)\s*[<(]"
 )
 _TS_HTTP_REQUEST_HINT_RE = re.compile(r"\b(?:fetch|EventSource|axios|ky|http|httpClient)\b")
 _GO_HANDLE_VERB_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(.+)$")

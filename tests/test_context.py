@@ -126,7 +126,7 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     assert "ast_http" in http_sl.to_markdown()
 
     # DLT-2026-129 / DLT-2026-189: deterministic --file glob slicing across existing files, planned paths, and unmatched globs
-    skill_glob_sl = get_context_slice(files=["./assets/plugin_reference/skills/eidos/**/*.md"], tier="guardrails")
+    skill_glob_sl = get_context_slice(files=["./skills/eidos/**/*.md"], tier="guardrails")
     assert any(c["id"] == "CNT-EIDOS-PLUGIN" for c in skill_glob_sl.components)
     assert any(i["id"] == "INV-PLUGIN-SKILL-DELTA-RECONCILIATION" for i in skill_glob_sl.invariants)
 
@@ -192,7 +192,7 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     monkeypatch.chdir(repo_root / "src" / "eidos" / "cli")
     res_sub_repo_glob = runner.invoke(
         app,
-        ["context", "-f", "assets/plugin_reference/skills/*/SKILL.md,src/eidos/cli/main.py", "--no-semantic", "--json"],
+        ["context", "-f", "skills/*/SKILL.md,src/eidos/cli/main.py", "--no-semantic", "--json"],
     )
     assert res_sub_repo_glob.exit_code == 0
     sub_repo_ids = {c["id"] for c in orjson.loads(res_sub_repo_glob.output)["components"]}
@@ -218,9 +218,7 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     assert res_outside.exit_code == 0
     assert orjson.loads(res_outside.output)["components"] == []
 
-    res_abs_glob = runner.invoke(
-        app, ["context", "-f", f"{repo_root}/assets/plugin_reference/skills/*/SKILL.md", "--no-semantic", "--json"]
-    )
+    res_abs_glob = runner.invoke(app, ["context", "-f", f"{repo_root}/skills/*/SKILL.md", "--no-semantic", "--json"])
     assert res_abs_glob.exit_code == 0
     assert any(c["id"] == "CNT-EIDOS-PLUGIN" for c in orjson.loads(res_abs_glob.output)["components"])
 
@@ -678,7 +676,7 @@ def test_inv_context_token_compression():
     # 6. DEC-*-heavy primary container (CNT-EIDOS-PLUGIN) compacts tail DEC-* narratives in Stage 1a before
     #    evicting 1-hop capability invariants, retaining both compact DEC-* summaries and skill invariants
     for tier, max_budget in TIER_TOKEN_BUDGETS.items():
-        plugin_sl = get_context_slice(files=["assets/plugin_reference/skills/eidos/**/*.md"], tier=tier)
+        plugin_sl = get_context_slice(files=["skills/eidos/**/*.md"], tier=tier)
         md_out = plugin_sl.to_markdown()
         js_out = plugin_sl.to_json()
         assert plugin_sl.token_estimate <= max_budget, (

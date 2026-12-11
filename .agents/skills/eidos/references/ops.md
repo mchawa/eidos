@@ -67,13 +67,14 @@ When introducing Eidos into an **existing codebase**, never invent speculative a
 # Inspect index health, AST telemetry, entity/edge counts, co-change stats, and dirty status
 eidos index status --json
 
-# Governance health scorecard: ownership, invariants, ratchet debt, advisory hotspots & shadow boundary violations
+# Governance health scorecard & Git-history retrieval evaluation (Recall@K, MRR, Hit@Budget)
 eidos index health --json
+eidos index eval --json              # add --compare-semantic when embeddings are ready
 
 # Force-rebuild FTS5 + AST graph (preserves cached spec_embeddings)
 eidos index sync --force
 
-# Optional: local Harrier ONNX embeddings (requires pip install "eidos-ai[semantic]")
+# Optional: local Harrier ONNX embeddings (requires uv tool install --python 3.14 "eidos-ai[semantic]")
 eidos index semantic status --json
 eidos index semantic setup --model quantized
 eidos index semantic sync

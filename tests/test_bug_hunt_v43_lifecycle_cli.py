@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -40,9 +39,7 @@ from eidos.core.workspace.config import (
     load_repo_config,
     validate_config_file,
 )
-from eidos.plugin.installer import install_plugin, uninstall_plugin
 from eidos.plugin.managed_block import BlockStatus, remove_managed_block, upsert_managed_block
-from eidos.plugin.version import _collect_diverged_or_skipped_skills, check_plugin_version_status
 
 runner = CliRunner()
 
@@ -898,16 +895,16 @@ def test_bugs_08_09_config_symlinked_repo_root_and_uncollapsed_dotdot(tmp_path: 
 
 
 # ---------------------------------------------------------------------------
-# Bug 10: plugin_commands refuses symlinked & looping project_dir before loading config
+# Bug 10: doctor refuses symlinked & looping --path before loading config
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink test")
-def test_bug_10_plugin_cli_rejects_symlinked_and_looping_project_dir_before_config(tmp_path: Path) -> None:
-    """Bug 10: plugin install/update rejects symlinked or ELOOP project_dir before loading external eidos.yaml."""
+def test_bug_10_doctor_cli_rejects_symlinked_and_looping_project_dir_before_config(tmp_path: Path) -> None:
+    """Bug 10: doctor rejects symlinked or ELOOP project_dir before loading external eidos.yaml."""
     outside = tmp_path / "outside_plugin_proj"
     (outside / "eidos").mkdir(parents=True)
-    # Invalid YAML inside outside project: if _load_plugin_repo_config dereferenced sym_proj, it would surface YAML error instead of symlink refusal!
+    # Invalid YAML inside outside project: if config loader dereferenced sym_proj, it would surface YAML error instead of symlink refusal!
     (outside / "eidos" / CONFIG_FILENAME).write_text("version: [broken_external_yaml\n", encoding="utf-8")
 
     sym_proj = tmp_path / "sym_proj"
@@ -917,12 +914,10 @@ def test_bug_10_plugin_cli_rejects_symlinked_and_looping_project_dir_before_conf
     loop_proj.symlink_to(loop_proj)
 
     for cmd in (
-        ["plugin", "install", "--project-dir", str(sym_proj)],
-        ["plugin", "install", "cursor", "--project-dir", str(sym_proj)],
-        ["plugin", "update", "--project-dir", str(sym_proj)],
-        ["plugin", "update", "cursor", "--project-dir", str(sym_proj)],
-        ["plugin", "install", "cursor", "--project-dir", str(loop_proj)],
-        ["plugin", "update", "cursor", "--project-dir", str(loop_proj)],
+        ["doctor", "--path", str(sym_proj)],
+        ["doctor", "--path", str(sym_proj), "--json"],
+        ["doctor", "--path", str(loop_proj)],
+        ["doctor", "--path", str(loop_proj), "--json"],
     ):
         res = runner.invoke(app, cmd)
         assert res.exit_code == 1, f"Expected exit 1 for {cmd}: {res.output}"
@@ -930,41 +925,6 @@ def test_bug_10_plugin_cli_rejects_symlinked_and_looping_project_dir_before_conf
         assert "symlink" in res.output.lower()
         assert "broken_external_yaml" not in res.output
         assert "Invalid YAML" not in res.output
-
-    assert not (outside / ".agents").exists()
-
-
-# ---------------------------------------------------------------------------
-# Bug 11: plugin/version.py refuses symlinked skill subdirectories
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink test")
-def test_bug_11_plugin_version_flags_symlinked_skill_subdirectories(tmp_path: Path) -> None:
-    """Bug 11: _collect_diverged_or_skipped_skills flags symlinked skill subdirs (e.g. references/) without hashing external files."""
-    ws = tmp_path / "plugin_ver_ws"
-    ws.mkdir()
-    install_plugin("cursor", project_dir=ws, allow_external_cli=False)
-    assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
-
-    # Replace references/ with a symlink to an external directory containing byte-identical files
-    refs_dir = ws / ".agents" / "skills" / "eidos" / "references"
-    outside_refs = tmp_path / "outside_refs"
-    shutil.copytree(refs_dir, outside_refs)
-    shutil.rmtree(refs_dir)
-    refs_dir.symlink_to(outside_refs)
-
-    diverged = _collect_diverged_or_skipped_skills(ws, check_disk=True)
-    assert any(p.startswith(".agents/skills/eidos/references/") for p in diverged)
-    status_info = check_plugin_version_status(project_dir=ws)
-    assert status_info["status"] == "modified"
-    assert any(p.startswith(".agents/skills/eidos/references/") for p in status_info["skipped_files"])
-
-    # Also handle symlink loop inside references/ cleanly without crashing
-    refs_dir.unlink()
-    refs_dir.symlink_to(refs_dir)
-    loop_diverged = _collect_diverged_or_skipped_skills(ws, check_disk=True)
-    assert any(p.startswith(".agents/skills/eidos/references/") for p in loop_diverged)
 
 
 # ---------------------------------------------------------------------------
@@ -1017,23 +977,6 @@ def test_bug_56_remove_managed_block_absent_target_is_unchanged_noop(tmp_path: P
     )
     assert res_clean_absent.status is BlockStatus.UNCHANGED
     assert clean_md.read_bytes() == v1_bytes
-
-    # 3. End-to-end uninstall_plugin: cursor installed + hand-edited AGENTS.md -> uninstalling absent claude succeeds as no-op
-    ws = tmp_path / "uninst_absent_ws"
-    ws.mkdir()
-    install_plugin("cursor", project_dir=ws, allow_external_cli=False)
-    ws_agents = ws / "AGENTS.md"
-    ws_edited = ws_agents.read_text(encoding="utf-8").replace(
-        "Eidos Living Specifications", "Hand-Edited Specifications"
-    )
-    ws_agents.write_text(ws_edited, encoding="utf-8")
-
-    uninst_res = uninstall_plugin("claude", project_dir=ws, allow_external_cli=False)
-    assert len(uninst_res) == 1
-    assert uninst_res[0].success is True
-    assert uninst_res[0].removed is False
-    assert ws_agents.read_text(encoding="utf-8") == ws_edited
-    assert (ws / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
 
 
 # ---------------------------------------------------------------------------

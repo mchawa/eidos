@@ -135,14 +135,14 @@ Eidos is distributed as a monorepo consisting of the following primary Level 2 c
 | `CNT-EIDOS-CLI` | Eidos Command-Line Interface | Tier 1: Presentation & Interface | CLI Application | `src/eidos/cli`
 | `CNT-EIDOS-PORTAL` | Eidos Living Web Portal & Static Generator | Tier 1: Presentation & Interface | Web Application | `src/eidos/portal`, `assets/portal`
 | `CNT-EIDOS-DOCS` | Eidos User Documentation System | Tier 1: Presentation & Interface | Web Application | `docs`
-| `CNT-EIDOS-PLUGIN` | Eidos Agent Plugin & Extension Manager | Tier 2: Extensibility & Agent Integration | Library | `src/eidos/plugin`, `assets/plugin_reference`
+| `CNT-EIDOS-PLUGIN` | Eidos Agent Plugin & Extension Manager | Tier 2: Extensibility & Agent Integration | Library | `src/eidos/plugin`, `assets/onboarding`
 | `CNT-EIDOS-CORE` | Eidos Living Spec & Design Core Engine | Tier 3: Core Domain & Spec Engine | Library | `src/eidos/core`, `assets/schemas`, `assets/mermaid`
 | `CNT-EIDOS-VCS` | Eidos Git Drift & Lifecycle Engine | Tier 3: Core Domain & Spec Engine | Library | `src/eidos/vcs`
 | `CNT-EIDOS-INDEX` | Eidos Architectural Knowledge Graph & Retrieval Index | Tier 4: Knowledge Graph & Persistence | Library | `src/eidos/core/index`
 |===
 
 The C4 Level 2 Container Diagram explicitly renders the inter-container dependency connections:
-* `CNT-EIDOS-CLI` invokes Core Engine commands (`CNT-EIDOS-CORE`), runs drift detection (`CNT-EIDOS-VCS`), queries the knowledge index (`CNT-EIDOS-INDEX`), validates plugins (`CNT-EIDOS-PLUGIN`), and hosts/builds the Living Portal (`CNT-EIDOS-PORTAL`).
+* `CNT-EIDOS-CLI` invokes Core Engine commands (`CNT-EIDOS-CORE`), runs drift detection (`CNT-EIDOS-VCS`), queries the knowledge index (`CNT-EIDOS-INDEX`), runs root `AGENTS.md` onboarding and skill skew diagnostics (`CNT-EIDOS-PLUGIN`), and hosts/builds the Living Portal (`CNT-EIDOS-PORTAL`).
 * `CNT-EIDOS-VCS` inspects Git diffs, AST symbols, and 1-hop graph neighborhoods via `CNT-EIDOS-CORE` and `CNT-EIDOS-INDEX`.
 * `CNT-EIDOS-PORTAL` validates and synthesizes living specifications (`CNT-EIDOS-CORE`) and retrieves graph metrics (`CNT-EIDOS-INDEX`).
 * `CNT-EIDOS-DOCS` embeds and links the Living Portal (`CTR-EIDOS-PORTAL`).
@@ -161,7 +161,7 @@ Container manifests interactively explorable in the Living Web Portal's Hierarch
 * link:containers/core.adoc[`CNT-EIDOS-CORE` Container Specification (`CMP-SPEC-PARSER`, `CMP-SPEC-VALIDATOR`, `CMP-CONTRACT-PARITY-VALIDATOR`, `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, ...)]
 * link:containers/vcs.adoc[`CNT-EIDOS-VCS` Container Specification (`CMP-DRIFT-DETECTOR`, `CMP-GIT-DIFF-INSPECTOR`, `CMP-INVARIANT-TRACEABILITY-VERIFIER`)]
 * link:containers/cli.adoc[`CNT-EIDOS-CLI` Container Specification (`CMP-CLI-APP`, `CMP-CLI-SPEC-COMMANDS`, ...)]
-* link:containers/plugin.adoc[`CNT-EIDOS-PLUGIN` Container Specification (`CMP-PLUGIN-INSTALLER`, `CMP-PLUGIN-VALIDATOR`)]
+* link:containers/plugin.adoc[`CNT-EIDOS-PLUGIN` Container Specification (`CMP-AGENT-ONBOARDING`)]
 * link:containers/portal.adoc[`CNT-EIDOS-PORTAL` Container Specification (`CMP-PORTAL-SERVER`, `CMP-PORTAL-GENERATOR`, ...)]
 * link:containers/index.adoc[`CNT-EIDOS-INDEX` Container Specification (`CMP-GRAPH-STORAGE`, `CMP-FTS-QUERY-ENGINE`, `CMP-GRAPH-TRAVERSAL-ENGINE`, `CMP-HTTP-TOPOLOGY-LINKER`, `CMP-AST-DIFF-CLASSIFIER`, ...)]
 * link:containers/docs.adoc[`CNT-EIDOS-DOCS` Container Specification (CMP-DOCS-GETTING-STARTED, CMP-DOCS-USER-GUIDES, ...)]

@@ -26,8 +26,8 @@ from eidos.core.workspace.project import (
     is_generated_or_vendored,
     resolve_spec_and_repo_roots,
 )
-from eidos.plugin.installer import PluginInstallTarget, install_plugin, uninstall_plugin
-from eidos.plugin.version import check_plugin_version_status
+from eidos.plugin.agents_md import project_agents_md_block, refresh_agents_md_subprojects, resolve_plugin_root
+from eidos.plugin.version import check_plugin_version_status, get_bundled_plugin_version
 from eidos.vcs.diff import batch_read_git_blobs, get_git_diff_files
 from eidos.vcs.drift import detect_drift
 
@@ -268,9 +268,14 @@ def test_monorepo_subproject_eidos_isolation(tmp_path: Path, monkeypatch) -> Non
     assert find_repo_root(api_root / "src") == api_root.resolve()
 
     # 8. Shared Git-root Agent Skills & AGENTS.md placement when invoked from a sub-project
-    install_results = install_plugin(PluginInstallTarget.ANTIGRAVITY, project_dir=api_root)
-    assert all(r.success for r in install_results)
-    assert (git_root / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
+    assert resolve_plugin_root(api_root) == git_root.resolve()
+    project_agents_md_block(resolve_plugin_root(api_root), force=True)
+    skill_md = git_root / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True, exist_ok=True)
+    skill_md.write_text(
+        f'---\nname: eidos\ndescription: Eidos\nmetadata:\n  version: "{get_bundled_plugin_version()}"\n---\n# Eidos\n',
+        encoding="utf-8",
+    )
     assert (git_root / "AGENTS.md").is_file()
     assert not (api_root / ".agents").exists()
     assert not (api_root / "AGENTS.md").exists()
@@ -278,10 +283,10 @@ def test_monorepo_subproject_eidos_isolation(tmp_path: Path, monkeypatch) -> Non
     plugin_status = check_plugin_version_status(project_dir=billing_root)
     assert plugin_status["status"] == "up_to_date"
 
-    uninstall_results = uninstall_plugin(PluginInstallTarget.ANTIGRAVITY, project_dir=billing_root)
-    assert all(r.success for r in uninstall_results)
-    assert not (git_root / "skills-lock.json").exists()
-    assert not (git_root / ".agents" / "skills" / "eidos").exists()
+    import shutil
+
+    shutil.rmtree(git_root / ".agents")
+    (git_root / "AGENTS.md").unlink()
 
     # 9. Initializing a root eidos/ project at <git_root> later succeeds without --force despite .cache & .gitignore
     root_init_ok, root_init_msg, _ = init_repository(git_root, title="Monorepo Root Architecture")
@@ -418,21 +423,12 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert res_global_disc.exit_code == 0, res_global_disc.stdout
     assert str(api_root.resolve()) in res_global_disc.stdout
 
-    res_global_plug_inst = runner.invoke(app, ["-p", "packages/api/eidos", "plugin", "install", "antigravity"])
-    assert res_global_plug_inst.exit_code == 0, res_global_plug_inst.stdout
-    assert (git_root / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert not (api_eidos / ".agents").exists()
-    res_global_plug_ver = runner.invoke(app, ["-p", "packages/api/eidos", "plugin", "version"])
-    assert res_global_plug_ver.exit_code == 0, res_global_plug_ver.stdout
-    res_global_plug_upd = runner.invoke(app, ["-p", "packages/api/eidos", "plugin", "update", "antigravity"])
-    assert res_global_plug_upd.exit_code == 0, res_global_plug_upd.stdout
-    res_global_plug_uninst = runner.invoke(app, ["-p", "packages/api/eidos", "plugin", "uninstall", "antigravity"])
-    assert res_global_plug_uninst.exit_code == 0, res_global_plug_uninst.stdout
-    assert not (git_root / "skills-lock.json").exists()
-    assert not (git_root / ".agents" / "skills" / "eidos").exists()
+    res_global_doc = runner.invoke(app, ["-p", "packages/api/eidos", "doctor", "--json"])
+    assert res_global_doc.exit_code == 0, res_global_doc.stdout
+    assert orjson.loads(res_global_doc.stdout)["checks"]["agent_plugin"]["status"] == "not_installed"
 
     res_global_init = runner.invoke(
-        app, ["-p", str(git_root / "packages" / "global_init"), "init", "--title", "Global"]
+        app, ["-p", str(git_root / "packages" / "global_init"), "init", "--title", "Global", "--no-agents-md"]
     )
     assert res_global_init.exit_code == 0, res_global_init.stdout
     assert (git_root / "packages" / "global_init" / "eidos" / "system.adoc").is_file()
@@ -705,12 +701,8 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
 
     # Verify bundled AGENTS.md block and master eidos skill carry monorepo sub-project scoping guidance
     repo_root = Path(__file__).resolve().parent.parent
-    assert "-p <subproject>/eidos" in (repo_root / "assets/plugin_reference/agents-md/block.md").read_text(
-        encoding="utf-8"
-    )
-    assert "-p <subproject>/eidos" in (repo_root / "assets/plugin_reference/skills/eidos/SKILL.md").read_text(
-        encoding="utf-8"
-    )
+    assert "-p <subproject>/eidos" in (repo_root / "assets/onboarding/agents-md.md").read_text(encoding="utf-8")
+    assert "-p <subproject>/eidos" in (repo_root / "skills/eidos/SKILL.md").read_text(encoding="utf-8")
 
     # === Regression checks from adversarial review ===
     # 1. `eidos index blast-radius` with explicit `-p` from monorepo root strips sub-project prefix,
@@ -732,10 +724,10 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert res_spec_no_ext.exit_code == 0, res_spec_no_ext.stdout
     assert "CMP-API-SERVICE" in res_spec_no_ext.stdout
 
-    # 3. Zero-config AGENTS.md sub-project auto-listing on plugin install + auto-refresh on `eidos init <subproject>`
+    # 3. Zero-config AGENTS.md sub-project auto-listing on root projection + auto-refresh on `eidos init <subproject>`
     _git(git_root, "add", ".")
     _git(git_root, "commit", "-m", "Commit reconciled api changes")
-    install_plugin(PluginInstallTarget.ANTIGRAVITY, project_dir=git_root, force=True)
+    project_agents_md_block(git_root, force=True)
     agents_md_text = (git_root / "AGENTS.md").read_text(encoding="utf-8")
     assert "Sub-projects:" in agents_md_text
     assert "`eidos`" in agents_md_text
@@ -744,7 +736,7 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
 
     res_init_sub = runner.invoke(app, ["init", "packages/payments", "--title", "Payments Service"])
     assert res_init_sub.exit_code == 0, res_init_sub.stdout
-    assert "Refreshed monorepo sub-project list in root AGENTS.md" in res_init_sub.stdout
+    assert "Refreshed Eidos managed block" in res_init_sub.stdout
     agents_md_after = (git_root / "AGENTS.md").read_text(encoding="utf-8")
     assert "`packages/payments/eidos`" in agents_md_after
 
@@ -761,7 +753,6 @@ def test_monorepo_cli_branch_coverage_and_edge_cases(tmp_path: Path, monkeypatch
         resolve_git_diff_workspace_eidos_dirs,
         resolve_uncommitted_workspace_eidos_dirs,
     )
-    from eidos.plugin.installer import refresh_agents_md_subprojects
 
     # Pure helper edge cases in _shared.py
     assert _strip_glob_prefix("packages/api/src/**/*.py") == "packages/api/src"
@@ -970,7 +961,7 @@ def test_monorepo_cli_branch_coverage_and_edge_cases(tmp_path: Path, monkeypatch
     assert format_rel_eidos_paths([tmp_path / "outside" / "eidos"], git_root)[0].endswith("outside/eidos")
 
     # Hand-edited AGENTS.md managed block is NOT clobbered by refresh_agents_md_subprojects (force=False)
-    install_plugin(PluginInstallTarget.ANTIGRAVITY, project_dir=git_root, force=True)
+    project_agents_md_block(git_root, force=True)
     agents_md = git_root / "AGENTS.md"
     agents_md.write_text(
         agents_md.read_text(encoding="utf-8").replace("Living specs", "Custom user edit"), encoding="utf-8"

@@ -391,13 +391,15 @@ def extract_php_symbols(file_path: str, content: str) -> list[CodeSymbol]:
                         mtok = _php_tokens(member)
                         if mtok:
                             members.append(mtok)
-                    elif member.kind() == "method_declaration":
+                    elif member.kind() == "method_declaration" and _php_name(member).lower() == "__construct":
                         # Public/protected promoted properties on a private constructor remain part of the type surface.
-                        for param in member.find_all(kind="property_promotion_parameter"):
-                            if _php_visibility(param) != "private":
-                                ptok = _php_tokens(param)
-                                if ptok:
-                                    members.append(ptok)
+                        params_node = member.field("parameters")
+                        if params_node is not None:
+                            for param in params_node.find_all(kind="property_promotion_parameter"):
+                                if _php_visibility(param) != "private":
+                                    ptok = _php_tokens(param)
+                                    if ptok:
+                                        members.append(ptok)
             signature = f"{header} {{ {' ; '.join(members)} }}"
             is_public = True
         elif kind == "function_definition":
@@ -828,7 +830,7 @@ def extract_php_test_spans(content: str) -> list[tuple[str, int, int, str]]:
             stmt = stmt.parent()
         doc = _php_doc(stmt)
         span_text = f"{doc}\n{stmt.text()}" if doc else stmt.text()
-        candidates.append((canonical, {title}, call, span_text, not disabled))
+        candidates.append((canonical, {title}, stmt, span_text, not disabled))
 
     # Count every canonical name and alias across ALL candidates (including disabled ones) so duplicates cannot collide.
     counts: dict[str, int] = {}
@@ -928,7 +930,7 @@ def extract_php_references(
             return refs
     for node in root.find_all(kind="object_creation_expression"):
         for ch in node.children():
-            if ch.kind() in ("name", "qualified_name"):
+            if ch.kind() in ("name", "qualified_name", "relative_name"):
                 if _add(_enclosing_caller(node), ch.text(), "instantiation", node.range().start.line + 1):
                     return refs
                 break
@@ -936,7 +938,7 @@ def extract_php_references(
         for clause in root.find_all(kind=clause_kind):
             caller = _enclosing_caller(clause)
             for ch in clause.children():
-                if ch.kind() in ("name", "qualified_name") and _add(
+                if ch.kind() in ("name", "qualified_name", "relative_name") and _add(
                     caller, ch.text(), "inheritance", ch.range().start.line + 1
                 ):
                     return refs

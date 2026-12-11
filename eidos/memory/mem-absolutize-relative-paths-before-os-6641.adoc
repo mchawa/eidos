@@ -9,7 +9,7 @@ targets:
   entities:
     - CMP-CHANGELOG-GENERATOR
     - CMP-DELTA-ENGINE
-    - CMP-PLUGIN-INSTALLER
+    - CMP-AGENT-ONBOARDING
     - CMP-REPO-CONFIG
     - CMP-MEMORY-ENGINE
     - CMP-PROJECT-RESOLVER
@@ -17,11 +17,11 @@ targets:
     - src/eidos/core/lifecycle/changelog.py
     - src/eidos/core/lifecycle/delta_engine.py
     - src/eidos/core/workspace/config.py
-    - src/eidos/plugin/installer.py
+    - src/eidos/plugin/agents_md.py
     - src/eidos/core/lifecycle/memory/format.py
     - src/eidos/core/workspace/project.py
-verified_at: "2026-12-10"
-verified_commit: befffc5a1903fdb83b90356624a542d19d34d407
+verified_at: "2026-12-11"
+verified_commit: e35862aae6c3ffc64554dea33c8e1f9f7ec3832e
 ---
 = Memory: Absolutize relative paths before OS-root tmp/var/etc symlink exemptions
 :toc: left

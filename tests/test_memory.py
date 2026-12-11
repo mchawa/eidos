@@ -949,11 +949,9 @@ def test_memory_cli_subcommands_and_nonblocking_audit(tmp_path: Path) -> None:
 
     # Skill & AGENTS.md trigger parity checks
     repo_root = Path(__file__).parent.parent
-    block_text = (repo_root / "assets/plugin_reference/agents-md/block.md").read_text(encoding="utf-8")
-    eidos_skill_text = (repo_root / "assets/plugin_reference/skills/eidos/SKILL.md").read_text(encoding="utf-8")
-    mem_skill_text = (repo_root / "assets/plugin_reference/skills/eidos/references/memory.md").read_text(
-        encoding="utf-8"
-    )
+    block_text = (repo_root / "assets/onboarding/agents-md.md").read_text(encoding="utf-8")
+    eidos_skill_text = (repo_root / "skills/eidos/SKILL.md").read_text(encoding="utf-8")
+    mem_skill_text = (repo_root / "skills/eidos/references/memory.md").read_text(encoding="utf-8")
     assert "--from-diff" in block_text and "gotcha" in block_text
     assert "affected_memories" in eidos_skill_text and "eidos memory update" in eidos_skill_text
     assert "eidos memory update" in mem_skill_text and "--from-diff" in mem_skill_text

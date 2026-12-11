@@ -58,9 +58,6 @@ def test_documentation_and_schemas_in_sync():
         "portal",
         "portal serve",
         "portal build",
-        "plugin",
-        "plugin install",
-        "plugin uninstall",
     ]
     for cmd in expected_commands:
         assert f"eidos {cmd}" in cli_doc_text, f"Command 'eidos {cmd}' is not documented in {cli_doc_path}"
@@ -105,7 +102,7 @@ def test_documentation_and_schemas_in_sync():
     agent_plugin_doc = repo_root / "docs/guides/agent-plugin.md"
     assert agent_plugin_doc.exists(), "agent-plugin.md guide missing"
     agent_plugin_text = agent_plugin_doc.read_text(encoding="utf-8")
-    skills_dir = repo_root / "assets/plugin_reference/skills"
+    skills_dir = repo_root / "skills"
     bundled_skills = [d.name for d in skills_dir.iterdir() if d.is_dir()]
     assert bundled_skills == ["eidos"], f"Expected single unified 'eidos' skill, found {bundled_skills}"
     assert "`eidos`" in agent_plugin_text, f"Skill 'eidos' missing in {agent_plugin_doc}"
@@ -116,24 +113,16 @@ def test_documentation_and_schemas_in_sync():
             f"Reference 'references/{ref_name}' missing in {agent_plugin_doc}"
         )
 
-    # 5. Verify README.md reflects live native plugin target count and AST language count
-    import re
-
+    # 5. Verify README.md reflects live AST language count and npx skills onboarding
     from eidos.core.index.ast.indexer import AstGrepIndexer
-    from eidos.plugin.installer import list_supported_targets
 
     readme_path = repo_root / "README.md"
     assert readme_path.exists(), "README.md missing"
     readme_text = readme_path.read_text(encoding="utf-8")
-    native_target_count = len(list_supported_targets())
     ast_lang_count = len(set(AstGrepIndexer.LANGUAGE_MAP.values()))
-    assert f"{native_target_count} native" in readme_text, (
-        f"README.md does not reflect live native plugin target count ({native_target_count})"
+    assert "npx skills add mchawa/eidos" in readme_text, (
+        "README.md does not document 'npx skills add mchawa/eidos' skill installation"
     )
-    for count_match in re.finditer(r"\b(\d+)\s+(?:native\s+)?(?:coding\s+clients|targets)\b", readme_text):
-        assert int(count_match.group(1)) == native_target_count, (
-            f"Stale plugin target count '{count_match.group(0)}' in README.md (expected {native_target_count})"
-        )
     assert f"{ast_lang_count} languages" in readme_text, (
         f"README.md does not reflect live AST language count ({ast_lang_count})"
     )
@@ -201,7 +190,7 @@ def test_bundled_skill_yaml_templates_conform_to_v1_schemas():
     from eidos.core.spec.validator import SpecValidator
 
     repo_root = Path(__file__).parent.parent
-    skills_dir = repo_root / "assets/plugin_reference/skills"
+    skills_dir = repo_root / "skills"
     validator = SpecValidator()
     yaml_fence_re = re.compile(r"```yaml\n(.*?)```", re.DOTALL)
 
@@ -293,11 +282,9 @@ def test_documented_cli_flags_match_live_command_tree():
     import typer
 
     from eidos.cli.main import app
-    from eidos.plugin.installer import list_supported_targets
 
     repo_root = Path(__file__).parent.parent
     root_click = typer.main.get_command(app)
-    native_plugin_targets = {entry["target"] for entry in list_supported_targets()}
 
     def collect_cmd_info(click_cmd, prefix=()):
         mapping = {}
@@ -320,12 +307,11 @@ def test_documented_cli_flags_match_live_command_tree():
     md_files = [
         *sorted((repo_root / "docs").rglob("*.md")),
         repo_root / "README.md",
-        *sorted((repo_root / "assets/plugin_reference/skills").rglob("*.md")),
+        *sorted((repo_root / "skills").rglob("*.md")),
     ]
     fence_re = re.compile(r"```(?:bash|sh|shell|zsh)\n(.*?)```", re.DOTALL)
 
     checked_invocations = 0
-    checked_plugin_targets = 0
     for md in md_files:
         text = md.read_text(encoding="utf-8")
         for m in fence_re.finditer(text):
@@ -376,11 +362,6 @@ def test_documented_cli_flags_match_live_command_tree():
 
                 valid_opts, value_opts = cmd_tree.get(matched_prefix, (set(), set()))
                 skip_opt_value = False
-                is_plugin_target_cmd = matched_prefix in {
-                    ("plugin", "install"),
-                    ("plugin", "update"),
-                    ("plugin", "uninstall"),
-                }
                 for tok in tokens[idx:]:
                     clean_tok = tok.strip("[]")
                     if clean_tok in ("|", "&&", "||", ";", ">", ">>") or clean_tok.startswith("#"):
@@ -398,24 +379,9 @@ def test_documented_cli_flags_match_live_command_tree():
                                 )
                         if "=" not in clean_tok and any(sf in value_opts for sf in flag_part.split("|")):
                             skip_opt_value = True
-                    elif is_plugin_target_cmd and not (
-                        (tok.startswith("<") and tok.endswith(">"))
-                        or (tok.startswith("[") and tok.endswith("]"))
-                        or tok.endswith("...")
-                    ):
-                        target_tok = tok.strip("'\"")
-                        assert target_tok in native_plugin_targets, (
-                            f"Invalid plugin target '{target_tok}' on 'eidos {' '.join(matched_prefix)}' "
-                            f"in {md.relative_to(repo_root)} (line: {line}). "
-                            f"Expected one of {sorted(native_plugin_targets)}"
-                        )
-                        checked_plugin_targets += 1
                 checked_invocations += 1
 
     assert checked_invocations >= 80, f"Expected at least 80 checked CLI invocations, checked {checked_invocations}"
-    assert checked_plugin_targets >= 20, (
-        f"Expected at least 20 checked plugin target arguments, checked {checked_plugin_targets}"
-    )
 
 
 def test_repo_specs_zero_asciidoc_list_warnings_and_fast_index_cli_test():

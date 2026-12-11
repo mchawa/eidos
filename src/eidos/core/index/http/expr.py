@@ -86,12 +86,19 @@ def _normalize_cs_empty_raw_strings(content: str) -> str:
                         matched_close = c_end
                         break
                     search = c_end
-                if matched_close != -1 and not content[run_end:matched_close].lstrip().startswith(
-                    (";", ",", ")", "]", "}", "+")
-                ):
-                    out.append(content[i:matched_close])
-                    i = matched_close
-                    continue
+                if matched_close != -1:
+                    between = content[run_end:matched_close]
+                    between_stripped = between.lstrip()
+                    is_expr_continuation = between_stripped.startswith(
+                        (";", ",", ")", "]", "}", "+", "?", "=", "!", ".", ":", "&", "|")
+                    )
+                    is_valid_multiline = ("\n" not in between) or (
+                        between.split("\n", 1)[0].strip() == "" and between.rsplit("\n", 1)[-1].strip() == ""
+                    )
+                    if not is_expr_continuation and is_valid_multiline:
+                        out.append(content[i:matched_close])
+                        i = matched_close
+                        continue
                 out.append('""    ')
                 i = run_end
                 continue
@@ -271,8 +278,6 @@ def _skip_cs_verbatim_string(text: str, pos: int) -> int:
         j += 1
     q_len = j - q_start
     if q_len >= 3:
-        if q_start == 0 and q_len == 6:
-            return j
         delim = '"' * q_len
         end = text.find(delim, j)
         while end != -1:
@@ -282,6 +287,8 @@ def _skip_cs_verbatim_string(text: str, pos: int) -> int:
             if run_end - end == q_len:
                 return run_end
             end = text.find(delim, run_end)
+        if q_start == 0 and q_len == 6:
+            return j
         return -1
     return -1
 
@@ -298,11 +305,21 @@ def _unquote_str_token(tok: str) -> tuple[str | None, bool]:
     nt = len(t)
     # Python raw/f-string prefix combinations (r"...", rf"...", fr"...", f"...", F"...")
     if nt >= 2 and t[0] in ("r", "R") and t[1] in ("'", '"'):
-        if t[1:4] in ('"""', "'''") and nt >= 7 and t.endswith(t[1:4]):
-            inner = t[4:-3]
-            return (inner.strip("\r\n").strip() if ("\n" in inner or "\r" in inner) else inner), False
+        if t[1:4] in ('"""', "'''"):
+            if _scan_triple_token_end(t, 1, t[1:4]) == nt:
+                inner = t[4:-3]
+                return (inner.strip("\r\n").strip() if ("\n" in inner or "\r" in inner) else inner), False
+            return None, False
         if _scan_quoted_token_end(t, 1, t[1]) == nt:
             return t[2:-1], False
+    if nt >= 8 and t[:2].lower() in ("rf", "fr") and t[2:5] in ('"""', "'''"):
+        q3 = t[2:5]
+        if _scan_triple_token_end(t, 2, q3) == nt:
+            inner = t[5:-3]
+            if "\n" in inner or "\r" in inner:
+                inner = inner.strip("\r\n").strip()
+            return inner, True
+        return None, False
     if t[:4] in ('f"""', 'F"""', "f'''", "F'''"):
         q3 = t[1:4]
         if _scan_triple_token_end(t, 1, q3) == nt:
@@ -510,6 +527,19 @@ def _eval_unquoted_url_literal(lit: str, is_t: bool, consts: dict[str, str], bas
     return normalize_http_route_path(expanded)
 
 
+def _finalize_evaluated_url(resolved: str, base_prefix: str) -> str:
+    """Normalize an evaluated URL string, stripping an unresolved leading ``{*}/`` origin when static path segments follow."""
+    if base_prefix:
+        return _join_http_paths(base_prefix, resolved)
+    if resolved.startswith("{*}/"):
+        tail = resolved[3:]
+        tail_no_q = re.split(r"[?#]", tail, maxsplit=1)[0]
+        if any(seg and seg != "{*}" for seg in tail_no_q.split("/")):
+            return normalize_http_route_path(tail)
+        return ""
+    return normalize_http_route_path(resolved)
+
+
 def _eval_url_node(
     node: Any,
     consts: dict[str, str],
@@ -547,7 +577,7 @@ def _eval_url_node(
                     arg_val = "{*}"
             local_consts = {**consts, param_name: arg_val}
             resolved = _expand_template_text(tmpl, local_consts)
-            return _join_http_paths(base_prefix, resolved) if base_prefix else normalize_http_route_path(resolved)
+            return _finalize_evaluated_url(resolved, base_prefix)
 
     # 2. Binary '+' concatenation
     plus_parts = _flatten_ast_plus_operands(cur)
@@ -570,7 +600,7 @@ def _eval_url_node(
                 acc.append("{*}")
         if has_static:
             joined = "".join(acc)
-            return _join_http_paths(base_prefix, joined) if base_prefix else normalize_http_route_path(joined)
+            return _finalize_evaluated_url(joined, base_prefix)
         return ""
 
     # 3. Single literal or template/f-string
@@ -621,7 +651,12 @@ def _extract_js_object_prop_node(obj_node: Any, prop_name: str) -> Any | None:
     if cur is None or cur.kind() != "object":
         return None
     for child in cur.children():
-        if child.kind() != "pair":
+        ck = child.kind()
+        if ck == "shorthand_property_identifier":
+            if child.text().strip() == prop_name:
+                return child
+            continue
+        if ck != "pair":
             continue
         key_node = child.field("key")
         val_node = child.field("value")

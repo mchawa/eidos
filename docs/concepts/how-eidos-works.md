@@ -57,7 +57,7 @@ flowchart TD
     end
 
     subgraph Tier2["Tier 2: Extensibility & Agent Harness"]
-        PLUGIN["CNT-EIDOS-PLUGIN<br/>TargetAdapters & Agent Skills<br/>(src/eidos/plugin)"]
+        PLUGIN["CNT-EIDOS-PLUGIN<br/>Agent Onboarding & Skew Diagnostics<br/>(src/eidos/plugin)"]
     end
 
     subgraph Tier3["Tier 3: Core Domain & Verification Engines"]
@@ -238,11 +238,11 @@ In **Planned Mode**, architectural changes are governed by **SpecDeltas (`eidos/
 
 ### 3.5 Agent Harnesses & Agent Skills (`CNT-EIDOS-PLUGIN`)
 
-Eidos integrates with AI coding assistants through a declarative `TargetAdapter` pipeline (`src/eidos/plugin/installer.py`) harmonized with `npx-skills` / `npx skills` and root `skills-lock.json`:
+Eidos integrates with AI coding assistants through the open **[agentskills.io](https://agentskills.io)** standard (`npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`), canonical root `AGENTS.md` onboarding (`eidos init`), and deterministic CLI/skill skew diagnostics (`src/eidos/plugin/`):
 
-1. **`skills-lock.json`-Tracked Multi-Harness Skill Projection (`eidos plugin install [TARGETS]... [--copy]`)**:
-    * Projects the **unified Discovery-First Agent Skill** (`eidos/SKILL.md` + `eidos/references/{setup,spec,plan,ops,memory}.md` from `assets/plugin_reference/skills/`) into canonical `.agents/skills/eidos/` (delegating to `npx-skills` / `npx --yes skills` when available with an offline pure-Python fallback across all 24 natively supported coding assistants, and linking client-specific skill directories such as `.claude/skills/eidos`, `.kilocode/skills/eidos`, `.aider/skills/eidos`, `.windsurf/skills/eidos`, `.roo/skills/eidos`, `.goose/skills/eidos`, `.kiro/skills/eidos`, etc. via internal relative symlinks unless `--copy` is passed; other external `skills.sh` slugs delegate to `npx-skills`/`npx` for install and uninstall) alongside the canonical root `AGENTS.md` managed block (with `CLAUDE.md` `@AGENTS.md` import for Claude Code and comment-preserving `.aider.conf.yml` `read:` for Aider).
-    * Writes `vercel-labs/skills`-compatible SHA-256 `computedHash` entries into root `skills-lock.json` (preserving all third-party skills), reads installed versions from `eidos/SKILL.md` `metadata.version`, and detects on-disk skill divergence (`"modified"`) so `eidos doctor` verifies skill and `AGENTS.md` health without proprietary manifest files.
+1. **Unified Skill Distribution via `npx skills` / `uvx npx-skills` & Root `AGENTS.md` Onboarding (`CMP-AGENT-ONBOARDING`)**:
+    * Top-level `skills/eidos/` (`SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`) is installed and updated across coding assistants via `npx skills add mchawa/eidos` (Node) or `uvx npx-skills add mchawa/eidos` (Python without Node).
+    * `eidos init` projects and refreshes the canonical root `AGENTS.md` managed block (with monorepo sub-project paths and conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), while `eidos doctor` compares installed `eidos/SKILL.md` `metadata.version` and optional `metadata.min_cli_version` against expected skill and CLI versions to surface bidirectional skew cleanly.
 
 ---
 

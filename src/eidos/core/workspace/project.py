@@ -255,6 +255,9 @@ from eidos.core.workspace.safe_fs import (
     safe_mkdir as safe_mkdir,
 )
 from eidos.core.workspace.safe_fs import (
+    safe_rmtree as safe_rmtree,
+)
+from eidos.core.workspace.safe_fs import (
     safe_unlink as safe_unlink,
 )
 from eidos.core.workspace.safe_fs import (

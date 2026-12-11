@@ -758,22 +758,19 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
     assert "[/bad]" in res_verify_pass.output
     assert "✓ Verification Passed:" in res_verify_pass.output
 
-    # 4. `eidos plugin validate`: warnings & errors containing [id], [mermaid], and [/bad]
-    bad_plugin_dir = tmp_path / "plugins" / "[id]" / "bundle"
-    (bad_plugin_dir / "skills" / "[mermaid]").mkdir(parents=True)  # triggers missing SKILL.md warning with [mermaid]
-    broken_skill_dir = bad_plugin_dir / "skills" / "acme-skill"
-    broken_skill_dir.mkdir(parents=True)
-    (broken_skill_dir / "SKILL.md").write_text(
-        '---\nname: "bad-[id]-[/bad]"\n---\n# Broken Acme Skill\n',
+    # 4. `eidos doctor`: invalid skill metadata containing [id], [mermaid], and [/bad] escapes Rich markup cleanly
+    bad_doc_repo = tmp_path / "doctor_markup"
+    (bad_doc_repo / "eidos").mkdir(parents=True)
+    (bad_doc_repo / ".agents" / "skills" / "eidos").mkdir(parents=True)
+    (bad_doc_repo / ".agents" / "skills" / "eidos" / "SKILL.md").write_text(
+        '---\nname: eidos\ndescription: Broken\nmetadata:\n  version: "bad-[id]-[mermaid]-[/bad]"\n---\n# Broken\n',
         encoding="utf-8",
     )
-    res_plugin_val = runner.invoke(app, ["plugin", "validate", str(bad_plugin_dir)])
-    assert res_plugin_val.exit_code == 1
-    assert "Warnings:" in res_plugin_val.output
-    assert "[mermaid]" in res_plugin_val.output
-    assert "Validation Errors:" in res_plugin_val.output
-    assert "[id]" in res_plugin_val.output
-    assert "[/bad]" in res_plugin_val.output
+    res_doc_bad = runner.invoke(app, ["doctor", "--path", str(bad_doc_repo)])
+    assert res_doc_bad.exit_code == 1
+    assert "[id]" in res_doc_bad.output
+    assert "[mermaid]" in res_doc_bad.output
+    assert "[/bad]" in res_doc_bad.output
 
 
 def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

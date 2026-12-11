@@ -3,7 +3,7 @@ type: tech/contract
 id: CTR-EIDOS-CLI
 title: "Eidos Command-Line Interface Contract"
 status: active
-version: "3.6.0"
+version: "4.0.0"
 protocol: "cli_args"
 container: "CNT-EIDOS-CLI"
 specification_file: "src/eidos/cli/main.py"
@@ -26,11 +26,11 @@ When invoked from a Git monorepo root containing nested sub-project `eidos/` dir
 Displays current Eidos engine version (e.g. `eidos 0.32.0`) or sets a global target project / `eidos/` path before any subcommand.
 * **Options**:
   - `--version`, `-V`: Show Eidos engine version and exit.
-  - `--path`, `-p`: Global path to target project or `eidos` specifications directory (propagated to every subcommand including `validate`, `drift`, `context`, `index`, `spec`, `delta`, `memory`, `config`, `portal`, `plugin`, `doctor`, and `init`; overridden whenever the subcommand receives its own `--path`, `--project-dir`, or positional `PATH`).
+  - `--path`, `-p`: Global path to target project or `eidos` specifications directory (propagated to every subcommand including `validate`, `drift`, `context`, `index`, `spec`, `delta`, `memory`, `config`, `portal`, `doctor`, and `init`; overridden whenever the subcommand receives its own `--path` or positional `PATH`).
 * **Exit Code**: 0
 
 === `eidos info`
-Displays current engine version, loaded v1 schemas, and available agent plugin targets.
+Displays current engine version, loaded v1 schemas, and `agentskills.io` skill installation guidance (`npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`).
 * **Exit Code**: 0
 
 === `eidos config`
@@ -108,16 +108,6 @@ Manages the interactive Living Web Portal and documentation site export.
   - `0`: Operation completed successfully.
   - `1`: Specifications directory not found or invalid `eidos/eidos.yaml`.
 
-=== `eidos plugin`
-Manages, validates, installs, updates, and uninstalls Eidos Agent Skills across 24 natively supported AI agent environments (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code`) plus external lowercase `skills.sh` slugs (requiring `npx-skills` / `npx` on `PATH`), harmonized with `npx-skills` / `npx skills` and root `skills-lock.json`.
-* **Sub-commands**:
-  - `install [TARGETS]... [--project-dir <path>] [--force/--no-force] [--copy/--no-copy]`: Installs the unified `eidos` Agent Skill into canonical `.agents/skills/eidos/` (delegating once per batch to `npx-skills` / `npx --yes skills` when available on `PATH` with an offline pure-Python fallback across all 24 native targets, requiring `npx-skills`/`npx` for external `skills.sh` slugs, and linking the 14 native custom-directory targets such as `.claude/skills/eidos`, `.aider/skills/eidos`, `.kilocode/skills/eidos`, `.windsurf/skills/eidos`, etc. via internal relative symlinks unless `--copy` is passed), upserts `"eidos"` in root `skills-lock.json` while preserving third-party skills, projects the canonical root `AGENTS.md` block (plus `CLAUDE.md` `@AGENTS.md` import for Claude Code and comment-preserving `.aider.conf.yml` `read:` entry for Aider), and falls back to `plugin.targets` in `eidos/eidos.yaml` when `[TARGETS]...` is omitted (exiting with code `2` when neither `[TARGETS]...` nor `plugin.targets` is configured).
-  - `uninstall <TARGETS>... [--project-dir <path>]`: Uninstalls and cleans up the plugin, managed `AGENTS.md` / `CLAUDE.md` / `.aider.conf.yml` target entries, client skill links (delegating external `skills.sh` slugs to `npx skills remove`), and `"eidos"` in root `skills-lock.json` (preserving third-party skills; at least one concrete target remains strictly required for safety).
-  - `version [--project-dir <path>]`: Displays and compares bundled vs installed plugin version (read from installed `eidos/SKILL.md` `metadata.version`) and reports SemVer sync status (`up_to_date`, `outdated`, or `modified` when local edits diverge from bundled files or `skills-lock.json`).
-  - `update [TARGETS]... [--project-dir <path>]`: Updates project-scoped plugin to the latest bundled version and syncs `skills-lock.json` and configurations, falling back to `plugin.targets` in `eidos/eidos.yaml` when `[TARGETS]...` is omitted (exiting with code `2` when neither `[TARGETS]...` nor `plugin.targets` is configured).
-  - `validate [PATH]`: Validates an Agent Skills package against `agentskills.io` frontmatter and SemVer 2.0.0 rules.
-  - `info [PATH] [--json]`: Displays Agent Skills package metadata, discovered skills, and the 24 natively supported targets (directory, canonical/symlink layout, and `AGENTS.md` bridges) in Rich tabular or machine-readable `--json` format.
-
 === `eidos spec`
 Manages the living specification catalog (15 declarative specification & discovery blueprint types, excluding `delta/mutation` and `agent/memory`) and dynamic v1 schema introspection across all 17 bundled schemas: listing, authoring, inspecting, and deleting specifications.
 * **Sub-commands**:
@@ -159,31 +149,31 @@ Detects spec-to-code drift, schema validity (including `<eidos_dir>/eidos.yaml` 
   - `1`: Spec-to-code drift detected, shallow-clone history insufficient, specification or `eidos/eidos.yaml` validation errors, or non-empty `validation_warnings` / `ready_to_apply_deltas` under `--fail-on-warnings` (without `--warn-only`).
 
 === `eidos init [PATH]`
-Bootstraps a repository with an Eidos living specification directory skeleton, a root `eidos/system.adoc`, `.gitkeep` files for empty directories, a self-contained `eidos/.gitignore`, and immediate schema validation. Note: `eidos init` initializes Eidos specifications cleanly without creating `eidos/eidos.yaml` by default (preserving any pre-existing `eidos/eidos.yaml` untouched; optional config can be scaffolded separately via `eidos config init` and plugins via `eidos plugin install`).
+Bootstraps a repository with an Eidos living specification directory skeleton, a root `eidos/system.adoc`, `.gitkeep` files for empty directories, a self-contained `eidos/.gitignore`, canonical root `AGENTS.md` managed-block projection (plus conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), and immediate schema validation. Note: `eidos init` initializes Eidos specifications cleanly without creating `eidos/eidos.yaml` by default (preserving any pre-existing `eidos/eidos.yaml` untouched; optional config can be scaffolded via `eidos config init` and the Agent Skill installed via `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`).
 * **Arguments**: `PATH` (Optional directory path, defaults to `.`)
 * **Options**:
   - `--title <title>`: Human-readable display title.
-  - `--force`: Overwrite existing files if present (preserving an existing authored `system.adoc` when `--title` is omitted).
+  - `--force`: Overwrite existing files if present (preserving an existing authored `system.adoc` when `--title` is omitted; overwrites hand-edited `AGENTS.md` blocks while never overwriting malformed markers).
   - `--ci <provider>`: Optional turnkey CI workflow template to scaffold (`github` -> `.github/workflows/eidos-drift.yml`, or `gitlab` -> `.gitlab-ci.eidos.yml`), non-destructively preserving an existing workflow file unless `--force` is passed.
+  - `--agents-md/--no-agents-md`: Project or refresh the canonical root `AGENTS.md` managed block (and conditional `CLAUDE.md` `@AGENTS.md` import; default: `--agents-md`).
 * **Exit Codes**:
   - `0`: Initialization and immediate validation successful.
-  - `1`: Directory already initialized without `--force`, or validation failed.
+  - `1`: Directory already initialized without `--force`, unwritable root `AGENTS.md`, or validation failed.
 
 === `eidos doctor [--path PATH] [--json]`
-Runs a comprehensive workspace health and configuration diagnostic across optional `eidos/eidos.yaml` (`checks.repo_config`), the CLI binary, non-blocking PyPI release currency (`checks.cli_update`, honoring `plugin.updates_check`), root `AGENTS.md` managed-block integrity (`checks.agents_md`), non-blocking open SpecDelta verification readiness (`checks.open_deltas`), non-blocking team operational memory health (`checks.team_memories`), living specifications, knowledge graph index, and agent plugin installations (`installed_targets`, `skipped_files`, and non-blocking advisories for missing concrete `plugin.targets`).
+Runs a comprehensive workspace health and configuration diagnostic across optional `eidos/eidos.yaml` (`checks.repo_config`), the CLI binary, non-blocking PyPI release currency (`checks.cli_update`, honoring `doctor.updates_check`), root `AGENTS.md` managed-block integrity (`checks.agents_md`), non-blocking open SpecDelta verification readiness (`checks.open_deltas`), non-blocking team operational memory health (`checks.team_memories`), living specifications, knowledge graph index, and bidirectional Agent Skill version skew (`checks.agent_plugin` with `expected_version`, `installed_version`, `min_cli_version`, `cli_version`, `skill_path`, `status`, and `status_text` under strict precedence `not_installed` -> `invalid` -> `cli_too_old` -> `outdated` -> `newer` -> `up_to_date`).
 * **Options**:
   - `--path, -p`: Path to eidos specifications directory (defaults to `./eidos`).
-  - `--json`: Output diagnostic report in JSON format (including `checks.repo_config`, `checks.cli_update`, `checks.agents_md`, `checks.open_deltas`, `checks.team_memories`, and `checks.agent_plugin` with `installed_targets`, `configured_targets`, and `missing_configured_targets`).
+  - `--json`: Output diagnostic report in JSON format (including `checks.repo_config`, `checks.cli_update`, `checks.agents_md`, `checks.open_deltas`, `checks.team_memories`, and `checks.agent_plugin`).
 * **Exit Codes**:
-  - `0`: All critical workspace diagnostic checks passed (`checks.repo_config` `absent` or `valid`, available PyPI CLI updates, missing configured `plugin.targets` advisories, already-verified `ready_to_apply` open SpecDeltas, and `checks.team_memories` staleness/expiry advisories remain non-blocking).
-  - `1`: One or more critical workspace diagnostics failed (including invalid `eidos/eidos.yaml` in `checks.repo_config`, wiped root `AGENTS.md` managed blocks, or outdated/modified Agent Skills).
+  - `0`: All critical workspace diagnostic checks passed (`checks.repo_config` `absent` or `valid`, available PyPI CLI updates, `checks.agent_plugin` `up_to_date`/`newer`/`not_installed`, already-verified `ready_to_apply` open SpecDeltas, and `checks.team_memories` staleness/expiry advisories remain non-blocking).
+  - `1`: One or more critical workspace diagnostics failed (including invalid `eidos/eidos.yaml` in `checks.repo_config`, wiped/malformed root `AGENTS.md` managed blocks, or `outdated`/`cli_too_old`/`invalid` Agent Skill skew).
 
 == Command Groups (Rich Help Panels)
 
-Every operation has a single canonical command path without top-level shortcuts or intra-group duplicate aliases. Commands are semantically organized into six functional panels in CLI help output (`eidos --help`):
+Every operation has a single canonical command path without top-level shortcuts or intra-group duplicate aliases. Commands are semantically organized into five functional panels in CLI help output (`eidos --help`):
 1. **Setup & Workspace**: `info`, `doctor`, `init`, `config`
 2. **Governance & Verification**: `validate`, `drift`
 3. **Knowledge Graph & AI Context**: `context`, `index`, `memory`
 4. **Living Catalog & Mutations**: `spec`, `delta`
 5. **Living Web Portal**: `portal`
-6. **Agent Ecosystem & Plugins**: `plugin`

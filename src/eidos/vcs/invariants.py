@@ -358,7 +358,6 @@ def _verify_single_invariant(
     uses_cached_entries = (
         any(isinstance(v, _CachedTestFile) for v in all_tests_content.values()) or not all_tests_content
     )
-    pattern: re.Pattern[str] | None = None
 
     if tb:
         parsed_tb = parse_test_binding(tb, allow_bare_file=True)
@@ -413,37 +412,23 @@ def _verify_single_invariant(
             return []
 
         file_content = str(entry)
-        pattern = _inv_token_pattern(iid)
-        if tb_func:
-            if ast_idx is None:
-                from eidos.core.index.ast.indexer import get_ast_indexer
+        from eidos.core.index.ast.indexer import extract_test_file_cache_payload, get_ast_indexer
 
-                ast_idx = get_ast_indexer()
-            funcs = _filter_valid_test_functions(
-                tb_file, file_content, ast_idx.list_test_functions(tb_file, file_content)
+        if ast_idx is None:
+            ast_idx = get_ast_indexer()
+        fn_map, file_toks, _, _ = extract_test_file_cache_payload(tb_file, file_content, ast_idx)
+        if tb_func:
+            candidate_token_lists = (
+                [fn_map[tb_func]]
+                if tb_func in fn_map
+                else [toks for k, toks in fn_map.items() if matches_bound_test_symbol(k, tb_func, tb_file)]
             )
-            candidate_bodies = (
-                [funcs[tb_func]]
-                if tb_func in funcs
-                else [body for k, body in funcs.items() if matches_bound_test_symbol(k, tb_func, tb_file)]
-            )
-            if not candidate_bodies:
+            if not candidate_token_lists:
                 return []
-            if not any(pattern.search(body) for body in candidate_bodies):
+            if not any(iid in toks for toks in candidate_token_lists):
                 return []
             return list(dict.fromkeys([f"{tb_file}::{tb_func}", *inv_to_test_funcs.get(iid, [])]))
-        if Path(tb_file).suffix.lower() == ".php":
-            from eidos.core.index.ast.indexer import extract_test_file_cache_payload
-
-            _, php_tokens, _, _ = extract_test_file_cache_payload(tb_file, file_content, ast_idx)
-            return list(dict.fromkeys([tb_file, *inv_to_test_funcs.get(iid, [])])) if iid in php_tokens else []
-        cleaned_file_content = _strip_commented_out_code_blocks(file_content, tb_file)
-        searchable_content = (
-            _strip_ts_disabled_and_suite_calls(cleaned_file_content)
-            if Path(tb_file).suffix.lower() in _TS_JS_EXTS
-            else cleaned_file_content
-        )
-        if pattern.search(searchable_content):
+        if iid in file_toks:
             return list(dict.fromkeys([tb_file, *inv_to_test_funcs.get(iid, [])]))
         return []
 
@@ -454,31 +439,29 @@ def _verify_single_invariant(
                 if iid in entry.file_tokens:
                     matching.append(tpath)
             else:
-                if pattern is None:
-                    pattern = _inv_token_pattern(iid)
-                if Path(tpath).suffix.lower() == ".php":
-                    from eidos.core.index.ast.indexer import extract_test_file_cache_payload
+                from eidos.core.index.ast.indexer import extract_test_file_cache_payload, get_ast_indexer
 
-                    _, php_tokens, _, _ = extract_test_file_cache_payload(tpath, str(entry), ast_idx)
-                    if iid in php_tokens:
-                        matching.append(tpath)
-                    continue
-                cleaned_str = _strip_commented_out_code_blocks(str(entry), tpath)
-                searchable = (
-                    _strip_ts_disabled_and_suite_calls(cleaned_str)
-                    if Path(tpath).suffix.lower() in _TS_JS_EXTS
-                    else cleaned_str
-                )
-                if pattern.search(searchable):
+                if ast_idx is None:
+                    ast_idx = get_ast_indexer()
+                _, file_toks, _, _ = extract_test_file_cache_payload(tpath, str(entry), ast_idx)
+                if iid in file_toks:
                     matching.append(tpath)
     return matching
+
+
+def _resolve_eidos_dir_under_repo(eidos_dir: Path | None, repo_root: Path) -> Path:
+    """Resolve optional ``eidos_dir`` anchored under ``repo_root`` when relative (never ambient CWD)."""
+    resolved_root = repo_root.resolve()
+    if eidos_dir is None:
+        return (resolved_root / "eidos").resolve()
+    return eidos_dir.resolve() if eidos_dir.is_absolute() else (resolved_root / eidos_dir).resolve()
 
 
 def _collect_pre_apply_delta_invariant_ids(eidos_dir: Path | None, repo_root: Path) -> set[str]:
     """Collect INV-* tokens declared in active pre-apply SpecDeltas (proposed | in_review | approved | draft)."""
     from eidos.core.spec.parser import extract_frontmatter, split_frontmatter_and_body
 
-    target_eidos = eidos_dir if eidos_dir is not None else (repo_root / "eidos")
+    target_eidos = _resolve_eidos_dir_under_repo(eidos_dir, repo_root)
     deltas_dir = target_eidos / "deltas"
     if not deltas_dir.is_dir():
         return set()
@@ -658,7 +641,7 @@ def extract_invariants_and_verify(
         )
 
     resolved_repo_root = repo_root.resolve()
-    resolved_eidos_dir = eidos_dir.resolve()
+    resolved_eidos_dir = _resolve_eidos_dir_under_repo(eidos_dir, repo_root)
     db_path = resolved_eidos_dir / ".cache" / "index.db"
     cached_rows = load_spec_validation_cache(db_path) if db_path.exists() else {}
 
@@ -669,7 +652,7 @@ def extract_invariants_and_verify(
         ("design", ("design/ui-component", "design/system", "design/client", "design/screen", "design/flow")),
     ]
     for sub_dir, doc_types in scan_roots:
-        root_dir = eidos_dir / sub_dir
+        root_dir = resolved_eidos_dir / sub_dir
         if not root_dir.exists():
             continue
         for spec_path in sorted(root_dir.rglob("*.adoc")):

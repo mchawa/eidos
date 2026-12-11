@@ -16,8 +16,8 @@ from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import validate_config_file
 from eidos.core.workspace.project import _safe_resolve_or_none
-from eidos.plugin.installer import install_plugin, uninstall_plugin
-from eidos.plugin.managed_block import render_managed_block
+from eidos.plugin.agents_md import project_agents_md_block, project_claude_import_block
+from eidos.plugin.managed_block import remove_managed_block, render_managed_block
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.snapshot import (
     _head_tree_has_symlink,
@@ -521,17 +521,29 @@ def test_bug_52_clean_claude_plugin_uninstall_passes_onboarding_governance(tmp_p
     assert drift_bad is True
     assert "CLAUDE.md" in rep_bad.schema_errors
 
-    # 2. End-to-end install -> commit -> uninstall claude -> detect_drift (uncommitted & commit-range)
+    # 2. End-to-end setup -> commit -> remove claude skill & import block -> detect_drift (uncommitted & commit-range)
+    import shutil
+
     repo = tmp_path / "claude_uninstall_e2e"
     repo.mkdir()
     _init_git_repo(repo)
     eidos_dir = _write_minimal_eidos(repo)
     (repo / "CLAUDE.md").write_text("# Custom Team Instructions\n", encoding="utf-8")
-    install_plugin(["cursor", "claude"], project_dir=repo, allow_external_cli=False)
+    (repo / ".agents" / "skills" / "eidos").mkdir(parents=True)
+    (repo / ".agents" / "skills" / "eidos" / "SKILL.md").write_text(
+        "---\nname: eidos\ndescription: Eidos.\n---\n# Eidos\n", encoding="utf-8"
+    )
+    (repo / ".claude" / "skills" / "eidos").mkdir(parents=True)
+    (repo / ".claude" / "skills" / "eidos" / "SKILL.md").write_text(
+        "---\nname: eidos\ndescription: Eidos.\n---\n# Eidos\n", encoding="utf-8"
+    )
+    project_agents_md_block(repo, force=True)
+    project_claude_import_block(repo, force=True)
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "install cursor and claude plugins")
+    _git(repo, "commit", "-qm", "install cursor and claude skills")
 
-    uninstall_plugin("claude", project_dir=repo, allow_external_cli=False)
+    shutil.rmtree(repo / ".claude")
+    remove_managed_block(repo / "CLAUDE.md", "claude-import", root=repo)
     assert not (repo / ".claude" / "skills" / "eidos").exists()
 
     dr_uncommitted = detect_drift(repo, uncommitted=True, eidos_dir=eidos_dir)

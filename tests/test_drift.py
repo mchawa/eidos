@@ -158,8 +158,7 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
     managed_claude = render_managed_block("claude-import", "@AGENTS.md\n")
     (repo / "AGENTS.md").write_text(managed_agents, encoding="utf-8")
     (repo / "CLAUDE.md").write_text(managed_claude, encoding="utf-8")
-    (repo / ".aider.conf.yml").write_text("read:\n  - AGENTS.md\n", encoding="utf-8")
-    for sdir in (".agents/skills/eidos", ".claude/skills/eidos", ".aider/skills/eidos"):
+    for sdir in (".agents/skills/eidos", ".claude/skills/eidos"):
         (repo / sdir).mkdir(parents=True, exist_ok=True)
         (repo / sdir / "SKILL.md").write_text(
             "---\nname: eidos\ndescription: Core Eidos workflow.\n---\n# Eidos\n",
@@ -201,7 +200,7 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
     assert res_space.drift_detected is True
     assert res_space.is_clean is False
 
-    # Reset code edits and test AGENTS.md managed-block wipe + SKILL.md / CLAUDE.md / .aider.conf.yml checks
+    # Reset code edits and test AGENTS.md managed-block wipe + SKILL.md / CLAUDE.md checks
     sp.run(["git", "reset", "--hard", "HEAD"], cwd=repo, env=git_env, check=True, capture_output=True)
     (repo / "src" / "app" / 'my "quoted" mod.py').unlink(missing_ok=True)
 
@@ -210,7 +209,6 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
         "# Corrupted without frontmatter\n", encoding="utf-8"
     )
     (repo / "CLAUDE.md").write_text("# Wiped import\n", encoding="utf-8")
-    (repo / ".aider.conf.yml").write_text("model: sonnet\n", encoding="utf-8")
 
     res_ob_wipe = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
     assert res_ob_wipe.drift_detected is True
@@ -218,7 +216,6 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
     assert "AGENTS.md" in res_ob_wipe.validation_report.schema_errors
     assert ".agents/skills/eidos/SKILL.md" in res_ob_wipe.validation_report.schema_errors
     assert "CLAUDE.md" in res_ob_wipe.validation_report.schema_errors
-    assert ".aider.conf.yml" in res_ob_wipe.validation_report.schema_errors
     assert any("AGENTS.md" in err for err in res_ob_wipe.validation_errors)
 
     # Also test malformed managed block markers & deleted SKILL.md while skills-lock.json tracks eidos
@@ -232,7 +229,7 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
     assert ".agents/skills/eidos/SKILL.md" in res_ob_malformed.validation_report.schema_errors
 
     # Explicit opt-out marker `<!-- eidos:agents-md off -->` allows custom AGENTS.md without drift
-    sp.run(["git", "checkout", "--", ".agents", "CLAUDE.md", ".aider.conf.yml"], cwd=repo, env=git_env, check=True)
+    sp.run(["git", "checkout", "--", ".agents", "CLAUDE.md"], cwd=repo, env=git_env, check=True)
     # Removing a third-party or retired skill directory when skills-lock.json tracks eidos must not false-positive
     legacy_skill = repo / ".agents" / "skills" / "legacy-skill" / "SKILL.md"
     legacy_skill.parent.mkdir(parents=True, exist_ok=True)

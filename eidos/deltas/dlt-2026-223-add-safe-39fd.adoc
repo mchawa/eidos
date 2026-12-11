@@ -1,0 +1,141 @@
+---
+type: delta/mutation
+id: DLT-2026-223-ADD-SAFE-39FD
+title: "Add safe_rmtree Guardrail and Migrate Surface Validator Extraction to SgRoot"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Retire two remaining structural fragility surfaces after 978d73d and 2881207: (1) add a mandatory-root, symlink- and junction-safe safe_rmtree primitive in src/eidos/core/workspace/safe_fs.py (re-exported on project.py), replace all 4 remaining raw shutil.rmtree calls in src/eidos/plugin/installer.py without silently swallowing containment errors, and extend the AST write guardrail to ban raw shutil.rmtree; and (2) extract SgRoot-native polyglot inheritance and re-export AST extraction into src/eidos/core/spec/surface_ast.py, eliminating text-flattened regex parsing over base clauses, the comment/string-spoofable full-source extends regex fallback, and regex comment stripping in Rust visibility normalization."
+mutations:
+  - operation: modify
+    target: CMP-PROJECT-RESOLVER
+    details: "Add mandatory-root, symlink- and Windows-junction-safe safe_rmtree(path, *, root, missing_ok=True, error_cls=ValueError) -> bool to src/eidos/core/workspace/safe_fs.py (< 1,200 LOC, zero eidos.vcs.* imports), re-export it with exact f_val is s_val identity on src/eidos/core/workspace/project.py (registered in tests/test_pipeline_facade_parity.py), update DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES, and add safe_rmtree(...) to CMP-PROJECT-RESOLVER == Public Surface."
+    expect:
+      body:
+        contains:
+          - "safe_rmtree("
+          - "DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES"
+  - operation: modify
+    target: CMP-PLUGIN-INSTALLER
+    details: "Replace all 4 remaining raw shutil.rmtree calls in src/eidos/plugin/installer.py (canonical and custom skill directory cleanup on install --force, --copy conversion, and uninstall) with safe_rmtree(..., root=root, ...) using fail-closed containment error propagation (error_cls=ValueError inside suppress(OSError) cleanup paths so containment errors are never swallowed, error_cls=FileExistsError on non-suppressed force-reinstall conversion, and setting was_removed only when safe_rmtree returns True), and document contained safe_write_bytes and safe_rmtree skill lifecycle handling in CMP-PLUGIN-INSTALLER."
+    expect:
+      body:
+        contains:
+          - "safe_rmtree"
+          - "safe_write_bytes"
+  - operation: modify
+    target: CMP-ARCHITECTURE-BOUNDARY-VALIDATOR
+    details: "Extract SgRoot-native polyglot inheritance and re-export AST extraction into src/eidos/core/spec/surface_ast.py (< 1,200 LOC, zero reverse imports into surface_validator.py), add src/eidos/core/spec/surface_ast.py to source_path, record DEC-CORE-SURFACE-AST-SGROOT-EXTRACTION, delegate PublicSurfaceValidator._extract_ast_base_name, _extract_polyglot_base_classes, and _extract_polyglot_reexport_names* to surface_ast.py, delete the raw full-source regex fallback and _strip_balanced_angle_and_paren_args, bump PUBLIC_SURFACE_EXTRACTOR_VERSION from 10 to 11, and list the 3 public extractors in == Public Surface."
+    expect:
+      frontmatter:
+        source_path:
+          - "src/eidos/core/spec/surface_ast.py"
+        decisions.id:
+          - "DEC-CORE-SURFACE-AST-SGROOT-EXTRACTION"
+      body:
+        contains:
+          - "surface_ast.py"
+          - "extract_polyglot_base_classes"
+          - "extract_polyglot_reexport_names"
+          - "extract_polyglot_reexport_names_by_scope"
+          - "DEC-CORE-SURFACE-AST-SGROOT-EXTRACTION"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE from 1.31.0 to 1.32.0, extend INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL to cover safe_rmtree and ban raw shutil.rmtree, and bind INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION."
+    expect:
+      frontmatter:
+        version: "1.32.0"
+        technical.invariants.id:
+          - "INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL"
+          - "INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION"
+      body:
+        contains:
+          - "INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION"
+          - "safe_rmtree"
+  - operation: modify
+    target: INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL
+    details: "Extend INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL on CAP-LIVING-SPEC-ENGINE to require routing recursive directory removals through safe_rmtree and banning raw shutil.rmtree (alongside raw copy/move/makedirs/remove/touch/Path.open write modes) outside safe_fs.py and the explicit 8-module cache/temp/build allowlist."
+    expect:
+      frontmatter:
+        rule: "shutil.rmtree"
+        test_binding: "tests/test_safe_fs_guardrail.py::test_inv_safe_fs_atomic_write_guardrail"
+  - operation: add
+    target: INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION
+    details: "Bind INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION on CAP-LIVING-SPEC-ENGINE to tests/test_surface_ast_extraction.py::test_inv_surface_validator_sgroot_ast_extraction."
+    expect:
+      frontmatter:
+        rule: "surface_ast.py"
+        test_binding: "tests/test_surface_ast_extraction.py::test_inv_surface_validator_sgroot_ast_extraction"
+vcs:
+  branch: main
+  base_commit: 765f3268c38ef07a445b966f6831ed6a77d609e7
+---
+= SpecDelta: Add safe_rmtree Guardrail and Migrate Surface Validator Extraction to SgRoot
+:toc: left
+
+== Problem Statement
+
+After `DLT-2026-221` / `DLT-2026-222` (`978d73d`) and follow-up security hardening (`2881207`, which migrated `shutil.copy2` in `src/eidos/plugin/installer.py` to `safe_write_bytes` and extended `tests/test_safe_fs_guardrail.py` to ban `shutil.copy*`/`move`/`makedirs`/`remove`/`touch`/`Path.open("w")`), two targeted, high-ROI structural fragility surfaces remain:
+
+1. **Uncontained recursive directory deletion (`shutil.rmtree`) in `CMP-PLUGIN-INSTALLER`**: Four raw `shutil.rmtree(...)` calls remain in `src/eidos/plugin/installer.py` (`L304`, `L324`, `L1221`, `L1237` — the only `shutil.rmtree` calls anywhere under `src/eidos/`), bypassing `safe_fs` containment verification and absent from the AST guardrail in `tests/test_safe_fs_guardrail.py`.
+2. **Regex-parsed base clauses, comment-spoofable fallback, and Rust comment stripping in `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`**: While `src/eidos/core/spec/surface_validator.py` (`1,970` LOC) already parses top-level class/interface nodes and TS/JS/Rust re-exports with `ast-grep-py` `SgRoot`, it still:
+   * Flattens matched `base_clause_kinds` subtrees to raw text and parses them via `re.sub` / `re.split` / `re.search` + manual `_strip_balanced_angle_and_paren_args` (stripping inline comments only for PHP and risking misfires on inline comments or complex nested generics in TS/Java/Kotlin/C#/C++/Rust/Swift/Ruby);
+   * Falls back to a raw full-source regex `re.finditer(r"\b(?:class|interface)\s+...extends...", source)` whenever `bases_by_class` is empty, allowing comments or string literals to spoof inheritance edges; and
+   * Strips Rust `visibility_modifier` comments via block-comment-only regex in `_normalize_rust_vis` (missing `//` line comments inside `pub(...)`).
+
+== Proposed Specification Changes
+
+=== 1. Mandatory-Root `safe_rmtree` Primitive & `shutil.rmtree` AST Guardrail (`CMP-PROJECT-RESOLVER`, `CMP-PLUGIN-INSTALLER`, `CAP-LIVING-SPEC-ENGINE`)
+* Add `safe_rmtree(path: Path, *, root: Path, missing_ok: bool = True, error_cls: type[Exception] = ValueError) -> bool` to `src/eidos/core/workspace/safe_fs.py` (keeping `safe_fs.py < 1,200` LOC with zero `eidos.vcs.*` imports):
+  * Require an explicit non-optional `root: Path` containment ceiling so no caller can ever invoke unbounded recursive deletion.
+  * Reject empty, `.`, or `..` leaf names, symlinked targets, symlinked ancestors inside `root`, symlink loops, and attempts to delete `root` itself (via `validate_contained_path(..., root=root, require_contained=True, error_cls=error_cls)`).
+  * Return `False` when absent and `missing_ok=True` (raising `FileNotFoundError` when `missing_ok=False`), and raise `error_cls` when the target exists and is not a directory.
+  * Traverse the contained subtree using `os.scandir` with `follow_symlinks=False`: unlink regular files and nested symlink entries directly without ever descending into a symlinked directory target; on Windows, explicitly detect NTFS directory junctions/reparse points (`entry.is_junction()` on Python 3.12+ or `stat.IO_REPARSE_TAG_MOUNT_POINT` via `os.lstat` fallback on Python 3.11) and remove the junction via `os.rmdir` without recursing into its target; clear Windows read-only attributes only on contained real entries when needed; and remove emptied real directories via `os.rmdir`.
+* Re-export `safe_rmtree` with exact `f_val is s_val` identity on `src/eidos/core/workspace/project.py`, register `"safe_rmtree"` in `FACADE_EXPORT_CONTRACTS["eidos.core.workspace.project"]["eidos.core.workspace.safe_fs"]` in `tests/test_pipeline_facade_parity.py`, update `DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES`, and add `safe_rmtree(path: Path, *, root: Path, missing_ok: bool = True, error_cls: type[Exception] = ValueError) -> bool` to `CMP-PROJECT-RESOLVER` `== Public Surface` (`eidos/architecture/components/project-resolver.adoc`).
+* Replace all 4 raw `shutil.rmtree(...)` calls in `src/eidos/plugin/installer.py` with `safe_rmtree(..., root=root, ...)`:
+  * On the 3 best-effort cleanup sites wrapped in `contextlib.suppress(OSError)` (`L304` `--copy` canonical cleanup, `L1221` custom skill uninstall, `L1237` canonical skill uninstall), pass `error_cls=ValueError` so genuine symlink/containment rejections are **never** silently swallowed by `suppress(OSError)` (unlike `FileExistsError`, which subclasses `OSError`), and set `was_removed = True` strictly when `safe_rmtree(...)` returns `True`.
+  * On the non-suppressed `L324` (`install_plugin(..., force=True)` symlink conversion) site, pass `error_cls=FileExistsError` to preserve `install_plugin`'s documented symlink-rejection exception type.
+  * Update `CMP-PLUGIN-INSTALLER` (`eidos/architecture/components/plugin-installer.adoc`) to document contained `safe_write_bytes` and `safe_rmtree` skill lifecycle handling.
+* Extend `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL` (`CAP-LIVING-SPEC-ENGINE` `1.32.0`, `tests/test_safe_fs_guardrail.py::test_inv_safe_fs_atomic_write_guardrail`) by adding `"rmtree"` to `_RAW_ATTR_MUTATORS` and `_RAW_OS_SHUTIL_BARE` so raw `shutil.rmtree` is forbidden outside `safe_fs.py` and the explicit 8-module cache/temp/build allowlist (and cite `safe_rmtree` and `shutil.rmtree` explicitly in the invariant `rule`).
+
+=== 2. `SgRoot`-Native Polyglot Inheritance & Re-Export AST Module (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`, `CAP-LIVING-SPEC-ENGINE`)
+* Create leaf module `src/eidos/core/spec/surface_ast.py` (`< 1,200` LOC, strictly acyclic with zero reverse imports into `src/eidos/core/spec/surface_validator.py`, added to `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR.source_path`):
+  * Module-private `_extract_python_ast_base_name(base_node: ast.AST) -> str | None` (called by `PublicSurfaceValidator._extract_ast_base_name`, keeping the public surface focused strictly on the 3 polyglot extractors).
+  * `extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str]]`: pure `ast-grep-py` `SgRoot` traversal across all 13 supported polyglot languages (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.rs`, `.java`, `.kt`, `.kts`, `.cs`, `.cpp`, `.c`, `.h`, `.hpp`, `.swift`, `.php`, `.rb`):
+    * Filters **all** Tree-sitter comment node kinds (`kind == "comment" or kind.endswith("_comment")`, covering `comment`, `line_comment`, `block_comment`, and Kotlin/Swift `multiline_comment`) per `MEM-FILTER-TREE-SITTER-COMMENT-NODES-OUT-8A7E`.
+    * Walks AST base-clause children directly with language-accurate node rules (zero text-flattening regex splitting):
+      * **TypeScript / JavaScript**: handles `class_heritage -> (extends_clause, implements_clause)` and `extends_type_clause`, extracting base leaf from sibling `identifier`/`member_expression` + `type_arguments` in `extends_clause` and from `generic_type` / `nested_type_identifier` in `implements_clause`/`extends_type_clause`, while ignoring `arguments` inside JS `call_expression` (`extends getBase(Foo)`).
+      * **Rust**: skips `lifetime` (`'static`) and `removed_trait_bound` (`?Sized`) subtrees completely, extracts trailing leaf from `scoped_type_identifier` / `generic_type`, and extracts only the trait head from `dynamic_type -> function_type` (`dyn Fn(i32) -> i32`, skipping `parameters` and return type).
+      * **C#**: handles `primary_constructor_base_type -> (generic_name, argument_list)` on records, `alias_qualified_name` (`global::IFoo<int>`), `qualified_name`, `generic_name`, and `identifier` while skipping `type_argument_list` and `argument_list`.
+      * **Kotlin / Swift**: extracts the trailing `type_identifier` before `type_arguments` inside qualified `user_type` (`pkg.Iface<Map<String, Int>>`), and descends only into `user_type` (skipping `value_arguments`) inside Kotlin `constructor_invocation`.
+      * **C++ / Java / Ruby**: skips `access_specifier` (`public`/`protected`/`private`), `virtual`, `template_argument_list`, and `type_arguments`, extracting trailing leaves from `qualified_identifier`, `template_type`, `scoped_type_identifier`, and `scope_resolution`.
+      * **PHP**: preserves AST-native file-scoped and braced `namespace` + `use` / grouped `use` / `as` alias resolution (`\GlobalBase`, `namespace\Rel`, `Alias\Sub`) across `base_clause` and `class_interface_clause`.
+    * **Deletes the raw full-source `extends` regex fallback** so comments and string literals containing `class Foo extends Bar` never spoof base classes.
+  * `extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[set[str], set[str]]` and `extract_polyglot_reexport_names(source: str, suffix: str) -> set[str]`: moves TS/JS ESM/CJS and Rust `pub use` `SgRoot` extraction into `surface_ast.py` and replaces regex `_normalize_rust_vis` with AST token walking that strips every comment node (`line_comment`, `block_comment`) inside `visibility_modifier` (including `pub( // comment\n crate)`).
+* Update `src/eidos/core/spec/surface_validator.py`:
+  * Delegate `PublicSurfaceValidator._extract_ast_base_name`, `_extract_polyglot_base_classes`, `_extract_polyglot_reexport_names`, and `_extract_polyglot_reexport_names_by_scope` to `surface_ast.py` (100% backwards-compatible signatures for existing callers and tests).
+  * Delete dead `_strip_balanced_angle_and_paren_args` (only caller was `_extract_polyglot_base_classes`).
+  * Bump `PUBLIC_SURFACE_EXTRACTOR_VERSION` from `"10"` to `"11"` so stale SQLite `public_surface_cache` rows invalidate automatically on upgrade.
+* Record `DEC-CORE-SURFACE-AST-SGROOT-EXTRACTION` on `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR` (`eidos/architecture/components/architecture-boundary-validator.adoc`) with rejected alternatives (keeping text-flattened regex over `base_clause_kinds` plus the full-source regex fallback; leaving all polyglot AST helpers inline inside `surface_validator.py`), and list `extract_polyglot_base_classes`, `extract_polyglot_reexport_names`, and `extract_polyglot_reexport_names_by_scope` in `== Public Surface`.
+* Bind `INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION` on `CAP-LIVING-SPEC-ENGINE` (`1.32.0`, `tests/test_surface_ast_extraction.py::test_inv_surface_validator_sgroot_ast_extraction`) verifying zero comment/string-spoofed base classes, inline `comment`/`line_comment`/`block_comment`/`multiline_comment` handling inside base clauses and Rust `pub(...)`, nested generics, Rust lifetimes/`?Sized`/`dyn Fn(...)`, C# primary-constructor records and `global::`, Kotlin/Swift qualified `user_type`, JS `call_expression`, PHP namespaces/aliases, `PUBLIC_SURFACE_EXTRACTOR_VERSION == "11"`, and `< 1,200` LOC acyclic `surface_ast.py` with zero reverse imports into `surface_validator.py`.
+* Maintain `> 90.0%` per-file statement coverage and `>= 90.0%` diff-line coverage across all modified Python files (`POL-STATEMENT-TEST-COVERAGE`, `INV-POL-STATEMENT-TEST-COVERAGE`).
+
+=== Explicit Non-Goals
+* **Full decomposition of `surface_validator.py` below `1,200` LOC**: Extracting `surface_ast.py` trims `surface_validator.py` to ~1,550 LOC; `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR` is intentionally **not** added to `DECOMPOSED_FACADE_GROUPS` (`MAX_DECOMPOSED_LOC = 1200`) in `tests/test_pipeline_facade_parity.py` in this delta. Only `src/eidos/core/spec/surface_ast.py` (`< 1,200` LOC, zero reverse imports into `surface_validator.py`) is constrained by `INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION`.
+* **Empty-directory `d.rmdir()` pruning (`_prune_empty_dirs_list`)**: `src/eidos/plugin/installer.py` already guards `_prune_empty_dirs_list` with `_has_symlink_segment`, `d.is_symlink()`, and `root` containment before deleting strictly empty directories; `rmdir` remains outside `_RAW_ATTR_MUTATORS` in this delta.
+
+== Implementation Plan
+
+1. **Mandatory-Root `safe_rmtree` & Guardrail Extension (`CMP-PROJECT-RESOLVER`, `CMP-PLUGIN-INSTALLER`)**:
+   * Implement `safe_rmtree(path, *, root, missing_ok=True, error_cls=ValueError)` in `src/eidos/core/workspace/safe_fs.py` (`< 1,200` LOC, zero `eidos.vcs.*` imports, handling POSIX symlinks, Windows NTFS junctions, and read-only bits), re-export with exact identity on `src/eidos/core/workspace/project.py`, and register `"safe_rmtree"` in `FACADE_EXPORT_CONTRACTS` in `tests/test_pipeline_facade_parity.py`.
+   * Replace all 4 raw `shutil.rmtree` calls in `src/eidos/plugin/installer.py` with `safe_rmtree(..., root=root, ...)`, using `error_cls=ValueError` on the 3 `suppress(OSError)` cleanup paths (updating `was_removed` only on `True`) and `error_cls=FileExistsError` on the non-suppressed force-reinstall conversion path.
+   * Add `"rmtree"` to `_RAW_ATTR_MUTATORS` and `_RAW_OS_SHUTIL_BARE` plus `safe_rmtree` containment/nested-symlink/junction/Windows-readonly unit tests in `tests/test_safe_fs_guardrail.py`.
+   * Update `eidos/architecture/components/project-resolver.adoc` (`CMP-PROJECT-RESOLVER`: `DEC-SAFE-FS-CONTAINED-ATOMIC-WRITES`, body, `== Public Surface`) and `eidos/architecture/components/plugin-installer.adoc` (`CMP-PLUGIN-INSTALLER`).
+2. **`SgRoot`-Native `surface_ast.py` Extraction (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`)**:
+   * Create `src/eidos/core/spec/surface_ast.py` (`< 1,200` LOC, zero reverse imports into `surface_validator.py`) implementing `_extract_python_ast_base_name`, `extract_polyglot_base_classes`, `extract_polyglot_reexport_names`, and `extract_polyglot_reexport_names_by_scope` with full AST base-clause traversal across all 13 languages, `comment`/`*_comment` filtering (including `multiline_comment`), Rust `visibility_modifier` comment-node stripping, and zero raw `extends` regex fallback.
+   * Delegate `PublicSurfaceValidator` extraction helpers in `src/eidos/core/spec/surface_validator.py` to `surface_ast.py`, remove unused `_strip_balanced_angle_and_paren_args`, and bump `PUBLIC_SURFACE_EXTRACTOR_VERSION` to `"11"`.
+   * Update `eidos/architecture/components/architecture-boundary-validator.adoc` (`CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`: `source_path`, `DEC-CORE-SURFACE-AST-SGROOT-EXTRACTION`, body, `== Public Surface`).
+3. **Capability Invariants, Regression Suite & Verification (`CAP-LIVING-SPEC-ENGINE`)**:
+   * Create `tests/test_surface_ast_extraction.py::test_inv_surface_validator_sgroot_ast_extraction` exercising all 13 polyglot languages, comment/string spoofing rejection, inline `comment`/`line_comment`/`block_comment`/`multiline_comment` inside base clauses and Rust `pub(...)`, Rust lifetimes/`?Sized`/`dyn Fn(...)`, C# records and `global::`, Kotlin/Swift qualified `user_type`, JS `call_expression`, PHP namespaces/aliases, `PUBLIC_SURFACE_EXTRACTOR_VERSION == "11"`, and acyclic `< 1,200` LOC structure.
+   * Update `eidos/domains/spec-engine/capabilities/living-spec-engine.adoc` (`CAP-LIVING-SPEC-ENGINE` `1.32.0`, updating `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL` to cite `safe_rmtree` + `shutil.rmtree` and adding `INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION`).
+   * Refresh `vcs.base_commit` to current `HEAD` if subsequent Stage 3 commits land first, then verify via `uv run pytest --cov=src/eidos` (`> 90.0%` per-file and `>= 90.0%` diff-line coverage), `uv run ruff check src/ tests/`, `uv run ty check src/`, `prek`, `uv run eidos validate --json`, `uv run eidos delta verify DLT-2026-223-ADD-SAFE-39FD --json`, `uv run eidos delta apply DLT-2026-223-ADD-SAFE-39FD`, and `uv run eidos drift --uncommitted --json`.

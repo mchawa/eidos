@@ -403,7 +403,11 @@ def normalize_cli_repo_paths(
         from eidos.core.workspace.project import _safe_resolve_or_none, normalize_repo_rel_path
 
         if p_f.is_absolute():
-            norm_abs, escaped_abs = normalize_repo_rel_path(p_f, repo_root=resolved_root)
+            norm_abs, escaped_abs = normalize_repo_rel_path(
+                p_f,
+                repo_root=resolved_root,
+                reject_escaping_symlinks=True,
+            )
             if not escaped_abs:
                 normalized.append(norm_abs or ".")
             else:
@@ -482,11 +486,13 @@ def __getattr__(name: str) -> Any:
     if name in _WORKSPACE_REEXPORTS:
         from eidos.cli import _workspace
 
-        val = getattr(_workspace, name)
-        globals()[name] = val
-        return val
+        return getattr(_workspace, name)
     if name == "_glob_with_py312_recursive_star":
         from eidos.core.workspace.project import _glob_with_py312_recursive_star
 
         return _glob_with_py312_recursive_star
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_WORKSPACE_REEXPORTS) | {"_glob_with_py312_recursive_star"})

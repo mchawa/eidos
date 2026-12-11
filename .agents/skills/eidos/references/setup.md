@@ -1,6 +1,6 @@
 # Eidos Self-Setup & Workspace Configuration (`references/setup.md`)
 
-Use this guide when installing the `eidos` CLI from scratch, initializing a repository (single-repo or monorepo), configuring `eidos/eidos.yaml`, installing Agent Skills, or verifying workspace health.
+Use this guide when installing the `eidos` CLI from scratch, initializing a repository (single-repo or monorepo), configuring `eidos/eidos.yaml`, installing Agent Skills via `npx skills` / `uvx npx-skills`, or verifying workspace health.
 
 ---
 
@@ -36,23 +36,27 @@ uv tool upgrade eidos-ai
 
 ---
 
-## 2. Initialize the Repository
+## 2. Initialize the Repository & Root `AGENTS.md`
 
 From the repository root (or a monorepo sub-project directory):
 
 ```bash
-# Scaffold eidos/ skeleton, eidos/.gitignore, and eidos/system.adoc
+# Scaffold eidos/ skeleton, eidos/.gitignore, eidos/system.adoc, and root AGENTS.md managed block
 eidos init --title "My System"
+
+# Opt out of root AGENTS.md / CLAUDE.md projection if desired
+eidos init --title "My System" --no-agents-md
 ```
 
-* **Monorepos with multiple `eidos/` directories**: Run `eidos init packages/api --title "API Service"` per sub-project, but install Agent Skills and `AGENTS.md` **once at the Git root** (`eidos plugin install` auto-targets the enclosing Git root and lists discovered sub-projects in `AGENTS.md`).
+* **Monorepos with multiple `eidos/` directories**: Run `eidos init packages/api --title "API Service"` per sub-project; `eidos init` automatically projects and refreshes the single root `AGENTS.md` block at the enclosing Git root with all discovered sub-projects (and bridges root `CLAUDE.md` with `@AGENTS.md` when `CLAUDE.md` or `.claude/` exists).
+* **Restoring `AGENTS.md`**: If the managed root `AGENTS.md` block is missing or wiped, run `eidos init --force` to restore it without touching user content outside Eidos's markers.
 * **CI workflows**: Do not scaffold or modify CI pipeline files unless the user explicitly asks (see `eidos init --help`).
 
 ---
 
 ## 3. Configure Repository Settings (`eidos/eidos.yaml`, Optional)
 
-Scaffold and inspect optional team defaults (path exclusions, drift ignores, default `plugin.targets`, semantic search, portal options):
+Scaffold and inspect optional team defaults (path exclusions, drift ignores, semantic search, portal options):
 
 ```bash
 eidos config init
@@ -63,36 +67,27 @@ eidos config show --json
 Key sections in `eidos/eidos.yaml` (`eidos config schema` shows every key and `EIDOS_*` env var):
 * `workspace.exclude` / `workspace.tests.exclude`: Exclude generated/vendor code or test folders from AST indexing and coverage.
 * `drift.ignore_paths`: Paths ignored by `eidos drift`.
-* `plugin.targets`: Default install targets for `eidos plugin install` / `update`.
+* `doctor.updates_check`: Enable/disable PyPI CLI update checks in `eidos doctor`.
 * `context.semantic.enabled`: Enable/disable local Harrier semantic retrieval.
 * `context.cochange`: Tune or disable Git co-change coupling (`enabled`, `window_commits`, `max_files_per_commit`, `half_life_days`; override via `EIDOS_COCHANGE_ENABLED`).
 
 ---
 
-## 4. Install Agent Skills & `AGENTS.md` Block
+## 4. Install & Verify Agent Skills (`npx skills` / `uvx npx-skills`)
 
-Install the unified `eidos` skill (`SKILL.md` + `references/`), root `skills-lock.json`, and canonical root `AGENTS.md` managed block for your team's coding harnesses (native targets: `antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code`; or any other `skills.sh` slug via `npx-skills`/`npx`):
+Install and update the unified `eidos` skill (`SKILL.md` + `references/`) across your coding harnesses:
 
 ```bash
-# List all 24 natively supported targets and package metadata
-eidos plugin info
+# Install or update the unified Eidos Agent Skill (Node.js)
+npx skills add mchawa/eidos
+npx skills update
 
-# Install skills + root AGENTS.md managed block + skills-lock.json
-eidos plugin install antigravity
-
-# Install for multiple harnesses at once (or omit targets when plugin.targets is set in eidos/eidos.yaml)
-eidos plugin install claude cursor windsurf
-
-# Keep installed skills in sync after upgrading eidos-ai
-eidos plugin update claude cursor windsurf
-eidos plugin version
-eidos plugin validate
-
-# Cleanly revert installed skill files and managed blocks if needed
-eidos plugin uninstall antigravity
+# Node-free Python alternative via uvx
+uvx npx-skills add mchawa/eidos
+uvx npx-skills update
 ```
 
-* **Version Control (`.gitignore`)**: Commit `eidos/` (note `eidos/.gitignore` auto-ignores `eidos/.cache/`), `AGENTS.md`, `skills-lock.json`, and installed `.agents/skills/` (plus any symlinked client skills directories) so teammates share the same skills and guardrails.
+* **Version Control (`.gitignore`)**: Commit `eidos/` (note `eidos/.gitignore` auto-ignores `eidos/.cache/`), `AGENTS.md`, `skills-lock.json`, and installed `.agents/skills/` (plus any client skill links) so teammates share the exact pinned skills and guardrails.
 
 ---
 
@@ -110,12 +105,12 @@ eidos index semantic status --json
 
 ## 6. Verify Setup & Next Step
 
-Run the health check suite until `eidos doctor --json` reports `"healthy": true`:
+Rebuild the index and run `eidos doctor --json` (which validates living specs, `AGENTS.md`, and bidirectional CLI/skill skew in one pass) until it reports `"healthy": true`; run `eidos drift --uncommitted --json` when checking edits. Note skill-skew exit semantics: `outdated`, `cli_too_old`, and `invalid` block (`exit 1`), while `up_to_date`, `newer`, and `not_installed` are non-blocking (`exit 0`).
 
 ```bash
-eidos doctor --json
 eidos index sync --force
-eidos validate eidos --json
+eidos doctor --json
+# When verifying uncommitted spec/code edits:
 eidos drift --uncommitted --json
 ```
 

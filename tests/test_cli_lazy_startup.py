@@ -76,7 +76,6 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
     unselected_heavy = {
         "eidos.cli._shared",
         "eidos.cli.portal_commands",
-        "eidos.cli.plugin_commands",
         "eidos.cli.delta_commands",
         "eidos.cli.index_commands",
         "eidos.cli.drift_commands",
@@ -126,7 +125,6 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
     assert "eidos.cli.config_commands" in mods_after_config
     for forbidden in (
         "eidos.cli.portal_commands",
-        "eidos.cli.plugin_commands",
         "eidos.cli.delta_commands",
         "eidos.cli.index_commands",
         "eidos.cli.drift_commands",
@@ -145,7 +143,6 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
         "Knowledge Graph & AI Context",
         "Living Catalog & Mutations",
         "Living Web Portal",
-        "Agent Ecosystem & Plugins",
     ):
         assert panel_title in plain_help
     expected_help_order = (
@@ -161,7 +158,6 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
         "spec",
         "delta",
         "portal",
-        "plugin",
     )
     positions = []
     for cmd_name in expected_help_order:

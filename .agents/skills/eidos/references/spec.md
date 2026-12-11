@@ -46,7 +46,7 @@ eidos validate eidos --json
 
 ### 1.1 Frontmatter Guardrails & Common Pitfalls (`additionalProperties: false`)
 
-All 16 Eidos v1 schemas enforce `additionalProperties: false` at both the top level and every nested object. Avoid these frequent frontmatter mistakes:
+All 17 Eidos v1 schemas enforce `additionalProperties: false` at both the top level and every nested object. Avoid these frequent frontmatter mistakes:
 
 | Pitfall / Construct | Correct Schema Placement & Allowed Keys | What Fails Validation |
 | :--- | :--- | :--- |
@@ -55,8 +55,10 @@ All 16 Eidos v1 schemas enforce `additionalProperties: false` at both the top le
 | **`decisions:` item keys** | Available on living specs (`product/*`, `tech/*`, `design/*`) and `delta/mutation`. Each item allows **only** `{ id, title, decision, rationale, rejected_alternatives, graduated_from }` where `rejected_alternatives` items allow **only** `{ option, reason_rejected }`. | Adding `status`, `date`, `consequences`, `context`, or `pros`/`cons` inside a `decisions:` item, or using `decisions:` on `product/exploration` (`EXP-*` uses singular `decision: { outcome, resulting_deltas }`). |
 | **`contracts:` shape** | • **`tech/container` (`CNT-*`)**: Object `{ provides: [CTR-*], consumes: [CTR-*] }`.<br>• **`product/capability` (`CAP-*`)**: Flat array under `technical.contracts: [CTR-*]`.<br>• **`tech/component` (`CMP-*`)**: Not a frontmatter key (contracts belong to the container boundary). | Passing a flat array to `CNT-*.contracts`, or adding `contracts:` to `CMP-*`. |
 | **`components:` shape** | • **`product/capability` (`CAP-*`)**: Array of **component ID strings** under `technical.components: [CMP-*]`.<br>• **`tech/component` (`CMP-*`)**: Standalone spec in `eidos/architecture/components/<slug>.adoc` linking bottom-up via `container: CNT-*`. | Adding `components:` to `CNT-*`. |
-| **`status` enum values** | • **Living specs (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`)**: `draft \| planned \| active \| deprecated \| retired`.<br>• **Explorations (`EXP-*`)**: `proposed \| in_progress \| adopted \| discarded`.<br>• **SpecDeltas (`DLT-*`)**: `proposed \| in_review \| approved \| applied \| rejected`. | Using `proposed` or `applied` on a living spec, or using `active` or `draft` on `EXP-*` / `DLT-*`. |
+| **`status` enum values** | • **Living specs (`SYS-*`, `DOM-*`, `CAP-*`, `POL-*`, `PER-*`, `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`, `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`)**: `draft \| planned \| active \| deprecated \| retired`.<br>• **Explorations (`EXP-*`)**: `proposed \| in_progress \| adopted \| discarded`.<br>• **SpecDeltas (`DLT-*`)**: `proposed \| in_review \| approved \| applied \| rejected`.<br>• **Team memories (`MEM-*`)**: `active \| draft \| archived \| promoted`. | Using `proposed` or `applied` on a living spec, or using `active` or `draft` on `EXP-*` / `DLT-*`. |
 | **Prose-only sections** | Component responsibility (`== Responsibility`), Jobs-to-be-Done (JTBD), functional requirements, acceptance criteria, ubiquitous language tables, and Arc42 narratives belong in the **AsciiDoc body** (`== ...`), never as custom YAML keys. | Adding `responsibility:`, `jtbd:`, `requirements:`, `summary:`, `description:`, or `owners:` (only `DOM-*` has `owners:`) to YAML frontmatter. |
+
+> **AsciiDoc Body Hygiene**: Inside numbered lists, use `*` bullets rather than indented `1.` sublists (avoids Asciidoctor list-index warnings), and avoid bare macro-like tokens (`link:`, `xref:`, `[source`, `|===`) in plain prose outside inline code spans.
 
 ---
 
@@ -212,7 +214,7 @@ Document runtime characteristics, performance targets, concurrency model, and op
 
 Every C4 Level 3 component (`CMP-*`) is authored as a standalone `tech/component` specification in `eidos/architecture/components/<slug>.adoc` via `eidos spec create component <CMP-ID> --title "..."` and links bottom-up to its parent container via `container: CNT-*`. Intra-container `CMP-*` -> `CMP-*` dependencies are derived automatically via AST import analysis.
 
-> **`== Public Surface` AST Parity (`eidos validate` & `eidos drift`)**: Backticked code symbols declared under `== Public Surface` in active `CMP-*` and `CNT-*` specifications are statically verified by `eidos validate` against AST symbols, module-level assignments, `__all__`, or `TYPE_CHECKING` stubs in `source_path`. Always list exact symbol names from source code and remove or rename entries when refactoring so neither `eidos validate` nor `eidos drift` (`stale_removed_symbol`) fails.
+> **`== Public Surface` AST Parity (`eidos validate` & `eidos drift`)**: Every backticked token under `== Public Surface` in active `CMP-*` and `CNT-*` specs is statically checked by `eidos validate` against AST symbols, module-level assignments, `__all__`, or `TYPE_CHECKING` stubs in `source_path`. Do not backtick prose phrases, CLI flags, or file paths in that section; list only exact source symbols and update or remove entries during refactors so `eidos validate` and `eidos drift` (`stale_removed_symbol`) stay clean.
 
 ```yaml
 ---
@@ -306,8 +308,6 @@ invariants:
 Every capability, policy, container, or component invariant (`INV-[A-Z0-9_-]+`) MUST declare:
 1. `test_binding: "<relative_test_file_path>::<test_function_or_Class::method>"` in YAML frontmatter.
 2. An explicit mention of the `INV-*` ID inside the bound test's docstring, comment, assertion message, or test title/display name.
-
-> **Intentional Design Choice**: Eidos verifies `test_binding` strictly via **static bidirectional reference traceability** (`file::func` symbol existence + `INV-*` token presence). Eidos is intentionally **not** responsible for running tests or inspecting AST `assert` statements (that belongs to native CI test runners like `pytest`, `vitest`, `go test`, `cargo test`, and `JUnit`). Never flag static-only test verification as an architectural gap in Eidos.
 
 | Language | `test_binding` Format | How to Reference `INV-*` in Test Source |
 | :--- | :--- | :--- |

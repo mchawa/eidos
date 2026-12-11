@@ -39,7 +39,7 @@ _HTTP_JSON_TABLE_ROW_RE = re.compile(
     re.MULTILINE,
 )
 _HTTP_BACKTICK_ROUTE_RE = re.compile(
-    r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:-]*)(?:\s[^`\r\n]*)?`"
+    r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[A-Za-z0-9._~/{}:<>\[\]?=&+-]*)(?:\s[^`\r\n]*)?`"
 )
 
 
@@ -150,7 +150,7 @@ def _route_segments_match(req_path: str, cand_path: str) -> bool:
         if rs == cs:
             if cs != "{*}":
                 has_static_match = True
-        elif cs == "{*}" or rs == "{*}":
+        elif cs == "{*}":
             continue
         else:
             return False

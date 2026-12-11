@@ -4,7 +4,7 @@
 
 ## 1. When to Save Automatically (and Disclose)
 
-Run `eidos memory add` proactively—and explicitly report the created or updated `MEM-*` file path in your reply so the engineer can review or revert it in Git—whenever:
+Run `eidos memory add` proactively—and report the created/updated `MEM-*` path in your reply for Git review—whenever:
 * The user corrects a repo-specific engineering assumption, test/build convention, toolchain quirk, or workflow mistake, **or** you self-discover a non-obvious build/test/runtime/concurrency/UI/tooling trap or bug root cause (`--category feedback`, no TTL).
 * You uncover a **time-bounded** operational constraint, release freeze, CI cap, or active migration caveat (`--category project --expires YYYY-MM-DD`).
 * The user points to a shared operational dashboard, staging URL, or benchmark resource (`--category reference`).
@@ -39,5 +39,6 @@ eidos memory update MEM-USE-PNPM-A1B2 --guidance "Updated command..." --json
 * `eidos context` attaches relevant active memories with `freshness` (`fresh`, `stale`, `expired`, `unverifiable`) and compact `guidance` on `guardrails`/`deep`.
 * `eidos drift` surfaces diff-scoped `affected_memories` and `eidos doctor` reports `checks.team_memories` (both strictly non-blocking).
 * Before trusting a `stale`, `expired`, or `unverifiable` memory, verify against live code, then run `eidos memory verify <ID>`, `eidos memory update <ID>`, or `eidos memory archive <ID>`.
+* After refactors that rename/remove anchored file paths or CLI commands, update or archive affected memories so `eidos doctor` stays `fresh`.
 * Inspect or audit notes via `eidos memory list --json`, `eidos memory search "<query>" --json`, `eidos memory show <ID> --json`, and `eidos memory audit --json` (always exit `0`).
 * Graduate proven lessons into formal `DEC-*`, `INV-*`, or `POL-*` specs first, then run `eidos memory promote <ID> --to <decision|invariant|policy> --spec-id <SPEC-ID>`.
