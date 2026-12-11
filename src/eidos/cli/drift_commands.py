@@ -9,26 +9,19 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
-    _resolve_cli_config_roots,
     console,
-    discover_workspace_eidos_dirs,
     echo_json,
     fail_cli,
-    format_rel_eidos_paths,
-    has_eidos_markers,
     is_explicit_cli_path,
     prefix_project_item,
     prefix_project_path,
-    resolve_cli_eidos_dir,
-    resolve_cli_repo_root,
-    resolve_eidos_rel_prefix,
-    resolve_git_diff_workspace_eidos_dirs,
     resolve_param_from_config,
 )
-from eidos.core.workspace.config import (
-    CONFIG_FILENAME,
-    _find_symlink_parent_for_config,
-    load_repo_config_with_errors,
+from eidos.cli._workspace import (
+    format_rel_eidos_paths,
+    resolve_cli_workspace,
+    resolve_eidos_rel_prefix,
+    route_git_diff_workspaces,
 )
 from eidos.core.workspace.project import (
     _has_symlink_loop,
@@ -52,7 +45,12 @@ def _head_tree_has_eidos_dir(eidos_dir: Path, head: str) -> bool:
     resolved_ed = _safe_resolve_or_none(eidos_dir)
     if resolved_ed is None:
         return False
-    repo_root = resolve_cli_repo_root(resolved_ed)
+    repo_root = resolve_cli_workspace(
+        resolved_ed,
+        require_eidos=False,
+        strict_config=False,
+        reject_symlinks=False,
+    ).repo_root
     git_root = find_git_root(repo_root)
     if git_root is None:
         return False
@@ -151,14 +149,22 @@ def _evaluate_project_drift(
     strict: bool,
 ) -> tuple[Any, bool, bool, Path, Path]:
     """Evaluate drift for one eidos_dir and return (result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos)."""
-    raw_eidos, config_repo_root, display_eidos, repo_root = _resolve_cli_config_roots(eidos_dir)
-    sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root)
-    has_eidos_symlink_issue = sym_parent is not None or _has_symlink_loop(raw_eidos)
+    cli_ws = resolve_cli_workspace(
+        eidos_dir,
+        require_eidos=False,
+        strict_config=False,
+        reject_symlinks=False,
+    )
+    raw_eidos = cli_ws.raw_eidos_dir
+    display_eidos = cli_ws.eidos_dir
+    repo_root = cli_ws.repo_root
+    has_eidos_symlink_issue = cli_ws.symlink_error is not None
 
     git_root = find_git_root(repo_root)
     eval_cfg_errors: list[str] = []
     if uncommitted or git_root is None:
-        eval_cfg, eval_cfg_errors = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_repo_root)
+        eval_cfg = cli_ws.config
+        eval_cfg_errors = list(cli_ws.config_errors)
     else:
         eidos_rel_prefix = resolve_eidos_rel_prefix(raw_eidos, repo_root) or "eidos"
         eval_cfg = _load_head_commit_config(git_root, repo_root.resolve(), eidos_rel_prefix, head)
@@ -200,11 +206,7 @@ def _evaluate_project_drift(
         )
 
     if has_eidos_symlink_issue:
-        sym_msg = (
-            f"Specifications directory '{raw_eidos}' traverses a symbolic link loop."
-            if _has_symlink_loop(raw_eidos)
-            else f"Specifications directory '{raw_eidos}' traverses a symbolic link ('{sym_parent}')."
-        )
+        sym_msg = cli_ws.symlink_error or f"Specifications directory '{raw_eidos}' traverses a symbolic link."
         if not any("symbolic link" in err.lower() for err in result.validation_errors):
             err_key = resolve_eidos_rel_prefix(raw_eidos, repo_root) or "eidos"
             result.validation_report.schema_errors.setdefault(err_key, []).append(sym_msg)
@@ -459,41 +461,39 @@ def drift_cmd(
 ):
     """Detect spec-to-code drift, schema validity, and invariant test coverage."""
     cwd_res = Path.cwd().resolve()
-    target_eidos_dirs: list[Path] | None = None
-    if not is_explicit_cli_path(path):
-        all_projects = discover_workspace_eidos_dirs(cwd_res)
-        root_eidos = cwd_res / "eidos"
-        has_root = has_eidos_markers(root_eidos)
-        nested_projects = [p for p in all_projects if p != root_eidos]
-        if nested_projects:
-            try:
-                dirty_projects = resolve_git_diff_workspace_eidos_dirs(
-                    cwd_res,
-                    base_ref=base,
-                    head_ref=head,
-                    uncommitted=uncommitted,
-                    eidos_dirs=all_projects,
-                )
-            except GitResolutionError as err:
-                eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
-                if not eff_warn_only:
-                    fail_cli(
-                        str(err),
-                        json_output=json_output,
-                        label="Git Resolution Error",
-                        extra_json={"is_clean": False},
-                    )
-                if json_output:
-                    echo_json({"error": str(err), "is_clean": False})
-                else:
-                    console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
-                return
-            if dirty_projects:
-                target_eidos_dirs = dirty_projects
-            elif has_root:
-                target_eidos_dirs = [root_eidos]
-            else:
-                target_eidos_dirs = all_projects
+    explicit_path = is_explicit_cli_path(path)
+    try:
+        routed_workspaces, all_projects = route_git_diff_workspaces(
+            path,
+            base_ref=base,
+            head_ref=head,
+            uncommitted=uncommitted,
+            json_output=json_output,
+            strict_config=False,
+            reject_symlinks=False,
+            allow_multi=True,
+            fail_on_git_error=False,
+        )
+    except GitResolutionError as err:
+        eff_warn_only = bool(resolve_param_from_config("warn_only", warn_only, False))
+        if not eff_warn_only:
+            fail_cli(
+                str(err),
+                json_output=json_output,
+                label="Git Resolution Error",
+                extra_json={"is_clean": False},
+            )
+        if json_output:
+            echo_json({"error": str(err), "is_clean": False})
+        else:
+            console.print(f"[bold red]Git Resolution Error:[/bold red] {escape(str(err))}", soft_wrap=True)
+        return
+
+    root_eidos = cwd_res / "eidos"
+    nested_projects = [p for p in all_projects if p != root_eidos]
+    target_eidos_dirs: list[Path] | None = (
+        [w.raw_eidos_dir for w in routed_workspaces] if (not explicit_path and nested_projects) else None
+    )
 
     if target_eidos_dirs is not None and len(target_eidos_dirs) > 1:
         project_entries: list[dict[str, Any]] = []
@@ -639,7 +639,7 @@ def drift_cmd(
             raise typer.Exit(code=1)
         return
 
-    eidos_dir = target_eidos_dirs[0] if target_eidos_dirs else resolve_cli_eidos_dir(path)
+    eidos_dir = target_eidos_dirs[0] if target_eidos_dirs else routed_workspaces[0].raw_eidos_dir
     _validate_drift_eidos_dir(eidos_dir, head=head, uncommitted=uncommitted, json_output=json_output)
     routed_subproject = bool(target_eidos_dirs and target_eidos_dirs[0] != (cwd_res / "eidos"))
     try:

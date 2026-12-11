@@ -11,9 +11,9 @@ from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
 from eidos.core.workspace.project import (
     _has_symlink_loop,
-    atomic_write_bytes,
     validate_contained_path,
 )
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes, safe_write_text
 
 _PROJECT_ROOT_MARKERS = (".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod", "src")
 
@@ -91,18 +91,18 @@ def _ensure_eidos_gitignore(eidos_dir: Path) -> None:
     gitignore_path = eidos_dir / ".gitignore"
     validate_contained_path(gitignore_path, root=eidos_dir, error_cls=ValueError)
     with contextlib.suppress(OSError):
-        eidos_dir.mkdir(parents=True, exist_ok=True)
+        safe_mkdir(eidos_dir, root=eidos_dir, error_cls=ValueError)
     default_content = "# Eidos local index cache\n.cache/\n\n# OS artifacts\n.DS_Store\nThumbs.db\n"
     if not gitignore_path.exists():
         with contextlib.suppress(OSError):
-            atomic_write_bytes(gitignore_path, default_content.encode("utf-8"), root=eidos_dir, error_cls=ValueError)
+            safe_write_text(gitignore_path, default_content, root=eidos_dir, error_cls=ValueError)
     else:
         with contextlib.suppress(OSError):
             content = gitignore_path.read_text(encoding="utf-8")
             if ".cache" not in content:
-                atomic_write_bytes(
+                safe_write_text(
                     gitignore_path,
-                    f"{content.rstrip()}\n\n# Eidos local index cache\n.cache/\n".encode(),
+                    f"{content.rstrip()}\n\n# Eidos local index cache\n.cache/\n",
                     root=eidos_dir,
                     error_cls=ValueError,
                 )
@@ -200,10 +200,10 @@ def init_repository(
         validate_contained_path(ci_file, root=repo_root, error_cls=ValueError)
 
     for d in skeleton_dirs:
-        d.mkdir(parents=True, exist_ok=True)
+        safe_mkdir(d, root=eidos_dir, error_cls=ValueError)
         gitkeep = d / ".gitkeep"
         if not gitkeep.exists():
-            atomic_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
+            safe_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
         if gitkeep not in created_files:
             created_files.append(gitkeep)
 
@@ -216,7 +216,7 @@ def init_repository(
         if not dirnames and not filenames:
             gitkeep = p / ".gitkeep"
             validate_contained_path(gitkeep, root=eidos_dir, error_cls=ValueError)
-            atomic_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
+            safe_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
             if gitkeep not in created_files:
                 created_files.append(gitkeep)
 
@@ -241,11 +241,9 @@ def init_repository(
             "archetypes": ["service"],
         }
         sys_body = render_spec_template("product/system", heading=sys_title)
-        atomic_write_bytes(
-            sys_file, dump_spec_document(sys_fm, sys_body).encode("utf-8"), root=eidos_dir, error_cls=ValueError
-        )
+        safe_write_text(sys_file, dump_spec_document(sys_fm, sys_body), root=eidos_dir, error_cls=ValueError)
     elif not sys_file.exists():
-        atomic_write_bytes(sys_file, b"", root=eidos_dir, error_cls=ValueError)
+        safe_write_bytes(sys_file, b"", root=eidos_dir, error_cls=ValueError)
     if sys_file not in created_files:
         created_files.append(sys_file)
 
@@ -262,8 +260,8 @@ def init_repository(
 
     # Optional turnkey CI workflow template (non-destructive unless force=True)
     if ci_file is not None and (not ci_file.exists() or force):
-        ci_file.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(ci_file, ci_template_text.encode("utf-8"), root=repo_root, error_cls=ValueError)
+        safe_mkdir(ci_file.parent, root=repo_root, error_cls=ValueError)
+        safe_write_text(ci_file, ci_template_text, root=repo_root, error_cls=ValueError)
         created_files.append(ci_file)
 
     return True, f"Successfully initialized empty Eidos living specification skeleton at '{eidos_dir}'.", created_files

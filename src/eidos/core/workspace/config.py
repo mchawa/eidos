@@ -1500,7 +1500,7 @@ def load_repo_config(
 
 def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     """Scaffold a commented, schema-validated starter <eidos_dir>/eidos.yaml file."""
-    import secrets
+    import tempfile
 
     raw_dir = Path(eidos_dir)
     if raw_dir.is_symlink():
@@ -1550,28 +1550,14 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
             (target_file.stat().st_mode & 0o7777) if (not target_file.is_symlink() and target_file.is_file()) else None
         )
         create_mode = 0o600 if existing_mode is not None else 0o666
-        tmp_path: Path | None = None
-        try:
-            for _ in range(32):
-                cand = target_dir / f".eidos-config-{secrets.token_hex(6)}.tmp"
-                try:
-                    fd = os.open(str(cand), open_flags, create_mode)
-                except FileExistsError:
-                    continue
-                tmp_path = cand
-                break
-            else:  # pragma: no cover
-                raise RuntimeError(f"Could not allocate temporary file in '{target_dir}'.")
+        with tempfile.TemporaryDirectory(dir=target_dir, prefix=".eidos-config-tmp-") as tmp_dir:
+            tmp_path = Path(tmp_dir) / CONFIG_FILENAME
+            fd = os.open(str(tmp_path), open_flags, create_mode)
             with os.fdopen(fd, "w", encoding="utf-8") as tmp_f:
                 tmp_f.write(STARTER_CONFIG_YAML)
             if existing_mode is not None:
                 os.chmod(tmp_path, existing_mode)
             os.replace(tmp_path, target_file)
-            tmp_path = None
-        finally:
-            if tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink()
     errs = validate_config_file(target_file, repo_root=target_dir.parent)
     if errs:  # pragma: no cover - defensive self-check on bundled starter template
         raise ConfigValidationError(errs, config_path=target_file)

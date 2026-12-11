@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import os
-import secrets
 import subprocess as subprocess
 import sys as sys
 from dataclasses import dataclass
@@ -246,7 +243,25 @@ from eidos.core.workspace.project_paths import (
     is_test_binding_path_allowed as is_test_binding_path_allowed,
 )
 from eidos.core.workspace.project_paths import (
+    normalize_repo_rel_path as normalize_repo_rel_path,
+)
+from eidos.core.workspace.project_paths import (
     parse_test_binding as parse_test_binding,
+)
+from eidos.core.workspace.safe_fs import (
+    atomic_write_bytes as atomic_write_bytes,
+)
+from eidos.core.workspace.safe_fs import (
+    safe_mkdir as safe_mkdir,
+)
+from eidos.core.workspace.safe_fs import (
+    safe_unlink as safe_unlink,
+)
+from eidos.core.workspace.safe_fs import (
+    safe_write_bytes as safe_write_bytes,
+)
+from eidos.core.workspace.safe_fs import (
+    safe_write_text as safe_write_text,
 )
 from eidos.core.workspace.workspace_context import (
     WorkspaceContext as WorkspaceContext,
@@ -296,46 +311,6 @@ class ProjectConfig:
     system_title: str
     base_ref_candidates: tuple[str, ...] = _DEFAULT_BASE_REF_CANDIDATES
     repo_config: EidosConfig = DEFAULT_CONFIG
-
-
-def atomic_write_bytes(
-    path: Path,
-    data: bytes,
-    *,
-    root: Path | None = None,
-    default_mode: int = 0o666,
-    error_cls: type[Exception] = ValueError,
-) -> None:
-    """Atomically write ``data`` to ``path``, rejecting symlinks and preserving permissions (or ``default_mode & ~umask``)."""
-    check_not_symlink(path, root=root, error_cls=error_cls)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    check_not_symlink(path, root=root, error_cls=error_cls)
-
-    existing_mode = (path.stat().st_mode & 0o7777) if path.exists() else None
-    create_mode = 0o600 if existing_mode is not None else default_mode
-    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    tmp_path: Path | None = None
-    try:
-        for _ in range(32):
-            cand = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
-            try:
-                fd = os.open(str(cand), open_flags, create_mode)
-            except FileExistsError:
-                continue
-            tmp_path = cand
-            break
-        else:  # pragma: no cover
-            raise RuntimeError(f"Could not allocate temporary file in '{path.parent}'.")
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        if existing_mode is not None:
-            os.chmod(tmp_path, existing_mode)
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
 
 
 def load_project(

@@ -28,6 +28,7 @@ from eidos.core.workspace.project import (
     _safe_resolve_or_none,
     is_polyglot_test_file,
     normalize_rel_path,
+    normalize_repo_rel_path,
 )
 
 _logger = logging.getLogger(__name__)
@@ -453,9 +454,7 @@ class AuditEngine:
                         or Path(raw_target).is_absolute()
                         or (len(raw_target) >= 2 and raw_target[1] == ":")
                     )
-                    clean_p = raw_target
-                    while clean_p.startswith("./"):
-                        clean_p = clean_p[2:]
+                    clean_p, _escaped = normalize_repo_rel_path(raw_target)
                     resolved_repo_root = _safe_resolve_or_none(self.repo_root)
                     resolved_eidos_dir = _safe_resolve_or_none(self.eidos_dir)
                     eidos_prefix = self._eidos_rel_prefix()

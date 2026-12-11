@@ -12,19 +12,11 @@ from eidos.core.spec.references import _find_enclosing_git_root
 from eidos.core.workspace.project import (
     _has_symlink_loop,
     _safe_resolve_or_none,
-    atomic_write_bytes,
     validate_contained_path,
 )
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes
 from eidos.portal.assets import get_portal_favicon_svg, get_portal_html_template
 from eidos.portal.generator import get_portal_data
-
-
-def _safe_write_portal_bytes(target: Path, content: bytes, *, root: Path) -> None:
-    """Validate that ``target`` does not traverse or land on a symlink, then write atomically."""
-    validate_contained_path(target, root=root, error_cls=ValueError)
-    if target.exists() and target.is_dir():
-        raise ValueError(f"Output file path '{target}' exists and is a directory.")
-    atomic_write_bytes(target, content, root=root, error_cls=ValueError)
 
 
 def _queue_or_write_portal_bytes(
@@ -40,7 +32,7 @@ def _queue_or_write_portal_bytes(
     if pending_writes is not None:
         pending_writes.append((target, content, root))
     else:
-        atomic_write_bytes(target, content, root=root, error_cls=ValueError)
+        safe_write_bytes(target, content, root=root, error_cls=ValueError)
 
 
 _SLIM_FRONTMATTER_DROP_KEYS: frozenset[str] = frozenset(
@@ -155,7 +147,7 @@ def _extract_bundle_assets_to_local_files(
     if assets_dir.exists() and not assets_dir.is_dir():
         raise ValueError(f"Output directory path '{assets_dir}' exists and is not a directory.")
     if pending_writes is None:
-        assets_dir.mkdir(parents=True, exist_ok=True)
+        safe_mkdir(assets_dir, root=assets_dir.parent, error_cls=ValueError)
     shell_html = template_html
 
     # 1. Extract <script type="module" ...>...</script> FIRST (before <style> regex, because JS contains '<style>' strings)
@@ -214,7 +206,7 @@ def _build_chunked_bootstrap_payload(
     if specs_dir.exists() and not specs_dir.is_dir():
         raise ValueError(f"Output directory path '{specs_dir}' exists and is not a directory.")
     if pending_writes is None:
-        specs_dir.mkdir(parents=True, exist_ok=True)
+        safe_mkdir(specs_dir, root=specs_dir.parent, error_cls=ValueError)
     bootstrap = dict(data)
     used_names: set[str] = set()
     slim_specs: list[dict[str, Any]] = []
@@ -388,12 +380,12 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
         favicon_file, get_portal_favicon_svg().encode("utf-8"), root=out_path, pending_writes=pending_writes
     )
 
-    # 4. Commit validated directories and files atomically
-    out_path.mkdir(parents=True, exist_ok=True)
+    # 4. Commit validated directories and files atomically via safe_fs
+    safe_mkdir(out_path, root=out_path, error_cls=ValueError)
     if not single_file:
-        (out_path / "assets").mkdir(parents=True, exist_ok=True)
-        (out_path / "specs").mkdir(parents=True, exist_ok=True)
+        safe_mkdir(out_path / "assets", root=out_path, error_cls=ValueError)
+        safe_mkdir(out_path / "specs", root=out_path, error_cls=ValueError)
     for target_file, payload_bytes, target_root in pending_writes:
-        _safe_write_portal_bytes(target_file, payload_bytes, root=target_root)
+        safe_write_bytes(target_file, payload_bytes, root=target_root, error_cls=ValueError)
 
     return out_path

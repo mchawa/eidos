@@ -13,6 +13,7 @@ from typing import Any
 
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.workspace.project import _safe_resolve_or_none, find_git_root
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
 from eidos.core.workspace.workspace_context import validate_contained_path
 
 _logger = logging.getLogger(__name__)
@@ -671,21 +672,26 @@ class ChangelogGenerator:
         target_file = _safe_resolve_or_none(raw_target)
         if target_file is None:
             raise ValueError(f"Changelog output path '{raw_target}' cannot be resolved safely.")
-        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_root = self.root if target_file.is_relative_to(self.root) else None
         if target_file.is_symlink():
             raise ValueError(f"Changelog output path '{target_file}' cannot be a symbolic link.")
-        target_file.write_text(content, encoding="utf-8")
+        safe_write_text(target_file, content, root=target_root, error_cls=ValueError)
 
         docs_dir = self.root / "docs"
         docs_changelog = docs_dir / "changelog.md"
         symlink_created = False
 
         if update_docs:
-            validate_contained_path(docs_dir, root=self.root, error_cls=ValueError)
-            docs_dir.mkdir(parents=True, exist_ok=True)
+            safe_mkdir(docs_dir, root=self.root, error_cls=ValueError)
             if docs_changelog.is_symlink() or docs_changelog.exists():
                 try:
-                    docs_changelog.unlink()
+                    safe_unlink(
+                        docs_changelog,
+                        root=self.root,
+                        missing_ok=True,
+                        allow_symlink=True,
+                        error_cls=ValueError,
+                    )
                 except OSError as exc:
                     if docs_changelog.is_symlink():
                         raise ValueError(f"Refusing to write through symbolic link '{docs_changelog}': {exc}") from exc
@@ -699,9 +705,9 @@ class ChangelogGenerator:
                     # Fallback to direct content copy (never through a remaining symlink)
                     if docs_changelog.is_symlink():
                         raise ValueError(f"Refusing to write through symbolic link '{docs_changelog}'.") from None
-                    docs_changelog.write_text(content, encoding="utf-8")
+                    safe_write_text(docs_changelog, content, root=self.root, error_cls=ValueError)
             else:
-                docs_changelog.write_text(content, encoding="utf-8")
+                safe_write_text(docs_changelog, content, root=self.root, error_cls=ValueError)
 
             # Ensure zensical.toml includes Changelog in nav
             self._ensure_zensical_nav()
@@ -731,6 +737,6 @@ class ChangelogGenerator:
         replacement = r'\1\n  { "Changelog" = "changelog.md" },'
         if re.search(pattern, text):
             new_text = re.sub(pattern, replacement, text, count=1)
-            cfg_file.write_text(new_text, encoding="utf-8")
+            safe_write_text(cfg_file, new_text, root=self.root, error_cls=ValueError)
             return True
         return False

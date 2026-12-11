@@ -6,18 +6,16 @@ import typer
 
 from eidos.cli._shared import (
     PANEL_KNOWLEDGE,
-    _resolve_cli_config_roots,
-    ensure_single_subproject_hints,
     fail_cli,
-    has_eidos_markers,
     is_explicit_cli_path,
-    load_cli_repo_config,
     normalize_cli_repo_paths,
-    reject_symlinked_cli_eidos_dir,
-    require_cli_eidos_dir,
-    resolve_cli_repo_root,
     resolve_param_from_config,
-    route_git_diff_subproject,
+)
+from eidos.cli._workspace import (
+    ensure_single_subproject_hints,
+    has_eidos_markers,
+    resolve_cli_workspace,
+    route_git_diff_workspaces,
 )
 from eidos.core.index.context.globs import split_brace_aware_csv
 from eidos.core.index.graph.graph_index import get_architectural_index
@@ -40,22 +38,17 @@ def resolve_cli_target_files_and_workspace(
     if not explicit_path and split_files:
         ensure_single_subproject_hints(split_files, json_output=json_output, subject="files")
 
-    eidos_dir = require_cli_eidos_dir(
+    ws = resolve_cli_workspace(
         path,
         hint_files=(split_files or None) if not explicit_path else None,
         json_output=json_output,
+        strict_config=False,
+        require_exists=True,
     )
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    if not eidos_dir.exists():
-        fail_cli(f"Directory '{eidos_dir}' not found.", json_output=json_output)
-    if not eidos_dir.is_dir():
-        fail_cli(f"Path '{eidos_dir}' is not a directory.", json_output=json_output)
-
-    repo_root = resolve_cli_repo_root(eidos_dir)
     normalized_files = (
-        normalize_cli_repo_paths(split_files, repo_root, allow_cwd_glob_fallback=True) if split_files else None
+        normalize_cli_repo_paths(split_files, ws.repo_root, allow_cwd_glob_fallback=True) if split_files else None
     )
-    return eidos_dir, repo_root, normalized_files
+    return ws.raw_eidos_dir, ws.repo_root, normalized_files
 
 
 def context_cmd(
@@ -132,15 +125,17 @@ def context_cmd(
 
     effective_path = path
     if (uncommitted or base is not None) and not files and not is_explicit_cli_path(path):
-        routed_dir, ws_dirs = route_git_diff_subproject(
+        routed_ws, ws_dirs = route_git_diff_workspaces(
             path,
             base_ref=base,
             head_ref=head,
             uncommitted=uncommitted,
             json_output=json_output,
+            strict_config=False,
+            reject_symlinks=True,
         )
-        if routed_dir is not None:
-            effective_path = routed_dir
+        if routed_ws:
+            effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")) and not component and not task:
             diff_label = "--uncommitted" if uncommitted else f"{base}...{head}"
             if json_output:
@@ -156,8 +151,8 @@ def context_cmd(
         effective_path,
         json_output=json_output,
     )
-    raw_eidos, config_repo_root, _, _ = _resolve_cli_config_roots(eidos_dir)
-    repo_cfg = load_cli_repo_config(raw_eidos, repo_root=config_repo_root, json_output=json_output)
+    ws_cfg = resolve_cli_workspace(eidos_dir, require_eidos=False, strict_config=True, json_output=json_output)
+    repo_cfg = ws_cfg.config
     eff_tier = str(resolve_param_from_config("tier", tier_norm, repo_cfg.context.default_tier)).strip().lower()
     if eff_tier not in _VALID_CONTEXT_TIERS:
         fail_cli(

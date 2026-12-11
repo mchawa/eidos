@@ -15,6 +15,7 @@ from pathlib import Path
 from eidos.core.spec.parser import split_yaml_inline_comment
 from eidos.core.workspace.assets import get_plugin_reference_dir
 from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, check_not_symlink
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
@@ -218,7 +219,7 @@ def _copy_skills_flat(
     if not source_skills.exists():
         return []
 
-    target_skills_dir.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(target_skills_dir, error_cls=FileExistsError)
 
     created: list[Path] = []
 
@@ -226,7 +227,7 @@ def _copy_skills_flat(
         if item.is_dir() and not item.name.startswith("."):
             dest_skill_dir = target_skills_dir / item.name
             _check_not_symlink(dest_skill_dir, root=target_skills_dir)
-            dest_skill_dir.mkdir(parents=True, exist_ok=True)
+            safe_mkdir(dest_skill_dir, root=target_skills_dir, error_cls=FileExistsError)
             for file_path in sorted(item.rglob("*")):
                 if file_path.is_file():
                     rel = file_path.relative_to(item)
@@ -238,7 +239,7 @@ def _copy_skills_flat(
                         elif skipped_out is not None:
                             skipped_out.append(dest_file)
                         continue
-                    dest_file.parent.mkdir(parents=True, exist_ok=True)
+                    safe_mkdir(dest_file.parent, root=target_skills_dir, error_cls=FileExistsError)
                     shutil.copy2(file_path, dest_file)
                     created.append(dest_file)
     return created
@@ -269,9 +270,9 @@ def _install_linked_or_copied_skill(
                 f"Destination path '{dest_skill_dir}' is a symlink; refusing to write through symlink."
             )
         if copy:
-            dest_skill_dir.unlink()
+            safe_unlink(dest_skill_dir, root=root, missing_ok=False, allow_symlink=True, error_cls=FileExistsError)
             if not force and canonical_skill_dir.is_dir():
-                dest_skill_dir.mkdir(parents=True, exist_ok=True)
+                safe_mkdir(dest_skill_dir, root=root, error_cls=FileExistsError)
                 for existing_file in sorted(canonical_skill_dir.rglob("*")):
                     if existing_file.is_symlink() or not existing_file.is_file():
                         continue
@@ -279,7 +280,7 @@ def _install_linked_or_copied_skill(
                     if _has_symlink_segment(canonical_skill_dir, rel):
                         continue
                     copied_dest = dest_skill_dir / rel
-                    copied_dest.parent.mkdir(parents=True, exist_ok=True)
+                    safe_mkdir(copied_dest.parent, root=root, error_cls=FileExistsError)
                     shutil.copy2(existing_file, copied_dest)
             created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
             remaining_targets, agents_authoritative = _read_agents_md_state(root)
@@ -322,7 +323,7 @@ def _install_linked_or_copied_skill(
 
     if use_canonical_link:
         canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=force, skipped_out=skipped_out)
-        target_skills_dir.mkdir(parents=True, exist_ok=True)
+        safe_mkdir(target_skills_dir, root=root, error_cls=FileExistsError)
         try:
             dest_skill_dir.symlink_to(_CANONICAL_SKILL_REL_TARGET, target_is_directory=True)
             return [dest_skill_dir, *canonical_created], canonical_skill_dir
@@ -724,7 +725,7 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
 
     new_text = "".join(lines)
     if not new_text.strip():
-        file_path.unlink()
+        safe_unlink(file_path, root=file_path.parent, missing_ok=False, error_cls=FileExistsError)
     else:
         atomic_write_bytes(
             file_path, (bom + new_text).encode("utf-8"), root=file_path.parent, error_cls=FileExistsError
@@ -1191,7 +1192,13 @@ class TargetAdapter:
                 if dest_skill_dir.is_symlink():
                     if _is_canonical_skill_symlink(dest_skill_dir, root):
                         with contextlib.suppress(OSError):
-                            dest_skill_dir.unlink()
+                            safe_unlink(
+                                dest_skill_dir,
+                                root=root,
+                                missing_ok=False,
+                                allow_symlink=True,
+                                error_cls=FileExistsError,
+                            )
                             was_removed = True
                             removed_canonical_link = True
                 elif dest_skill_dir.is_dir():
@@ -1476,12 +1483,18 @@ def _reconcile_skill_dir_with_bundle(source_dir: Path, target_skills_dir: Path, 
         for existing_file in sorted(dest_skill_dir.rglob("*"), reverse=True):
             if existing_file.is_symlink():
                 with contextlib.suppress(OSError):
-                    existing_file.unlink()
+                    safe_unlink(
+                        existing_file,
+                        root=dest_skill_dir,
+                        missing_ok=True,
+                        allow_symlink=True,
+                        error_cls=FileExistsError,
+                    )
             elif existing_file.is_file():
                 rel = existing_file.relative_to(dest_skill_dir)
                 if rel not in bundled_rels:
                     with contextlib.suppress(OSError):
-                        existing_file.unlink()
+                        safe_unlink(existing_file, root=dest_skill_dir, missing_ok=True, error_cls=FileExistsError)
         for existing_dir in sorted((d for d in dest_skill_dir.rglob("*") if d.is_dir()), reverse=True):
             if not any(existing_dir.iterdir()):
                 with contextlib.suppress(OSError):

@@ -33,7 +33,12 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     cap_ids = {c["id"] for c in res.capabilities}
     assert "CAP-LIVING-SPEC-ENGINE" in cap_ids
     inv_ids = {i["id"] for i in res.invariants}
-    assert inv_ids & {"INV-SPEC-VALIDATION", "INV-VALIDATION-WARNINGS-PORTAL-AND-CI-ESCALATION"}
+    assert inv_ids & {
+        "INV-CLI-LAZY-SUBCOMMAND-STARTUP",
+        "INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT",
+        "INV-CLI-HOSTILE-WORKSPACE-MATRIX",
+        "INV-SPEC-VALIDATION",
+    }
     val_slice = get_context_slice(files=["src/eidos/core/spec/validator.py"])
     assert "CAP-LIVING-SPEC-ENGINE" in {c["id"] for c in val_slice.capabilities}
     assert "INV-SPEC-VALIDATION" in {i["id"] for i in val_slice.invariants}

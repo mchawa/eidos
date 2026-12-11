@@ -15,19 +15,16 @@ from eidos.cli._shared import (
     _looks_like_path_hint,
     console,
     echo_json,
-    ensure_single_subproject_hints,
     fail_cli,
     is_explicit_cli_path,
-    load_cli_repo_config,
     normalize_cli_repo_paths,
-    normalize_cli_spec_target,
-    reject_symlinked_cli_eidos_dir,
-    require_cli_eidos_dir,
-    resolve_cli_repo_root,
-    resolve_cli_spec_target_and_dir,
-    resolve_eidos_rel_prefix,
     resolve_param_from_config,
-    route_git_diff_subproject,
+)
+from eidos.cli._workspace import (
+    ensure_single_subproject_hints,
+    resolve_cli_workspace,
+    resolve_eidos_rel_prefix,
+    route_git_diff_workspaces,
 )
 from eidos.core.lifecycle.memory import (
     add_memory,
@@ -141,14 +138,25 @@ def memory_add_cmd(
         ensure_single_subproject_hints(list(file), json_output=json_output, subject="--file paths")
         hint_files = list(file)
     elif not explicit_path and from_diff:
-        routed_dir, _ws_dirs = route_git_diff_subproject(path, uncommitted=True, json_output=json_output)
-        if routed_dir is not None:
-            effective_path = routed_dir
+        routed_ws, _ws_dirs = route_git_diff_workspaces(
+            path,
+            uncommitted=True,
+            json_output=json_output,
+            strict_config=False,
+            reject_symlinks=True,
+        )
+        if routed_ws:
+            effective_path = routed_ws[0].raw_eidos_dir
 
-    eidos_dir = require_cli_eidos_dir(effective_path, hint_files=hint_files, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    repo_root = resolve_cli_repo_root(eidos_dir)
-    repo_cfg = load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
+    ws = resolve_cli_workspace(
+        effective_path,
+        hint_files=hint_files,
+        strict_config=True,
+        json_output=json_output,
+    )
+    eidos_dir = ws.eidos_dir
+    repo_root = ws.repo_root
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     if expires is not None:
         eff_expires: str | None = None if expires.strip().lower() == "none" else expires
@@ -285,11 +293,17 @@ def memory_update_cmd(
             path_hints.extend(list(file))
         if path_hints:
             ensure_single_subproject_hints(path_hints, json_output=json_output, subject="memory and --file paths")
-    eidos_dir = require_cli_eidos_dir(path, hint_files=path_hints or None, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    id_or_path = normalize_cli_spec_target(id_or_path, eidos_dir)
-    repo_root = resolve_cli_repo_root(eidos_dir)
-    repo_cfg = load_cli_repo_config(eidos_dir, repo_root=repo_root, json_output=json_output)
+    ws = resolve_cli_workspace(
+        path,
+        hint_files=path_hints or None,
+        spec_target=id_or_path,
+        strict_config=True,
+        json_output=json_output,
+    )
+    eidos_dir = ws.eidos_dir
+    id_or_path = ws.normalized_target or id_or_path
+    repo_root = ws.repo_root
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
 
     eff_update_paths = normalize_cli_repo_paths(list(file), repo_root) if file is not None else None
@@ -339,9 +353,8 @@ def memory_list_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output memories as JSON."),
 ) -> None:
     """List team operational memories with computed freshness status."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     try:
         items = list_memories(
             eidos_dir,
@@ -393,9 +406,9 @@ def memory_search_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output search results as JSON."),
 ) -> None:
     """Search active team memories via BM25 and optional Harrier Hybrid RRF."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     try:
         results = search_memories(eidos_dir, query, limit=limit, use_semantic=eff_semantic)
@@ -433,9 +446,9 @@ def memory_show_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output full memory details as JSON."),
 ) -> None:
     """Display frontmatter metadata, freshness diagnostics, and body of a team memory."""
-    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    id_or_path = ws.normalized_target or id_or_path
     try:
         detail = show_memory(eidos_dir, id_or_path)
     except (ValueError, OSError) as exc:
@@ -472,9 +485,9 @@ def memory_verify_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output updated verification result as JSON."),
 ) -> None:
     """Re-stamp verified_at and verified_commit on a memory after checking live code."""
-    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    id_or_path = ws.normalized_target or id_or_path
     try:
         res = verify_memory(eidos_dir, id_or_path, expires_at=expires, clear_expires=clear_expires)
     except (ValueError, OSError) as exc:
@@ -498,9 +511,9 @@ def memory_archive_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output archive result as JSON."),
 ) -> None:
     """Retire a team memory (status: archived) and move it under eidos/memory/archive/."""
-    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    id_or_path = ws.normalized_target or id_or_path
     try:
         res = archive_memory(eidos_dir, id_or_path, reason=reason)
     except (ValueError, OSError) as exc:
@@ -531,9 +544,9 @@ def memory_audit_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output non-blocking memory audit report as JSON."),
 ) -> None:
     """Audit team memories for staleness, expiry, duplicates, and spec overlap (strictly non-blocking, exit 0)."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, semantic and repo_cfg.context.semantic.enabled))
     try:
         report = audit_memories(eidos_dir, check_overlaps=check_overlaps, use_semantic=eff_semantic)
@@ -600,9 +613,9 @@ def memory_promote_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output promotion result as JSON."),
 ) -> None:
     """Graduate a team memory into a verified formal DEC-*, INV-*, or POL-* specification."""
-    eidos_dir, id_or_path = resolve_cli_spec_target_and_dir(id_or_path, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    id_or_path = ws.normalized_target or id_or_path
     try:
         res = promote_memory(eidos_dir, id_or_path, to_kind=to, spec_id=spec_id, archive=archive)
     except (ValueError, OSError) as exc:

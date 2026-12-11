@@ -16,6 +16,7 @@ import orjson
 
 from eidos.core.spec.parser import extract_frontmatter
 from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink
 
 SKILLS_LOCK_FILENAME = "skills-lock.json"
 SKILLS_LOCK_VERSION = 1
@@ -176,7 +177,7 @@ def upsert_skills_lock_entry(
         "version": version,
         "skills": dict(sorted(skills.items())),
     }
-    root.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(root, root=root, error_cls=FileExistsError)
     _atomic_write_json(lock_path, payload, root=root)
     return lock_path
 
@@ -196,7 +197,7 @@ def remove_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAME) 
     skills.pop(skill_name, None)
     if not skills:
         with contextlib.suppress(OSError):
-            lock_path.unlink()
+            safe_unlink(lock_path, root=root, missing_ok=True, error_cls=FileExistsError)
         return True
 
     version_raw = existing.get("version")

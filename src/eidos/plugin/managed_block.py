@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from eidos.core.workspace.project import atomic_write_bytes, check_not_symlink
+from eidos.core.workspace.safe_fs import safe_unlink
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -399,7 +400,7 @@ def remove_managed_block(
     if not before.strip() and not after.strip():
         if unlink_if_empty:
             with contextlib.suppress(OSError):
-                path.unlink()
+                safe_unlink(path, root=root, missing_ok=True, error_cls=FileExistsError)
             return BlockResult(BlockStatus.REMOVED, path, targets={})
         new_text = ""
     elif not after:

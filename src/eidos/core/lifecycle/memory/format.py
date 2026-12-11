@@ -15,11 +15,11 @@ from eidos.core.spec.parser import dump_spec_document, scan_asciidoc_h2_sections
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import (
     _safe_resolve_or_none,
-    atomic_write_bytes,
     check_not_symlink,
     find_repo_root,
     normalize_rel_path,
 )
+from eidos.core.workspace.safe_fs import safe_unlink, safe_write_text
 
 VALID_MEMORY_CATEGORIES: tuple[str, ...] = ("feedback", "project", "reference")
 VALID_MEMORY_STATUSES: tuple[str, ...] = ("draft", "active", "promoted", "archived")
@@ -648,14 +648,14 @@ def _persist_validated_memory_doc(
     if errors:
         raise ValueError(f"{error_prefix}: {'; '.join(errors)}")
 
-    atomic_write_bytes(
+    safe_write_text(
         target_file,
-        dump_spec_document(fm, body).encode("utf-8"),
+        dump_spec_document(fm, body),
         root=eidos_dir,
         error_cls=ValueError,
     )
     if unlink_source is not None and unlink_source.resolve() != target_file.resolve() and unlink_source.exists():
-        unlink_source.unlink()
+        safe_unlink(unlink_source, root=eidos_dir, missing_ok=True, error_cls=ValueError)
 
     idx = _sync_index_silently(eidos_dir)
     repo_root = _resolve_repo_root(eidos_dir)

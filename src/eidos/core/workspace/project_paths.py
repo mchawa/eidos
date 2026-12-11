@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -239,6 +240,119 @@ def _safe_rel_parts(path: Path, resolved_root: Path) -> tuple[str, ...] | None:
     if resolved is None or not resolved.is_relative_to(resolved_root):
         return None
     return resolved.relative_to(resolved_root).parts
+
+
+def normalize_repo_rel_path(
+    raw_path: str | Path,
+    *,
+    repo_root: Path | None = None,
+    reject_escaping_symlinks: bool = False,
+) -> tuple[str, bool]:
+    """Normalize a repository-relative or absolute path to clean POSIX form and report containment escapes.
+
+    Returns ``(normalized_posix_rel, escaped)`` where ``escaped`` is ``True`` when the path contains NUL,
+    traverses above ``repo_root`` via ``..``, resolves outside ``repo_root``, or (when
+    ``reject_escaping_symlinks=True``) traverses an escaping or looping symlink.
+    """
+    raw_str = str(raw_path or "").strip()
+    if not raw_str:
+        return "", False
+    if "\x00" in raw_str:
+        return "", True
+
+    posix_raw = raw_str.replace("\\", "/")
+    collapsed = re.sub(r"/{2,}", "/", posix_raw)
+    is_drive_abs = len(posix_raw) >= 2 and posix_raw[0].isalpha() and posix_raw[1] == ":"
+    is_abs = posix_raw.startswith("/") or is_drive_abs or Path(raw_str).is_absolute()
+
+    if is_abs:
+        if repo_root is None:
+            return collapsed, True
+        root_abs = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
+        root_res = _safe_resolve_or_none(root_abs)
+        norm_root = Path(os.path.normpath(str(root_abs)))
+        p_obj = Path(raw_str)
+        if _has_symlink_loop(p_obj) or root_res is None:
+            return collapsed, True
+        p_res = _safe_resolve_or_none(p_obj)
+        if p_res is not None and (p_res == root_res or p_res.is_relative_to(root_res)):
+            rel = "" if p_res == root_res else p_res.relative_to(root_res).as_posix()
+            if reject_escaping_symlinks and ".." in p_obj.parts:
+                # Reject escape-and-reenter traversals via in-repo symlinks followed by '..'
+                anchor = p_obj.anchor
+                scan_cur = Path(anchor) if anchor else Path(".")
+                entered_root = False
+                for part in p_obj.parts[1 if anchor else 0 :]:
+                    if part in ("", "."):
+                        continue
+                    scan_cur = scan_cur.parent if part == ".." else scan_cur / part
+                    step_res = _safe_resolve_or_none(scan_cur)
+                    if step_res is None:
+                        return collapsed, True
+                    if step_res == root_res or step_res.is_relative_to(root_res):
+                        entered_root = True
+                    elif entered_root:
+                        return collapsed, True
+                    scan_cur = step_res
+            return rel, False
+        if not reject_escaping_symlinks:
+            norm_p = Path(os.path.normpath(str(p_obj)))
+            for base in (norm_root, root_res):
+                if norm_p == base:
+                    return "", False
+                if norm_p.is_relative_to(base):
+                    return norm_p.relative_to(base).as_posix(), False
+        return collapsed, True
+
+    # Relative path: collapse repeated slashes, strip './', and lexically resolve '..'
+    raw_segs = [seg for seg in collapsed.split("/") if seg and seg != "."]
+    stack: list[str] = []
+    escaped_lex = False
+    for seg in raw_segs:
+        if seg == "..":
+            if stack:
+                stack.pop()
+            else:
+                escaped_lex = True
+        else:
+            stack.append(seg)
+
+    if escaped_lex:
+        return collapsed.removeprefix("./"), True
+
+    lex_rel = "/".join(stack)
+    if reject_escaping_symlinks and repo_root is not None and (lex_rel or raw_segs):
+        root_abs = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
+        root_res = _safe_resolve_or_none(root_abs)
+        if root_res is None:
+            return lex_rel or collapsed, True
+        # Walk uncollapsed segments first when '..' is present so symlink_escape/../repo/file cannot slip through.
+        if ".." in raw_segs:
+            u_cur = root_res
+            for seg in raw_segs:
+                u_cur = u_cur.parent if seg == ".." else (u_cur / seg)
+                if _has_symlink_loop(u_cur):
+                    return lex_rel or collapsed, True
+                step_res = _safe_resolve_or_none(u_cur)
+                if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
+                    return lex_rel or collapsed, True
+                u_cur = step_res
+            rel_out = "" if u_cur == root_res else u_cur.relative_to(root_res).as_posix()
+            return rel_out, False
+
+        cur = root_res
+        for seg in stack:
+            cur = cur / seg
+            if _has_symlink_loop(cur):
+                return lex_rel, True
+            step_res = _safe_resolve_or_none(cur)
+            if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
+                return lex_rel, True
+            cur = step_res
+        rel_out = "" if cur == root_res else cur.relative_to(root_res).as_posix()
+        return rel_out, False
+
+    return lex_rel, False
 
 
 def _match_exclude_pattern(norm_path: str, pattern: str) -> bool:

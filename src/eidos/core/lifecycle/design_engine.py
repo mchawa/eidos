@@ -11,7 +11,8 @@ from typing import Any
 import orjson
 
 from eidos.core.workspace.assets import render_spec_template
-from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, validate_contained_path
+from eidos.core.workspace.project import _safe_resolve_or_none, validate_contained_path
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes
 
 _logger = logging.getLogger(__name__)
 
@@ -229,10 +230,10 @@ def build_design_spec(
         if write_tokens and not dest_file.exists():
             tokens_file = dest_dir / "tokens.json"
             validate_contained_path(tokens_file, root=eidos_dir, error_cls=ValueError)
-            dest_dir.mkdir(parents=True, exist_ok=True)
+            safe_mkdir(dest_dir, root=eidos_dir, error_cls=ValueError)
             if not tokens_file.is_symlink() and not tokens_file.exists():
                 base_tokens = _default_tokens_payload(heading)
-                atomic_write_bytes(
+                safe_write_bytes(
                     tokens_file,
                     orjson.dumps(base_tokens, option=orjson.OPT_INDENT_2),
                     root=eidos_dir,

@@ -12,14 +12,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
-    _resolve_cli_config_roots,
     console,
     echo_json,
     fail_cli,
-    load_cli_repo_config_with_sources,
-    resolve_cli_eidos_dir,
-    resolve_cli_repo_root,
 )
+from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.workspace.config import (
     ConfigValidationError,
     get_config_schema_info,
@@ -55,7 +52,7 @@ def _format_config_value(value: Any) -> str:
 
 
 def _resolve_repo_root_for_eidos(eidos_dir: Path) -> Path:
-    return resolve_cli_repo_root(eidos_dir)
+    return resolve_cli_workspace(eidos_dir, require_eidos=False, strict_config=False, reject_symlinks=False).repo_root
 
 
 @config_app.command("init")
@@ -79,9 +76,9 @@ def config_init_cmd(
     ),
 ) -> None:
     """Scaffold a commented, schema-validated starter eidos/eidos.yaml file."""
-    eidos_dir = resolve_cli_eidos_dir(path)
+    ws = resolve_cli_workspace(path, require_eidos=False, strict_config=False, json_output=json_output)
     try:
-        cfg_path = init_config_file(eidos_dir, force=force)
+        cfg_path = init_config_file(ws.raw_eidos_dir, force=force)
     except (FileNotFoundError, FileExistsError, ConfigValidationError, OSError) as exc:
         extra = {"errors": list(exc.errors)} if isinstance(exc, ConfigValidationError) else None
         fail_cli(str(exc), json_output=json_output, extra_json=extra)
@@ -115,13 +112,8 @@ def config_show_cmd(
     ),
 ) -> None:
     """Display the active config file, effective resolved settings, and per-key source attribution."""
-    eidos_dir = resolve_cli_eidos_dir(path)
-    raw_eidos, config_repo_root, _, _ = _resolve_cli_config_roots(eidos_dir)
-    cfg, cfg_path, sources = load_cli_repo_config_with_sources(
-        eidos_dir=raw_eidos,
-        repo_root=config_repo_root,
-        json_output=json_output,
-    )
+    ws = resolve_cli_workspace(path, require_eidos=False, strict_config=True, json_output=json_output)
+    cfg, cfg_path, sources = ws.config, ws.config_path, ws.config_sources
 
     cfg_dict = cfg.to_dict()
     if json_output:

@@ -98,6 +98,7 @@ from eidos.core.workspace.project import (
     find_git_root,
     resolve_git_dirs,
 )
+from eidos.core.workspace.safe_fs import safe_write_text
 
 ACTIVE_DELTA_STATUSES: tuple[str, ...] = (
     "proposed",
@@ -530,7 +531,7 @@ def _transition_delta_status(
     errors = SpecValidator().validate_document(doc_updated)
     if errors:
         return False, f"{validation_error_prefix}: {'; '.join(errors)}"
-    file_path.write_text(new_content, encoding="utf-8")
+    safe_write_text(file_path, new_content, root=file_path.parent, error_cls=ValueError)
     return True, None
 
 

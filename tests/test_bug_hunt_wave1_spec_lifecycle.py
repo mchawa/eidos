@@ -815,15 +815,17 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     sym_pol.unlink()
 
     # Write failure during design-system creation cleans up newly written tokens.json and directories
-    orig_write_text = Path.write_text
+    import eidos.core.lifecycle.scaffolder as scaffolder_mod
 
-    def _fail_system_adoc_write(self_p: Path, data: str, *args: object, **kwargs: object) -> int:
-        if self_p.name == "system.adoc" and "rollbackbrand" in self_p.as_posix():
+    orig_safe_write_text = scaffolder_mod.safe_write_text
+
+    def _fail_system_adoc_write(path: Path, text: str, *args: object, **kwargs: object) -> Path:
+        if path.name == "system.adoc" and "rollbackbrand" in path.as_posix():
             raise OSError("simulated disk full")
-        return orig_write_text(self_p, data, *args, **kwargs)  # type: ignore[arg-type]
+        return orig_safe_write_text(path, text, *args, **kwargs)  # type: ignore[arg-type]
 
     with monkeypatch.context() as mp:
-        mp.setattr(Path, "write_text", _fail_system_adoc_write)
+        mp.setattr(scaffolder_mod, "safe_write_text", _fail_system_adoc_write)
         with pytest.raises(OSError, match="simulated disk full"):
             create_spec(eidos_dir, "design-system", "DS-ROLLBACKBRAND", "Rollback Brand")
     assert not (systems_dir / "rollbackbrand").exists()

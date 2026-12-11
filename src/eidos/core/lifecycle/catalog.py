@@ -23,6 +23,7 @@ from eidos.core.spec.parser import (
     split_yaml_inline_comment,
 )
 from eidos.core.workspace.project import _safe_is_file, _safe_resolve_or_none
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink
 
 
 def normalize_id(doc_type_key: str, raw_id: str) -> str:
@@ -625,9 +626,7 @@ def resolve_safe_archive_dest(
     if Path(src_name).name != src_name or src_name in ("", ".", ".."):
         raise ValueError(f"Invalid {filename_label} filename '{src_name}'.")
     if create_dir:
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        if archive_dir.is_symlink():
-            raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link (symlink).")
+        safe_mkdir(archive_dir, root=archive_dir, error_cls=ValueError)
 
     arch_root = archive_dir.resolve(strict=False)
     reserved_resolved: set[Path] = {p.resolve(strict=False) for p in reserved_dests} if reserved_dests else set()
@@ -699,7 +698,7 @@ def unlink_spec_with_ref_check_and_prune_parent(
             references,
         )
 
-    file_path.unlink()
+    safe_unlink(file_path, root=eidos_dir, missing_ok=False, error_cls=ValueError)
     parent = file_path.parent
     eidos_resolved = eidos_dir.resolve()
     parent_resolved = parent.resolve()

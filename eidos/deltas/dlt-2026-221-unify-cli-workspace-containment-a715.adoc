@@ -2,7 +2,7 @@
 type: delta/mutation
 id: DLT-2026-221-UNIFY-CLI-WORKSPACE-CONTAINMENT-A715
 title: "Unify CLI Workspace Containment Behind Fail-Closed CliWorkspace and Hostile Matrix Tests"
-status: proposed
+status: applied
 intent:
   kind: enabler
   motivation: "Replace piecemeal per-command CLI symlink patches with containment by construction: individual Typer subcommands currently stitch together require_cli_eidos_dir, reject_symlinked_cli_eidos_dir, resolve_cli_repo_root, _resolve_cli_config_roots, load_cli_repo_config, and load_repo_config_with_errors over bare Path values, repeatedly causing symlink containment omissions (context, init, portal _resolve_portal_roots) and resolved-vs-unresolved Path mismatches on valid non-git projects beneath benign mount symlinks."
@@ -43,7 +43,7 @@ mutations:
         test_binding: "tests/test_cli_hostile_workspace_matrix.py::test_inv_cli_hostile_workspace_matrix"
 vcs:
   branch: main
-  base_commit: a1fbd88a1a01dcb7922e21e92fcd42c4a915ccda
+  base_commit: 07f5d8bec3bea1ef985a6615eb77412cc386e1ad
 ---
 = SpecDelta: Unify CLI Workspace Containment Behind Fail-Closed CliWorkspace and Hostile Matrix Tests
 :toc: left

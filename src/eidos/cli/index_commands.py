@@ -18,18 +18,18 @@ from eidos.cli._shared import (
     _looks_like_path_hint,
     console,
     echo_json,
-    ensure_single_subproject_hints,
     fail_cli,
+    is_explicit_cli_path,
+    normalize_cli_repo_paths,
+    resolve_param_from_config,
+)
+from eidos.cli._workspace import (
+    CliWorkspace,
+    ensure_single_subproject_hints,
     format_rel_eidos_paths,
     has_eidos_markers,
-    is_explicit_cli_path,
-    load_cli_repo_config,
-    normalize_cli_repo_paths,
-    reject_symlinked_cli_eidos_dir,
-    require_cli_eidos_dir,
-    resolve_cli_repo_root,
-    resolve_param_from_config,
-    route_git_diff_subproject,
+    resolve_cli_workspace,
+    route_git_diff_workspaces,
 )
 from eidos.core.index.context.globs import split_brace_aware_csv
 from eidos.core.index.graph.graph_index import get_architectural_index
@@ -96,20 +96,20 @@ def _print_nested_subproject_tip(
     )
 
 
-def _require_existing_index_eidos_dir(
+def _resolve_index_workspace(
     path: Path | None,
     *,
     hint_files: list[str] | None = None,
     json_output: bool = False,
-) -> Path:
-    """Resolve the active eidos/ directory for index commands and fail closed when missing or symlinked."""
-    eidos_dir = require_cli_eidos_dir(path, hint_files=hint_files, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    if not eidos_dir.exists():
-        fail_cli(f"Directory '{eidos_dir}' not found.", json_output=json_output)
-    if not eidos_dir.is_dir():
-        fail_cli(f"Path '{eidos_dir}' is not a directory.", json_output=json_output)
-    return eidos_dir
+) -> CliWorkspace:
+    """Resolve the active workspace for index commands and fail closed when missing, symlinked, or misconfigured."""
+    return resolve_cli_workspace(
+        path,
+        hint_files=hint_files,
+        json_output=json_output,
+        strict_config=True,
+        require_exists=True,
+    )
 
 
 def _run_with_semantic_progress(mode: str, *, json_output: bool, fn: Callable[[], _T]) -> _T:
@@ -232,8 +232,8 @@ def index_status_cmd(
     ),
 ):
     """Display health, schema version, cache size, AST telemetry, and statistics of the architectural index."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     idx = get_architectural_index(eidos_dir=eidos_dir)
     status = idx.get_index_status()
 
@@ -410,8 +410,9 @@ def index_sync_cmd(
     ),
 ):
     """Synchronize the architectural index with specifications on disk."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
 
@@ -503,8 +504,9 @@ def index_search_cmd(
     ),
 ):
     """Execute BM25 ranked full-text search (FTS5) with optional Harrier Hybrid RRF across specifications, capabilities, and invariants."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
     results = idx.query_fts(query, limit=limit, use_semantic=eff_semantic)
@@ -587,12 +589,12 @@ def index_blast_radius_cmd(
     is_php_fqcn = _is_php_fqcn_query(symbol_or_path)
     is_path_target = (not is_php_fqcn) and _looks_like_path_hint(symbol_or_path)
     path_hints = [symbol_or_path] if (is_path_target and not is_explicit_cli_path(path)) else None
-    eidos_dir = _require_existing_index_eidos_dir(path, hint_files=path_hints, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, hint_files=path_hints, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     idx = get_architectural_index(eidos_dir=eidos_dir)
     effective_target = symbol_or_path
     if is_path_target or is_php_fqcn:
-        repo_root = resolve_cli_repo_root(eidos_dir).resolve()
+        repo_root = ws.repo_root.resolve()
         if not _is_php_fqcn_query(symbol_or_path, repo_root=repo_root):
             norm_targets = normalize_cli_repo_paths([symbol_or_path], repo_root, allow_cwd_glob_fallback=True)
             if norm_targets:
@@ -676,8 +678,9 @@ def index_repo_map_cmd(
     ),
 ):
     """Generate a token-budgeted structural repo map outline for AI coding agents."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_max_tokens = int(resolve_param_from_config("max_tokens", max_tokens, repo_cfg.context.repo_map_max_tokens))
     idx = get_architectural_index(eidos_dir=eidos_dir)
     repo_map = idx.get_repo_map(max_tokens=eff_max_tokens)
@@ -727,8 +730,8 @@ def index_find_symbol_cmd(
     ),
 ):
     """Locate symbol matches and their associated living component specifications."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     idx = get_architectural_index(eidos_dir=eidos_dir)
     matches = idx.find_symbol(query=query, limit=limit)
     nested_hints = _nested_subproject_hints(path)
@@ -801,8 +804,8 @@ def index_find_references_cmd(
     ),
 ):
     """Locate AST call, instantiation, and inheritance reference sites for a symbol across governed files."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     idx = get_architectural_index(eidos_dir=eidos_dir)
     refs = idx.find_references(symbol=symbol, limit=limit, include_tests=include_tests)
     nested_hints = _nested_subproject_hints(path)
@@ -879,8 +882,9 @@ def index_semantic_cmd(
     act = (action or "status").strip().lower()
     if act not in ("status", "setup", "sync"):
         fail_cli(f"Unknown semantic action '{action}'. Expected one of: status, setup, sync.", json_output=json_output)
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_model = str(resolve_param_from_config("model", model, repo_cfg.context.semantic.variant))
     idx = get_architectural_index(eidos_dir=eidos_dir)
 
@@ -970,8 +974,8 @@ def index_health_cmd(
     ),
 ):
     """Display an architecture governance health scorecard across source ownership, Public Surface, contracts, invariants, warnings, and ratchet debt."""
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     idx = get_architectural_index(eidos_dir=eidos_dir)
     health = idx.get_governance_health()
 
@@ -1157,8 +1161,9 @@ def index_eval_cmd(
             json_output=json_output,
         )
 
-    eidos_dir = _require_existing_index_eidos_dir(path, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = _resolve_index_workspace(path, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
     result = idx.evaluate_retrieval(
@@ -1311,15 +1316,17 @@ def index_affected_tests_cmd(
         ensure_single_subproject_hints(split_files, json_output=is_json_mode, subject="files")
 
     if (use_uncommitted or base is not None) and not split_files and not is_explicit_cli_path(path):
-        routed_dir, ws_dirs = route_git_diff_subproject(
+        routed_ws, ws_dirs = route_git_diff_workspaces(
             path,
             base_ref=base,
             head_ref=head,
             uncommitted=use_uncommitted,
             json_output=is_json_mode,
+            strict_config=False,
+            reject_symlinks=True,
         )
-        if routed_dir is not None:
-            effective_path = routed_dir
+        if routed_ws:
+            effective_path = routed_ws[0].raw_eidos_dir
         elif ws_dirs and not has_eidos_markers(Path("eidos")):
             # No dirty files across any sub-project in a rootless monorepo -> clean empty result
             if eff_fmt is not None:
@@ -1331,13 +1338,14 @@ def index_affected_tests_cmd(
             return
 
     hint_files = split_files if (split_files and not is_explicit_cli_path(effective_path)) else None
-    eidos_dir = _require_existing_index_eidos_dir(effective_path, hint_files=hint_files, json_output=is_json_mode)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=is_json_mode)
+    ws = _resolve_index_workspace(effective_path, hint_files=hint_files, json_output=is_json_mode)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_cochange = bool(resolve_param_from_config("cochange", cochange, repo_cfg.context.cochange.enabled))
     ws_exclude = tuple(repo_cfg.workspace.exclude)
 
     resolved_eidos = eidos_dir.resolve()
-    repo_root = resolve_cli_repo_root(resolved_eidos).resolve()
+    repo_root = ws.repo_root.resolve()
 
     changed_files: list[str] = (
         _expand_affected_test_file_targets(split_files, repo_root, ws_exclude) if split_files else []

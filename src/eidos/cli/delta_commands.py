@@ -12,13 +12,9 @@ from eidos.cli._shared import (
     console,
     echo_json,
     fail_cli,
-    load_cli_repo_config,
-    reject_symlinked_cli_eidos_dir,
-    require_cli_eidos_dir,
-    resolve_cli_repo_root,
-    resolve_cli_spec_target_and_dir,
     resolve_param_from_config,
 )
+from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
 from eidos.core.lifecycle.changelog import ChangelogGenerator
@@ -97,8 +93,8 @@ def delta_list_cmd(
     ),
 ):
     """List SpecDeltas in active/ and applied/ states."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=False, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     deltas = list_deltas(eidos_dir, status_filter=status_filter, include_archived=include_archived)
     if json_output:
         echo_json({"count": len(deltas), "deltas": deltas})
@@ -153,12 +149,13 @@ def delta_show_cmd(
     ),
 ):
     """Display frontmatter metadata, composable mutations, and AsciiDoc body of an active or archived SpecDelta."""
-    eidos_dir, delta_id = resolve_cli_spec_target_and_dir(delta_id, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=delta_id, strict_config=False, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    delta_id = ws.normalized_target or delta_id
     file_path, doc = _resolve_delta_doc_or_fail(eidos_dir, delta_id, include_archived=True, json_output=json_output)
 
     resolved_eidos = eidos_dir.resolve()
-    repo_root = resolve_cli_repo_root(resolved_eidos)
+    repo_root = ws.repo_root
     resolved_fp = file_path.resolve()
     rel_to_eidos = resolved_fp.relative_to(resolved_eidos) if resolved_fp.is_relative_to(resolved_eidos) else file_path
     rel_to_repo = (
@@ -266,8 +263,8 @@ def delta_create_cmd(
     ),
 ):
     """Create a new SpecDelta blueprint in flat storage (eidos/deltas/<id>.adoc)."""
-    eidos_dir = require_cli_eidos_dir(path)
-    reject_symlinked_cli_eidos_dir(eidos_dir)
+    ws = resolve_cli_workspace(path, strict_config=False)
+    eidos_dir = ws.eidos_dir
     try:
         dest_file = create_delta(
             eidos_dir=eidos_dir,
@@ -304,8 +301,9 @@ def delta_verify_cmd(
     ),
 ):
     """Verify that all semantic mutations declared in a SpecDelta exist in the living specifications."""
-    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    target = ws.normalized_target or target
     is_verified, msg, report = verify_delta_mutations(eidos_dir, target)
     if not report:
         fail_cli(
@@ -384,9 +382,9 @@ def delta_audit_cmd(
     ),
 ):
     """Audit entities removed or deprecated by a SpecDelta for dangling references and active leaks."""
-    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=target, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    target = ws.normalized_target or target
     engine = AuditEngine(eidos_dir=eidos_dir)
     result = engine.audit_delta(target)
 
@@ -512,8 +510,9 @@ def delta_apply_cmd(
     ),
 ):
     """Reconcile a SpecDelta in-place, updating status to 'applied'."""
-    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    target = ws.normalized_target or target
     success, msg, applied_file = apply_delta(eidos_dir, target, verify=verify)
     if json_output:
         echo_json(
@@ -560,11 +559,10 @@ def delta_status_cmd(
     ),
 ):
     """Display a status summary of all SpecDeltas or transition a specific SpecDelta's lifecycle status."""
-    if delta_id:
-        eidos_dir, delta_id = resolve_cli_spec_target_and_dir(delta_id, path, json_output=json_output)
-    else:
-        eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, spec_target=delta_id, strict_config=False, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    if delta_id is not None and ws.normalized_target is not None:
+        delta_id = ws.normalized_target
     if delta_id and new_status:
         ok, msg, file_path, old_status = set_delta_status(eidos_dir, delta_id, new_status)
         if json_output:
@@ -711,9 +709,8 @@ def delta_conflicts_cmd(
     ),
 ):
     """Detect direct mutation target collisions and 1-hop blast-radius overlaps across open SpecDeltas."""
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
     result = detect_delta_conflicts(eidos_dir, include_blast_radius=blast_radius)
 
     if json_output:
@@ -787,8 +784,9 @@ def delta_delete_cmd(
     ),
 ):
     """Delete a SpecDelta file."""
-    eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
-    reject_symlinked_cli_eidos_dir(eidos_dir)
+    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False)
+    eidos_dir = ws.eidos_dir
+    target = ws.normalized_target or target
     success, msg, _ = delete_delta(eidos_dir, target, force=force)
     if not success:
         fail_cli(msg, label="✗ Failed to delete SpecDelta")
@@ -826,9 +824,9 @@ def delta_changelog_cmd(
     ),
 ):
     """Generate an auditable, SpecDelta-backed changelog partitioned by Git release tags."""
-    eidos_dir = require_cli_eidos_dir(path)
-    reject_symlinked_cli_eidos_dir(eidos_dir)
-    repo_root = resolve_cli_repo_root(eidos_dir)
+    ws = resolve_cli_workspace(path, strict_config=False)
+    eidos_dir = ws.eidos_dir
+    repo_root = ws.repo_root
     gen = ChangelogGenerator(repo_root=repo_root, eidos_dir=eidos_dir)
 
     if stdout:
@@ -885,9 +883,9 @@ def delta_archive_cmd(
     """Partition and slim older terminal SpecDeltas and Explorations into archive/ subdirectories."""
     if keep_recent < 0:
         fail_cli("keep_recent must be >= 0.", json_output=json_output)
-    eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
-    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
-    repo_cfg = load_cli_repo_config(eidos_dir, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    eidos_dir = ws.eidos_dir
+    repo_cfg = ws.config
     eff_keep_recent = int(resolve_param_from_config("keep_recent", keep_recent, repo_cfg.lifecycle.archive.keep_recent))
     if eff_keep_recent < 0:
         fail_cli("keep_recent must be >= 0.", json_output=json_output)

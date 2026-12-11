@@ -16,7 +16,8 @@ from eidos.core.lifecycle.catalog import (
 )
 from eidos.core.spec.parser import _parse_spec_content, extract_asciidoc_section_summary
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import _safe_resolve_or_none, resolve_spec_and_repo_roots
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
 
 _resolve_safe_archive_dest = resolve_safe_archive_dest
 
@@ -211,7 +212,7 @@ def _update_referencing_specs_after_archive(
         if not changed:
             continue
         updated = _render_spec(new_fm, parsed.body)
-        atomic_write_bytes(spec_fp, updated.encode("utf-8"), root=eidos_resolved, error_cls=ValueError)
+        safe_write_text(spec_fp, updated, root=eidos_resolved, error_cls=ValueError)
 
 
 def _archive_spec_collection(
@@ -350,13 +351,11 @@ def _archive_spec_collection(
     if not dry_run and validated_writes:
         if archive_dir.is_symlink():
             raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        if archive_dir.is_symlink():
-            raise ValueError(f"Archive directory '{archive_dir}' cannot be a symbolic link.")
+        safe_mkdir(archive_dir, root=eidos_resolved, error_cls=ValueError)
         for _p, dest_p, slim_content, _orig_size, _slim_size, _doc_id in validated_writes:
-            atomic_write_bytes(dest_p, slim_content.encode("utf-8"), root=archive_dir, error_cls=ValueError)
+            safe_write_text(dest_p, slim_content, root=archive_dir, error_cls=ValueError)
         for p, _dest_p, _slim_content, _orig_size, _slim_size, _doc_id in validated_writes:
-            p.unlink()
+            safe_unlink(p, root=eidos_resolved, missing_ok=False, error_cls=ValueError)
 
     for _p, _dest_p, _slim_content, orig_size, slim_size, doc_id in validated_writes:
         bytes_before += orig_size

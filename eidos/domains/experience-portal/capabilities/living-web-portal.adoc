@@ -4,7 +4,7 @@ id: CAP-LIVING-WEB-PORTAL
 title: "Interactive Living Web Portal & Visual Documentation Engine"
 domain: DOM-EXPERIENCE-PORTAL
 status: active
-version: "1.11.0"
+version: "1.12.0"
 
 business:
   personas:
@@ -105,6 +105,9 @@ technical:
     - id: INV-PORTAL-ARCHITECTURE-VIEW-MODULARITY
       rule: "ArchitectureView.tsx and its five decomposed submodules under src/eidos/portal/frontend/src/components/views/architecture/ (c4NodeResolver.ts, ArchitectureHeader.tsx, C4DiagramCanvas.tsx, ArchitectureCatalogCards.tsx, ArchitectureInspectorDrawer.tsx) must each remain strictly < 750 LOC with strictly acyclic imports, preserve backwards-compatible named re-exports on ArchitectureView.tsx, and compile into an air-gapped assets/portal/bundle.html.gz <= 5 MiB uncompressed."
       test_binding: "tests/test_portal.py::test_portal_architecture_view_modular_decomposition"
+    - id: INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ
+      rule: "CMP-PORTAL-BUILDER must route all static site directory and artifact writes through safe_fs, refusing symlinked output_dir, assets/, specs/, index.html, data.json, and favicon.svg across chunked and --single-file builds, while dev-only fast-check property fuzzing (src/eidos/portal/frontend/tests/property-mermaid-highlight.test.ts) guards parseMermaidEdges, matchSvgEdgeEndpoints, and buildHighlightOptions with zero runtime bundle size increase (<= 5 MiB)."
+      test_binding: "tests/test_portal_safe_build_and_fuzz.py::test_inv_portal_safe_build_and_mermaid_fuzz"
 ---
 = Capability: Interactive Living Web Portal & Visual Documentation Engine
 :toc: left
@@ -128,4 +131,5 @@ Technical specifications and architecture models are often trapped in raw text f
 * **CLI JSON Purity, Portal Server Socket/IPv6 Safety & SPA Navigation Resilience (`INV-PORTAL-AND-CLI-RESILIENCE-HARDENING`)**: Ensures ANSI-free `--json` CLI output via `echo_json` under `FORCE_COLOR=1`, graceful `sqlite3.Error` handling in `eidos doctor`, non-delta rejection in `eidos delta status`, canonical `-p` subdirectory/custom spec-root resolution across `eidos portal serve` and `eidos portal build`, non-spinning monotonic-deadline client-byte draining in `GET /api/events` alongside `AF_INET6` IPv6 (`--host ::1`) and `%00` HTTP 400 safety, null-safe `PortalGenerator` payloads, semicolon-chained Mermaid `click` sanitization and custom C4 tier escaping, and resilient SPA routing/filtering compiled into `assets/portal/bundle.html.gz`.
 * **Unified Portal Extraction, Selection Routing, Diagram Stage, Fullscreen Dialog & Drawer Primitives (`INV-PORTAL-UNIFIED-STAGE-DRAWER-AND-SELECTION`)**: Shares `build_validation_summary` across `PortalGenerator` and `PortalServer`, delegates `FLOW-*` `[mermaid]`/`[source,mermaid]` extraction to `extract_mermaid_blocks` (ignoring `////` block comments and honoring `.Title` / `....` fences) and H2 summaries to `CMP-SPEC-PARSER`, recognizes `ARCH-*` and `MEM-*` prefixes in Mermaid humanization, centralizes SPA single-selection routing (`App.tsx`), `try/catch`-guarded `getBBox()` pan/zoom stage (`mermaidStage.ts`), native `FullscreenDialog`, and `SpecDrawerParts` (suppressing duplicate leading H1 titles across all entity drawers including `ArchitectureView`), and resolves relative `../` and `.html` cross-references uniformly in `CatalogView` via `resolveSpecTarget`.
 * **Canonical Portal Relative Spec Path Resolution (`INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION`)**: Unifies source-relative `.adoc` cross-reference resolution across `CatalogView.tsx`, `BusinessView.tsx`, `presentation.ts`, and drawers onto `specNav.ts`'s `resolveRelativeSpecPath` and `specPathSegmentsMatchResolved` exports (eliminating `CatalogView.tsx`'s duplicate resolver), verified via dev-only `fast-check` property tests (`property-spec-nav.test.ts`) with zero runtime bundle bloat (`<= 5 MiB` uncompressed).
+* **Symlink-Safe Static Portal Builds & Frontend Mermaid Highlight Fuzzing (`INV-PORTAL-SAFE-BUILD-AND-MERMAID-FUZZ`)**: Routes every `CMP-PORTAL-BUILDER` static build write (`output_dir`, `assets/`, `specs/`, `index.html`, `data.json`, `favicon.svg`) through `safe_fs` (rejecting symlinks across both chunked and `--single-file` exports) and guards frontend Mermaid edge/node parsing and entity decoding (`c4Highlight.ts`, `c4NodeResolver.ts`) with dev-only `fast-check` fuzzing (`property-mermaid-highlight.test.ts`) inside the `<= 5 MiB` air-gapped bundle cap.
 

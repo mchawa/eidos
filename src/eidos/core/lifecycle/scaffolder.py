@@ -35,6 +35,7 @@ from eidos.core.workspace.project import (
     is_polyglot_test_file,
     match_path_pattern,
 )
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
 from eidos.core.workspace.workspace_context import validate_contained_path
 
 
@@ -441,7 +442,7 @@ def create_spec(
             break
         cur_d = cur_d.parent
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    safe_mkdir(dest_dir, root=eidos_resolved, error_cls=ValueError)
     wrote_tokens = False
     if canonical_key == "design-system":
         tokens_file = dest_dir / "tokens.json"
@@ -452,18 +453,20 @@ def create_spec(
                         d_rm.rmdir()
             raise ValueError(f"Design tokens file '{tokens_file}' cannot be a symbolic link.")
         if not tokens_file.exists():
-            tokens_file.write_text(
+            safe_write_text(
+                tokens_file,
                 orjson.dumps(_default_tokens_payload(heading), option=orjson.OPT_INDENT_2).decode("utf-8"),
-                encoding="utf-8",
+                root=eidos_resolved,
+                error_cls=ValueError,
             )
             wrote_tokens = True
 
     try:
-        dest_file.write_text(content, encoding="utf-8")
+        safe_write_text(dest_file, content, root=eidos_resolved, error_cls=ValueError)
     except Exception:
         if wrote_tokens:
-            with contextlib.suppress(OSError):
-                (dest_dir / "tokens.json").unlink()
+            with contextlib.suppress(OSError, ValueError):
+                safe_unlink(dest_dir / "tokens.json", root=eidos_resolved, error_cls=ValueError)
         for d_rm in created_dirs:
             if d_rm.exists() and not any(d_rm.iterdir()):
                 with contextlib.suppress(OSError):

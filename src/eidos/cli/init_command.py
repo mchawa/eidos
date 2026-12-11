@@ -7,8 +7,9 @@ from rich.markup import escape
 from rich.table import Table
 
 from eidos.cli._shared import PANEL_SETUP, console, fail_cli, get_global_cli_path
+from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.lifecycle.initializer import _is_explicit_eidos_spec_dir, init_repository
-from eidos.core.workspace.project import _safe_resolve_or_none
+from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
 
 
 def init_cmd(
@@ -37,6 +38,17 @@ def init_cmd(
     """Initialize a repository with an empty Eidos living specification skeleton."""
     raw_target = target_path if target_path is not None else (get_global_cli_path() or Path("."))
     is_explicit_eidos = _is_explicit_eidos_spec_dir(raw_target)
+    ws_check_target = (
+        raw_target
+        if (is_explicit_eidos or raw_target.is_symlink() or _has_symlink_loop(raw_target))
+        else (raw_target / "eidos")
+    )
+    resolve_cli_workspace(
+        ws_check_target,
+        require_eidos=False,
+        strict_config=False,
+        error_label="✗ Initialization Failed",
+    )
     project_dir = (
         (raw_target.parent if str(raw_target.parent) != "" else Path(".")) if is_explicit_eidos else raw_target
     )

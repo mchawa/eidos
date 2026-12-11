@@ -14,23 +14,16 @@ from rich.table import Table
 import eidos
 from eidos.cli._shared import (
     PANEL_SETUP,
-    _resolve_cli_config_roots,
     console,
     echo_json,
     get_global_cli_path,
-    has_eidos_markers,
-    resolve_cli_eidos_dir,
 )
+from eidos.cli._workspace import has_eidos_markers, resolve_cli_workspace
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_deltas
 from eidos.core.lifecycle.memory import list_memories
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.config import (
-    CONFIG_FILENAME,
-    _find_symlink_parent_for_config,
-    find_config_file,
-    load_repo_config_with_errors,
-)
+from eidos.core.workspace.config import CONFIG_FILENAME
 from eidos.core.workspace.project import _has_symlink_loop, _safe_is_file, _safe_resolve_or_none, find_git_root
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
 from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
@@ -341,15 +334,18 @@ def doctor_cmd(
     ),
 ):
     """Run health checks on the Eidos CLI installation, Git repository, living specs, index, and agent plugin."""
-    raw_eidos_dir = resolve_cli_eidos_dir(path)
-    raw_eidos, config_repo_root, eidos_dir, repo_root = _resolve_cli_config_roots(
-        raw_eidos_dir,
+    ws = resolve_cli_workspace(
+        path,
+        strict_config=False,
+        require_eidos=False,
+        reject_symlinks=False,
         fallback_start=path or get_global_cli_path() or Path.cwd(),
     )
-    has_eidos_symlink_issue = (
-        _has_symlink_loop(raw_eidos)
-        or _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root) is not None
-    )
+    raw_eidos = ws.raw_eidos_dir
+    config_repo_root = ws.config_repo_root
+    eidos_dir = ws.eidos_dir
+    repo_root = ws.repo_root
+    has_eidos_symlink_issue = ws.symlink_error is not None
 
     path_bin = shutil.which("eidos")
     venv_bin = Path(sys.executable).resolve().parent / ("eidos.exe" if sys.platform == "win32" else "eidos")
@@ -370,8 +366,9 @@ def doctor_cmd(
     except OSError:
         git_ok = False
 
-    cfg_path = find_config_file(eidos_dir=raw_eidos, repo_root=config_repo_root)
-    repo_cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_repo_root)
+    cfg_path = ws.config_path
+    repo_cfg = ws.config
+    cfg_errors = list(ws.config_errors)
     if cfg_errors:
         cfg_status = "invalid"
         cfg_ok = False
@@ -422,7 +419,9 @@ def doctor_cmd(
         warning_count = len(val_report.warnings)
         schema_error_paths = tuple(val_report.schema_errors.keys())
 
-    if not specs_exist:
+    if has_eidos_symlink_issue and ws.symlink_error is not None:
+        living_specs_detail = ws.symlink_error
+    elif not specs_exist:
         living_specs_detail = "Run 'eidos init' to initialize"
     elif specs_valid:
         living_specs_detail = f"{valid_specs}/{total_specs} valid specs in {eidos_dir}"
@@ -495,7 +494,7 @@ def doctor_cmd(
         },
         "repo_config": repo_config_check,
         "living_specs": {
-            "ok": specs_exist and specs_valid,
+            "ok": safe_specs_exist and specs_valid,
             "exists": specs_exist,
             "valid": specs_valid,
             "valid_docs": valid_specs,
@@ -533,6 +532,7 @@ def doctor_cmd(
         cli_ok
         and git_ok
         and checks["repo_config"]["ok"]
+        and not has_eidos_symlink_issue
         and (not specs_exist or (specs_valid and index_ok))
         and checks["agent_plugin"]["ok"]
         and checks["agents_md"]["ok"]

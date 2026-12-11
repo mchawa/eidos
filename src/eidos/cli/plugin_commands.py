@@ -9,19 +9,15 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
-    _is_repo_named_eidos,
     console,
     echo_json,
     fail_cli,
     get_global_cli_path,
-    load_cli_repo_config,
-    resolve_cli_eidos_dir,
-    resolve_cli_repo_root,
 )
+from eidos.cli._workspace import _is_repo_named_eidos, resolve_cli_workspace
 from eidos.core.workspace.config import EidosConfig
-from eidos.core.workspace.project import _safe_resolve_or_none
+from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
 from eidos.plugin.installer import (
-    _validate_plugin_project_dir_not_symlink,
     install_plugin,
     list_supported_targets,
     locate_plugin_bundle,
@@ -54,39 +50,27 @@ def _resolve_plugin_project_dir(project_dir: Path | None) -> Path | None:
     return target
 
 
-def _load_plugin_repo_config(project_dir: Path | None) -> EidosConfig:
+def _load_plugin_repo_config(project_dir: Path | None, *, strict_config: bool = True) -> EidosConfig:
+    ws_target: Path | None
     if project_dir is not None:
-        try:
-            _validate_plugin_project_dir_not_symlink(project_dir)
-        except FileExistsError as exc:
-            fail_cli(str(exc), label="✗ Error")
-        base = _safe_resolve_or_none(project_dir)
-        if base is None:
-            fail_cli(
-                f"Project directory '{project_dir}' cannot be resolved safely (possible symlink loop).",
-                label="✗ Error",
-            )
-        if base.name == "eidos" and not _is_repo_named_eidos(base):
-            cfg_eidos = base
-            cfg_root = base.parent
+        if (
+            project_dir.is_symlink()
+            or _has_symlink_loop(project_dir)
+            or (project_dir.name == "eidos" and not _is_repo_named_eidos(project_dir))
+        ):
+            ws_target = project_dir
         else:
-            cfg_eidos = base / "eidos"
-            cfg_root = base
+            ws_target = project_dir / "eidos"
     else:
-        raw_eidos = resolve_cli_eidos_dir(None)
-        if raw_eidos.is_symlink():
-            fail_cli(
-                f"Specifications directory '{raw_eidos}' is a symlink; refusing to operate through symlink.",
-                label="✗ Error",
-            )
-        cfg_eidos = _safe_resolve_or_none(raw_eidos)
-        if cfg_eidos is None:
-            fail_cli(
-                f"Specifications directory '{raw_eidos}' cannot be resolved safely (possible symlink loop).",
-                label="✗ Error",
-            )
-        cfg_root = resolve_cli_repo_root(cfg_eidos, fallback_start=Path.cwd())
-    return load_cli_repo_config(cfg_eidos, repo_root=cfg_root)
+        ws_target = None
+    ws = resolve_cli_workspace(
+        ws_target,
+        require_eidos=False,
+        strict_config=strict_config,
+        fallback_start=Path.cwd(),
+        error_label="✗ Error",
+    )
+    return ws.config
 
 
 def _resolve_plugin_bundle_dir(plugin_path: Path | None) -> Path:
@@ -202,6 +186,7 @@ def plugin_uninstall(
 ):
     """Uninstall / remove the Eidos agent plugin from project scope."""
     eff_project_dir = _resolve_plugin_project_dir(project_dir)
+    _load_plugin_repo_config(eff_project_dir, strict_config=False)
     normalized, target_label = _normalize_target_list(list(targets))
     console.print(
         f"[bold cyan]Uninstalling Eidos Agent Plugin[/bold cyan] (scope: [bold green]project[/bold green], target: [bold green]{target_label}[/bold green])...\n"
@@ -246,6 +231,7 @@ def plugin_version(
 ):
     """Display and compare bundled vs installed Agent Plugin version."""
     eff_project_dir = _resolve_plugin_project_dir(project_dir)
+    _load_plugin_repo_config(eff_project_dir, strict_config=False)
     status_info = check_plugin_version_status(project_dir=eff_project_dir)
 
     table = Table(title="Eidos Agent Plugin Version Status", show_header=True)

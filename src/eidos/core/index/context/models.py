@@ -228,7 +228,7 @@ class ArchitecturalContextSlice:
                     lines.append(f"- **Lifecycle Status:** `{comp['status']}`")
                 if self.tier in ("guardrails", "deep"):
                     invs = comp.get("invariants", [])
-                    if invs:
+                    if invs and not compact_prose:
                         lines.append("- **Component Invariants (`INV-*`):**")
                         for inv in invs:
                             irule = str(inv.get("rule", ""))
@@ -271,7 +271,7 @@ class ArchitecturalContextSlice:
                         lines.append(f"- **Consumes Contracts:** {', '.join(f'`{r}`' for r in req)}")
 
                     cinvs = comp.get("invariants", [])
-                    if cinvs:
+                    if cinvs and not compact_prose:
                         lines.append("- **Container Invariants (`INV-*`):**")
                         for inv in cinvs:
                             irule = str(inv.get("rule", ""))
@@ -654,7 +654,7 @@ class TieredContextSlice(ArchitecturalContextSlice):
                     out["contracts"] = clean_contracts
             elif raw_contracts:
                 out["contracts"] = raw_contracts
-            if comp.get("invariants"):
+            if comp.get("invariants") and not self._compact_prose:
                 out["invariants"] = [
                     {
                         "id": inv.get("id", ""),
