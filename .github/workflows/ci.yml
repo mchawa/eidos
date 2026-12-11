@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    branches: [main]
   workflow_dispatch:
   workflow_call:
 
@@ -20,8 +22,61 @@ env:
   PLAYWRIGHT_VERSION: "1.65.3"
 
 jobs:
+  plan:
+    name: Plan CI Execution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Query last green main CI run and PR ci-verified receipt artifact
+      pull-requests: read # Match merged commit SHA to same-repo PR metadata
+    outputs:
+      deduplicated: ${{ steps.plan.outputs.deduplicated }}
+      run_prek: ${{ steps.plan.outputs.run_prek }}
+      run_validate: ${{ steps.plan.outputs.run_validate }}
+      run_frontend_tests: ${{ steps.plan.outputs.run_frontend_tests }}
+      run_frontend_build: ${{ steps.plan.outputs.run_frontend_build }}
+      run_validate_python: ${{ steps.plan.outputs.run_validate_python }}
+      run_test: ${{ steps.plan.outputs.run_test }}
+      run_wheel_e2e: ${{ steps.plan.outputs.run_wheel_e2e }}
+      run_portal_e2e: ${{ steps.plan.outputs.run_portal_e2e }}
+      run_build_site: ${{ steps.plan.outputs.run_build_site }}
+      diff_base: ${{ steps.plan.outputs.diff_base }}
+      tested_tree_sha: ${{ steps.plan.outputs.tested_tree_sha }}
+      tested_base_sha: ${{ steps.plan.outputs.tested_base_sha }}
+      pr_number: ${{ steps.plan.outputs.pr_number }}
+      pr_head_sha: ${{ steps.plan.outputs.pr_head_sha }}
+      plan_reason: ${{ steps.plan.outputs.plan_reason }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compute zero-compromise CI plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref || 'main' }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
+          FORCE_FULL: ${{ github.workflow != 'CI' && 'true' || 'false' }}
+        run: python3 tests/ci_plan.py
+
   prek:
     name: Pre-commit Hooks (prek)
+    needs: [plan]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.run_prek == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -37,6 +92,11 @@ jobs:
 
   validate:
     name: Validate Specs & Plugin
+    needs: [plan]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.run_validate == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -47,6 +107,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
+        if: needs.plan.outputs.run_validate_python == 'true'
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
@@ -54,60 +115,80 @@ jobs:
           version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
+        if: needs.plan.outputs.run_validate_python == 'true'
         run: uv python install 3.15
 
       - name: Install dependencies
+        if: needs.plan.outputs.run_validate_python == 'true'
         run: uv sync --frozen --python 3.15 --all-extras --dev
 
       - name: Set up pnpm
+        if: needs.plan.outputs.run_frontend_tests == 'true' || needs.plan.outputs.run_frontend_build == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: "12.11.2"
 
       - name: Set up Node.js
+        if: needs.plan.outputs.run_frontend_tests == 'true' || needs.plan.outputs.run_frontend_build == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: "pnpm"
           cache-dependency-path: src/eidos/portal/frontend/pnpm-lock.yaml
 
-      - name: Run frontend tests (vitest) & verify bundle parity
+      - name: Install frontend dependencies
+        if: needs.plan.outputs.run_frontend_tests == 'true' || needs.plan.outputs.run_frontend_build == 'true'
         run: |
           cd src/eidos/portal/frontend
           pnpm install --frozen-lockfile
+
+      - name: Run frontend tests (vitest)
+        if: needs.plan.outputs.run_frontend_tests == 'true'
+        run: |
+          cd src/eidos/portal/frontend
           pnpm test
+
+      - name: Build frontend & verify bundle parity
+        if: needs.plan.outputs.run_frontend_build == 'true'
+        run: |
+          cd src/eidos/portal/frontend
           pnpm build
           python3 scripts/build_assets.py --check
 
       - name: Type-check with ty
+        if: needs.plan.outputs.run_validate_python == 'true'
         run: uv run --python 3.15 ty check src/
 
       - name: Validate Eidos living specifications
+        if: needs.plan.outputs.run_validate_python == 'true'
         run: uv run --python 3.15 eidos validate eidos --fail-on-warnings
 
       - name: Validate Agent Plugin conformance
+        if: needs.plan.outputs.run_validate_python == 'true'
         run: uv run --python 3.15 eidos plugin validate
 
       - name: Verify Spec-to-Code Synchronization & Invariant Traceability
+        if: needs.plan.outputs.run_validate_python == 'true'
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          EVENT_BEFORE: ${{ github.event.before }}
+          DIFF_BASE: ${{ needs.plan.outputs.diff_base }}
           BASE_REF: ${{ github.base_ref || 'main' }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" != "tag" ]; then
-            if [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
-              uv run --python 3.15 eidos drift --base "$EVENT_BEFORE" --fail-on-warnings
-            else
-              echo "::warning::Prior commit (${EVENT_BEFORE:-none}) is unavailable; falling back to origin/${BASE_REF} for drift verification."
-              uv run --python 3.15 eidos drift --base "origin/${BASE_REF}" --fail-on-warnings
-            fi
+          if [ -n "$DIFF_BASE" ] && git cat-file -e "${DIFF_BASE}^{commit}" 2>/dev/null; then
+            uv run --python 3.15 eidos drift --base "$DIFF_BASE" --fail-on-warnings
           else
+            echo "::warning::Planned base commit (${DIFF_BASE:-none}) is unavailable; falling back to origin/${BASE_REF} for drift verification."
             uv run --python 3.15 eidos drift --base "origin/${BASE_REF}" --fail-on-warnings
           fi
 
   test:
     name: Test (Python ${{ matrix.python-version }})
+    needs: [plan, prek, validate]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.prek.result == 'success' || needs.prek.result == 'skipped') &&
+      (needs.validate.result == 'success' || needs.validate.result == 'skipped') &&
+      needs.plan.outputs.run_test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -209,22 +290,25 @@ jobs:
           EOF
 
       - name: Verify diff-line statement coverage (>=90%)
-        if: ${{ success() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag')) }}
+        if: ${{ success() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref_type != 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref != 'refs/heads/main')) }}
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          EVENT_BEFORE: ${{ github.event.before }}
+          DIFF_BASE: ${{ needs.plan.outputs.diff_base }}
         run: |
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            uv run --python "$PYTHON_VERSION" python tests/check_diff_coverage.py --base "origin/${BASE_REF}" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
-          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
-            uv run --python "$PYTHON_VERSION" python tests/check_diff_coverage.py --base "$EVENT_BEFORE" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
+          if [ -n "$DIFF_BASE" ] && git cat-file -e "${DIFF_BASE}^{commit}" 2>/dev/null; then
+            uv run --python "$PYTHON_VERSION" python tests/check_diff_coverage.py --base "$DIFF_BASE" --head HEAD --min-coverage 90.0 --summary-out "$GITHUB_STEP_SUMMARY"
           else
             echo "Skipping diff-line coverage check (no prior base commit available)."
           fi
 
   wheel-e2e:
     name: Installed Wheel E2E Smoke (${{ matrix.os }})
+    needs: [plan, prek, validate]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.prek.result == 'success' || needs.prek.result == 'skipped') &&
+      (needs.validate.result == 'success' || needs.validate.result == 'skipped') &&
+      needs.plan.outputs.run_wheel_e2e == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -269,6 +353,13 @@ jobs:
 
   portal-e2e:
     name: Portal Headless Browser E2E
+    needs: [plan, prek, validate]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.prek.result == 'success' || needs.prek.result == 'skipped') &&
+      (needs.validate.result == 'success' || needs.validate.result == 'skipped') &&
+      needs.plan.outputs.run_portal_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -310,6 +401,13 @@ jobs:
 
   build-site:
     name: Build Documentation & Living Portal
+    needs: [plan, prek, validate]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.prek.result == 'success' || needs.prek.result == 'skipped') &&
+      (needs.validate.result == 'success' || needs.validate.result == 'skipped') &&
+      needs.plan.outputs.run_build_site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -348,3 +446,135 @@ jobs:
           test -f site/search.json
           test -f site/portal/index.html
           test -f site/portal/data.json
+
+  ci-gate:
+    name: CI Gate
+    needs: [plan, prek, validate, test, wheel-e2e, portal-e2e, build-site]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify every planned job succeeded and emit PR verification receipt
+        id: gate
+        env:
+          WORKFLOW_NAME: ${{ github.workflow }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || '' }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_REASON: ${{ needs.plan.outputs.plan_reason }}
+          DEDUPLICATED: ${{ needs.plan.outputs.deduplicated }}
+          RUN_PREK: ${{ needs.plan.outputs.run_prek }}
+          RUN_VALIDATE: ${{ needs.plan.outputs.run_validate }}
+          RUN_TEST: ${{ needs.plan.outputs.run_test }}
+          RUN_WHEEL_E2E: ${{ needs.plan.outputs.run_wheel_e2e }}
+          RUN_PORTAL_E2E: ${{ needs.plan.outputs.run_portal_e2e }}
+          RUN_BUILD_SITE: ${{ needs.plan.outputs.run_build_site }}
+          RES_PREK: ${{ needs.prek.result }}
+          RES_VALIDATE: ${{ needs.validate.result }}
+          RES_TEST: ${{ needs.test.result }}
+          RES_WHEEL_E2E: ${{ needs.wheel-e2e.result }}
+          RES_PORTAL_E2E: ${{ needs.portal-e2e.result }}
+          RES_BUILD_SITE: ${{ needs.build-site.result }}
+          TESTED_TREE_SHA: ${{ needs.plan.outputs.tested_tree_sha }}
+          TESTED_BASE_SHA: ${{ needs.plan.outputs.tested_base_sha }}
+          PR_NUMBER: ${{ needs.plan.outputs.pr_number }}
+          PR_HEAD_SHA: ${{ needs.plan.outputs.pr_head_sha }}
+          RECEIPT_DIR: ${{ runner.temp }}/ci-verified
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          plan_result = os.environ.get("PLAN_RESULT", "")
+          if plan_result != "success":
+              print(f"::error::CI plan job did not succeed (result={plan_result!r}).", file=sys.stderr)
+              sys.exit(1)
+
+          checks = [
+              ("prek", os.environ.get("RUN_PREK", ""), os.environ.get("RES_PREK", "")),
+              ("validate", os.environ.get("RUN_VALIDATE", ""), os.environ.get("RES_VALIDATE", "")),
+              ("test", os.environ.get("RUN_TEST", ""), os.environ.get("RES_TEST", "")),
+              ("wheel-e2e", os.environ.get("RUN_WHEEL_E2E", ""), os.environ.get("RES_WHEEL_E2E", "")),
+              ("portal-e2e", os.environ.get("RUN_PORTAL_E2E", ""), os.environ.get("RES_PORTAL_E2E", "")),
+              ("build-site", os.environ.get("RUN_BUILD_SITE", ""), os.environ.get("RES_BUILD_SITE", "")),
+          ]
+
+          errors: list[str] = []
+          for name, scheduled, result in checks:
+              if scheduled not in ("true", "false"):
+                  errors.append(f"Job '{name}' has invalid scheduled flag {scheduled!r} (expected 'true' or 'false').")
+              elif scheduled == "true":
+                  if result != "success":
+                      errors.append(f"Job '{name}' was scheduled to run but concluded '{result}'.")
+              else:
+                  if result not in ("skipped", "success"):
+                      errors.append(f"Job '{name}' was not scheduled but concluded '{result}'.")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          zero_sha = "0" * 40
+          hex40 = re.compile(r"^[0-9a-f]{40}$")
+          is_hex40 = lambda v: bool(hex40.fullmatch(v)) and v != zero_sha
+          workflow_name = os.environ.get("WORKFLOW_NAME", "")
+          event_name = os.environ.get("EVENT_NAME", "")
+          repo = os.environ.get("REPO", "")
+          pr_head_repo = os.environ.get("PR_HEAD_REPO", "")
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref = os.environ.get("REF", "")
+          tested_tree_sha = os.environ.get("TESTED_TREE_SHA", "")
+          tested_base_sha = os.environ.get("TESTED_BASE_SHA", "")
+          pr_head_sha = os.environ.get("PR_HEAD_SHA", "")
+          pr_number_raw = os.environ.get("PR_NUMBER", "")
+
+          same_repo_pr = event_name == "pull_request" and pr_head_repo == repo
+          branch_dispatch = event_name == "workflow_dispatch" and ref_type == "branch" and ref != "refs/heads/main"
+
+          emit_receipt = (
+              workflow_name == "CI"
+              and (same_repo_pr or branch_dispatch)
+              and is_hex40(tested_tree_sha)
+              and is_hex40(tested_base_sha)
+              and is_hex40(pr_head_sha)
+          )
+
+          if emit_receipt:
+              out_dir = pathlib.Path(os.environ.get("RECEIPT_DIR", "/tmp/ci-verified"))
+              out_dir.mkdir(parents=True, exist_ok=True)
+              receipt = {
+                  "schema_version": 1,
+                  "event": event_name,
+                  "pr_number": int(pr_number_raw) if pr_number_raw.isdigit() else None,
+                  "pr_head_sha": pr_head_sha,
+                  "tested_base_sha": tested_base_sha,
+                  "tested_tree_sha": tested_tree_sha,
+                  "verified_all_required": True,
+              }
+              (out_dir / "ci-verified.json").write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
+              print(f"Wrote ci-verified.json (tree={tested_tree_sha[:12]}, base={tested_base_sha[:12]}).")
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write(f"emit_receipt={'true' if emit_receipt else 'false'}\n")
+
+          print(f"CI Gate passed ({os.environ.get('PLAN_REASON', '')}).")
+          EOF
+
+      - name: Upload PR verification receipt
+        if: steps.gate.outputs.emit_receipt == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-verified
+          path: ${{ runner.temp }}/ci-verified/ci-verified.json
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error

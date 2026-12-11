@@ -122,6 +122,10 @@ jobs:
     name: Fallback CI Verification
     needs: [verify-ci]
     if: needs.verify-ci.outputs.ci_passed != 'true'
+    permissions:
+      contents: read
+      actions: read # Required by ci.yml plan job (read-only)
+      pull-requests: read # Required by ci.yml plan job (read-only)
     uses: ./.github/workflows/ci.yml
 
   build-site:

@@ -8,6 +8,11 @@ updates:
       default-days: 7
     commit-message:
       prefix: "ci(deps)"
+    groups:
+      actions-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "uv"
     directory: "/"
