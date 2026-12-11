@@ -78,7 +78,7 @@ def config_init_cmd(
     """Scaffold a commented, schema-validated starter eidos/eidos.yaml file."""
     ws = resolve_cli_workspace(path, require_eidos=False, strict_config=False, json_output=json_output)
     try:
-        cfg_path = init_config_file(ws.raw_eidos_dir, force=force)
+        cfg_path = init_config_file(ws.eidos_dir, force=force)
     except (FileNotFoundError, FileExistsError, ConfigValidationError, OSError) as exc:
         extra = {"errors": list(exc.errors)} if isinstance(exc, ConfigValidationError) else None
         fail_cli(str(exc), json_output=json_output, extra_json=extra)

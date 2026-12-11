@@ -262,7 +262,14 @@ def normalize_repo_rel_path(
 
     posix_raw = raw_str.replace("\\", "/")
     collapsed = re.sub(r"/{2,}", "/", posix_raw)
-    is_drive_abs = len(posix_raw) >= 2 and posix_raw[0].isalpha() and posix_raw[1] == ":"
+    is_drive_prefix = len(posix_raw) >= 2 and posix_raw[0].isalpha() and posix_raw[1] == ":"
+    is_drive_abs = is_drive_prefix and len(posix_raw) >= 3 and posix_raw[2] == "/"
+    is_unc = posix_raw.startswith("//")
+    is_bslash_rooted = raw_str.startswith("\\")
+    if is_drive_prefix and (os.name != "nt" or not is_drive_abs):
+        return collapsed, True
+    if os.name != "nt" and (is_unc or is_bslash_rooted):
+        return collapsed, True
     is_abs = posix_raw.startswith("/") or is_drive_abs or Path(raw_str).is_absolute()
 
     if is_abs:
@@ -271,14 +278,14 @@ def normalize_repo_rel_path(
         root_abs = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
         root_res = _safe_resolve_or_none(root_abs)
         norm_root = Path(os.path.normpath(str(root_abs)))
-        p_obj = Path(raw_str)
-        if _has_symlink_loop(p_obj) or root_res is None:
+        p_obj = Path(raw_str) if os.name == "nt" else Path(posix_raw)
+        if not p_obj.is_absolute() or _has_symlink_loop(p_obj) or root_res is None:
             return collapsed, True
         p_res = _safe_resolve_or_none(p_obj)
         if p_res is not None and (p_res == root_res or p_res.is_relative_to(root_res)):
             rel = "" if p_res == root_res else p_res.relative_to(root_res).as_posix()
-            if reject_escaping_symlinks and ".." in p_obj.parts:
-                # Reject escape-and-reenter traversals via in-repo symlinks followed by '..'
+            if reject_escaping_symlinks:
+                # Reject escape-and-reenter traversals via in-repo symlinks (with or without '..')
                 anchor = p_obj.anchor
                 scan_cur = Path(anchor) if anchor else Path(".")
                 entered_root = False
@@ -286,6 +293,8 @@ def normalize_repo_rel_path(
                     if part in ("", "."):
                         continue
                     scan_cur = scan_cur.parent if part == ".." else scan_cur / part
+                    if _has_symlink_loop(scan_cur):
+                        return collapsed, True
                     step_res = _safe_resolve_or_none(scan_cur)
                     if step_res is None:
                         return collapsed, True
@@ -318,7 +327,10 @@ def normalize_repo_rel_path(
             stack.append(seg)
 
     if escaped_lex:
-        return collapsed.removeprefix("./"), True
+        lex_escaped = collapsed
+        while lex_escaped.startswith("./"):
+            lex_escaped = lex_escaped[2:]
+        return lex_escaped, True
 
     lex_rel = "/".join(stack)
     if reject_escaping_symlinks and repo_root is not None and (lex_rel or raw_segs):

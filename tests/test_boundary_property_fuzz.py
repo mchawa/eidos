@@ -44,6 +44,23 @@ def _independent_lstat_contained_oracle(target: Path, *, root: Path) -> bool:
             matched_prefix = cand_root
             break
     if matched_prefix is None:
+        # Also recognize an equivalent benign mount-aliased prefix that resolves to root_res before any '..'.
+        anchor = uncollapsed.anchor
+        scan = Path(anchor) if anchor else Path(".")
+        start_i = 1 if anchor else 0
+        for part in uncollapsed.parts[start_i:]:
+            if part == "..":
+                break
+            if part in ("", "."):
+                continue
+            scan = scan / part
+            try:
+                if not os.path.islink(str(scan)) and scan.resolve(strict=False) == root_res:
+                    matched_prefix = scan
+                    break
+            except OSError:
+                return False
+    if matched_prefix is None:
         return False
 
     rel_parts = uncollapsed.parts[len(matched_prefix.parts) :]
@@ -95,19 +112,24 @@ def _fuzz_containment_oracle() -> None:
         mnt_link.symlink_to(real_mount)
         mnt_repo = mnt_link / "service"
 
-        # In-repo symlinks (internal, external, escape-and-reenter)
+        # In-repo symlinks (internal, external, escape-and-reenter, loop, dangling)
         (repo / "link_in").symlink_to(repo / "dir_c")
         (repo / "link_out").symlink_to(outside)
         (repo / "dir_a" / "link_parent").symlink_to(outside)
+        (repo / "link_loop").symlink_to(repo / "link_loop")
+        (repo / "link_dangling").symlink_to(outside / "does_not_exist")
 
         step_choices = st.sampled_from(
             [
+                "service",
                 "dir_a",
                 "dir_b",
                 "dir_c",
                 "link_in",
                 "link_out",
                 "link_parent",
+                "link_loop",
+                "link_dangling",
                 "..",
                 "new_file.txt",
                 "fresh_dir",
@@ -118,11 +140,13 @@ def _fuzz_containment_oracle() -> None:
         @_HYP_SETTINGS
         @given(
             use_mount=st.booleans(),
+            mix_mount_root=st.booleans(),
             steps=st.lists(step_choices, min_size=1, max_size=5),
         )
-        def _check(use_mount: bool, steps: list[str]) -> None:
+        def _check(use_mount: bool, mix_mount_root: bool, steps: list[str]) -> None:
             active_root = mnt_repo if use_mount else repo
-            candidate = active_root.joinpath(*steps)
+            target_base = (repo if use_mount else mnt_repo) if mix_mount_root else active_root
+            candidate = target_base.joinpath(*steps)
             oracle_ok = _independent_lstat_contained_oracle(candidate, root=active_root)
             try:
                 validate_contained_path(candidate, root=active_root, require_contained=True, error_cls=ValueError)
@@ -181,24 +205,28 @@ def _fuzz_mermaid_xss_and_entity_invariance() -> None:
         sep: str,
         noise: str,
     ) -> None:
-        raw = prefix_ws + "\n".join(bad_parts) + "\nflowchart TD\n" + sep.join(good_parts) + "\n" + noise
+        raw = prefix_ws + sep.join(bad_parts) + "\nflowchart TD\n" + sep.join(good_parts) + "\n" + noise
         once = _sanitize_mermaid_block(raw)
         twice = _sanitize_mermaid_block(once)
 
         # Idempotent and crash-free
         assert twice == once
 
-        # Zero surviving directive blocks or dangerous click schemes/callbacks
+        # Zero surviving directive blocks, YAML securityLevel overrides, or dangerous click schemes/callbacks
         assert "%%{" not in once
         assert not re.search(r"(?im)^\s*click\s+\S+\s+call\b", once)
         assert not re.search(r"(?im)^\s*click\s+\S+\s+callbackFn\b", once)
         assert js_scheme not in once.lower()
         assert vb_scheme not in once.lower()
         assert "data:text/html" not in once.lower()
+        assert "&#106;av&#97;script" not in once.lower()
+        assert "securitylevel" not in once.lower()
 
-        # Safe https:// click URLs (including those containing 'call') survive sanitization
+        # Safe https:// click URLs and safe HTML entities survive sanitization
         if 'click A "https://example.com/callback?call=1" "View call logs"' in good_parts and sep == "\n":
             assert "https://example.com/callback?call=1" in once
+        if 'A["B&amp;C; &lt;ok&gt;"] --> B["#35;tag &amp; item"]' in good_parts and sep == "\n":
+            assert "&amp;" in once and "&lt;ok&gt;" in once and "#35;tag" in once
 
     _check()
 
@@ -213,10 +241,12 @@ def _fuzz_path_and_glob_invariance() -> None:
             "a.py",
             "page.tsx",
             "sub",
+            "..",
             ".",
             "",
         ]
     )
+    prefix_strategy = st.sampled_from(["", "./", "././", "/", "C:\\", "\\\\server\\share\\", "a\x00"])
     glob_strategy = st.sampled_from(
         [
             "src/**/*.py",
@@ -229,52 +259,76 @@ def _fuzz_path_and_glob_invariance() -> None:
         ]
     )
 
-    @_HYP_SETTINGS
-    @given(
-        segs=st.lists(seg_strategy, min_size=1, max_size=5),
-        use_backslash=st.booleans(),
-        extra_slashes=st.booleans(),
-        trailing_slash=st.booleans(),
-        pattern=glob_strategy,
-    )
-    def _check(
-        segs: list[str],
-        use_backslash: bool,
-        extra_slashes: bool,
-        trailing_slash: bool,
-        pattern: str,
-    ) -> None:
-        joiner = "//" if extra_slashes else "/"
-        raw = ("./" if extra_slashes else "") + joiner.join(segs) + ("/" if trailing_slash else "")
-        if use_backslash:
-            raw = raw.replace("/", "\\")
+    with tempfile.TemporaryDirectory() as td:
+        repo_root = Path(td) / "repo"
+        (repo_root / "src").mkdir(parents=True)
 
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            norm_repo, escaped = normalize_repo_rel_path(raw)
-            norm_again, escaped_again = normalize_repo_rel_path(norm_repo)
-            norm_lex = normalize_rel_path(raw)
-            score = match_path_pattern(norm_repo or "a.py", pattern)
-            lit_ok = match_pattern_with_literal_brackets(norm_repo or "a.py", pattern)
+        @_HYP_SETTINGS
+        @given(
+            prefix=prefix_strategy,
+            segs=st.lists(seg_strategy, min_size=1, max_size=5),
+            use_backslash=st.booleans(),
+            extra_slashes=st.booleans(),
+            trailing_slash=st.booleans(),
+            with_repo_root=st.booleans(),
+            pattern=glob_strategy,
+        )
+        def _check(
+            prefix: str,
+            segs: list[str],
+            use_backslash: bool,
+            extra_slashes: bool,
+            trailing_slash: bool,
+            with_repo_root: bool,
+            pattern: str,
+        ) -> None:
+            joiner = "//" if extra_slashes else "/"
+            raw = prefix + joiner.join(segs) + ("/" if trailing_slash else "")
+            if use_backslash:
+                raw = raw.replace("/", "\\")
 
-        future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
-        assert not future_warnings, f"Unexpected FutureWarning for raw={raw!r}, pattern={pattern!r}: {future_warnings}"
-        expected_abs = (not extra_slashes) and segs[0] == "" and (len(segs) > 1 or trailing_slash)
-        assert escaped is expected_abs
-        assert escaped_again is expected_abs
-        assert norm_again == norm_repo
-        assert "//" not in norm_repo
-        assert "\\" not in norm_repo
-        if not expected_abs:
-            assert normalize_rel_path(norm_repo) == norm_repo
-            if not extra_slashes and all(s not in ("", ".") for s in segs):
-                assert norm_repo == norm_lex
-        assert isinstance(score, int) and score >= 0
-        assert isinstance(lit_ok, bool)
-        if norm_repo == "src/[id]/page.tsx" and pattern == "src/[id]/page.tsx":
-            assert score > 0 and lit_ok is True
+            eff_root = repo_root if with_repo_root else None
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                norm_repo, escaped = normalize_repo_rel_path(
+                    raw,
+                    repo_root=eff_root,
+                    reject_escaping_symlinks=True,
+                )
+                norm_again, escaped_again = normalize_repo_rel_path(
+                    norm_repo,
+                    repo_root=eff_root,
+                    reject_escaping_symlinks=True,
+                )
+                norm_lex = normalize_rel_path(raw)
+                score = match_path_pattern(norm_repo or "a.py", pattern)
+                lit_ok = match_pattern_with_literal_brackets(norm_repo or "a.py", pattern)
 
-    _check()
+            future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
+            assert not future_warnings, (
+                f"Unexpected FutureWarning for raw={raw!r}, pattern={pattern!r}: {future_warnings}"
+            )
+            if "\x00" in raw:
+                assert (norm_repo, escaped) == ("", True)
+            else:
+                assert norm_again == norm_repo, (
+                    f"Non-idempotent normalize_repo_rel_path({raw!r}): {norm_repo!r} -> {norm_again!r}"
+                )
+                assert escaped_again is escaped
+                assert "//" not in norm_repo
+                assert "\\" not in norm_repo
+                if prefix in ("/", "C:\\", "\\\\server\\share\\") and os.name != "nt":
+                    assert escaped is True
+                if not escaped:
+                    assert normalize_rel_path(norm_repo) == norm_repo
+                    if not prefix and not extra_slashes and all(s not in ("", ".", "..") for s in segs):
+                        assert norm_repo == norm_lex
+            assert isinstance(score, int) and score >= 0
+            assert isinstance(lit_ok, bool)
+            if norm_repo == "src/[id]/page.tsx" and pattern == "src/[id]/page.tsx":
+                assert score > 0 and lit_ok is True
+
+        _check()
 
 
 def _fuzz_yaml_flow_sequence_invariance() -> None:

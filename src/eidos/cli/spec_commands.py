@@ -705,6 +705,14 @@ def spec_discover_cmd(
     if effective_path is not None:
         if _has_symlink_loop(effective_path):
             fail_cli(f"Path '{effective_path}' traverses a symbolic link loop.", json_output=json_output)
+        if not effective_path.is_symlink() and _safe_exists(effective_path) and not effective_path.is_dir():
+            fail_cli(f"Repository path '{effective_path}' is not a directory.", json_output=json_output)
+        dot_spec_child = effective_path / ".spec"
+        has_dot_spec = dot_spec_child.is_dir() and (
+            has_eidos_markers(dot_spec_child) or (dot_spec_child / "eidos.yaml").is_file()
+        )
+        specs_child = effective_path / "specs"
+        has_specs = specs_child.is_dir() and has_eidos_markers(specs_child)
         if (
             not effective_path.is_symlink()
             and _safe_exists(effective_path)
@@ -713,13 +721,14 @@ def spec_discover_cmd(
             and (effective_path.name not in ("eidos", ".spec", "specs") or _is_repo_named_eidos(effective_path))
             and not (effective_path / "eidos").exists()
             and not (effective_path / "eidos").is_symlink()
-            and not (effective_path / ".spec").is_dir()
-            and not (effective_path / "specs").is_dir()
+            and not has_dot_spec
+            and not has_specs
         ):
             ws_target = effective_path / "eidos"
 
     ws = resolve_cli_workspace(
         ws_target,
+        explicit_target=(ws_target is not None),
         require_eidos=False,
         strict_config=True,
         json_output=json_output,

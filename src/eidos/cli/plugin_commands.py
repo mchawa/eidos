@@ -65,6 +65,8 @@ def _load_plugin_repo_config(project_dir: Path | None, *, strict_config: bool = 
         ws_target = None
     ws = resolve_cli_workspace(
         ws_target,
+        param_name="project_dir",
+        explicit_target=(project_dir is not None),
         require_eidos=False,
         strict_config=strict_config,
         fallback_start=Path.cwd(),

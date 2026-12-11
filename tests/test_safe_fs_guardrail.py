@@ -49,6 +49,27 @@ def _is_write_open_mode(node: ast.expr) -> bool:
     return False
 
 
+_RAW_ATTR_MUTATORS: frozenset[str] = frozenset(
+    {
+        "write_text",
+        "write_bytes",
+        "mkdir",
+        "makedirs",
+        "unlink",
+        "remove",
+        "touch",
+        "copy",
+        "copy2",
+        "copyfile",
+        "copytree",
+        "move",
+    }
+)
+_RAW_OS_SHUTIL_BARE: frozenset[str] = frozenset(
+    {"mkdir", "makedirs", "unlink", "remove", "copy", "copy2", "copyfile", "copytree", "move"}
+)
+
+
 def test_inv_safe_fs_atomic_write_guardrail() -> None:
     """INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL: Every writer under src/eidos/ outside safe_fs and the 8-module allowlist must use safe_fs."""
     violations: list[str] = []
@@ -59,21 +80,43 @@ def test_inv_safe_fs_atomic_write_guardrail() -> None:
             continue
         source = py_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=rel)
+        imported_bare_mutators: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module in ("os", "shutil", "io", "codecs"):
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    if alias.name in _RAW_OS_SHUTIL_BARE or (node.module in ("io", "codecs") and alias.name == "open"):
+                        imported_bare_mutators.add(local)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             fn = node.func
-            if isinstance(fn, ast.Attribute) and fn.attr in ("write_text", "write_bytes", "mkdir", "unlink"):
+            if isinstance(fn, ast.Attribute) and fn.attr in _RAW_ATTR_MUTATORS:
+                # Ignore benign dict/set/list .copy() and .remove() calls unless target is os/shutil/Path-like
+                if fn.attr in ("copy", "remove") and not (
+                    isinstance(fn.value, ast.Name) and fn.value.id in ("os", "shutil")
+                ):
+                    continue
                 violations.append(f"{rel}:{node.lineno} calls raw .{fn.attr}()")
-            elif (isinstance(fn, ast.Name) and fn.id == "open") or (
-                isinstance(fn, ast.Attribute) and fn.attr == "open"
-            ):
+            elif isinstance(fn, ast.Name) and fn.id in imported_bare_mutators and fn.id != "open":
+                violations.append(f"{rel}:{node.lineno} calls raw {fn.id}()")
+            elif isinstance(fn, ast.Name) and (fn.id == "open" or fn.id in imported_bare_mutators):
                 mode_arg: ast.expr | None = node.args[1] if len(node.args) >= 2 else None
                 for kw in node.keywords:
                     if kw.arg == "mode":
                         mode_arg = kw.value
                 if mode_arg is not None and _is_write_open_mode(mode_arg):
                     violations.append(f"{rel}:{node.lineno} calls raw open(..., mode={ast.unparse(mode_arg)})")
+            elif isinstance(fn, ast.Attribute) and fn.attr == "open":
+                # io.open(file, mode) / codecs.open(file, mode) take mode at args[1]; Path.open(mode) takes mode at args[0]
+                is_module_open = isinstance(fn.value, ast.Name) and fn.value.id in ("io", "codecs", "builtins")
+                pos_idx = 1 if is_module_open else 0
+                mode_arg = node.args[pos_idx] if len(node.args) > pos_idx else None
+                for kw in node.keywords:
+                    if kw.arg == "mode":
+                        mode_arg = kw.value
+                if mode_arg is not None and _is_write_open_mode(mode_arg):
+                    violations.append(f"{rel}:{node.lineno} calls raw .{fn.attr}(..., mode={ast.unparse(mode_arg)})")
 
     assert not violations, "Raw filesystem write violations outside safe_fs allowlist:\n" + "\n".join(violations)
 
@@ -313,3 +356,123 @@ def test_safe_fs_error_recovery_and_edge_cases(tmp_path: Path, monkeypatch: pyte
         link_mnt.symlink_to(real_mnt)
         safe_mkdir(real_mnt / "svc" / "nested_via_mount", root=link_mnt / "svc")
         assert (real_mnt / "svc" / "nested_via_mount").is_dir()
+
+    # Stage 2 regression (Finding 4): reject trailing '..' before creating stray dirs, and handle contained '..' consistently
+    with pytest.raises(ValueError, match="Invalid output file path"):
+        safe_write_bytes(root / "stray_a" / "stray_b" / "..", b"x", root=root)
+    assert not (root / "stray_a").exists()
+    with pytest.raises(ValueError, match="invalid path"):
+        safe_unlink(root / "stray_a" / "..", root=root)
+
+    dotdot_file = root / "missing_sub" / ".." / "contained.txt"
+    safe_write_text(dotdot_file, "ok-dotdot", root=root)
+    assert (root / "contained.txt").read_text(encoding="utf-8") == "ok-dotdot"
+    assert not (root / "missing_sub").exists()
+    assert safe_unlink(dotdot_file, root=root, missing_ok=False) is True
+    assert not (root / "contained.txt").exists()
+
+
+def test_normalize_repo_rel_path_stage2_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stage 2 regressions: Windows drive/UNC/backslash-rooted on POSIX, symlink-chain escape-reenter, idempotent ././.., and audit.py containment."""
+    repo = tmp_path / "repo_s2"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+
+    # Finding 1 (P0): Windows drive, drive-relative, UNC, and backslash-rooted paths must escape on POSIX even when CWD is inside repo
+    if os.name != "nt":
+        for hostile in (
+            r"C:\Users\evil\secret.py",
+            "C:/Users/evil/secret.py",
+            "C:src/app.py",
+            r"\\server\share\secret.py",
+            r"\etc\passwd",
+        ):
+            norm_h, esc_h = normalize_repo_rel_path(hostile, repo_root=repo, reject_escaping_symlinks=True)
+            assert esc_h is True, f"Expected escaped=True for {hostile!r}, got ({norm_h!r}, {esc_h})"
+            assert "\\" not in norm_h
+
+    # Finding 3b: Repeated './' before '..' must be strictly idempotent
+    norm1, esc1 = normalize_repo_rel_path("././../outside.py")
+    norm2, esc2 = normalize_repo_rel_path(norm1)
+    assert (norm1, esc1) == ("../outside.py", True)
+    assert (norm2, esc2) == (norm1, esc1)
+
+    if os.name != "nt":
+        # Finding 2 (P1): Absolute path with symlink escape-and-reenter WITHOUT '..' must be rejected
+        outside = tmp_path / "ext_s2"
+        outside.mkdir()
+        (repo / "esc").symlink_to(outside)
+        (outside / "back").symlink_to(repo / "src" / "app.py")
+        _, esc_chain = normalize_repo_rel_path(repo / "esc" / "back", repo_root=repo, reject_escaping_symlinks=True)
+        assert esc_chain is True
+
+        # Finding 3a (P1): audit.py must not collapse '..' before _resolve_contained_non_symlink_file
+        from eidos.core.lifecycle.audit import AuditEngine
+        from eidos.core.spec.models import SpecDocument
+
+        eidos_dir = repo / "eidos"
+        (eidos_dir / "architecture" / "components").mkdir(parents=True)
+        (eidos_dir / "sub").mkdir(parents=True)
+        comp = eidos_dir / "architecture" / "components" / "foo.adoc"
+        comp.write_text(
+            "---\ntype: architecture/component\nid: CMP-FOO\ntitle: Foo\nstatus: active\n---\n= Foo\n",
+            encoding="utf-8",
+        )
+        (eidos_dir / "sym_dir").symlink_to(outside)
+        auditor = AuditEngine(repo_root=repo, eidos_dir=eidos_dir)
+        # Positive control: legitimate relative target resolves CMP-FOO
+        valid_doc = SpecDocument(
+            file_path=eidos_dir / "deltas" / "dlt-valid.adoc",
+            doc_type="delta/mutation",
+            doc_id="DLT-VALID",
+            frontmatter={
+                "type": "delta/mutation",
+                "id": "DLT-VALID",
+                "mutations": [{"operation": "remove", "target": "eidos/architecture/components/foo.adoc"}],
+            },
+            body="",
+        )
+        ok_ids, ok_tokens, _ = auditor._extract_targets_and_tokens(valid_doc)
+        assert "CMP-FOO" in ok_ids
+        assert "architecture/components/foo.adoc" in ok_tokens
+
+        for bad_target in (
+            "eidos/sym_dir/../architecture/components/foo.adoc",
+            "sub/../../eidos/architecture/components/foo.adoc",
+            f"eidos/sub/../../../{repo.name}/eidos/architecture/components/foo.adoc",
+            "././../secret.adoc",
+        ):
+            doc = SpecDocument(
+                file_path=eidos_dir / "deltas" / "dlt-test.adoc",
+                doc_type="delta/mutation",
+                doc_id="DLT-TEST",
+                frontmatter={
+                    "type": "delta/mutation",
+                    "id": "DLT-TEST",
+                    "mutations": [{"operation": "remove", "target": bad_target}],
+                },
+                body="",
+            )
+            ids, tokens, _meta = auditor._extract_targets_and_tokens(doc)
+            assert "CMP-FOO" not in ids, f"Bypass via {bad_target!r}: ids={ids}"
+            assert "architecture/components/foo.adoc" not in tokens, f"Token bypass via {bad_target!r}: tokens={tokens}"
+            assert not any("secret.adoc" in t for t in tokens), f"Escaped token leaked: {tokens}"
+
+        # Also verify validate_contained_path rejects post-entry '..' escape-and-reenter even after an earlier '..'
+        from eidos.core.workspace.workspace_context import validate_contained_path
+
+        assert (
+            validate_contained_path(
+                tmp_path / "other" / ".." / repo.name / "src",
+                root=repo,
+                require_contained=True,
+            )
+            == (repo / "src").resolve()
+        )
+        with pytest.raises(ValueError, match="escapes repository root"):
+            validate_contained_path(
+                tmp_path / "other" / ".." / repo.name / "src" / ".." / ".." / repo.name / "src",
+                root=repo,
+                require_contained=True,
+            )

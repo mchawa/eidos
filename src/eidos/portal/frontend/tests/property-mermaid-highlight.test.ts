@@ -93,7 +93,8 @@ describe("fast-check property tests for Mermaid edge parsing, SVG endpoint match
         fc.integer({ min: 0, max: 12 }),
         (src, dst, sep, diagPrefix, idx) => {
           const known = new Set<string>([src, dst]);
-          const parsedEdges = [{ source: src, target: dst }];
+          // Pass a decoy parsedEdges[0] so fallback cannot mask broken data-id parsing.
+          const decoyEdges = [{ source: "DECOY_SRC", target: "DECOY_DST" }];
           const idValue = diagPrefix
             ? `${diagPrefix}-L${sep}${src}${sep}${dst}${sep}${idx}`
             : `L${sep}${src}${sep}${dst}${sep}${idx}`;
@@ -101,7 +102,7 @@ describe("fast-check property tests for Mermaid edge parsing, SVG endpoint match
           const pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
           pathEl.setAttribute("data-id", idValue);
 
-          const matched = matchSvgEdgeEndpoints(pathEl, known, parsedEdges, 0);
+          const matched = matchSvgEdgeEndpoints(pathEl, known, decoyEdges, 0);
           expect(matched).toEqual({ source: src, target: dst });
         }
       ),
@@ -110,16 +111,24 @@ describe("fast-check property tests for Mermaid edge parsing, SVG endpoint match
   });
 
   test("buildHighlightOptions safely decodes valid entities and never throws on out-of-range numeric HTML entities", () => {
+    const validEntities: ReadonlyArray<readonly [string, string]> = [
+      ["&#65;", "A"],
+      ["&#x26;", "&"],
+      ["&amp;", "&"],
+      ["&lt;tag&gt;", "<tag>"],
+      ["&quot;hi&quot;", '"hi"'],
+      ["&apos;ok&apos;", "'ok'"],
+    ];
     fc.assert(
       fc.property(
         nodeIdArb,
         fc.oneof(
-          fc.integer({ min: 0x110000, max: 0x7fffffff }).map((cp) => `&#${cp};`),
-          fc.integer({ min: 0x110000, max: 0x7fffffff }).map((cp) => `&#x${cp.toString(16)};`),
-          fc.constantFrom("&#65;", "&#x26;", "&amp;", "&lt;tag&gt;", "&quot;hi&quot;", "&apos;ok&apos;")
+          fc.integer({ min: 0x110000, max: 0x7fffffff }).map((cp) => [`&#${cp};`, null] as const),
+          fc.integer({ min: 0x110000, max: 0x7fffffff }).map((cp) => [`&#x${cp.toString(16)};`, null] as const),
+          fc.constantFrom(...validEntities)
         ),
         labelArb,
-        (nid, entityToken, plainText) => {
+        (nid, [entityToken, expectedDecoded], plainText) => {
           const diagram = `flowchart TD\n  ${nid}["${plainText} ${entityToken}"]\n`;
           const opts = buildHighlightOptions([nid, nid], diagram, EMPTY_DATA);
 
@@ -127,6 +136,11 @@ describe("fast-check property tests for Mermaid edge parsing, SVG endpoint match
           expect(opts[0].nodeId).toBe(nid);
           expect(typeof opts[0].label).toBe("string");
           expect(opts[0].label.length).toBeGreaterThan(0);
+          if (expectedDecoded !== null) {
+            expect(opts[0].label).toContain(plainText.trim().replace(/\s+/g, " "));
+            expect(opts[0].label).toContain(expectedDecoded);
+            expect(opts[0].label).not.toContain(entityToken);
+          }
         }
       ),
       FC_OPTS

@@ -123,6 +123,8 @@ def safe_write_bytes(
 ) -> Path:
     """Atomically write ``data`` to ``path``, enforcing symlink containment, safe_mkdir, mode preservation, and os.replace."""
     raw_p = Path(path)
+    if raw_p.name in ("", ".", ".."):
+        raise error_cls(f"Invalid output file path '{path}'.")
     validated = validate_contained_path(
         raw_p,
         root=root,
@@ -132,32 +134,30 @@ def safe_write_bytes(
     if validated.exists() and validated.is_dir():
         raise error_cls(f"Output file path '{path}' exists and is a directory.")
 
-    parent_dir = raw_p.parent
-    parent_root = root
     if root is not None:
         raw_root = Path(root)
         anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
         res_root = _safe_resolve_or_none(anchored_root)
         if res_root is not None and validated == res_root:
             raise error_cls(f"Output file path '{path}' cannot overwrite root directory '{root}'.")
-    safe_mkdir(parent_dir, root=parent_root, error_cls=error_cls)
+    safe_mkdir(validated.parent, root=root, error_cls=error_cls)
 
-    validated = validate_contained_path(
+    target = validate_contained_path(
         raw_p,
         root=root,
         require_contained=(root is not None),
         error_cls=error_cls,
     )
-    if validated.exists() and validated.is_dir():
+    if target.exists() and target.is_dir():
         raise error_cls(f"Output file path '{path}' exists and is a directory.")
 
-    existing_mode = (raw_p.stat().st_mode & 0o7777) if raw_p.exists() else None
+    existing_mode = (target.stat().st_mode & 0o7777) if target.exists() else None
     create_mode = 0o600 if existing_mode is not None else default_mode
     open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     tmp_path: Path | None = None
     try:
         for _ in range(32):
-            cand = raw_p.parent / f".{raw_p.name}.{secrets.token_hex(6)}.tmp"
+            cand = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
             try:
                 fd = os.open(str(cand), open_flags, create_mode)
             except FileExistsError:
@@ -165,18 +165,18 @@ def safe_write_bytes(
             tmp_path = cand
             break
         else:  # pragma: no cover
-            raise RuntimeError(f"Could not allocate temporary file in '{raw_p.parent}'.")
+            raise RuntimeError(f"Could not allocate temporary file in '{target.parent}'.")
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         if existing_mode is not None:
             os.chmod(tmp_path, existing_mode)
-        os.replace(tmp_path, raw_p)
+        os.replace(tmp_path, target)
         tmp_path = None
     finally:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
-    return validated
+    return target
 
 
 def atomic_write_bytes(
@@ -242,17 +242,19 @@ def safe_unlink(
         raw_p.unlink()
         return True
 
+    if raw_p.name in ("", ".", ".."):
+        raise error_cls(f"Refusing to unlink invalid path '{path}'.")
     validated = validate_contained_path(
         raw_p,
         root=root,
         require_contained=(root is not None),
         error_cls=error_cls,
     )
-    if not raw_p.exists():
+    if not validated.exists():
         if missing_ok:
             return False
         raise FileNotFoundError(f"File '{path}' not found.")
     if validated.is_dir():
         raise error_cls(f"Path '{path}' is a directory; refusing to unlink.")
-    raw_p.unlink()
+    validated.unlink()
     return True

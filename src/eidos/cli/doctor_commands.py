@@ -390,8 +390,8 @@ def doctor_cmd(
         "detail": cfg_detail,
     }
 
-    specs_exist = (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
-    safe_specs_exist = specs_exist and not has_eidos_symlink_issue
+    specs_exist = (not has_eidos_symlink_issue) and (not _has_symlink_loop(raw_eidos)) and has_eidos_markers(eidos_dir)
+    safe_specs_exist = specs_exist
     specs_valid = False
     total_specs = 0
     valid_specs = 0
@@ -584,9 +584,13 @@ def doctor_cmd(
     )
     table.add_row(
         "Living Specifications",
-        "[bold green]PASS[/bold green]"
-        if (specs_exist and specs_valid)
-        else ("[bold yellow]UNINITIALIZED[/bold yellow]" if not specs_exist else "[bold red]FAIL[/bold red]"),
+        "[bold red]FAIL[/bold red]"
+        if has_eidos_symlink_issue
+        else (
+            "[bold green]PASS[/bold green]"
+            if (specs_exist and specs_valid)
+            else ("[bold yellow]UNINITIALIZED[/bold yellow]" if not specs_exist else "[bold red]FAIL[/bold red]")
+        ),
         escape(str(living_specs_detail)),
     )
     table.add_row(

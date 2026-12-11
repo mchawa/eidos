@@ -45,6 +45,8 @@ def init_cmd(
     )
     resolve_cli_workspace(
         ws_check_target,
+        param_name="target_path",
+        explicit_target=True,
         require_eidos=False,
         strict_config=False,
         error_label="✗ Initialization Failed",

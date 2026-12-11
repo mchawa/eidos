@@ -30,9 +30,16 @@ FORBIDDEN_CLI_COMMAND_CALLS: frozenset[str] = frozenset(
         "load_repo_config_with_sources",
         "find_config_file",
         "_find_symlink_parent_for_config",
+        "find_symlink_ancestor",
+        "validate_config_file",
         "load_cli_repo_config",
         "load_cli_repo_config_with_sources",
         "_resolve_portal_roots",
+        "_resolve_portal_safe_roots",
+        "_detect_cli_eidos_symlink_error",
+        "resolve_spec_and_repo_roots",
+        "find_repo_root",
+        "load_project",
         "resolve_cli_eidos_dir",
         "require_cli_eidos_dir",
         "resolve_cli_repo_root",
@@ -233,34 +240,35 @@ def _init_git_repo(repo_root: Path) -> None:
 
 def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
     """INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT: All CLI command modules route workspace/config resolution through _workspace.py."""
-    command_files = sorted(CLI_DIR.glob("*_command*.py"))
+    cli_files = sorted(CLI_DIR.glob("*.py"))
+    command_files = [p for p in cli_files if p.name not in ("__init__.py", "_shared.py", "_workspace.py", "main.py")]
     assert len(command_files) == 11, f"Expected 11 CLI command modules, found {[p.name for p in command_files]}"
 
     violations: list[str] = []
-    for mod_path in command_files:
+    for mod_path in [*command_files, CLI_DIR / "main.py"]:
         source = mod_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(mod_path))
-        uses_chokepoint = False
+        calls_chokepoint = False
 
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
+                    if alias.name == "*":
+                        violations.append(f"{mod_path.name}:{node.lineno} uses wildcard import from {node.module}")
                     if alias.name in FORBIDDEN_CLI_COMMAND_CALLS:
                         violations.append(f"{mod_path.name}:{node.lineno} imports forbidden helper '{alias.name}'")
-                    if alias.name in ("resolve_cli_workspace", "route_git_diff_workspaces"):
-                        uses_chokepoint = True
+            elif isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_CLI_COMMAND_CALLS:
+                violations.append(f"{mod_path.name}:{node.lineno} references forbidden helper '.{node.attr}'")
             elif isinstance(node, ast.Call):
                 func = node.func
                 name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
                 if name in FORBIDDEN_CLI_COMMAND_CALLS:
                     violations.append(f"{mod_path.name}:{node.lineno} calls forbidden helper '{name}()'")
                 if name in ("resolve_cli_workspace", "route_git_diff_workspaces"):
-                    uses_chokepoint = True
+                    calls_chokepoint = True
 
-        if not uses_chokepoint:
-            violations.append(
-                f"{mod_path.name} never routes through resolve_cli_workspace() or route_git_diff_workspaces()"
-            )
+        if mod_path.name != "main.py" and not calls_chokepoint:
+            violations.append(f"{mod_path.name} never calls resolve_cli_workspace() or route_git_diff_workspaces()")
 
     assert not violations, "CLI workspace chokepoint AST guardrail violations:\n" + "\n".join(violations)
 
@@ -270,11 +278,17 @@ def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
     assert shared_lines < 800, f"src/eidos/cli/_shared.py exceeded 800 LOC ({shared_lines})"
     assert workspace_lines < 1200, f"src/eidos/cli/_workspace.py exceeded 1,200 LOC ({workspace_lines})"
 
-    # Verify exact identity parity for every PEP 562 facade re-export on _shared.py.
+    # Verify PEP 562 __dir__ discovery and exact identity parity across reload on _shared.py.
+    import importlib
+
+    shared_dir = dir(cli_shared)
     for name in cli_shared._WORKSPACE_REEXPORTS:
+        assert name in shared_dir, f"eidos.cli._shared.__dir__() missing '{name}'"
         assert getattr(cli_shared, name) is getattr(cli_workspace, name), (
             f"eidos.cli._shared.{name} does not preserve exact identity with eidos.cli._workspace.{name}"
         )
+    importlib.reload(cli_workspace)
+    assert cli_shared.resolve_cli_workspace is cli_workspace.resolve_cli_workspace
 
 
 def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,6 +346,46 @@ def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.Mo
             assert "symbolic link" in out_low or "symlink" in out_low, (
                 f"Missing symlink rejection diagnostic for {cmd}; output:\n{res.output}"
             )
+
+        # Also verify --json hostile output produces valid JSON error envelopes (exit_code == 1)
+        for cmd in (("validate",), ("drift",), ("context",), ("config", "show"), ("spec", "list"), ("doctor",)):
+            j_args = _build_workspace_command_args(
+                cmd, repo_sym / "eidos", out_dir=tmp_path / "sym_site", json_mode=True
+            )
+            j_res = runner.invoke(app, j_args)
+            assert j_res.exit_code == 1, f"Expected exit_code == 1 in JSON mode for {cmd}:\n{j_res.output}"
+            parsed_err = json.loads(j_res.stdout)
+            assert isinstance(parsed_err, dict)
+            if cmd == ("doctor",):
+                assert parsed_err["checks"]["living_specs"]["exists"] is False
+
+        # Doctor table on symlink loop must display FAIL (not UNINITIALIZED)
+        res_doc_loop = runner.invoke(app, ["doctor", "-p", str(repo_loop / "eidos")])
+        assert res_doc_loop.exit_code == 1
+        assert "UNINITIALIZED" not in res_doc_loop.output
+        assert "FAIL" in res_doc_loop.output
+
+        # Stage 2 P0 regression: portal build/serve -p <repo_root> when repo has design/ + symlinked eidos/ -> /outside
+        evil_portal_repo = tmp_path / "evil_portal_repo"
+        _init_git_repo(evil_portal_repo)
+        (evil_portal_repo / "design").mkdir()
+        (evil_portal_repo / "eidos").symlink_to(outside / "eidos")
+        for p_args in (
+            ["portal", "build", "-p", str(evil_portal_repo), "-o", str(tmp_path / "evil_site")],
+            ["portal", "serve", "-p", str(evil_portal_repo)],
+        ):
+            res_ep = runner.invoke(app, p_args)
+            assert res_ep.exit_code == 1, (
+                f"Portal bypass via repo root with design/ + symlinked eidos/: {res_ep.output}"
+            )
+            assert "symbolic link" in res_ep.output.lower() or "symlink" in res_ep.output.lower()
+        assert _snapshot_tree(outside) == outside_before
+
+        # Stage 2 P1 regression: global -p + subcommand plugin version -p . must still reject symlinked ./eidos
+        monkeypatch.chdir(repo_sym)
+        res_plug_bypass = runner.invoke(app, ["-p", str(tmp_path), "plugin", "version", "-p", "."])
+        assert res_plug_bypass.exit_code == 1, f"Plugin global -p bypass: {res_plug_bypass.output}"
+        assert "symbolic link" in res_plug_bypass.output.lower() or "symlink" in res_plug_bypass.output.lower()
 
         # Verify zero writes/mutations inside /outside
         assert _snapshot_tree(outside) == outside_before, "Hostile symlink run mutated files outside repo_root!"
@@ -414,6 +468,25 @@ def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.Mo
         assert doc_data["checks"]["repo_config"]["ok"] is True
         assert doc_data["checks"]["living_specs"]["ok"] is True
         assert doc_data["checks"]["living_specs"]["valid"] is True
+
+        # Stage 2 P1 regressions on benign mount parents: config init, global -p init, global -p spec discover
+        res_cfg_init = runner.invoke(app, ["config", "init", "-p", str(mnt_eidos), "--force", "--json"])
+        assert res_cfg_init.exit_code == 0, f"config init failed on benign mount parent:\n{res_cfg_init.output}"
+        new_mnt_svc = real_mount / "new_svc_global"
+        new_mnt_svc.mkdir(parents=True)
+        res_glob_disc = runner.invoke(app, ["-p", str(mnt_link / "new_svc_global"), "spec", "discover", "--json"])
+        assert res_glob_disc.exit_code == 0, f"global -p spec discover failed on benign mount:\n{res_glob_disc.output}"
+        assert Path(json.loads(res_glob_disc.stdout)["repo_root"]).resolve() == new_mnt_svc.resolve()
+        res_glob_init = runner.invoke(app, ["-p", str(mnt_link / "new_svc_global"), "init"])
+        assert res_glob_init.exit_code == 0, f"global -p init failed on benign mount:\n{res_glob_init.output}"
+        assert (new_mnt_svc / "eidos" / "system.adoc").is_file()
+
+        # Stage 2 P1 regression: normalize_cli_repo_paths must not strip repo_root for escaping symlinks
+        esc_repo = tmp_path / "esc_norm_repo"
+        esc_repo.mkdir()
+        (esc_repo / "evil_link").symlink_to(outside / "eidos" / "system.adoc")
+        norm_esc = cli_shared.normalize_cli_repo_paths([str(esc_repo / "evil_link")], esc_repo)
+        assert norm_esc != ["evil_link"], f"Escaping symlink stripped to repo-relative: {norm_esc}"
 
         # Drift on a git repo beneath the benign mount symlink must succeed cleanly
         git_service = real_mount / "git_service"
@@ -640,3 +713,27 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
                 reject_symlinks=True,
             )
         assert exc_nested.value.exit_code == 1
+
+    # Stage 2 P1 regressions (cross-platform): spec discover rejects regular files, keeps non-Eidos specs/ pinned, honors global -p
+    plain_f = mono / "plain.txt"
+    plain_f.write_text("hi\n", encoding="utf-8")
+    res_disc_file = runner.invoke(app, ["spec", "discover", "-p", str(plain_f), "--json"])
+    assert res_disc_file.exit_code == 1, f"spec discover accepted regular file:\n{res_disc_file.output}"
+
+    ruby_pkg = mono / "ruby_svc"
+    (ruby_pkg / "specs").mkdir(parents=True)
+    (ruby_pkg / "specs" / "foo_spec.rb").write_text("# test\n", encoding="utf-8")
+    res_disc_ruby = runner.invoke(app, ["spec", "discover", "-p", str(ruby_pkg), "--json"])
+    assert res_disc_ruby.exit_code == 0, res_disc_ruby.output
+    assert Path(json.loads(res_disc_ruby.stdout)["repo_root"]).resolve() == ruby_pkg.resolve()
+
+    res_disc_global = runner.invoke(app, ["-p", str(ruby_pkg), "spec", "discover", "--json"])
+    assert res_disc_global.exit_code == 0, res_disc_global.output
+    assert Path(json.loads(res_disc_global.stdout)["repo_root"]).resolve() == ruby_pkg.resolve()
+
+    # plugin version -p . inside uninitialized subdir must NOT ascend to parent repo's invalid/custom eidos.yaml
+    (mono / "eidos" / "eidos.yaml").write_text("version: 999\n", encoding="utf-8")
+    monkeypatch.chdir(ruby_pkg)
+    res_plug_local = runner.invoke(app, ["plugin", "version", "-p", "."])
+    assert res_plug_local.exit_code == 0, f"plugin version -p . ascended to parent config:\n{res_plug_local.output}"
+    (mono / "eidos" / "eidos.yaml").unlink()

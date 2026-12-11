@@ -15,7 +15,7 @@ from pathlib import Path
 from eidos.core.spec.parser import split_yaml_inline_comment
 from eidos.core.workspace.assets import get_plugin_reference_dir
 from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, check_not_symlink
-from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
@@ -239,8 +239,13 @@ def _copy_skills_flat(
                         elif skipped_out is not None:
                             skipped_out.append(dest_file)
                         continue
-                    safe_mkdir(dest_file.parent, root=target_skills_dir, error_cls=FileExistsError)
-                    shutil.copy2(file_path, dest_file)
+                    safe_write_bytes(
+                        dest_file,
+                        file_path.read_bytes(),
+                        root=target_skills_dir,
+                        default_mode=file_path.stat().st_mode & 0o7777,
+                        error_cls=FileExistsError,
+                    )
                     created.append(dest_file)
     return created
 
@@ -280,8 +285,13 @@ def _install_linked_or_copied_skill(
                     if _has_symlink_segment(canonical_skill_dir, rel):
                         continue
                     copied_dest = dest_skill_dir / rel
-                    safe_mkdir(copied_dest.parent, root=root, error_cls=FileExistsError)
-                    shutil.copy2(existing_file, copied_dest)
+                    safe_write_bytes(
+                        copied_dest,
+                        existing_file.read_bytes(),
+                        root=root,
+                        default_mode=existing_file.stat().st_mode & 0o7777,
+                        error_cls=FileExistsError,
+                    )
             created = _copy_skills_flat(source_dir, target_skills_dir, force=force, skipped_out=skipped_out)
             remaining_targets, agents_authoritative = _read_agents_md_state(root)
             if (
