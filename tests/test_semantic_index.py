@@ -468,13 +468,15 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         conn_l.commit()
 
         captured_spawns: list[tuple[list[str], dict[str, object]]] = []
-        worker_outcomes: list[tuple[int, str, str]] = []
+        spawned_procs: list[subprocess.Popen[str]] = []
 
         def _capture_and_run_worker(args: list[str], **kw: object) -> object:
             captured_spawns.append((list(args), dict(kw)))
             worker_src = args[2]
             compile(worker_src, "<detached-semantic-worker>", "exec")
-            # Execute the exact worker code in a real subprocess with a deterministic stub engine (no ONNX required)
+            # Execute the exact worker code in a real subprocess with a deterministic stub engine (no ONNX required).
+            # Return immediately without blocking on communicate() so _spawn_detached_semantic_worker's finally block
+            # releases the Windows parent byte-range lock before the child acquires it (matching real Popen semantics).
             stub_preamble = (
                 "import eidos.core.index.semantic as _s\n"
                 "class _StubEng:\n"
@@ -490,15 +492,17 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
             if "pass_fds" in kw:
                 run_kwargs["pass_fds"] = kw["pass_fds"]
             proc = real_popen([sys.executable, "-c", stub_preamble + worker_src], **run_kwargs)
-            out, err = proc.communicate(timeout=30)
-            worker_outcomes.append((proc.returncode, out, err))
-            return proc
+            spawned_procs.append(proc)
+            # Return a handle carrying child pid (for Windows lock payload) with returncode=0 so the
+            # background reaper thread does not race with our explicit proc.communicate() call below.
+            return type("_SpawnHandle", (), {"pid": proc.pid, "returncode": 0})()
 
         monkeypatch.setattr(subprocess, "Popen", _capture_and_run_worker)
         _spawn_detached_semantic_worker(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
         assert len(captured_spawns) == 1
-        assert len(worker_outcomes) == 1
-        rc, out, err = worker_outcomes[0]
+        assert len(spawned_procs) == 1
+        out, err = spawned_procs[0].communicate(timeout=30)
+        rc = spawned_procs[0].returncode
         assert rc == 0, f"Detached worker failed (rc={rc}): stdout={out!r} stderr={err!r}"
         sha_after = conn_l.execute(
             "SELECT content_sha256 FROM spec_embeddings WHERE entity_id = 'CMP-HERMETIC-GUARD';"
@@ -518,9 +522,13 @@ def test_hybrid_semantic_rrf_and_deterministic_fallback(tmp_path: Path, monkeypa
         conn_l.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
         conn_l.commit()
         captured_spawns.clear()
-        worker_outcomes.clear()
+        spawned_procs.clear()
         _spawn_detached_semantic_worker(conn_l, eidos_dir, eidos_dir / ".cache" / "index.db")
-        assert len(captured_spawns) == 1 and worker_outcomes[0][0] == 0
+        assert len(captured_spawns) == 1 and len(spawned_procs) == 1
+        out2, err2 = spawned_procs[0].communicate(timeout=30)
+        assert spawned_procs[0].returncode == 0, (
+            f"Marker-heal worker failed (rc={spawned_procs[0].returncode}): stdout={out2!r} stderr={err2!r}"
+        )
         assert conn_l.execute("SELECT value FROM metadata WHERE key = 'semantic_sync_complete';").fetchone()[0] == "1"
 
         # Verify _run_detached_semantic_worker still releases lock cleanly when sync_spec_embeddings raises
