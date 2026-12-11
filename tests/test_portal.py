@@ -1552,11 +1552,7 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
 
     from eidos.cli.main import app
     from eidos.core.lifecycle.initializer import init_repository
-    from eidos.plugin.installer import (
-        PluginInstallTarget,
-        install_plugin,
-        update_plugin,
-    )
+    from eidos.plugin.version import check_plugin_version_status
     from eidos.portal.generator import (
         _extract_or_generate_flow_mermaid,
         _generate_c4_component_mermaid,
@@ -1651,44 +1647,28 @@ def test_deep_audit_group_d_d1_through_d7(tmp_path: Path):
     assert "CNT-ALPHA" in proposed_dlt["blast_radius"]["impacted_containers"]
     assert "CMP-ALPHA-MOD" in proposed_dlt["blast_radius"]["impacted_components"]
 
-    # D2 & D7: Non-destructive skill protection and update_plugin target lookup
-    proj_dir = tmp_path / "plugin_proj"
-    proj_dir.mkdir()
-    foreign_skill_dir = proj_dir / ".agents" / "skills" / "eidos"
-    foreign_skill_dir.mkdir(parents=True)
-    foreign_skill = foreign_skill_dir / "SKILL.md"
-    foreign_skill.write_text("# Custom user skill\n", encoding="utf-8")
-    install_plugin(target=PluginInstallTarget.ANTIGRAVITY, project_dir=proj_dir, force=False)
-    assert foreign_skill.read_text(encoding="utf-8") == "# Custom user skill\n"
-
-    import re
-
-    from eidos.plugin.skills_lock import upsert_skills_lock_entry
-
+    # D2 & D7: Generic installed skill version skew lookup across .claude and .agents
     claude_proj = tmp_path / "claude_proj"
-    claude_proj.mkdir()
-    install_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_proj, force=True)
     claude_skill_md = claude_proj / ".claude" / "skills" / "eidos" / "SKILL.md"
+    claude_skill_md.parent.mkdir(parents=True, exist_ok=True)
     claude_skill_md.write_text(
-        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.8"', claude_skill_md.read_text(encoding="utf-8")),
+        '---\nname: eidos\ndescription: Eidos\nmetadata:\n  version: "0.0.8"\n---\n# Eidos\n',
         encoding="utf-8",
     )
-    upsert_skills_lock_entry(claude_proj, claude_proj / ".agents" / "skills" / "eidos")
-    prev_claude_ver, _, _ = update_plugin(target=PluginInstallTarget.CLAUDE, project_dir=claude_proj)
-    assert prev_claude_ver == "0.0.8"
+    st_claude = check_plugin_version_status(project_dir=claude_proj)
+    assert st_claude["installed_version"] == "0.0.8"
+    assert st_claude["status"] == "outdated"
 
     codex_proj = tmp_path / "codex_proj"
-    codex_proj.mkdir()
-    install_plugin(target=PluginInstallTarget.CODEX, project_dir=codex_proj, force=True)
     codex_skill_md = codex_proj / ".agents" / "skills" / "eidos" / "SKILL.md"
+    codex_skill_md.parent.mkdir(parents=True, exist_ok=True)
     codex_skill_md.write_text(
-        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.9"', codex_skill_md.read_text(encoding="utf-8")),
+        '---\nname: eidos\ndescription: Eidos\nmetadata:\n  version: "0.0.9"\n---\n# Eidos\n',
         encoding="utf-8",
     )
-    upsert_skills_lock_entry(codex_proj, codex_proj / ".agents" / "skills" / "eidos")
-    prev_ver, curr_ver, _ = update_plugin(target=PluginInstallTarget.CODEX, project_dir=codex_proj)
-    assert prev_ver == "0.0.9"
-    assert curr_ver != "0.0.9"
+    st_codex = check_plugin_version_status(project_dir=codex_proj)
+    assert st_codex["installed_version"] == "0.0.9"
+    assert st_codex["status"] == "outdated"
 
     # D3: ExplorationsView.tsx uses valid Badge variants ("primary" and "danger", not "info" or "destructive")
     repo_root = Path(__file__).resolve().parent.parent

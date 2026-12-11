@@ -1,20 +1,18 @@
-"""Eidos Agent Plugin ecosystem integration."""
+"""Eidos Agent Onboarding and skill version skew diagnostics."""
 
-from eidos.plugin.installer import (
-    InstallResult,
-    PluginInstallTarget,
-    UninstallResult,
-    install_plugin,
-    uninstall_plugin,
+from eidos.plugin.agents_md import (
+    project_agents_md_block,
+    project_claude_import_block,
+    refresh_agents_md_subprojects,
+    resolve_plugin_root,
 )
-from eidos.plugin.validator import PluginValidationReport, validate_plugin_package
+from eidos.plugin.version import check_plugin_version_status, find_installed_eidos_skill
 
 __all__ = [
-    "InstallResult",
-    "PluginInstallTarget",
-    "PluginValidationReport",
-    "UninstallResult",
-    "install_plugin",
-    "uninstall_plugin",
-    "validate_plugin_package",
+    "check_plugin_version_status",
+    "find_installed_eidos_skill",
+    "project_agents_md_block",
+    "project_claude_import_block",
+    "refresh_agents_md_subprojects",
+    "resolve_plugin_root",
 ]

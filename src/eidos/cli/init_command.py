@@ -34,6 +34,11 @@ def init_cmd(
         "--ci",
         help="Optional turnkey CI workflow template to scaffold ('github' or 'gitlab').",
     ),
+    agents_md: bool = typer.Option(
+        True,
+        "--agents-md/--no-agents-md",
+        help="Project or refresh the canonical Eidos managed block in root AGENTS.md (and CLAUDE.md if present).",
+    ),
 ):
     """Initialize a repository with an empty Eidos living specification skeleton."""
     raw_target = target_path if target_path is not None else (get_global_cli_path() or Path("."))
@@ -73,10 +78,26 @@ def init_cmd(
     if not success:
         fail_cli(msg, label="✗ Initialization Failed")
 
-    from eidos.plugin.installer import refresh_agents_md_subprojects
-    from eidos.plugin.managed_block import BlockStatus
+    agents_res = None
+    claude_res = None
+    if agents_md:
+        from eidos.plugin.agents_md import (
+            project_agents_md_block,
+            project_claude_import_block,
+            resolve_plugin_root,
+            should_project_claude_import,
+        )
+        from eidos.plugin.managed_block import BlockStatus
 
-    refresh_res = refresh_agents_md_subprojects(project_dir)
+        plugin_root = resolve_plugin_root(project_dir)
+        try:
+            agents_res = project_agents_md_block(plugin_root, force=force)
+            if should_project_claude_import(plugin_root):
+                claude_res = project_claude_import_block(plugin_root, force=force)
+        except (ValueError, OSError) as exc:
+            fail_cli(f"Failed to update root AGENTS.md / CLAUDE.md: {exc}", label="✗ Initialization Failed")
+    else:
+        BlockStatus = None  # type: ignore[assignment]
 
     table = Table(title="Scaffolded Eidos Skeleton", show_header=True)
     table.add_column("Skeleton File", style="bold cyan")
@@ -88,8 +109,28 @@ def init_cmd(
 
     console.print(table)
     console.print(f"\n[bold green]✓[/bold green] {escape(msg)}", soft_wrap=True)
-    if refresh_res is not None and refresh_res.status == BlockStatus.UPDATED:
-        console.print("[dim]Refreshed monorepo sub-project list in root AGENTS.md.[/dim]")
+    if agents_res is not None and BlockStatus is not None:
+        if agents_res.status in (BlockStatus.CREATED, BlockStatus.APPENDED):
+            console.print(f"[dim]Projected Eidos managed block into {escape(str(agents_res.path))}.[/dim]")
+        elif agents_res.status == BlockStatus.UPDATED:
+            console.print(f"[dim]Refreshed Eidos managed block in {escape(str(agents_res.path))}.[/dim]")
+        elif not agents_res.status.written and agents_res.status != BlockStatus.OPTED_OUT:
+            console.print(
+                f"[bold yellow]Warning:[/bold yellow] AGENTS.md block not updated "
+                f"({escape(agents_res.status.value)}: {escape(agents_res.detail)}).",
+                soft_wrap=True,
+            )
+    if (
+        claude_res is not None
+        and BlockStatus is not None
+        and not claude_res.status.written
+        and claude_res.status != BlockStatus.OPTED_OUT
+    ):
+        console.print(
+            f"[bold yellow]Warning:[/bold yellow] CLAUDE.md block not updated "
+            f"({escape(claude_res.status.value)}: {escape(claude_res.detail)}).",
+            soft_wrap=True,
+        )
     console.print("[dim]Next steps:[/dim]")
     console.print("  • Author your system vision in [cyan]eidos/system.adoc[/cyan].")
     console.print(
@@ -97,7 +138,10 @@ def init_cmd(
     )
     console.print("  • Run [cyan]eidos validate eidos[/cyan] to verify specification compliance.")
     console.print("  • Run [cyan]eidos index sync[/cyan] to initialize the architectural knowledge graph index.")
-    console.print("  • (Optional) Install agent plugins using [cyan]eidos plugin install <target>[/cyan].")
+    console.print(
+        "  • (Optional) Install the Eidos Agent Skill via [cyan]npx skills add mchawa/eidos[/cyan] "
+        "(or [cyan]uvx npx-skills add mchawa/eidos[/cyan] without Node)."
+    )
 
 
 def register(app: typer.Typer) -> None:

@@ -24,45 +24,20 @@ from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_delt
 from eidos.core.lifecycle.memory import list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME
-from eidos.core.workspace.project import _has_symlink_loop, _safe_is_file, _safe_resolve_or_none, find_git_root
+from eidos.core.workspace.project import _has_symlink_loop, find_git_root
 from eidos.plugin.managed_block import is_managed_block_opted_out, read_managed_block
-from eidos.plugin.skills_lock import EIDOS_SKILL_NAME, NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
 from eidos.plugin.version import (
-    _has_symlink_segment,
-    _is_canonical_skill_symlink_path,
     check_cli_update_status,
     check_plugin_version_status,
+    has_eidos_skills_lock_entry,
+    has_installed_eidos_skill,
 )
-
-
-def _has_contained_installed_eidos_skill(plugin_root: Path) -> bool:
-    """Return True strictly when an in-repo non-symlinked Eidos SKILL.md exists under ``plugin_root``."""
-    root_res = _safe_resolve_or_none(plugin_root)
-    skill_dirs = list(dict.fromkeys([".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values()]))
-    for skills_rel in skill_dirs:
-        if _has_symlink_segment(plugin_root, skills_rel):
-            continue
-        skill_dir = plugin_root / skills_rel / EIDOS_SKILL_NAME
-        if skills_rel == ".agents/skills":
-            if skill_dir.is_symlink():
-                continue
-        elif skill_dir.is_symlink() and not _is_canonical_skill_symlink_path(skill_dir, plugin_root, EIDOS_SKILL_NAME):
-            continue
-        skill_md = skill_dir / "SKILL.md"
-        if skill_md.is_symlink() or not _safe_is_file(skill_md):
-            continue
-        if root_res is not None:
-            md_res = _safe_resolve_or_none(skill_md)
-            if md_res is None or not md_res.is_relative_to(root_res):
-                continue
-        return True
-    return False
 
 
 def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
     """Verify root AGENTS.md managed-block integrity when Agent Skills or skills-lock.json are present."""
     agents_path = plugin_root / "AGENTS.md"
-    onboarding_expected = has_eidos_skills_lock_entry(plugin_root) or _has_contained_installed_eidos_skill(plugin_root)
+    onboarding_expected = has_eidos_skills_lock_entry(plugin_root) or has_installed_eidos_skill(plugin_root)
 
     if not onboarding_expected:
         agents_md_ok = True
@@ -73,7 +48,7 @@ def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
         agents_md_status = "symlink"
         detail = (
             f"Root AGENTS.md ({agents_path}) is a symbolic link; "
-            "replace it with a regular file and run 'eidos plugin install <target>'"
+            "replace it with a regular file and run 'eidos init --force'"
         )
     elif is_managed_block_opted_out(agents_path, "agents-md"):
         agents_md_ok = True
@@ -82,22 +57,21 @@ def _check_onboarding_governance(plugin_root: Path) -> dict[str, Any]:
     elif not agents_path.is_file():
         agents_md_ok = False
         agents_md_status = "missing_file"
-        detail = f"Missing root AGENTS.md ({agents_path}); run 'eidos plugin install <target>' to restore"
+        detail = f"Missing root AGENTS.md ({agents_path}); run 'eidos init --force' to restore"
     else:
         try:
             block = read_managed_block(agents_path, "agents-md")
         except (ValueError, OSError, UnicodeDecodeError) as exc:
             agents_md_ok = False
             agents_md_status = "malformed"
-            detail = f"Malformed AGENTS.md managed block: {exc}"
+            detail = (
+                f"Malformed AGENTS.md managed block ({exc}); repair or remove the broken markers in AGENTS.md manually"
+            )
         else:
             if block is None or not block.inner.strip():
                 agents_md_ok = False
                 agents_md_status = "missing_block"
-                detail = (
-                    f"Missing or wiped Eidos managed block in {agents_path}; "
-                    "run 'eidos plugin install <target>' to restore"
-                )
+                detail = f"Missing or wiped Eidos managed block in {agents_path}; run 'eidos init --force' to restore"
             else:
                 agents_md_ok = True
                 agents_md_status = "valid"
@@ -457,20 +431,15 @@ def doctor_cmd(
 
     plugin_root = find_git_root(repo_root) or repo_root
     plugin_status = check_plugin_version_status(project_dir=plugin_root)
-    plugin_installed = plugin_status.get("status") != "not_installed"
-    plugin_up_to_date = plugin_status.get("status") == "up_to_date"
-    installed_targets = list(plugin_status.get("installed_targets", []))
-    skipped_files = list(plugin_status.get("skipped_files", []))
-    configured_targets = list(repo_cfg.plugin.targets)
-    missing_configured_targets = [t for t in configured_targets if t not in installed_targets]
-    agent_plugin_ok = not plugin_installed or plugin_up_to_date
-    agent_plugin_status = plugin_status.get("status")
+    agent_plugin_status = str(plugin_status.get("status") or "not_installed")
+    plugin_installed = agent_plugin_status != "not_installed"
+    agent_plugin_ok = agent_plugin_status not in ("outdated", "cli_too_old", "invalid")
     agents_md_check = _check_onboarding_governance(plugin_root)
     open_deltas_check = _check_open_deltas(eidos_dir, safe_specs_exist, schema_error_paths=schema_error_paths)
     team_memories_check = _check_team_memories(eidos_dir, safe_specs_exist)
     semantic_index_check = _check_semantic_index(semantic_info, repo_root)
     cli_update = (
-        check_cli_update_status() if repo_cfg.plugin.updates_check else check_cli_update_status(allow_network=False)
+        check_cli_update_status() if repo_cfg.doctor.updates_check else check_cli_update_status(allow_network=False)
     )
 
     checks = {
@@ -515,12 +484,12 @@ def doctor_cmd(
             "ok": agent_plugin_ok,
             "installed": plugin_installed,
             "status": agent_plugin_status,
+            "expected_version": plugin_status.get("expected_version"),
             "installed_version": plugin_status.get("installed_version"),
-            "bundled_version": plugin_status.get("bundled_version"),
-            "skipped_files": skipped_files,
-            "installed_targets": installed_targets,
-            "configured_targets": configured_targets,
-            "missing_configured_targets": missing_configured_targets,
+            "min_cli_version": plugin_status.get("min_cli_version"),
+            "cli_version": plugin_status.get("cli_version"),
+            "skill_path": plugin_status.get("skill_path"),
+            "status_text": plugin_status.get("status_text"),
             "agents_md_ok": agents_md_check["agents_md_ok"],
         },
         "agents_md": agents_md_check,
@@ -600,33 +569,29 @@ def doctor_cmd(
             f"{index_entities} entities indexed ({db_path.relative_to(repo_root) if db_path.is_relative_to(repo_root) else db_path})"
         ),
     )
-    if plugin_installed:
-        base_plugin_detail = (
-            f"Installed: v{plugin_status.get('installed_version')} / Bundled: v{plugin_status.get('bundled_version')}"
-        )
-        if plugin_status.get("status") == "modified":
-            plugin_details = f"{base_plugin_detail} — {plugin_status.get('status_text')}"
-        else:
-            plugin_details = base_plugin_detail
-    else:
-        plugin_details = "Optional: Run 'eidos plugin install <target>' to enable agent skills"
-    if missing_configured_targets:
-        plugin_details += (
-            f" — Advisory: configured target(s) not installed: {', '.join(missing_configured_targets)} "
-            "(run 'eidos plugin install')"
-        )
-
-    if plugin_installed and not plugin_up_to_date:
-        plugin_badge = f"[bold yellow]{escape(str(plugin_status.get('status', '')).upper())}[/bold yellow]"
-    elif plugin_up_to_date and not missing_configured_targets:
+    if agent_plugin_status == "up_to_date":
         plugin_badge = "[bold green]PASS[/bold green]"
-    elif missing_configured_targets:
-        plugin_badge = "[bold yellow]WARN[/bold yellow]"
-    else:
+        plugin_details = (
+            f"Installed: v{plugin_status.get('installed_version')} / Expected: v{plugin_status.get('expected_version')} "
+            f"({plugin_status.get('skill_path')})"
+        )
+    elif agent_plugin_status == "not_installed":
         plugin_badge = "[dim]NOT INSTALLED[/dim]"
+        plugin_details = (
+            "Optional: Run 'npx skills add mchawa/eidos' (or 'uvx npx-skills add mchawa/eidos' without Node)"
+        )
+    elif agent_plugin_status == "newer":
+        plugin_badge = "[bold yellow]NEWER[/bold yellow]"
+        plugin_details = str(plugin_status.get("status_text") or "")
+    elif agent_plugin_status in ("outdated", "cli_too_old", "invalid"):
+        plugin_badge = f"[bold red]{escape(agent_plugin_status.upper())}[/bold red]"
+        plugin_details = str(plugin_status.get("status_text") or "")
+    else:
+        plugin_badge = f"[bold yellow]{escape(agent_plugin_status.upper())}[/bold yellow]"
+        plugin_details = str(plugin_status.get("status_text") or "")
 
     table.add_row(
-        "Agent Plugin Status",
+        "Agent Skill Status",
         plugin_badge,
         escape(plugin_details),
     )

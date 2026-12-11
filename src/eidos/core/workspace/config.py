@@ -23,18 +23,6 @@ from eidos.core.workspace.assets import get_config_schema_path
 CONFIG_FILENAME = "eidos.yaml"
 CONFIG_SCHEMA_VERSION = 1
 
-CONCRETE_PLUGIN_TARGETS: tuple[str, ...] = (
-    "antigravity",
-    "claude",
-    "cursor",
-    "aider",
-    "cline",
-    "kilocode",
-    "open-code",
-    "codex",
-    "copilot",
-)
-
 CHECK_SEVERITIES: tuple[str, ...] = ("error", "warn", "off")
 CONTEXT_TIERS: tuple[str, ...] = ("anchor", "guardrails", "deep")
 SEMANTIC_VARIANTS: tuple[str, ...] = ("quantized", "fp32", "fp16")
@@ -99,15 +87,15 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
     },
     {
         "env_var": "EIDOS_NO_UPDATE_CHECK",
-        "config_key": "plugin.updates_check",
+        "config_key": "doctor.updates_check",
         "type": "boolean",
         "description": "When truthy, disables PyPI CLI update checks regardless of eidos/eidos.yaml or EIDOS_FORCE_UPDATE_CHECK.",
     },
     {
         "env_var": "EIDOS_FORCE_UPDATE_CHECK",
-        "config_key": "plugin.updates_check",
+        "config_key": "doctor.updates_check",
         "type": "boolean",
-        "description": "When truthy (and EIDOS_NO_UPDATE_CHECK is unset), re-enables PyPI CLI update checks over plugin.updates_check: false.",
+        "description": "When truthy (and EIDOS_NO_UPDATE_CHECK is unset), re-enables PyPI CLI update checks over doctor.updates_check: false.",
     },
 )
 
@@ -171,8 +159,7 @@ version: 1
 #     keep_recent: 15
 #     include_explorations: true
 
-# plugin:
-#   targets: []                    # e.g. [claude, cursor, windsurf]
+# doctor:
 #   updates_check: true
 
 # portal:
@@ -397,15 +384,13 @@ class LifecycleConfig:
 
 
 @dataclass(frozen=True)
-class PluginConfig:
-    """Agent plugin targets and update-check configuration."""
+class DoctorConfig:
+    """Workspace diagnostics and PyPI CLI update-check configuration."""
 
-    targets: tuple[str, ...] = ()
     updates_check: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "targets": list(self.targets),
             "updates_check": self.updates_check,
         }
 
@@ -464,7 +449,7 @@ class EidosConfig:
     context: ContextConfig = field(default_factory=ContextConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
-    plugin: PluginConfig = field(default_factory=PluginConfig)
+    doctor: DoctorConfig = field(default_factory=DoctorConfig)
     portal: PortalConfig = field(default_factory=PortalConfig)
 
     def to_dict(self) -> dict[str, Any]:
@@ -475,7 +460,7 @@ class EidosConfig:
             "context": self.context.to_dict(),
             "memory": self.memory.to_dict(),
             "lifecycle": self.lifecycle.to_dict(),
-            "plugin": self.plugin.to_dict(),
+            "doctor": self.doctor.to_dict(),
             "portal": self.portal.to_dict(),
         }
 
@@ -517,8 +502,7 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "memory.default_expiry_days",
     "lifecycle.archive.keep_recent",
     "lifecycle.archive.include_explorations",
-    "plugin.targets",
-    "plugin.updates_check",
+    "doctor.updates_check",
     "portal.serve.host",
     "portal.serve.port",
     "portal.serve.open_browser",
@@ -1235,8 +1219,8 @@ def _apply_env_overrides(
         else:
             no_update_val = parsed_b
             if parsed_b:
-                merged["plugin"]["updates_check"] = False
-                sources["plugin.updates_check"] = "env"
+                merged["doctor"]["updates_check"] = False
+                sources["doctor.updates_check"] = "env"
 
     raw_force_upd = _raw("EIDOS_FORCE_UPDATE_CHECK")
     if raw_force_upd is not None:
@@ -1244,8 +1228,8 @@ def _apply_env_overrides(
         if b_err is not None:
             errors.append(b_err)
         elif parsed_b and not no_update_val:
-            merged["plugin"]["updates_check"] = True
-            sources["plugin.updates_check"] = "env"
+            merged["doctor"]["updates_check"] = True
+            sources["doctor.updates_check"] = "env"
 
     return errors
 
@@ -1263,7 +1247,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
     mem = merged["memory"]
     mem_caps = mem["tier_caps"]
     lc_arch = merged["lifecycle"]["archive"]
-    pl = merged["plugin"]
+    doc_cfg = merged["doctor"]
     pt_serve = merged["portal"]["serve"]
     pt_build = merged["portal"]["build"]
 
@@ -1331,9 +1315,8 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
                 include_explorations=bool(lc_arch["include_explorations"]),
             ),
         ),
-        plugin=PluginConfig(
-            targets=tuple(str(x) for x in pl["targets"]),
-            updates_check=bool(pl["updates_check"]),
+        doctor=DoctorConfig(
+            updates_check=bool(doc_cfg["updates_check"]),
         ),
         portal=PortalConfig(
             serve=PortalServeConfig(

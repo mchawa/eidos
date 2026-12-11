@@ -486,17 +486,15 @@ def test_cli_spec_lifecycle_tools(tmp_path):
 
 
 def test_all_skills_in_bundle():
-    """Verify that the plugin contains the unified eidos workflow skill and its 4 progressive reference guides (CAP-AGENT-ADAPTER, DLT-2026-189)."""
-    from eidos.plugin.installer import locate_plugin_bundle
-    from eidos.plugin.validator import validate_plugin_package
+    """Verify that canonical skills/ contains the unified eidos workflow skill and its 5 progressive reference guides (CAP-AGENT-ADAPTER, DLT-2026-189)."""
+    from eidos.plugin.version import read_skill_version_metadata
 
-    bundle_dir = locate_plugin_bundle()
-    report = validate_plugin_package(bundle_dir)
-
-    assert report.is_valid
-    assert set(report.skills) == {"eidos"}
-    assert len(report.skills) == 1
-    refs_dir = bundle_dir / "skills" / "eidos" / "references"
+    skills_dir = Path("skills")
+    skill_dirs = sorted(d.name for d in skills_dir.iterdir() if d.is_dir())
+    assert skill_dirs == ["eidos"]
+    ver, min_cli, err = read_skill_version_metadata(skills_dir / "eidos" / "SKILL.md")
+    assert err is None and ver is not None and min_cli is not None
+    refs_dir = skills_dir / "eidos" / "references"
     assert sorted(p.name for p in refs_dir.glob("*.md")) == ["memory.md", "ops.md", "plan.md", "setup.md", "spec.md"]
 
 
@@ -672,14 +670,14 @@ def test_cli_command_groups_help_and_subapps():
     assert "Living Web Portal" in res.stdout
     assert "Living Catalog & Mutations" in res.stdout
     assert "Knowledge Graph & AI Context" in res.stdout
-    assert "Agent Ecosystem & Plugins" in res.stdout
+    assert "Agent Ecosystem & Plugins" not in res.stdout
 
     # Verify sub-apps in help
     assert "spec" in res.stdout
     assert "delta" in res.stdout
     assert "index" in res.stdout
     assert "portal" in res.stdout
-    assert "plugin" in res.stdout
+    assert "│ plugin " not in res.stdout
 
     # Verify component subgroup is unmounted from eidos spec
     res_spec_help = runner.invoke(app, ["spec", "--help"])
@@ -914,7 +912,7 @@ def test_cli_spec_create_component_with_container(tmp_path):
 
 
 def test_engine_genericity_zero_self_references():
-    """Verify INV-ENGINE-GENERICITY: runtime (src/eidos/), portal frontend views, bundled schemas (assets/schemas/), and skills (assets/plugin_reference/skills/) contain zero Eidos-self IDs or paths."""
+    """Verify INV-ENGINE-GENERICITY: runtime (src/eidos/), portal frontend views, bundled schemas (assets/schemas/), and canonical skills (skills/eidos/) contain zero Eidos-self IDs or paths."""
     import re
 
     forbidden = re.compile(
@@ -932,7 +930,7 @@ def test_engine_genericity_zero_self_references():
     skills_and_schemas_forbidden = re.compile(
         r"\b(POL-00\d+|INV-COMPONENT-CENTRALIZATION-MANDATE|INV-COMPONENT-CONTAINER-AFFINITY|DEC-VCS-STATIC-INVARIANT-TRACEABILITY)\b"
     )
-    scan_roots = [Path("src/eidos"), Path("assets/plugin_reference/skills"), Path("assets/schemas")]
+    scan_roots = [Path("src/eidos"), Path("skills/eidos"), Path("assets/schemas")]
     violations: list[str] = []
 
     for root in scan_roots:
@@ -946,7 +944,7 @@ def test_engine_genericity_zero_self_references():
             text = p.read_text(encoding="utf-8", errors="ignore")
             for m in forbidden.finditer(text):
                 violations.append(f"{p}: matched '{m.group(0)}'")
-            if root in (Path("assets/plugin_reference/skills"), Path("assets/schemas")):
+            if root in (Path("skills/eidos"), Path("assets/schemas")):
                 for m in skills_and_schemas_forbidden.finditer(text):
                     violations.append(f"{p}: matched '{m.group(0)}'")
 
@@ -1274,7 +1272,6 @@ def test_core_and_cli_modules_import_without_cycles():
         "eidos.cli._shared",
         "eidos.cli.spec_commands",
         "eidos.cli.delta_commands",
-        "eidos.cli.plugin_commands",
         "eidos.cli.drift_commands",
         "eidos.cli.init_command",
         "eidos.cli.context_command",

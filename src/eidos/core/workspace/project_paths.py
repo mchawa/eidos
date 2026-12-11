@@ -738,7 +738,7 @@ def _is_under_nested_subproject_on_disk(
         if (
             len(rel_parts_so_far) >= 2
             and rel_parts_so_far[-2] == "assets"
-            and seg in ("plugin_reference", "schemas", "templates")
+            and seg in ("onboarding", "schemas", "templates")
         ):
             return False
         if sub_excl:

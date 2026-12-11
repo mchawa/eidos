@@ -247,11 +247,12 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     nested_unknown = validate_config_data({"version": 1, "drift": {"made_up_key": 1}})
     assert any("eidos config schema" in e for e in nested_unknown)
 
-    # plugin.targets accepts all 24 native targets and external lowercase skills.sh slugs, rejecting malformed slugs
-    assert validate_config_data({"version": 1, "plugin": {"targets": ["claude", "windsurf", "kiro-cli", "bob"]}}) == []
-    for bad_target in ("", "Invalid/Target", "-leading-dash", "UpperCase"):
-        bad_targets = validate_config_data({"version": 1, "plugin": {"targets": [bad_target]}})
-        assert bad_targets, f"Expected plugin.targets={[bad_target]!r} to be rejected"
+    # Retired plugin: section (both updates_check and targets) fails closed under additionalProperties: false (zero backward compatibility)
+    assert validate_config_data({"version": 1, "plugin": {"updates_check": False}}), (
+        "Expected retired plugin: section to fail closed"
+    )
+    stale_targets_errs = validate_config_data({"version": 1, "plugin": {"targets": ["claude"]}})
+    assert stale_targets_errs, "Expected retired plugin.targets to fail closed"
 
     # portal.build.out_dir repo-root containment (rejects '.', abs, '..', empty, and symlink escape)
     outside_dir = tmp_path / "outside_escape"
@@ -380,8 +381,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         "  archive:\n"
         "    keep_recent: 7\n"
         "    include_explorations: false\n"
-        "plugin:\n"
-        "  targets: [claude, cursor, windsurf]\n"
+        "doctor:\n"
         "  updates_check: false\n"
         "portal:\n"
         "  serve:\n"
@@ -406,8 +406,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     assert loaded_cfg.context.budgets.anchor == 250
     assert loaded_cfg.memory.default_expiry_days == 45
     assert loaded_cfg.lifecycle.archive.keep_recent == 7
-    assert loaded_cfg.plugin.targets == ("claude", "cursor", "windsurf")
-    assert loaded_cfg.plugin.updates_check is False
+    assert loaded_cfg.doctor.updates_check is False
     assert loaded_cfg.portal.build.out_dir == "dist/portal"
     assert loaded_sources["drift.base_ref"] == "file"
     assert loaded_sources["portal.build.out_dir"] == "file"
@@ -433,7 +432,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     assert env_cfg.context.semantic.enabled is True
     assert env_cfg.context.semantic.variant == "fp32"
     assert env_cfg.context.semantic.model_mirror_url == "https://env-mirror.example/harrier"
-    assert env_cfg.plugin.updates_check is True  # EIDOS_FORCE_UPDATE_CHECK beats file updates_check: false
+    assert env_cfg.doctor.updates_check is True  # EIDOS_FORCE_UPDATE_CHECK beats file updates_check: false
     for k in (
         "drift.base_ref",
         "drift.strict",
@@ -443,7 +442,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         "context.semantic.enabled",
         "context.semantic.variant",
         "context.semantic.model_mirror_url",
-        "plugin.updates_check",
+        "doctor.updates_check",
     ):
         assert env_sources[k] == "env"
 
@@ -453,7 +452,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
         repo_root=ws,
         env={"EIDOS_NO_UPDATE_CHECK": "true", "EIDOS_FORCE_UPDATE_CHECK": "true"},
     )
-    assert no_upd_cfg.plugin.updates_check is False
+    assert no_upd_cfg.doctor.updates_check is False
 
     # Fail-closed on invalid env values
     for bad_env in (
@@ -1111,9 +1110,9 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     """Verify INV-CONTEXT-AND-HOOK-CONFIG-OVERRIDES:
     context defaults/budgets/repo_map_max_tokens/semantic mirror + unconditional HARRIER_ARTIFACT_MANIFEST,
     memory commit_drift_threshold/tier_caps/default_expiry_days (--expires none),
-    lifecycle.archive defaults, plugin targets/launcher/updates_check/hooks (including invalid config
-    non-short-circuit guard), eidos doctor checks.repo_config + missing_configured_targets advisory,
-    portal serve/build defaults + dual negation flags, and eidos context never applying drift.base_ref.
+    lifecycle.archive defaults, doctor.updates_check + fail-closed rejection of retired plugin: section,
+    eidos doctor checks.repo_config, portal serve/build defaults + dual negation flags,
+    and eidos context never applying drift.base_ref.
     """
     _clear_config_env(monkeypatch)
     repo = tmp_path / "overrides_repo"
@@ -1420,7 +1419,7 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert "EXP-2026-999" in arch_exp_data["explorations"]["archived_ids"]
     (exp_dir / "exp-2026-999.adoc").unlink()
 
-    # 5. plugin.updates_check + EIDOS_NO_UPDATE_CHECK / EIDOS_FORCE_UPDATE_CHECK
+    # 5. doctor.updates_check + EIDOS_NO_UPDATE_CHECK / EIDOS_FORCE_UPDATE_CHECK
     upd_disabled = check_cli_update_status(allow_network=False)
     assert upd_disabled["status"] == "offline"
     assert "Update check skipped" in upd_disabled["status_text"]
@@ -1444,24 +1443,13 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert upd_forced["latest_version"] == "99.0.0"
     monkeypatch.delenv("EIDOS_FORCE_UPDATE_CHECK")
 
-    # 6. plugin.targets optional [TARGETS] and required uninstall
-    # Without plugin.targets configured, install/update with no TARGET exits with code 2
-    res_no_target = runner.invoke(app, ["plugin", "install", "--project-dir", str(repo)])
-    assert res_no_target.exit_code == 2
-    res_upd_no_target = runner.invoke(app, ["plugin", "update", "--project-dir", str(repo)])
-    assert res_upd_no_target.exit_code == 2
-    # uninstall <TARGETS>... always requires TARGET (exit code 2)
-    res_uninst_no_target = runner.invoke(app, ["plugin", "uninstall", "--project-dir", str(repo)])
-    assert res_uninst_no_target.exit_code == 2
-
-    # Configure concrete plugin.targets (including a major npx skills target) and updates_check=false
+    # 6. doctor.updates_check=false and fail-closed rejection of retired plugin: section
     cfg_path.write_text(
-        "version: 1\nplugin:\n  targets: [claude, cursor, windsurf]\n  updates_check: false\n",
+        "version: 1\ndoctor:\n  updates_check: false\n",
         encoding="utf-8",
     )
 
-    # eidos doctor before plugin install surfaces checks.repo_config=valid, cli_update=offline/skipped,
-    # and non-blocking missing_configured_targets advisory!
+    # eidos doctor surfaces checks.repo_config=valid, cli_update=offline/skipped, and clean agent_plugin keys
     res_doc_pre = runner.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
     assert res_doc_pre.exit_code == 0
     doc_pre = orjson.loads(res_doc_pre.stdout)
@@ -1470,26 +1458,17 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert doc_pre["checks"]["cli_update"]["status"] == "offline"
     assert doc_pre["checks"]["cli_update"]["latest_version"] is None
     assert doc_pre["checks"]["cli_update"]["update_available"] is False
-    assert set(doc_pre["checks"]["agent_plugin"]["missing_configured_targets"]) == {"claude", "cursor", "windsurf"}
+    assert doc_pre["checks"]["agent_plugin"]["status"] == "not_installed"
+    assert "missing_configured_targets" not in doc_pre["checks"]["agent_plugin"]
     assert runner.invoke(app, ["doctor", "--path", str(eidos_dir)]).exit_code == 0
 
-    # Install omitting [TARGETS] -> uses plugin.targets=[claude, cursor, windsurf]
-    res_inst_cfg = runner.invoke(app, ["plugin", "install", "--project-dir", str(repo)])
-    assert res_inst_cfg.exit_code == 0
-    assert (repo / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (repo / ".windsurf" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (repo / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
+    # Retired plugin: section in eidos/eidos.yaml fails closed (exit code 1)
+    cfg_path.write_text("version: 1\nplugin:\n  updates_check: false\n", encoding="utf-8")
+    res_doc_stale = runner.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
+    assert res_doc_stale.exit_code == 1
+    assert orjson.loads(res_doc_stale.stdout)["checks"]["repo_config"]["status"] == "invalid"
 
-    # Update omitting [TARGETS] -> updates all configured targets cleanly
-    res_upd_cfg = runner.invoke(app, ["plugin", "update", "--project-dir", str(repo)])
-    assert res_upd_cfg.exit_code == 0
-
-    # Doctor after installing claude, cursor, windsurf reports zero missing_configured_targets
-    res_doc_post = runner.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
-    assert res_doc_post.exit_code == 0
-    assert orjson.loads(res_doc_post.stdout)["checks"]["agent_plugin"]["missing_configured_targets"] == []
-
-    # Doctor fails closed (exit code 1) when eidos/eidos.yaml is invalid
+    # Doctor fails closed (exit code 1) when eidos/eidos.yaml has unknown top-level key
     cfg_path.write_text("version: 1\nnot_a_key: 1\n", encoding="utf-8")
     res_doc_bad = runner.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
     assert res_doc_bad.exit_code == 1
@@ -2129,23 +2108,17 @@ def test_repo_config_security_containment_isolation_and_audit_regressions(
     assert "version" in res_schema_rich.stdout
     assert "enum(error | warn | off) (error, warn, off)" not in res_schema_rich.stdout
 
-    # eidos doctor surfaces OUTDATED badge (not WARN) when an installed plugin is stale AND another configured target is missing
+    # eidos doctor surfaces OUTDATED badge (exit code 1) when an installed skill in .claude/skills/eidos/ is stale
     (sub_eidos / CONFIG_FILENAME).write_text(
-        "version: 1\nplugin:\n  targets: [claude, cursor]\n  updates_check: false\n",
+        "version: 1\ndoctor:\n  updates_check: false\n",
         encoding="utf-8",
     )
-    assert runner.invoke(app, ["plugin", "install", "claude", "--project-dir", str(mono)]).exit_code == 0
-    import re
-
-    from eidos.plugin.skills_lock import upsert_skills_lock_entry
-
     claude_skill_md = mono / ".claude" / "skills" / "eidos" / "SKILL.md"
+    claude_skill_md.parent.mkdir(parents=True, exist_ok=True)
     claude_skill_md.write_text(
-        re.sub(r'version:\s*"[^"]+"', 'version: "0.0.1"', claude_skill_md.read_text(encoding="utf-8")),
+        '---\nname: eidos\ndescription: Eidos skill\nmetadata:\n  version: "0.0.1"\n---\n# Eidos\n',
         encoding="utf-8",
     )
-    upsert_skills_lock_entry(mono, mono / ".agents" / "skills" / "eidos")
     res_doc_outdated = runner.invoke(app, ["doctor", "--path", str(sub_eidos)])
     assert res_doc_outdated.exit_code == 1
     assert "OUTDATED" in res_doc_outdated.stdout
-    assert "cursor" in res_doc_outdated.stdout

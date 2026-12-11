@@ -971,17 +971,10 @@ class DriftEvalContext:
 
 
 def _has_eidos_onboarding(eval_root: Path) -> bool:
-    """Return True if Eidos Agent Skills or root `skills-lock.json` Eidos entry exist in eval_root."""
-    from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS, has_eidos_skills_lock_entry
+    """Return True if Eidos Agent Skills or root `skills-lock.json` Eidos entry exist directly in eval_root."""
+    from eidos.plugin.version import has_eidos_skills_lock_entry, has_installed_eidos_skill
 
-    if has_eidos_skills_lock_entry(eval_root):
-        return True
-    known_dirs = (".agents/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values())
-    for rel_dir in known_dirs:
-        skills_dir = eval_root / rel_dir
-        if not skills_dir.is_symlink() and (skills_dir / "eidos" / "SKILL.md").is_file():
-            return True
-    return False
+    return has_eidos_skills_lock_entry(eval_root) or has_installed_eidos_skill(eval_root, resolve_git_root=False)
 
 
 def _validate_onboarding_governance(
@@ -993,7 +986,7 @@ def _validate_onboarding_governance(
     fetch_versions_fn: Any,
     validation_report: ValidationReport,
 ) -> bool:
-    """Validate modified onboarding governance artifacts (AGENTS.md, CLAUDE.md, .aider.conf.yml, SKILL.md)."""
+    """Validate modified onboarding governance artifacts (AGENTS.md, CLAUDE.md, SKILL.md)."""
     if not onboarding_files:
         return False
 
@@ -1057,7 +1050,7 @@ def _validate_onboarding_governance(
                     block = None
             except ValueError as exc:
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
-                    f"Root AGENTS.md managed block is malformed ({exc}). Run 'eidos plugin install <target>' or add '<!-- eidos:agents-md off -->'."
+                    f"Root AGENTS.md managed block is malformed ({exc}). Repair the broken markers manually or add '<!-- eidos:agents-md off -->'."
                 )
                 onboarding_drift = True
                 continue
@@ -1067,12 +1060,12 @@ def _validate_onboarding_governance(
                 and _AGENTS_MD_MARKER_RE.search(_mask_fenced_code_blocks(eff_text.removeprefix("\ufeff")))
             ):
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
-                    "Root AGENTS.md managed block is malformed (incomplete or unclosed '<!-- eidos:begin/end agents-md ... -->' marker). Run 'eidos plugin install <target>' or add '<!-- eidos:agents-md off -->'."
+                    "Root AGENTS.md managed block is malformed (incomplete or unclosed '<!-- eidos:begin/end agents-md ... -->' marker). Repair the broken markers manually or add '<!-- eidos:agents-md off -->'."
                 )
                 onboarding_drift = True
             elif repo_has_onboarding and (block is None or not block.inner.strip()):
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
-                    "Root AGENTS.md is missing a valid non-empty '<!-- eidos:begin agents-md ... -->' managed block. Restore via 'eidos plugin install <target>' or add '<!-- eidos:agents-md off -->'."
+                    "Root AGENTS.md is missing a valid non-empty '<!-- eidos:begin agents-md ... -->' managed block. Restore via 'eidos init --force' or add '<!-- eidos:agents-md off -->'."
                 )
                 onboarding_drift = True
 
@@ -1097,19 +1090,17 @@ def _validate_onboarding_governance(
                     )
                     onboarding_drift = True
             else:
-                from eidos.plugin.skills_lock import (
+                from eidos.plugin.version import (
+                    _EXCLUDED_SKILL_ROOT_DIRS,
                     EIDOS_SKILL_NAME,
-                    NATIVE_CUSTOM_SKILLS_DIRS,
                     has_eidos_skills_lock_entry,
                 )
 
-                known_roots = {".agents"} | {
-                    Path(skills_rel).parts[0] for skills_rel in NATIVE_CUSTOM_SKILLS_DIRS.values()
-                }
                 ob_parts = Path(ob_rel).parts
                 is_eidos_skill = (
                     len(ob_parts) >= 4
-                    and ob_parts[0] in known_roots
+                    and ob_parts[0].startswith(".")
+                    and ob_parts[0] not in _EXCLUDED_SKILL_ROOT_DIRS
                     and ob_parts[1] == "skills"
                     and ob_parts[2] == EIDOS_SKILL_NAME
                 )
@@ -1168,16 +1159,6 @@ def _validate_onboarding_governance(
             ):
                 validation_report.schema_errors.setdefault(ob_rel, []).append(
                     "Root CLAUDE.md wiped its 'claude-import' (@AGENTS.md) managed block while Claude skills are active."
-                )
-                onboarding_drift = True
-
-        elif low_rel == ".aider.conf.yml":
-            had_aider = bool(old_ob and "AGENTS.md" in old_ob)
-            aider_active = (eval_root / ".aider" / "skills" / "eidos").exists()
-            eff_aider = new_ob if new_ob is not None else disk_text
-            if had_aider and aider_active and (eff_aider is None or "AGENTS.md" not in eff_aider):
-                validation_report.schema_errors.setdefault(ob_rel, []).append(
-                    "Modified .aider.conf.yml removed 'AGENTS.md' read configuration while Aider skills are active."
                 )
                 onboarding_drift = True
 

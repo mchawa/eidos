@@ -163,9 +163,11 @@ jobs:
         if: needs.plan.outputs.run_validate_python == 'true'
         run: uv run --python 3.15 eidos validate eidos --fail-on-warnings
 
-      - name: Validate Agent Plugin conformance
+      - name: Validate Agent Skill conformance & parity
         if: needs.plan.outputs.run_validate_python == 'true'
-        run: uv run --python 3.15 eidos plugin validate
+        run: >-
+          uv run --python 3.15 pytest -n 0 --no-cov tests/test_plugin.py
+          -k "test_bundled_plugin_package_is_valid or test_bundled_skill_size_ceilings or test_bundled_skill_cli_parity or test_skills_and_installed_plugin_parity"
 
       - name: Verify Spec-to-Code Synchronization & Invariant Traceability
         if: needs.plan.outputs.run_validate_python == 'true'

@@ -1,6 +1,6 @@
 project
 
-<!-- eidos:begin agents-md sha256:2127b25a8044 targets=antigravity:.agents/skills · managed by `eidos plugin`; edits inside this block are overwritten -->
+<!-- eidos:begin agents-md sha256:f615fab2942f · managed by `eidos init`; edits inside this block are overwritten -->
 ## Eidos Living Specifications
 
 This repository is governed by Eidos living specifications in `eidos/` (or `<subproject>/eidos/` in monorepos): C4 architecture, domains, capabilities, personas, policies, design systems/clients, and test-bound invariants.
@@ -12,7 +12,5 @@ This repository is governed by Eidos living specifications in `eidos/` (or `<sub
 - Bind every invariant to a test (`test_binding: path::func`) mentioning its `INV-*` ID.
 - Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (probing false positives, sibling callers, and edge cases; fix every finding), and save/update shared team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for any user correction or non-obvious gotcha/bug root cause (note `MEM-*` in your reply; never personal prefs).
 
-Load the `eidos` skill (and its on-demand `references/` guides for self-setup, spec authoring, SpecDeltas/reviews, ops/portal, and team memory) for detailed workflows. Installed at:
-
-- `.agents/skills/eidos/SKILL.md`
+Load the `eidos` skill (with on-demand `references/` guides for setup, specs, SpecDeltas/reviews, ops/portal, and team memory) for detailed workflows.
 <!-- eidos:end agents-md -->

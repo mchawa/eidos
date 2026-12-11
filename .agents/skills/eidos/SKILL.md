@@ -4,7 +4,8 @@ description: "Keeps code, tests, and living architecture specs (eidos/) in sync 
 license: MIT
 metadata:
   author: mchawa
-  version: "3.2.0"
+  version: "4.0.0"
+  min_cli_version: "0.41.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator
 
@@ -181,7 +182,7 @@ eidos/
 ```
 
 Read the matching reference file on demand:
-* **[references/setup.md](references/setup.md)**: Installing `eidos`, `eidos init`, `eidos/eidos.yaml` (`eidos config`), `eidos plugin`, and `eidos doctor`.
+* **[references/setup.md](references/setup.md)**: Installing `eidos`, `eidos init`, `eidos/eidos.yaml` (`eidos config`), `npx skills` / `uvx npx-skills`, and `eidos doctor`.
 * **[references/spec.md](references/spec.md)**: Creating/editing `.adoc` specs under `eidos/` or binding `INV-*` to tests (`eidos spec`).
 * **[references/plan.md](references/plan.md)**: Planned Mode: `EXP-*` spikes, `DLT-*` SpecDeltas (`eidos delta`), `expect:` post-conditions, and 5-Dimension reviews.
 * **[references/ops.md](references/ops.md)**: Greenfield/brownfield extraction (`eidos init`, `eidos spec discover`), index health/hotspots/semantic ops, and `eidos portal`.

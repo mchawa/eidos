@@ -69,17 +69,12 @@ from eidos.core.spec.surface_validator import (
     PublicSurfaceValidator,
 )
 from eidos.core.spec.validator import SpecValidator
-from eidos.plugin.installer import (
-    PluginInstallTarget,
-    _update_project_aider_conf,
-    install_plugin,
-    locate_plugin_bundle,
-    project_claude_import_block,
-)
+from eidos.plugin.agents_md import project_agents_md_block, project_claude_import_block
 from eidos.plugin.managed_block import BlockStatus
 from eidos.plugin.version import (
     _to_comparable_semver,
     compare_semver,
+    find_installed_eidos_skill,
     get_cli_release_semver,
     normalize_to_semver,
 )
@@ -1147,16 +1142,8 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_inv_plugin_installer_and_semver_hardening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING across H23c and M32(a)-(c)."""
-    # 1. H23c: _update_project_aider_conf preserves 0-indented items and missing trailing newline
-    aider_conf = tmp_path / ".aider.conf.yml"
-    aider_conf.write_text("read:\n- CONVENTIONS.md", encoding="utf-8")
-    _update_project_aider_conf(aider_conf, "AGENTS.md")
-    raw_aider = aider_conf.read_text(encoding="utf-8")
-    assert raw_aider == "read:\n- CONVENTIONS.md\n- AGENTS.md\n"
-    assert safe_load_yaml(raw_aider) == {"read": ["CONVENTIONS.md", "AGENTS.md"]}
-
-    # 2. M32(a): project_claude_import_block handles malformed markers cleanly and ignores fenced @AGENTS.md examples
+    """Verify INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING across CMP-AGENT-ONBOARDING managed blocks, symlink containment, and PEP 440 SemVer ordering."""
+    # 1. project_claude_import_block handles malformed markers cleanly and ignores fenced @AGENTS.md examples
     claude_md = tmp_path / "CLAUDE.md"
     claude_md.write_text("<!-- eidos:begin claude-import -->\nmissing end marker\n", encoding="utf-8")
     malformed_res = project_claude_import_block(tmp_path)
@@ -1167,69 +1154,28 @@ def test_inv_plugin_installer_and_semver_hardening(tmp_path: Path, monkeypatch: 
     assert appended_res is not None and appended_res.status is BlockStatus.APPENDED
     assert "<!-- eidos:begin claude-import" in claude_md.read_text(encoding="utf-8")
 
-    # 3. M32(b): Custom-target local-edit/symlink guards and --copy reconciliation around external skills install
-    ext_repo = tmp_path / "ext_repo"
-    ext_repo.mkdir()
-    bundle_dir = locate_plugin_bundle()
-    bundled_skill_md = (bundle_dir / "skills" / "eidos" / "SKILL.md").read_text(encoding="utf-8")
+    # 2. project_agents_md_block handles malformed markers without overwriting even on force=True
+    agents_md = tmp_path / "AGENTS.md"
+    bad_agents = "<!-- eidos:begin agents-md -->\ndangling\n"
+    agents_md.write_text(bad_agents, encoding="utf-8")
+    mal_agents = project_agents_md_block(tmp_path, force=True)
+    assert mal_agents is not None and mal_agents.status is BlockStatus.MALFORMED
+    assert agents_md.read_text(encoding="utf-8") == bad_agents
 
-    # (i) Local modification in custom target (.claude/skills/eidos/SKILL.md) skips run_external_skills_add when force=False
-    custom_claude_skill = ext_repo / ".claude" / "skills" / "eidos"
-    custom_claude_skill.mkdir(parents=True)
-    (custom_claude_skill / "SKILL.md").write_text("# Locally customized skill\n", encoding="utf-8")
-    ext_called = False
+    # 3. find_installed_eidos_skill enforces symlink containment (rejecting escaping parent/leaf symlinks)
+    if os.name != "nt":
+        sym_repo = tmp_path / "sym_skill_repo"
+        outside_skill = tmp_path / "outside_skill" / "eidos"
+        outside_skill.mkdir(parents=True)
+        (outside_skill / "SKILL.md").write_text(
+            '---\nname: eidos\ndescription: Outside\nmetadata:\n  version: "4.0.0"\n---\n',
+            encoding="utf-8",
+        )
+        (sym_repo / ".agents" / "skills").mkdir(parents=True)
+        (sym_repo / ".agents" / "skills" / "eidos").symlink_to(outside_skill)
+        assert find_installed_eidos_skill(sym_repo) is None
 
-    def _forbid_ext_call(*_a: object, **_kw: object) -> bool:
-        nonlocal ext_called
-        ext_called = True
-        return True
-
-    monkeypatch.setattr("eidos.plugin.installer.run_external_skills_add", _forbid_ext_call)
-    res_preserved = install_plugin(
-        target=PluginInstallTarget.CLAUDE,
-        project_dir=ext_repo,
-        force=False,
-        copy=True,
-        allow_external_cli=True,
-    )
-    assert ext_called is False
-    assert "locally modified" in res_preserved[0].message
-
-    # (ii) Fresh --copy install where external npx skills writes outdated SKILL.md + stale file into both .agents and .claude
-    fresh_repo = tmp_path / "fresh_copy_repo"
-    fresh_repo.mkdir()
-
-    def _fake_external_copy(root: Path, _targets: object, *, copy: bool, allow_external_cli: bool) -> bool:
-        assert copy is True and allow_external_cli is True
-        for rel_dir in (".agents/skills/eidos", ".claude/skills/eidos"):
-            d = root / rel_dir
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "SKILL.md").write_text(
-                '---\nname: eidos\ndescription: "Old"\nmetadata:\n  version: "0.0.1"\n---\n# Old\n',
-                encoding="utf-8",
-            )
-            (d / "stale_upstream_only.md").write_text("stale\n", encoding="utf-8")
-            (d / "stale_subdir").mkdir(exist_ok=True)
-            (d / "stale_subdir" / "extra.md").write_text("stale\n", encoding="utf-8")
-            sym_stale = d / "stale_link.md"
-            if not sym_stale.exists() and not sym_stale.is_symlink():
-                os.symlink(root / "nonexistent_target.md", sym_stale)
-        return True
-
-    monkeypatch.setattr("eidos.plugin.installer.run_external_skills_add", _fake_external_copy)
-    res_copy = install_plugin(
-        target=PluginInstallTarget.CLAUDE,
-        project_dir=fresh_repo,
-        force=False,
-        copy=True,
-        allow_external_cli=True,
-    )
-    assert "locally modified" not in res_copy[0].message
-    assert (fresh_repo / ".claude" / "skills" / "eidos" / "SKILL.md").read_text(encoding="utf-8") == bundled_skill_md
-    assert not (fresh_repo / ".claude" / "skills" / "eidos" / "stale_upstream_only.md").exists()
-    assert not (fresh_repo / ".agents" / "skills" / "eidos" / "stale_upstream_only.md").exists()
-
-    # 4. M32(c): PEP 440 pre-release, dev, compound pre-release dev, and zero-padded SemVer ordering
+    # 4. PEP 440 pre-release, dev, compound pre-release dev, and zero-padded SemVer ordering
     ordered_pep440 = [
         "1.0.0.dev0",
         "1.0.0.dev1",

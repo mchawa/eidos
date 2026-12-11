@@ -35,8 +35,6 @@ from eidos.core.workspace.workspace_context import (
     find_symlink_ancestor,
     validate_contained_path,
 )
-from eidos.plugin.installer import _scan_yaml_flow_sequence, _split_yaml_flow_items
-from eidos.plugin.validator import validate_plugin_package
 from eidos.portal.mermaid import _sanitize_mermaid_block, _split_mermaid_statements
 
 runner = CliRunner()
@@ -159,48 +157,6 @@ def test_project_globs_posix_leading_dash_range_and_brace_literal_brackets() -> 
     assert not match_pattern_with_literal_brackets("app/[id]/error.tsx", "app/[id]/{page,layout}.tsx")
     assert match_pattern_with_literal_brackets("app/[id]/sub/", "app/[id]/*/")
     assert not match_pattern_with_literal_brackets("app/[id]/file.ts", "app/[id]/*/")
-
-
-def test_plugin_installer_nested_yaml_flow_quotes_and_validator_symlink_version_and_prose(tmp_path: Path) -> None:
-    """P2-3, P1-4, P2-4: nested YAML flow quotes, symlinked VERSION rejection, and trailing prose dots/ellipsis."""
-    nested = '["a", ["b, c", "d"], \'e\']'
-    end_res = _scan_yaml_flow_sequence([nested], 0, 0)
-    assert end_res is not None
-    assert end_res[0] == 0 and end_res[1] == ['"a"', '["b, c", "d"]', "'e'"]
-    items = _split_yaml_flow_items(nested[1:-1])
-    assert len(items) == 3
-    assert items[1].strip() == '["b, c", "d"]'
-    assert _split_yaml_flow_items("foo's, bar") == ["foo's", "bar"]
-
-    # P1-4 & P2-4: plugin validator checks VERSION symlink BEFORE semver check and permits prose periods/ellipsis
-    plugin_dir = tmp_path / "plugin"
-    (plugin_dir / "skills" / "demo" / "references").mkdir(parents=True)
-    (plugin_dir / "skills" / "demo" / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
-    (plugin_dir / "skills" / "demo" / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: Demo skill\n---\nSee references/. Also read references/guide.md...\n",
-        encoding="utf-8",
-    )
-    ext_ver = tmp_path / "ext_version"
-    ext_ver.write_text("1.2.3\n", encoding="utf-8")
-    (plugin_dir / "VERSION").symlink_to(ext_ver)
-
-    res = validate_plugin_package(plugin_dir, version="1.2.3")
-    assert not res.is_valid
-    assert any("VERSION" in e and "symlink" in e.lower() for e in res.errors)
-
-    # Replace symlink with real VERSION: prose references/. and references/guide.md... must pass
-    (plugin_dir / "VERSION").unlink()
-    (plugin_dir / "VERSION").write_text("1.2.3\n", encoding="utf-8")
-    res_ok = validate_plugin_package(plugin_dir, version="1.2.3")
-    assert res_ok.is_valid, res_ok.errors
-
-    # Parent traversal / dot-segment still rejected
-    (plugin_dir / "skills" / "demo" / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: Demo skill\n---\nBad: references/.. and references/./guide.md\n",
-        encoding="utf-8",
-    )
-    res_bad = validate_plugin_package(plugin_dir)
-    assert not res_bad.is_valid
 
 
 # ---------------------------------------------------------------------------

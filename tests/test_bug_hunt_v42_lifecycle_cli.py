@@ -39,7 +39,8 @@ from eidos.core.workspace.config import (
 )
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
 from eidos.core.workspace.project_git import discover_polyglot_test_files
-from eidos.plugin.installer import install_plugin, uninstall_plugin
+from eidos.plugin.agents_md import project_agents_md_block
+from eidos.plugin.version import get_bundled_plugin_version
 
 runner = CliRunner()
 
@@ -466,107 +467,6 @@ def test_bug_07_design_engine_preserves_prefixed_and_mixed_case_parent_dirs(tmp_
 
 
 # ---------------------------------------------------------------------------
-# Bug 8: plugin installer preserves .agents/skills/eidos & skills-lock.json when AGENTS.md opted out/absent/malformed
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("agents_mode", ["opted_out", "absent", "malformed"])
-def test_bug_08_plugin_uninstall_and_copy_preserve_canonical_skills(tmp_path: Path, agents_mode: str) -> None:
-    """Bug 8: Uninstalling an uninstalled or --copy custom target never destroys .agents/skills/eidos or skills-lock.json."""
-
-    def _apply_agents_mode(ws: Path) -> None:
-        agents_md = ws / "AGENTS.md"
-        if agents_mode == "opted_out":
-            agents_md.write_text("# Team Guide\n<!-- eidos:agents-md off -->\n", encoding="utf-8")
-        elif agents_mode == "absent":
-            if agents_md.exists():
-                agents_md.unlink()
-        elif agents_mode == "malformed":
-            agents_md.write_text("<!-- eidos:begin agents-md sha256:bad -->\nunclosed\n", encoding="utf-8")
-
-    # Case A: cursor installed, AGENTS.md opted_out/absent/malformed; uninstalling UNINSTALLED claude must be a no-op
-    ws_uninst = tmp_path / f"uninstalled_custom_{agents_mode}"
-    ws_uninst.mkdir()
-    install_plugin("cursor", project_dir=ws_uninst, allow_external_cli=False)
-    _apply_agents_mode(ws_uninst)
-
-    res = uninstall_plugin("claude", project_dir=ws_uninst, allow_external_cli=False)
-    assert len(res) == 1 and res[0].success is True and res[0].removed is False
-    assert (ws_uninst / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (ws_uninst / "skills-lock.json").is_file()
-
-    # Case B: cursor + claude (--copy) installed; uninstalling claude preserves cursor's .agents/skills/eidos & lockfile
-    ws_copy = tmp_path / f"copy_custom_{agents_mode}"
-    ws_copy.mkdir()
-    install_plugin("cursor", project_dir=ws_copy, allow_external_cli=False)
-    install_plugin("claude", project_dir=ws_copy, copy=True, allow_external_cli=False)
-    _apply_agents_mode(ws_copy)
-
-    res_copy = uninstall_plugin("claude", project_dir=ws_copy, allow_external_cli=False)
-    assert res_copy[0].success is True and res_copy[0].removed is True
-    assert not (ws_copy / ".claude" / "skills" / "eidos").exists()
-    assert (ws_copy / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (ws_copy / "skills-lock.json").is_file()
-
-    # Case C: cursor + claude (symlink) installed; converting claude to --copy preserves .agents/skills/eidos
-    ws_conv = tmp_path / f"convert_copy_{agents_mode}"
-    ws_conv.mkdir()
-    install_plugin(["cursor", "claude"], project_dir=ws_conv, allow_external_cli=False)
-    _apply_agents_mode(ws_conv)
-
-    install_plugin("claude", project_dir=ws_conv, copy=True, force=True, allow_external_cli=False)
-    assert not (ws_conv / ".claude" / "skills" / "eidos").is_symlink()
-    assert (ws_conv / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (ws_conv / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-
-    # Case D: explicit uninstall of canonical cursor (even with opted-out/absent/malformed AGENTS.md) DOES clean up
-    ws_canon = tmp_path / f"explicit_canon_{agents_mode}"
-    ws_canon.mkdir()
-    install_plugin("cursor", project_dir=ws_canon, allow_external_cli=False)
-    _apply_agents_mode(ws_canon)
-
-    res_canon = uninstall_plugin("cursor", project_dir=ws_canon, allow_external_cli=False)
-    assert res_canon[0].success is True and res_canon[0].removed is True
-    assert not (ws_canon / ".agents" / "skills" / "eidos").exists()
-    assert not (ws_canon / "skills-lock.json").exists()
-
-
-def test_bug_08_positive_last_target_and_batch_uninstall_clean_canonical(tmp_path: Path) -> None:
-    """Bug 8 positive controls: uninstalling the last target(s) still cleans .agents/skills/eidos and skills-lock.json."""
-    # 1. Sole custom target with intact AGENTS.md
-    ws_sole = tmp_path / "sole_claude"
-    ws_sole.mkdir()
-    install_plugin("claude", project_dir=ws_sole, allow_external_cli=False)
-    res = uninstall_plugin("claude", project_dir=ws_sole, allow_external_cli=False)
-    assert res[0].success is True and res[0].removed is True
-    assert not (ws_sole / ".claude").exists()
-    assert not (ws_sole / ".agents").exists()
-    assert not (ws_sole / "skills-lock.json").exists()
-
-    # 2. Batch uninstall of two custom targets with intact AGENTS.md
-    ws_batch = tmp_path / "batch_custom"
-    ws_batch.mkdir()
-    install_plugin(["claude", "windsurf"], project_dir=ws_batch, allow_external_cli=False)
-    res_b = uninstall_plugin(["claude", "windsurf"], project_dir=ws_batch, allow_external_cli=False)
-    assert all(r.success and r.removed for r in res_b)
-    assert not (ws_batch / ".claude").exists()
-    assert not (ws_batch / ".windsurf").exists()
-    assert not (ws_batch / ".agents").exists()
-    assert not (ws_batch / "skills-lock.json").exists()
-
-    # 3. Batch uninstall of [cursor, claude] even when AGENTS.md is opted out
-    ws_opt_batch = tmp_path / "opt_batch_canon"
-    ws_opt_batch.mkdir()
-    install_plugin(["cursor", "claude"], project_dir=ws_opt_batch, allow_external_cli=False)
-    (ws_opt_batch / "AGENTS.md").write_text("<!-- eidos:agents-md off -->\n", encoding="utf-8")
-    res_ob = uninstall_plugin(["cursor", "claude"], project_dir=ws_opt_batch, allow_external_cli=False)
-    assert all(r.success for r in res_ob)
-    assert not (ws_opt_batch / ".claude").exists()
-    assert not (ws_opt_batch / ".agents" / "skills" / "eidos").exists()
-    assert not (ws_opt_batch / "skills-lock.json").exists()
-
-
-# ---------------------------------------------------------------------------
 # Bug 9: Config loader symlink containment when eidos/ or an ancestor dir is a symlink
 # ---------------------------------------------------------------------------
 
@@ -688,42 +588,45 @@ def test_bug_10_drift_fails_closed_on_nonexistent_and_file_paths(tmp_path: Path)
 
 
 # ---------------------------------------------------------------------------
-# Bug 11: Subcommand eidos plugin <cmd> -p <repo>/eidos normalizes to project root
+# Bug 11: Subcommand eidos doctor -p <repo>/eidos normalizes to project root
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink test")
-def test_bug_11_plugin_subcommand_normalizes_trailing_eidos_dir(tmp_path: Path) -> None:
-    """Bug 11: eidos plugin install/version/uninstall -p <repo>/eidos operates on <repo>, never inside eidos/."""
+def test_bug_11_doctor_normalizes_trailing_eidos_dir(tmp_path: Path) -> None:
+    """Bug 11: eidos doctor -p <repo>/eidos operates on <repo>, never inside eidos/, and rejects symlinked eidos/."""
+    from eidos.plugin.agents_md import project_agents_md_block
+
     repo = tmp_path / "plugin_norm_repo"
     _init_git_repo(repo)
     eidos_dir = repo / "eidos"
     _write_minimal_eidos(eidos_dir)
+    project_agents_md_block(repo, force=True)
+    skill_md = repo / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True, exist_ok=True)
+    skill_md.write_text(
+        f'---\nname: eidos\ndescription: Eidos\nmetadata:\n  version: "{get_bundled_plugin_version()}"\n---\n# Eidos\n',
+        encoding="utf-8",
+    )
 
-    res_inst = runner.invoke(app, ["plugin", "install", "cursor", "-p", str(eidos_dir)])
-    assert res_inst.exit_code == 0, res_inst.output
-    assert (repo / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (repo / "AGENTS.md").is_file()
-    assert (repo / "skills-lock.json").is_file()
-    assert not (eidos_dir / ".agents").exists()
-    assert not (eidos_dir / "AGENTS.md").exists()
-
-    res_ver = runner.invoke(app, ["plugin", "version", "-p", str(eidos_dir)])
+    res_ver = runner.invoke(app, ["doctor", "-p", str(eidos_dir), "--json"])
     assert res_ver.exit_code == 0, res_ver.output
-    assert "Up to date" in res_ver.output
-
-    res_uninst = runner.invoke(app, ["plugin", "uninstall", "cursor", "-p", str(eidos_dir)])
-    assert res_uninst.exit_code == 0, res_uninst.output
-    assert not (repo / ".agents").exists()
-    assert not (repo / "AGENTS.md").exists()
+    assert json.loads(res_ver.stdout)["checks"]["agent_plugin"]["status"] == "up_to_date"
 
     # Repo genuinely named 'eidos' must NOT be stripped to its parent
     named_repo = tmp_path / "named_parent" / "eidos"
     _init_git_repo(named_repo)
-    res_named = runner.invoke(app, ["plugin", "install", "cursor", "-p", str(named_repo)])
+    _write_minimal_eidos(named_repo / "eidos")
+    project_agents_md_block(named_repo, force=True)
+    named_skill = named_repo / ".agents" / "skills" / "eidos" / "SKILL.md"
+    named_skill.parent.mkdir(parents=True, exist_ok=True)
+    named_skill.write_text(
+        f'---\nname: eidos\ndescription: Eidos\nmetadata:\n  version: "{get_bundled_plugin_version()}"\n---\n# Eidos\n',
+        encoding="utf-8",
+    )
+    res_named = runner.invoke(app, ["doctor", "-p", str(named_repo), "--json"])
     assert res_named.exit_code == 0, res_named.output
-    assert (named_repo / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert not (named_repo.parent / ".agents").exists()
+    assert json.loads(res_named.stdout)["checks"]["agent_plugin"]["status"] == "up_to_date"
 
     # Symlinked <repo>/eidos must NOT be silently stripped to <repo>; must be rejected
     outside = tmp_path / "outside_plugin_eidos"
@@ -731,10 +634,8 @@ def test_bug_11_plugin_subcommand_normalizes_trailing_eidos_dir(tmp_path: Path) 
     sym_repo = tmp_path / "sym_plugin_repo"
     sym_repo.mkdir()
     (sym_repo / "eidos").symlink_to(outside)
-    res_sym = runner.invoke(app, ["plugin", "install", "cursor", "-p", str(sym_repo / "eidos")])
+    res_sym = runner.invoke(app, ["doctor", "-p", str(sym_repo / "eidos")])
     assert res_sym.exit_code == 1
-    assert not (sym_repo / ".agents").exists()
-    assert not (outside / ".agents").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -810,11 +711,17 @@ def test_bug_13_doctor_onboarding_governance_rejects_symlinks(tmp_path: Path) ->
     assert chk3["expected"] is False
     assert chk3["status"] == "not_installed"
 
-    # 4. Real installed plugin + symlinked AGENTS.md pointing to external opted-out/valid file FAILS governance!
+    # 4. Real installed skill + symlinked AGENTS.md pointing to external opted-out/valid file FAILS governance!
     ws4 = tmp_path / "doc_sym_agents_md"
     _init_git_repo(ws4)
     init_repository(ws4, title="Doctor Symlink Test")
-    install_plugin("cursor", project_dir=ws4, allow_external_cli=False)
+    skill_md4 = ws4 / ".agents" / "skills" / "eidos" / "SKILL.md"
+    skill_md4.parent.mkdir(parents=True, exist_ok=True)
+    skill_md4.write_text(
+        f'---\nname: eidos\ndescription: Eidos\nmetadata:\n  version: "{get_bundled_plugin_version()}"\n---\n# Eidos\n',
+        encoding="utf-8",
+    )
+    project_agents_md_block(ws4, force=True)
     external_agents = outside / "AGENTS.md"
     external_agents.write_text("# External Opt-Out\n<!-- eidos:agents-md off -->\n", encoding="utf-8")
     (ws4 / "AGENTS.md").unlink()
@@ -911,61 +818,8 @@ def test_bug_15_discover_polyglot_test_files_respects_gitignore_and_gitattribute
 
 
 # ---------------------------------------------------------------------------
-# Adversarial review regressions: opted-out/MODIFIED AGENTS.md authority,
-# relative ./tmp|var|etc symlink guards, symlinked mount parents, specs/ CLI
+# Adversarial review regressions: relative ./tmp|var|etc symlink guards, symlinked mount parents, specs/ CLI
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("tamper_mode", ["opt_out_with_block", "hand_edited_block"])
-def test_bug_08_opted_out_or_hand_edited_agents_md_preserves_canonical_skills(tmp_path: Path, tamper_mode: str) -> None:
-    """Opted-out (with existing block) or hand-edited (MODIFIED) AGENTS.md is never treated as authoritative."""
-
-    def _tamper(ws: Path) -> None:
-        agents_md = ws / "AGENTS.md"
-        text = agents_md.read_text(encoding="utf-8")
-        if tamper_mode == "opt_out_with_block":
-            agents_md.write_text("# Team Guide\n<!-- eidos:agents-md off -->\n\n" + text, encoding="utf-8")
-        else:
-            agents_md.write_text(
-                text.replace("Eidos Living Specifications", "Hand-Edited Living Specifications"),
-                encoding="utf-8",
-            )
-
-    # 1. install claude -> opt-out/hand-edit AGENTS.md -> install cursor -> uninstall claude preserves cursor's skills
-    ws_uninst = tmp_path / f"uninst_{tamper_mode}"
-    ws_uninst.mkdir()
-    install_plugin("claude", project_dir=ws_uninst, allow_external_cli=False)
-    _tamper(ws_uninst)
-    install_plugin("cursor", project_dir=ws_uninst, allow_external_cli=False)
-
-    res = uninstall_plugin("claude", project_dir=ws_uninst, allow_external_cli=False)
-    assert res[0].success is True and res[0].removed is True
-    assert not (ws_uninst / ".claude" / "skills" / "eidos").exists()
-    assert (ws_uninst / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (ws_uninst / "skills-lock.json").is_file()
-
-    # 2. install claude -> opt-out/hand-edit AGENTS.md -> install cursor -> install claude --copy preserves cursor's skills
-    ws_copy = tmp_path / f"copy_{tamper_mode}"
-    ws_copy.mkdir()
-    install_plugin("claude", project_dir=ws_copy, allow_external_cli=False)
-    _tamper(ws_copy)
-    install_plugin("cursor", project_dir=ws_copy, allow_external_cli=False)
-
-    install_plugin("claude", project_dir=ws_copy, copy=True, force=True, allow_external_cli=False)
-    assert not (ws_copy / ".claude" / "skills" / "eidos").is_symlink()
-    assert (ws_copy / ".claude" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (ws_copy / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-
-    # 3. Hand-edited AGENTS.md with two canonical targets (cursor + codex) preserves .agents/skills/eidos on single uninstall
-    if tamper_mode == "hand_edited_block":
-        ws_two = tmp_path / "hand_edited_two_canonical"
-        ws_two.mkdir()
-        install_plugin(["cursor", "codex"], project_dir=ws_two, allow_external_cli=False)
-        _tamper(ws_two)
-        res_two = uninstall_plugin("cursor", project_dir=ws_two, allow_external_cli=False)
-        assert res_two[0].success is False
-        assert (ws_two / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-        assert (ws_two / "skills-lock.json").is_file()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink test")
@@ -973,7 +827,7 @@ def test_bug_08_opted_out_or_hand_edited_agents_md_preserves_canonical_skills(tm
 def test_bug_03_06_relative_tmp_var_etc_symlinks_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_name: str
 ) -> None:
-    """Relative ./tmp, ./var, and ./etc symlinks cannot bypass ancestor symlink guards in changelog/delta/plugin."""
+    """Relative ./tmp, ./var, and ./etc symlinks cannot bypass ancestor symlink guards in changelog/delta."""
     ws = tmp_path / f"rel_sym_{dir_name}"
     _init_git_repo(ws)
     _write_minimal_eidos(ws / "eidos")
@@ -995,11 +849,6 @@ def test_bug_03_06_relative_tmp_var_etc_symlinks_rejected(
     # 2. create_delta relative eidos_dir under ./tmp|var|etc symlink rejected
     with pytest.raises(ValueError, match="symbolic link"):
         create_delta(Path(dir_name) / "eidos", raw_id="DLT-2026-991", title="Relative Escape")
-    assert list(outside.iterdir()) == []
-
-    # 3. install_plugin relative project_dir under ./tmp|var|etc symlink rejected
-    with pytest.raises(FileExistsError, match="symlink"):
-        install_plugin("cursor", project_dir=Path(dir_name) / "proj", allow_external_cli=False)
     assert list(outside.iterdir()) == []
 
 

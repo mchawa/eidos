@@ -57,8 +57,6 @@ NON_WORKSPACE_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         ("info",),
         ("config", "schema"),
         ("spec", "schema"),
-        ("plugin", "validate"),
-        ("plugin", "info"),
     }
 )
 
@@ -203,10 +201,6 @@ def _build_workspace_command_args(
         ],
         ("portal", "serve"): lambda: ["portal", "serve", "-p", tp],
         ("portal", "build"): lambda: ["portal", "build", "-p", tp, "-o", str(out_dir)],
-        ("plugin", "install"): lambda: ["plugin", "install", "cursor", "-p", tp],
-        ("plugin", "uninstall"): lambda: ["plugin", "uninstall", "cursor", "-p", tp],
-        ("plugin", "version"): lambda: ["plugin", "version", "-p", tp],
-        ("plugin", "update"): lambda: ["plugin", "update", "cursor", "-p", tp],
     }
     assert cmd in builders, f"Unregistered CLI workspace command discovered: {' '.join(cmd)}"
     return builders[cmd]()
@@ -242,7 +236,7 @@ def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
     """INV-CLI-WORKSPACE-CHOKEPOINT-ENFORCEMENT: All CLI command modules route workspace/config resolution through _workspace.py."""
     cli_files = sorted(CLI_DIR.glob("*.py"))
     command_files = [p for p in cli_files if p.name not in ("__init__.py", "_shared.py", "_workspace.py", "main.py")]
-    assert len(command_files) == 11, f"Expected 11 CLI command modules, found {[p.name for p in command_files]}"
+    assert len(command_files) == 10, f"Expected 10 CLI command modules, found {[p.name for p in command_files]}"
 
     violations: list[str] = []
     for mod_path in [*command_files, CLI_DIR / "main.py"]:
@@ -294,7 +288,7 @@ def test_inv_cli_workspace_chokepoint_ast_guardrail() -> None:
 def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """INV-CLI-HOSTILE-WORKSPACE-MATRIX: Auto-discovered CLI matrix fails closed (exit_code == 1) on hostile symlinks/loops and succeeds on benign mounts/custom dirs."""
     discovered = _discover_cli_leaf_commands()
-    assert len(discovered) >= 50, f"Expected >= 50 CLI leaf commands, discovered {len(discovered)}"
+    assert len(discovered) >= 48, f"Expected >= 48 CLI leaf commands, discovered {len(discovered)}"
 
     workspace_commands = [cmd for cmd in discovered if cmd not in NON_WORKSPACE_COMMANDS]
     # Verify every non-workspace classification corresponds to a real registered command
@@ -381,11 +375,11 @@ def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.Mo
             assert "symbolic link" in res_ep.output.lower() or "symlink" in res_ep.output.lower()
         assert _snapshot_tree(outside) == outside_before
 
-        # Stage 2 P1 regression: global -p + subcommand plugin version -p . must still reject symlinked ./eidos
+        # Stage 2 P1 regression: global -p + subcommand doctor -p . must still reject symlinked ./eidos
         monkeypatch.chdir(repo_sym)
-        res_plug_bypass = runner.invoke(app, ["-p", str(tmp_path), "plugin", "version", "-p", "."])
-        assert res_plug_bypass.exit_code == 1, f"Plugin global -p bypass: {res_plug_bypass.output}"
-        assert "symbolic link" in res_plug_bypass.output.lower() or "symlink" in res_plug_bypass.output.lower()
+        res_doc_bypass = runner.invoke(app, ["-p", str(tmp_path), "doctor", "-p", "."])
+        assert res_doc_bypass.exit_code == 1, f"Doctor global -p bypass: {res_doc_bypass.output}"
+        assert "symbolic link" in res_doc_bypass.output.lower() or "symlink" in res_doc_bypass.output.lower()
 
         # Verify zero writes/mutations inside /outside
         assert _snapshot_tree(outside) == outside_before, "Hostile symlink run mutated files outside repo_root!"
@@ -731,9 +725,15 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
     assert res_disc_global.exit_code == 0, res_disc_global.output
     assert Path(json.loads(res_disc_global.stdout)["repo_root"]).resolve() == ruby_pkg.resolve()
 
-    # plugin version -p . inside uninitialized subdir must NOT ascend to parent repo's invalid/custom eidos.yaml
+    # resolve_cli_workspace(Path(".") / "eidos", explicit_target=True, require_eidos=False) inside uninitialized subdir must NOT ascend to parent repo's invalid eidos.yaml
     (mono / "eidos" / "eidos.yaml").write_text("version: 999\n", encoding="utf-8")
     monkeypatch.chdir(ruby_pkg)
-    res_plug_local = runner.invoke(app, ["plugin", "version", "-p", "."])
-    assert res_plug_local.exit_code == 0, f"plugin version -p . ascended to parent config:\n{res_plug_local.output}"
+    ws_local = cli_workspace.resolve_cli_workspace(
+        Path(".") / "eidos",
+        explicit_target=True,
+        require_eidos=False,
+        strict_config=True,
+    )
+    assert ws_local.repo_root == ruby_pkg.resolve()
+    assert ws_local.config_path is None
     (mono / "eidos" / "eidos.yaml").unlink()

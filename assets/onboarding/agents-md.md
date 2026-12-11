@@ -9,6 +9,4 @@ This repository is governed by Eidos living specifications in `eidos/` (or `<sub
 - Bind every invariant to a test (`test_binding: path::func`) mentioning its `INV-*` ID.
 - Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (probing false positives, sibling callers, and edge cases; fix every finding), and save/update shared team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for any user correction or non-obvious gotcha/bug root cause (note `MEM-*` in your reply; never personal prefs).
 
-Load the `eidos` skill (and its on-demand `references/` guides for self-setup, spec authoring, SpecDeltas/reviews, ops/portal, and team memory) for detailed workflows. Installed at:
-
-{{skill_locations}}
+Load the `eidos` skill (with on-demand `references/` guides for setup, specs, SpecDeltas/reviews, ops/portal, and team memory) for detailed workflows.

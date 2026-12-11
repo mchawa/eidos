@@ -127,9 +127,9 @@ ALL_TRUE = _flags(
             ["assets/schemas/v1/system.schema.yaml"],
             _flags(validate=True, fe_tests=True, val_py=True, test=True, wheel=True, portal=True, site=True),
         ),
-        # Bundled plugin_reference assets -> skips both frontend Vitest and Vite build
+        # Bundled onboarding assets -> skips both frontend Vitest and Vite build
         (
-            ["assets/plugin_reference/skills/eidos/SKILL.md"],
+            ["assets/onboarding/agents-md.md"],
             _flags(validate=True, val_py=True, test=True, wheel=True, portal=True, site=True),
         ),
         # Eidos living specs -> runs frontend Vitest (asciidoc.test.ts walks eidos/**/*.adoc), skips Vite build & wheel

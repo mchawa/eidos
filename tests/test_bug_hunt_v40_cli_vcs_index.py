@@ -14,7 +14,6 @@ from eidos.cli._shared import (
     resolve_cli_repo_root,
 )
 from eidos.cli.main import app
-from eidos.cli.plugin_commands import _load_plugin_repo_config
 from eidos.core.index.ast.indexer import AstGrepIndexer
 from eidos.core.index.context.globs import _expand_single_context_file_pattern
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
@@ -27,9 +26,6 @@ from eidos.core.lifecycle.changelog import ChangelogGenerator
 from eidos.core.lifecycle.delta_verifier import _resolve_target_path_and_id
 from eidos.core.lifecycle.scaffolder import create_spec, discover_repository_blueprint
 from eidos.core.spec.validator import SpecValidator
-from eidos.plugin.installer import AGENTS_MD_FILENAME, install_plugin, uninstall_plugin
-from eidos.plugin.managed_block import read_managed_block
-from eidos.plugin.version import check_plugin_version_status
 from eidos.vcs.diff import _resolve_base_and_merge_base, get_git_diff_files
 from eidos.vcs.invariants import extract_invariants_and_verify
 from eidos.vcs.structural import _collect_1hop_spec_targets
@@ -166,7 +162,7 @@ def test_bug_1_4_repo_named_eidos_not_misclassified_as_spec_dir(
     spec_dir = repo / "eidos"
     _write_minimal_eidos(spec_dir)
     (spec_dir / "eidos.yaml").write_text(
-        "version: 1\nplugin:\n  targets:\n    - cursor\n",
+        "version: 1\ndoctor:\n  updates_check: false\n",
         encoding="utf-8",
     )
     (repo / "src").mkdir(parents=True)
@@ -178,12 +174,13 @@ def test_bug_1_4_repo_named_eidos_not_misclassified_as_spec_dir(
     assert resolve_cli_repo_root(spec_dir) == repo.resolve()
 
     monkeypatch.chdir(repo)
-    # _load_plugin_repo_config(Path(".")) must read repo/eidos/eidos.yaml
-    plugin_cfg = _load_plugin_repo_config(Path("."))
-    assert "cursor" in plugin_cfg.plugin.targets
+    # `eidos config show -p . --json` must succeed using repo/eidos/eidos.yaml
+    runner = CliRunner()
+    cfg_res = runner.invoke(app, ["config", "show", "-p", ".", "--json"])
+    assert cfg_res.exit_code == 0, cfg_res.output
+    assert json.loads(cfg_res.output)["config"]["doctor"]["updates_check"] is False
 
     # `eidos spec discover -p . --json` must set repo_root to repo, not tmp_path
-    runner = CliRunner()
     res = runner.invoke(app, ["spec", "discover", "-p", ".", "--json"])
     assert res.exit_code == 0, res.output
     data = json.loads(res.output)
@@ -749,62 +746,8 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
 
 
 # ---------------------------------------------------------------------------
-# Wave 6: Lifecycle & Plugin Management (Bugs 6.1 - 6.5)
+# Wave 6: Lifecycle (Bugs 6.3 - 6.5)
 # ---------------------------------------------------------------------------
-
-
-def test_bug_6_1_multi_target_uninstall_hand_edited_agents_md_no_deadlock(tmp_path: Path) -> None:
-    """Bug 6.1: Uninstalling all targets removes hand-edited AGENTS.md block; partial uninstall reports failure truthfully."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _init_git_repo(repo)
-
-    install_plugin(["cursor", "codex"], repo, allow_external_cli=False)
-    agents_md = repo / AGENTS_MD_FILENAME
-    assert agents_md.is_file()
-    # Hand-edit the managed block so sha256 mismatches
-    agents_md.write_text(
-        agents_md.read_text(encoding="utf-8").replace("Living Specifications", "Hand-Edited Living Specs"),
-        encoding="utf-8",
-    )
-
-    # Partial uninstall (only cursor while codex stays) must NOT silently claim "already removed"
-    partial_res = uninstall_plugin(["cursor"], repo, allow_external_cli=False)
-    assert len(partial_res) == 1
-    assert partial_res[0].success is False
-    assert "hand-edited" in partial_res[0].message.lower()
-
-    # Full multi-target uninstall (both cursor & codex) must remove the block cleanly with no deadlock
-    full_res = uninstall_plugin(["cursor", "codex"], repo, allow_external_cli=False)
-    assert all(r.success for r in full_res), full_res
-    assert any(r.removed for r in full_res)
-    assert not agents_md.exists() or read_managed_block(agents_md, "agents-md") is None
-    assert not (repo / ".agents" / "skills" / "eidos").exists()
-
-
-def test_bug_6_2_switching_symlink_target_to_copy_prunes_orphaned_agents_dir(tmp_path: Path) -> None:
-    """Bug 6.2: Switching custom target from symlink to --copy must prune unreferenced .agents/skills/eidos."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _init_git_repo(repo)
-
-    install_plugin(["claude"], repo, copy=False, allow_external_cli=False)
-    canonical_skill = repo / ".agents" / "skills" / "eidos"
-    claude_skill = repo / ".claude" / "skills" / "eidos"
-    assert canonical_skill.is_dir()
-    assert claude_skill.is_symlink()
-
-    # Modify canonical skill so stale version would trigger "modified" if left orphaned
-    skill_md = canonical_skill / "SKILL.md"
-    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n# stale edit\n", encoding="utf-8")
-
-    # Switch claude to --copy --force
-    install_plugin(["claude"], repo, copy=True, force=True, allow_external_cli=False)
-    assert claude_skill.is_dir() and not claude_skill.is_symlink()
-    assert not canonical_skill.exists()
-
-    status = check_plugin_version_status(repo)
-    assert status["status"] == "up_to_date", status
 
 
 def test_bug_6_3_archiving_rewrites_adoc_path_references(tmp_path: Path) -> None:

@@ -18,7 +18,6 @@ from eidos.core.workspace.project_globs import (
 )
 from eidos.core.workspace.project_paths import normalize_repo_rel_path
 from eidos.core.workspace.workspace_context import validate_contained_path
-from eidos.plugin.installer import _scan_yaml_flow_sequence, _split_yaml_flow_items
 from eidos.portal.mermaid import _sanitize_mermaid_block
 
 _HYP_SETTINGS = settings(max_examples=40, derandomize=True, deadline=None)
@@ -331,54 +330,8 @@ def _fuzz_path_and_glob_invariance() -> None:
         _check()
 
 
-def _fuzz_yaml_flow_sequence_invariance() -> None:
-    quoted_item = st.one_of(
-        st.text(
-            alphabet=st.sampled_from(list("abcABC0123 ,._-/[]'")),
-            min_size=1,
-            max_size=14,
-        ).map(lambda s: f"'{s.replace(chr(39), chr(39) * 2)}'"),
-        st.text(
-            alphabet=st.sampled_from(list("abcABC0123 ,._-/[]'")),
-            min_size=1,
-            max_size=14,
-        ).map(lambda s: f'"{s}"'),
-        st.sampled_from(["AGENTS.md", "docs/don't-edit.md", "a/b/c.md", "[nested, 'x,y']"]),
-    )
-
-    @_HYP_SETTINGS
-    @given(
-        items=st.lists(quoted_item, min_size=1, max_size=5),
-        multiline=st.booleans(),
-        inline_comment=st.sampled_from(["", " # trailing note"]),
-    )
-    def _check(items: list[str], multiline: bool, inline_comment: str) -> None:
-        inner_str = ", ".join(items)
-        split_items = _split_yaml_flow_items(inner_str)
-        assert len(split_items) == len(items), f"Lost/split items: input={items!r}, parsed={split_items!r}"
-        for expected, got in zip(items, split_items, strict=True):
-            assert got == expected.strip()
-
-        if multiline:
-            lines = ["read: [", *[f"  {it}," for it in items[:-1]], f"  {items[-1]}", f"]{inline_comment}"]
-        else:
-            lines = [f"read: [{inner_str}]{inline_comment}"]
-
-        col_start = lines[0].index("[")
-        scanned = _scan_yaml_flow_sequence(lines, 0, col_start)
-        assert scanned is not None, f"Failed to scan valid YAML flow sequence: {lines!r}"
-        end_idx, parsed_items, _open_c, _int_c, _close_c = scanned
-        assert end_idx == len(lines) - 1
-        assert len(parsed_items) == len(items)
-        for expected, got in zip(items, parsed_items, strict=True):
-            assert got == expected.strip()
-
-    _check()
-
-
 def test_inv_boundary_parser_property_fuzzing() -> None:
     """INV-BOUNDARY-PARSER-PROPERTY-FUZZING: Run all deterministic Hypothesis boundary parser and containment fuzz suites."""
     _fuzz_containment_oracle()
     _fuzz_mermaid_xss_and_entity_invariance()
     _fuzz_path_and_glob_invariance()
-    _fuzz_yaml_flow_sequence_invariance()

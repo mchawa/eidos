@@ -273,8 +273,8 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
             flags["run_wheel_e2e"] = True
             continue
 
-        # 11. Agent plugin / skills metadata (verified by eidos plugin validate & pytest; excluded from sdist/wheel)
-        if p.startswith(("skills/", ".agents/", "plugins/")) or p in {"skills-lock.json", "AGENTS.md"}:
+        # 11. Agent skills / onboarding metadata (verified by pytest skill conformance & parity checks; excluded from sdist/wheel)
+        if p.startswith(("skills/", ".agents/")) or p in {"skills-lock.json", "AGENTS.md"}:
             flags["run_prek"] = True
             flags["run_validate"] = True
             flags["run_validate_python"] = True

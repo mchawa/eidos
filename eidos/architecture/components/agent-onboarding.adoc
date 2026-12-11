@@ -1,0 +1,36 @@
+---
+type: tech/component
+id: CMP-AGENT-ONBOARDING
+title: AgentOnboarding
+container: CNT-EIDOS-PLUGIN
+status: active
+source_path:
+  - src/eidos/__init__.py
+  - src/eidos/plugin/agents_md.py
+  - src/eidos/plugin/managed_block.py
+  - src/eidos/plugin/version.py
+---
+= Component: AgentOnboarding
+:toc: left
+
+== Responsibility
+Projects and refreshes the canonical, marker-delimited Eidos managed block in root `AGENTS.md` (with monorepo sub-project listing and conditional root `CLAUDE.md` `@AGENTS.md` bridging), discovers installed `eidos/SKILL.md` skills generically across `npx skills` client directories, verifies bidirectional CLI-to-skill SemVer skew (including optional `metadata.min_cli_version`), and checks PyPI CLI release currency (`DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS`, `DEC-PLUGIN-AGENTS-MD-MANAGED-BLOCK`, `DEC-PLUGIN-DECOUPLED-VERSION`).
+
+== Key Responsibilities & Collaborators
+* **Target-Free Root `AGENTS.md` & Conditional `CLAUDE.md` Onboarding (`agents_md.py`, `managed_block.py`, `INV-PLUGIN-MANAGED-BLOCK-SAFETY`, `INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING`)**: Resolves the enclosing Git monorepo root via `resolve_plugin_root`, discovers nested sub-project `eidos/` paths (`discover_monorepo_subproject_eidos_paths`), renders `assets/onboarding/agents-md.md` (`render_agents_md_block`) without per-harness `targets=` attributes, and upserts the hash-stamped `agents-md` block (`project_agents_md_block`, `refresh_agents_md_subprojects`) via `upsert_managed_block` (mode-preserving `atomic_write_bytes`, UTF-8 BOM and CRLF preservation, symlink refusal, opt-out via `<!-- eidos:agents-md off -->`, and malformed-marker protection). Projects a one-line `@AGENTS.md` `claude-import` block into root `CLAUDE.md` strictly when `should_project_claude_import` detects an existing `CLAUDE.md` or `.claude/` directory (`project_claude_import_block`, masking fenced code blocks when detecting existing `@AGENTS.md` imports).
+* **Generic Skill Discovery & Bidirectional Skew Diagnostics (`version.py`, `INV-DOCTOR-SKILL-SKEW-DETECTION`, `INV-DOCTOR-UPDATE-CHECK`)**: Locates installed `eidos/SKILL.md` (`find_installed_eidos_skill`, `has_installed_eidos_skill`, with optional `resolve_git_root=False` for isolated sub-project/snapshot checks) prioritizing canonical `.agents/skills/eidos/SKILL.md` ahead of sorted top-level `.<client>/skills/eidos/SKILL.md` directories (excluding `.git`, `.venv`, `.cache`; supporting `npx skills` canonical `.agents/skills/eidos/` + relative-symlink client layouts by resolving `.agents/skills/eidos/SKILL.md` first while rejecting symlinked workspace roots, escaping symlinks, symlinked parents, and symlinked `SKILL.md` leaves; multi-segment XDG paths such as `.config/agents/skills/` are explicitly out of scope), inspects root `skills-lock.json` read-only (`has_eidos_skills_lock_entry`), parses `metadata.version` and optional `metadata.min_cli_version` (`read_skill_version_metadata`, rejecting non-string YAML scalars including `null`), and evaluates deterministic skew precedence (`not_installed` -> `invalid` -> `cli_too_old` -> `outdated` -> `newer` -> `up_to_date`) in `check_plugin_version_status` using PEP 440-normalized `_to_comparable_semver` comparison against `metadata.min_cli_version` alongside decoupled expected skill versioning (`get_bundled_plugin_version`), PEP 562 lazy CLI SemVer resolution (`eidos.__version__` -> `resolve_runtime_version`, `get_cli_release_semver`), and non-blocking PyPI CLI checks (`check_cli_update_status`).
+
+== Public Surface
+* `AGENTS_MD_FILENAME`, `CLAUDE_MD_FILENAME`, `AGENTS_MD_BLOCK`, `CLAUDE_IMPORT_BLOCK`, `AGENTS_MD_TEMPLATE_REL`
+* `EIDOS_SKILL_NAME`, `SKILLS_LOCK_FILENAME`, `PLUGIN_VERSION_FILENAME`, `PYPI_PACKAGE_JSON_URL`
+* `locate_plugin_assets() -> Path`, `discover_monorepo_subproject_eidos_paths(root: Path) -> list[str]`, `render_agents_md_block(template: str, subprojects: list[str] | None = None) -> str`
+* `project_agents_md_block(root: Path, *, source_dir: Path | None = None, force: bool = False) -> BlockResult | None`, `should_project_claude_import(root: Path) -> bool`, `project_claude_import_block(root: Path, *, force: bool = False) -> BlockResult | None`, `refresh_agents_md_subprojects(project_dir: Path) -> BlockResult | None`
+* `upsert_managed_block(...) -> BlockResult`, `remove_managed_block(...) -> BlockResult`, `read_managed_block(path: Path, name: str) -> ParsedBlock | None`, `find_managed_block(text: str, name: str) -> ParsedBlock | None`, `is_managed_block_opted_out(path: Path, name: str) -> bool`, `render_managed_block(...) -> str`, `content_hash(inner: str) -> str`, `is_valid_skills_dir(skills_dir: str) -> bool`
+* `BlockStatus`, `BlockResult`, `ParsedBlock`
+* `resolve_plugin_root(project_dir: Path | None = None) -> Path`, `has_eidos_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAME) -> bool`, `find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None`, `has_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> bool`, `read_skill_version_metadata(skill_md: Path) -> tuple[str | None, str | None, str | None]`, `get_installed_plugin_version(project_dir: Path | None = None) -> str | None`, `check_plugin_version_status(project_dir: Path | None = None) -> dict[str, Any]`
+* `check_cli_update_status(current_version: str | None = None, pypi_url: str = PYPI_PACKAGE_JSON_URL, timeout: float = 2.0, *, allow_network: bool = True) -> dict[str, Any]`
+* `get_bundled_plugin_version(bundle_dir: Path | None = None) -> str`, `get_cli_release_semver() -> str`, `normalize_to_semver(version: str) -> str | None`, `resolve_runtime_version(pkg_root: Path | None = None, *, use_cache: bool = True) -> str`, `is_valid_semver(version: str) -> bool`, `parse_semver(version: str) -> tuple[int, int, int, str | None, str | None] | None`, `compare_semver(v1: str, v2: str) -> int`
+
+== Design Constraints & Operational Notes
+* **Sole `CNT-EIDOS-PLUGIN` Runtime Component**: Owns all runtime onboarding and skew-check modules under `src/eidos/plugin/` (`agents_md.py`, `managed_block.py`, `version.py`); `agentskills.io` package conformance for `skills/eidos/` is enforced directly in `tests/test_plugin.py` rather than a runtime CLI command.
+* **Zero Backward Compatibility & Symlink Safety**: Skill installation and upgrades are owned exclusively by `npx skills` (Node) or `uvx npx-skills` (Python without Node). Never writes through symlinked `AGENTS.md` or `CLAUDE.md`, never overwrites `BlockStatus.MALFORMED` even with `--force`, and preserves user prose outside markers byte-for-byte.

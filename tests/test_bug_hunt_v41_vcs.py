@@ -15,7 +15,6 @@ from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.index.graph.storage import save_test_binding_cache
 from eidos.core.spec.models import ValidationReport
 from eidos.core.workspace.config import DEFAULT_CONFIG
-from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS
 from eidos.vcs.diff import (
     GitResolutionError,
     _resolve_base_and_merge_base,
@@ -923,19 +922,26 @@ def test_bug_2_8_ts_scanner_playwright_each_regex_and_variable_titles() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Bug 2.9: _is_onboarding_governance_file covers all NATIVE_CUSTOM_SKILLS_DIRS
+# Bug 2.9: _is_onboarding_governance_file covers generic dot-directory skill roots
 # ---------------------------------------------------------------------------
 
 
-def test_bug_2_9_onboarding_governance_covers_all_native_custom_skill_roots(tmp_path: Path) -> None:
-    """Bug 2.9: classify_changed_files must recognize SKILL.md under all 15 native skill roots."""
+def test_bug_2_9_onboarding_governance_covers_generic_dotdir_skill_roots(tmp_path: Path) -> None:
+    """Bug 2.9: classify_changed_files recognizes SKILL.md under generic top-level dot-directory skill roots while excluding .git/.venv/.cache and non-dot skills/."""
     expected_paths = [
         ".agents/skills/eidos/SKILL.md",
-        *(f"{rel_dir}/eidos/SKILL.md" for rel_dir in NATIVE_CUSTOM_SKILLS_DIRS.values()),
+        ".claude/skills/eidos/SKILL.md",
+        ".cursor/skills/eidos/SKILL.md",
+        ".kilocode/skills/eidos/SKILL.md",
+        ".windsurf/skills/eidos/SKILL.md",
+        ".custom-client/skills/eidos/SKILL.md",
     ]
     non_onboarding_paths = [
         ".kilocode/README.md",
-        ".unknown/skills/eidos/SKILL.md",
+        ".git/skills/eidos/SKILL.md",
+        ".venv/skills/eidos/SKILL.md",
+        ".cache/skills/eidos/SKILL.md",
+        "skills/eidos/SKILL.md",
         "docs/skills/eidos/SKILL.md",
     ]
     cls = classify_changed_files([*expected_paths, *non_onboarding_paths], repo_root=tmp_path)

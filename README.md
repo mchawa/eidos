@@ -95,11 +95,9 @@ eidos drift
 # Launch interactive C4 architecture & Team Memory portal
 eidos portal serve --path eidos --port 8080
 
-# Install AI agent plugin (unified eidos skill across 24 native targets; run `eidos plugin info` to list all targets)
-eidos plugin install claude cursor antigravity
-
-# Or install the Agent Skill directly via the open skills CLI (includes self-setup instructions in references/setup.md)
-npx skills add mchawa/eidos
+# Install the unified Eidos Agent Skill across supported coding harnesses (includes self-setup in references/setup.md)
+npx skills add mchawa/eidos          # Node.js
+uvx npx-skills add mchawa/eidos      # Python (no Node required)
 ```
 
 ### Dev Container Feature (VS Code Dev Containers & GitHub Codespaces)
@@ -150,14 +148,15 @@ eidos/
 ├── src/eidos/                     # [THE ENGINE / SOLUTION]
 │   ├── cli/                       # CLI commands (`eidos validate`, `eidos drift`, `eidos context`, etc.)
 │   ├── core/                      # Spec parser, validator, scaffolder, DeltaEngine & knowledge graph (`index/`)
-│   ├── plugin/                    # Agent plugin installer (`TargetAdapter`), `skills-lock.json` bridge & validator
+│   ├── plugin/                    # Root `AGENTS.md` onboarding and bidirectional skill/CLI skew diagnostics
 │   ├── portal/                    # Interactive Living Architecture server & static portal generator
 │   └── vcs/                       # Git spec-to-code drift detection, AST symbol diffing & invariant verification
 │
-├── assets/                        # [BUNDLED SCHEMAS, SKILLS & PORTAL ASSETS]
+├── assets/                        # [BUNDLED SCHEMAS, TEMPLATES & PORTAL ASSETS]
 │   ├── schemas/v1/                # 17 canonical JSON/YAML schemas + shared `common/defs.yaml`
-│   ├── plugin_reference/          # Canonical `agentskills.io` unified `eidos` skill (`SKILL.md` + `references/`)
+│   ├── onboarding/                # Expected skill `VERSION` and canonical root `AGENTS.md` managed-block template
 │   └── portal/                    # Pre-compiled air-gapped portal SPA (`bundle.html.gz`)
+├── skills/eidos/                  # Canonical `agentskills.io` unified `eidos` skill (`npx skills` / `uvx npx-skills`)
 │
 ├── eidos/                         # [THE LIVING SPECIFICATION / DOGFOODED CATALOG]
 │   ├── system.adoc                # Root system descriptor (SYS-*)
@@ -184,7 +183,7 @@ eidos/
 | **Specifications** | Ephemeral Jira tickets, stale Confluence/Notion pages | Versioned YAML frontmatter + AsciiDoc living in Git |
 | **Change Management** | Narrative RFC essays that rot in archive folders | Declarative `SpecDelta` mutations applied automatically upon merge |
 | **Agent Memory** | Local per-developer notes that silently drift and stay siloed | Git-native team memories (`MEM-*`) with Git-verified freshness, surfaced in `eidos context` & promoted to specs |
-| **Agent Support** | Vendor-locked to a single proprietary LLM | Agent-agnostic via `agentskills.io` CLI-first Agent Skills across 24 native coding clients (+ `skills.sh` slugs) |
+| **Agent Support** | Vendor-locked to a single proprietary LLM | Agent-agnostic via `agentskills.io` CLI-first Agent Skills (`npx skills add mchawa/eidos` / `uvx npx-skills add mchawa/eidos`) + root `AGENTS.md` |
 | **VCS Support** | Tied to a single SaaS platform or closed web UI | 100% Git-native local repository engine |
 
 ---

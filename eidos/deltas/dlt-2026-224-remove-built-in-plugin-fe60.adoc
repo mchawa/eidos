@@ -1,0 +1,639 @@
+---
+type: delta/mutation
+id: DLT-2026-224-REMOVE-BUILT-IN-PLUGIN-FE60
+title: "Remove Built-In Plugin CLI, Installer & Validator in Favor of npx skills and Doctor Skew Diagnostics"
+status: applied
+vcs:
+  branch: main
+  base_commit: e35862aae6c3ffc64554dea33c8e1f9f7ec3832e
+intent:
+  kind: enabler
+  motivation: >-
+    Eliminate ~3,000 LOC of duplicated multi-harness Agent Skills installation,
+    runtime package validation, and plugin CLI/config/asset scaffolding
+    (src/eidos/plugin/installer.py, src/eidos/plugin/skills_lock.py,
+    src/eidos/plugin/validator.py, src/eidos/cli/plugin_commands.py,
+    plugins/eidos, assets/plugin_reference/, the eidos plugin command group,
+    and the plugin: config section) with zero backward-compatibility shims,
+    flattening wheel onboarding assets to assets/onboarding/{VERSION,agents-md.md},
+    delegating skill installation exclusively to npx skills (Node) or uvx
+    npx-skills (Python without Node), moving root AGENTS.md / CLAUDE.md
+    managed-block onboarding into eidos init, moving PyPI update-check config to
+    doctor.updates_check, enforcing skills/eidos/ agentskills.io conformance
+    directly in tests/test_plugin.py + CI, and upgrading eidos doctor to report
+    bidirectional CLI-to-skill version skew and optional metadata.min_cli_version
+    mismatches.
+mutations:
+  - operation: remove
+    target: CMP-PLUGIN-INSTALLER
+    details: >-
+      Delete eidos/architecture/components/plugin-installer.adoc along with
+      src/eidos/plugin/installer.py (~1,740 LOC) and src/eidos/plugin/skills_lock.py
+      (~363 LOC), retiring the 24-harness Python skill installer, relative symlink
+      vs. --copy converter, skills-lock.json writer/hasher, npx subprocess delegator,
+      and .aider.conf.yml YAML editor with zero backward-compatibility re-export shims.
+  - operation: remove
+    target: CMP-PLUGIN-VALIDATOR
+    details: >-
+      Delete eidos/architecture/components/plugin-validator.adoc and
+      src/eidos/plugin/validator.py from the runtime package, moving canonical
+      skills/eidos/ agentskills.io conformance validation directly into
+      tests/test_plugin.py (enforced in pytest and the CI validate job alongside
+      size ceilings, live CLI parity, and .agents/skills/eidos/ mirror parity).
+  - operation: remove
+    target: CMP-CLI-PLUGIN-COMMANDS
+    details: >-
+      Delete eidos/architecture/components/cli-plugin-commands.adoc and
+      src/eidos/cli/plugin_commands.py, completely removing the eidos plugin CLI
+      command group (eidos doctor owns bidirectional skill skew diagnostics, eidos
+      init owns root AGENTS.md / conditional CLAUDE.md projection, and pytest owns
+      skills/eidos/ conformance checks).
+  - operation: add
+    target: CMP-AGENT-ONBOARDING
+    title: "AgentOnboarding"
+    details: >-
+      Add standalone component eidos/architecture/components/agent-onboarding.adoc
+      under CNT-EIDOS-PLUGIN owning src/eidos/__init__.py, src/eidos/plugin/agents_md.py
+      (< 350 LOC), src/eidos/plugin/managed_block.py, and slimmed src/eidos/plugin/version.py
+      (< 600 LOC) for target-free root AGENTS.md / conditional CLAUDE.md managed-block
+      projection, generic contained installed-skill discovery (.agents/skills/eidos/SKILL.md
+      first, then sorted top-level .<client>/skills/eidos/SKILL.md excluding .git/.venv/.cache;
+      multi-segment XDG paths such as .config/agents/skills/ explicitly out of scope),
+      read-only skills-lock.json presence detection, bidirectional skill/CLI SemVer skew
+      detection (including optional metadata.min_cli_version), and non-blocking PyPI CLI
+      release checks.
+    expect:
+      frontmatter:
+        container: "CNT-EIDOS-PLUGIN"
+        status: "active"
+        source_path:
+          - "src/eidos/__init__.py"
+          - "src/eidos/plugin/agents_md.py"
+          - "src/eidos/plugin/managed_block.py"
+          - "src/eidos/plugin/version.py"
+      body:
+        contains:
+          - "project_agents_md_block"
+          - "project_claude_import_block"
+          - "refresh_agents_md_subprojects"
+          - "find_installed_eidos_skill"
+          - "check_plugin_version_status"
+          - "min_cli_version"
+        not_contains:
+          - "PluginInstallTarget"
+          - "NATIVE_CUSTOM_SKILLS_DIRS"
+          - "installer.py"
+          - "skills_lock.py"
+          - "CMP-PLUGIN-VALIDATOR"
+  - operation: modify
+    target: CNT-EIDOS-PLUGIN
+    details: >-
+      Record DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS (explicitly documenting
+      zero backward compatibility, retirement of installer/validator/plugin CLI/plugin:
+      config/plugins/eidos symlink/assets/plugin_reference/, flattening wheel onboarding
+      assets to assets/onboarding/{VERSION,agents-md.md}, rejection of PyPI npx-skills
+      as a dependency, and editable .devN get_cli_release_semver() normalization vs.
+      metadata.min_cli_version release timing), replace CMP-PLUGIN-INSTALLER and
+      CMP-PLUGIN-VALIDATOR with CMP-AGENT-ONBOARDING, update source_path to
+      assets/onboarding (leaving top-level skills/eidos/ as the single canonical skill
+      source of truth and omitting skill install commands from AGENTS.md), and bump
+      VERSION and skills/eidos/SKILL.md metadata.version to 4.0.0.
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS"
+        source_path:
+          - "assets/onboarding"
+      body:
+        contains:
+          - "CMP-AGENT-ONBOARDING"
+          - "DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS"
+          - "assets/onboarding/"
+          - "npx skills add mchawa/eidos"
+          - "uvx npx-skills add mchawa/eidos"
+          - "min_cli_version"
+        not_contains:
+          - "CMP-PLUGIN-INSTALLER"
+          - "CMP-PLUGIN-VALIDATOR"
+          - "assets/plugin_reference"
+          - "eidos plugin version"
+  - operation: modify
+    target: CTR-EIDOS-CLI
+    details: >-
+      Breaking major bump 3.6.0 -> 4.0.0 (zero backward compatibility): remove the
+      entire eidos plugin CLI command group and sixth help panel (leaving five
+      functional help panels), add --agents-md/--no-agents-md (default --agents-md)
+      to eidos init for root AGENTS.md / conditional CLAUDE.md projection, update
+      eidos doctor with doctor.updates_check config support, deterministic
+      bidirectional skill skew precedence (not_installed -> invalid -> cli_too_old
+      -> outdated -> newer -> up_to_date), exact blocking rules (exit 1 on
+      outdated/cli_too_old/invalid; exit 0 on up_to_date/newer/not_installed), and
+      clean JSON keys (expected_version, installed_version, min_cli_version,
+      cli_version, skill_path, status, status_text — dropping legacy bundled_version,
+      skipped_files, installed_targets, configured_targets, and
+      missing_configured_targets), and update eidos info to reference agentskills.io
+      + npx skills add mchawa/eidos / uvx npx-skills add mchawa/eidos.
+    expect:
+      frontmatter:
+        version: "4.0.0"
+      body:
+        contains:
+          - "--agents-md/--no-agents-md"
+          - "cli_too_old"
+          - "expected_version"
+          - "doctor.updates_check"
+          - "npx skills add mchawa/eidos"
+          - "uvx npx-skills add mchawa/eidos"
+          - "five functional panels"
+        not_contains:
+          - "=== `eidos plugin`"
+          - "install [TARGETS]..."
+          - "uninstall <TARGETS>..."
+          - "update [TARGETS]..."
+          - "plugin.targets"
+          - "plugin.updates_check"
+          - "installed_targets"
+          - "skipped_files"
+  - operation: modify
+    target: CNT-EIDOS-CLI
+    details: >-
+      Update CNT-EIDOS-CLI architectural boundary prose to reflect five functional
+      help panels, removal of eidos plugin, eidos init root AGENTS.md onboarding,
+      and eidos doctor bidirectional CLI/skill skew diagnostics.
+    expect:
+      body:
+        contains:
+          - "AGENTS.md"
+          - "skew"
+          - "five functional help panels"
+        not_contains:
+          - "eidos plugin"
+  - operation: modify
+    target: CMP-CLI-APP
+    details: >-
+      Remove plugin from LAZY_SUBCOMMANDS, ROOT_COMMAND_ORDER, and help panels in
+      src/eidos/cli/main.py (6 lazy subcommand groups across 5 help panels), and
+      update eidos info wording to show both npx skills add mchawa/eidos and
+      uvx npx-skills add mchawa/eidos.
+    expect:
+      body:
+        contains:
+          - "npx skills add mchawa/eidos"
+          - "uvx npx-skills add mchawa/eidos"
+          - "five-panel"
+        not_contains:
+          - "9 supported AI coding harnesses"
+          - ", `plugin`)"
+  - operation: modify
+    target: CMP-CLI-INIT-COMMAND
+    details: >-
+      Add --agents-md/--no-agents-md (default True) to init_cmd in src/eidos/cli/init_command.py
+      to project/refresh target-free root AGENTS.md (with monorepo sub-project paths) and
+      conditional CLAUDE.md @AGENTS.md import (strictly when CLAUDE.md or .claude/ exists)
+      via CMP-AGENT-ONBOARDING, handle read-only AGENTS.md OSError cleanly via fail_cli,
+      print npx skills add mchawa/eidos (and uvx npx-skills add mchawa/eidos) as next step,
+      and update INV-CLI-INIT-COMMAND-IDEMPOTENCY.
+    expect:
+      frontmatter:
+        invariants.id:
+          - "INV-CLI-INIT-COMMAND-IDEMPOTENCY"
+      body:
+        contains:
+          - "--agents-md"
+          - "CMP-AGENT-ONBOARDING"
+          - "npx skills add mchawa/eidos"
+          - "uvx npx-skills add mchawa/eidos"
+        not_contains:
+          - "CMP-PLUGIN-INSTALLER"
+  - operation: modify
+    target: INV-CLI-INIT-COMMAND-IDEMPOTENCY
+    details: >-
+      Extend INV-CLI-INIT-COMMAND-IDEMPOTENCY on CMP-CLI-INIT-COMMAND to cover
+      --agents-md/--no-agents-md default root AGENTS.md projection, conditional CLAUDE.md
+      bridging, opt-out, and hand-edited/malformed block safety.
+    expect:
+      frontmatter:
+        rule: "--agents-md"
+        test_binding: "tests/test_cli_init_delta_invariants.py::test_cli_init_command_idempotency_and_path_normalization"
+  - operation: modify
+    target: CMP-CLI-DOCTOR-COMMANDS
+    details: >-
+      Update src/eidos/cli/doctor_commands.py to read repo_cfg.doctor.updates_check,
+      consume CMP-AGENT-ONBOARDING for bidirectional skill skew diagnostics
+      (blocking exit 1 on outdated, cli_too_old, invalid; non-blocking exit 0 on
+      up_to_date, newer, not_installed), emit clean checks.agent_plugin keys
+      (expected_version, installed_version, min_cli_version, cli_version, skill_path,
+      status, status_text), direct missing AGENTS.md recovery to 'eidos init --force'
+      (never claiming --force fixes malformed markers), show both npx skills and
+      uvx npx-skills commands, and drop plugin.targets / plugin.updates_check /
+      installed_targets / skipped_files / missing_configured_targets.
+    expect:
+      body:
+        contains:
+          - "CMP-AGENT-ONBOARDING"
+          - "doctor.updates_check"
+          - "cli_too_old"
+          - "expected_version"
+          - "npx skills"
+          - "uvx npx-skills"
+        not_contains:
+          - "plugin.targets"
+          - "plugin.updates_check"
+          - "missing_configured_targets"
+          - "installed_targets"
+          - "skipped_files"
+  - operation: modify
+    target: CMP-REPO-CONFIG
+    details: >-
+      Remove the entire plugin: config section (PluginConfig, CONCRETE_PLUGIN_TARGETS,
+      plugin.targets, $defs.plugin_target, plugin.updates_check) from
+      src/eidos/core/workspace/config.py, assets/schemas/config/eidos-config.v1.schema.yaml,
+      and eidos/eidos.yaml, replacing it with doctor.updates_check (DoctorConfig) and
+      rewiring EIDOS_NO_UPDATE_CHECK / EIDOS_FORCE_UPDATE_CHECK with zero backward
+      compatibility for plugin: keys (fail closed via additionalProperties: false).
+    expect:
+      body:
+        contains:
+          - "DoctorConfig"
+        not_contains:
+          - "PluginConfig"
+          - "CONCRETE_PLUGIN_TARGETS"
+  - operation: modify
+    target: CMP-ASSET-LOCATOR
+    details: >-
+      Update src/eidos/core/workspace/assets.py and eidos/architecture/components/asset-locator.adoc
+      to probe assets/onboarding/ in get_assets_root() and replace get_plugin_reference_dir()
+      with get_onboarding_assets_dir() (zero backward-compatibility alias).
+    expect:
+      body:
+        contains:
+          - "assets/onboarding/"
+          - "get_onboarding_assets_dir"
+        not_contains:
+          - "assets/plugin_reference"
+          - "get_plugin_reference_dir"
+          - "canonical `agentskills.io` reference skill bundles"
+  - operation: modify
+    target: CNT-EIDOS-CORE
+    details: >-
+      Update CNT-EIDOS-CORE workspace configuration summary from plugin.updates_check /
+      plugin.targets to doctor.updates_check.
+    expect:
+      body:
+        contains:
+          - "doctor.updates_check"
+        not_contains:
+          - "$defs.plugin_target"
+          - "plugin.targets"
+          - "plugin.updates_check"
+  - operation: modify
+    target: CMP-GIT-DIFF-INSPECTOR
+    details: >-
+      Replace NATIVE_CUSTOM_SKILLS_DIRS lookup and .aider.conf.yml tracking in
+      src/eidos/vcs/diff.py with generic top-level dot-directory skill detection
+      (excluding .git/.venv/.cache and never matching non-dot skills/eidos/SKILL.md)
+      alongside AGENTS.md and CLAUDE.md.
+    expect:
+      body:
+        contains:
+          - "AGENTS.md"
+          - "CLAUDE.md"
+        not_contains:
+          - ".aider.conf.yml"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: >-
+      Replace eidos.plugin.skills_lock imports and .aider.conf.yml checks in
+      src/eidos/vcs/snapshot.py (keeping net LOC < 1,200) with CMP-AGENT-ONBOARDING
+      generic skill/lockfile presence checks (with resolve_git_root=False on
+      eval_root and preserving ob_parts[2] == 'eidos' guard so third-party skill
+      deletion never triggers drift) and update AGENTS.md drift remediation messages
+      to 'eidos init --force' (except malformed markers).
+    expect:
+      body:
+        contains:
+          - "AGENTS.md"
+          - "CLAUDE.md"
+        not_contains:
+          - ".aider.conf.yml"
+  - operation: modify
+    target: CNT-EIDOS-VCS
+    details: >-
+      Remove retired .aider.conf.yml onboarding reference from
+      eidos/architecture/containers/vcs.adoc.
+    expect:
+      body:
+        contains:
+          - "AGENTS.md"
+          - "CLAUDE.md"
+        not_contains:
+          - ".aider.conf.yml"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: >-
+      Breaking major bump 2.2.0 -> 3.0.0: replace CMP-PLUGIN-INSTALLER with
+      CMP-AGENT-ONBOARDING, remove INV-PLUGIN-INSTALL-TRUTHFULNESS, add
+      INV-DOCTOR-SKILL-SKEW-DETECTION, and update onboarding/config invariants
+      for npx skills / uvx npx-skills delegation, eidos init AGENTS.md management,
+      and doctor.updates_check.
+    expect:
+      frontmatter:
+        version: "3.0.0"
+        technical.components:
+          - "CMP-AGENT-ONBOARDING"
+        technical.invariants.id:
+          - "INV-DOCTOR-SKILL-SKEW-DETECTION"
+      body:
+        contains:
+          - "CMP-AGENT-ONBOARDING"
+          - "INV-DOCTOR-SKILL-SKEW-DETECTION"
+          - "npx skills"
+          - "doctor update checks"
+        not_contains:
+          - "CMP-PLUGIN-INSTALLER"
+          - "INV-PLUGIN-INSTALL-TRUTHFULNESS"
+          - ".aider.conf.yml"
+          - "plugin targets"
+  - operation: remove
+    target: INV-PLUGIN-INSTALL-TRUTHFULNESS
+    details: >-
+      Retire INV-PLUGIN-INSTALL-TRUTHFULNESS following deletion of installer.py,
+      skills_lock.py, and the eidos plugin CLI group; superseded by
+      INV-DOCTOR-SKILL-SKEW-DETECTION and INV-PLUGIN-MANAGED-BLOCK-SAFETY.
+  - operation: add
+    target: INV-DOCTOR-SKILL-SKEW-DETECTION
+    details: >-
+      Add INV-DOCTOR-SKILL-SKEW-DETECTION to CAP-AGENT-ADAPTER enforcing generic
+      contained skill discovery (.agents/skills/eidos/SKILL.md prioritized ahead of
+      sorted top-level .<client>/skills/eidos/SKILL.md excluding .git/.venv/.cache),
+      deterministic skew precedence (not_installed -> invalid -> cli_too_old -> outdated
+      -> newer -> up_to_date), exact eidos doctor exit semantics (blocking exit 1 on
+      outdated/cli_too_old/invalid; non-blocking exit 0 on up_to_date/newer/not_installed),
+      clean JSON payloads (expected_version, installed_version, min_cli_version,
+      cli_version, skill_path, status, status_text), and actionable npx skills /
+      uvx npx-skills / uv tool upgrade guidance without hardcoded multi-harness adapter maps.
+    expect:
+      frontmatter:
+        rule: "uvx npx-skills"
+        test_binding: "tests/test_plugin.py::test_doctor_and_plugin_version_detect_bidirectional_skill_skew"
+  - operation: modify
+    target: INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING
+    details: >-
+      Re-scope INV-PLUGIN-INSTALLER-AND-SEMVER-HARDENING on CAP-AGENT-ADAPTER to
+      CMP-AGENT-ONBOARDING managed-block safety (malformed CLAUDE.md/AGENTS.md blocks,
+      fenced @AGENTS.md masking, eidos init projection) and PEP 440 _to_comparable_semver
+      ordering, removing retired .aider.conf.yml and external skills installer clauses.
+    expect:
+      frontmatter:
+        rule: "CMP-AGENT-ONBOARDING"
+        test_binding: "tests/test_bug_hunt_wave1_spec_lifecycle.py::test_inv_plugin_installer_and_semver_hardening"
+  - operation: modify
+    target: INV-PLUGIN-MANAGED-BLOCK-SAFETY
+    details: >-
+      Update INV-PLUGIN-MANAGED-BLOCK-SAFETY trigger wording from plugin install/update
+      to eidos init and AGENTS.md refresh while preserving identical byte-for-byte safety
+      guarantees and test binding.
+    expect:
+      frontmatter:
+        rule: "eidos init"
+        test_binding: "tests/test_plugin.py::test_managed_block_preserves_user_content"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-SIZE-CEILING
+    details: >-
+      Point INV-PLUGIN-SKILL-SIZE-CEILING at canonical skills/eidos/ and target-free
+      assets/onboarding/agents-md.md (rendered with monorepo sub-projects)
+      while retaining every per-file word ceiling (SKILL.md <= 2050, description <= 400
+      chars, setup <= 650, spec <= 2250, plan <= 1650, ops <= 850, memory <= 450,
+      template <= 250 / <= 320 rendered).
+    expect:
+      frontmatter:
+        rule: "assets/onboarding/agents-md.md"
+        test_binding: "tests/test_plugin.py::test_bundled_skill_size_ceilings"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-CLI-PARITY
+    details: >-
+      Anchor INV-PLUGIN-SKILL-CLI-PARITY to canonical skills/eidos/ and
+      assets/onboarding/agents-md.md so removed eidos plugin invocations are rejected by CI.
+    expect:
+      frontmatter:
+        rule: "assets/onboarding/agents-md.md"
+        test_binding: "tests/test_plugin.py::test_bundled_skill_cli_parity"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-DELTA-RECONCILIATION
+    details: >-
+      Anchor INV-PLUGIN-SKILL-DELTA-RECONCILIATION to canonical skills/eidos/SKILL.md
+      and skills/eidos/references/plan.md.
+    expect:
+      frontmatter:
+        rule: "skills/eidos/SKILL.md"
+        test_binding: "tests/test_plugin.py::test_eidos_plan_skill_blast_radius_reconciliation_rules"
+  - operation: modify
+    target: INV-CONTEXT-AND-HOOK-CONFIG-OVERRIDES
+    details: >-
+      Replace retired plugin.targets / plugin.updates_check clauses with
+      doctor.updates_check in INV-CONTEXT-AND-HOOK-CONFIG-OVERRIDES while retaining
+      all context/memory/lifecycle/doctor/portal overrides.
+    expect:
+      frontmatter:
+        rule: "doctor.updates_check"
+        test_binding: "tests/test_config.py::test_context_memory_hook_plugin_and_portal_config_overrides"
+  - operation: modify
+    target: INV-DOCTOR-ONBOARDING-INTEGRITY
+    details: >-
+      Update INV-DOCTOR-ONBOARDING-INTEGRITY to reflect generic eidos/SKILL.md or
+      skills-lock.json onboarding detection and 'eidos init --force' restoration hints
+      for missing/wiped AGENTS.md blocks (preserving separate malformed-marker diagnostics).
+    expect:
+      frontmatter:
+        rule: "eidos init --force"
+        test_binding: "tests/test_plugin.py::test_doctor_detects_wiped_agents_md"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: >-
+      Bump CAP-LIVING-SPEC-ENGINE 1.32.0 -> 1.33.0 to update INV-ENGINE-GENERICITY,
+      INV-CONTRACT-PROTOCOL-SCHEMA-SYNC, and INV-BOUNDARY-PARSER-PROPERTY-FUZZING
+      for canonical skills/eidos/ and removal of installer.py's Aider YAML helpers.
+    expect:
+      frontmatter:
+        version: "1.33.0"
+  - operation: modify
+    target: INV-ENGINE-GENERICITY
+    details: >-
+      Update INV-ENGINE-GENERICITY skill path from deleted assets/plugin_reference/skills/
+      to canonical skills/eidos/.
+    expect:
+      frontmatter:
+        rule: "skills/eidos/"
+        test_binding: "tests/test_scaffolder.py::test_engine_genericity_zero_self_references"
+  - operation: modify
+    target: INV-CONTRACT-PROTOCOL-SCHEMA-SYNC
+    details: >-
+      Update INV-CONTRACT-PROTOCOL-SCHEMA-SYNC skill reference path from deleted
+      assets/plugin_reference/skills/eidos/references/spec.md to skills/eidos/references/spec.md.
+    expect:
+      frontmatter:
+        rule: "ContractParityValidator, skills/eidos/references/spec.md"
+        test_binding: "tests/test_validator.py::test_contract_protocol_schema_and_grpc_proto_parity"
+  - operation: modify
+    target: INV-BOUNDARY-PARSER-PROPERTY-FUZZING
+    details: >-
+      Drop the retired _scan_yaml_flow_sequence / _split_yaml_flow_items Aider YAML
+      clause from INV-BOUNDARY-PARSER-PROPERTY-FUZZING while retaining Hypothesis
+      containment, Mermaid sanitization, path normalization, and glob fuzzing.
+    expect:
+      frontmatter:
+        rule: "FutureWarning-free equivalence."
+        test_binding: "tests/test_boundary_property_fuzz.py::test_inv_boundary_parser_property_fuzzing"
+  - operation: modify
+    target: CAP-SPEC-DELTA-MUTATIONS
+    details: >-
+      Bump CAP-SPEC-DELTA-MUTATIONS 2.6.0 -> 2.7.0 to re-scope
+      INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP after removing skills-lock.json
+      writers and .aider.conf.yml editing.
+    expect:
+      frontmatter:
+        version: "2.7.0"
+  - operation: modify
+    target: INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP
+    details: >-
+      Re-scope INV-LIFECYCLE-PLUGIN-ATOMIC-AND-ARCHIVE-DEDUP to symlink rejection,
+      permission-preserving atomic writes across AGENTS.md/CLAUDE.md and eidos/eidos.yaml,
+      Git worktree/HEAD helpers in CNT-EIDOS-CORE, ambiguous SpecDelta prefix auditing,
+      and SKILL.md frontmatter parsing via SpecParser (dropping retired skills-lock.json
+      write/remove and .aider.conf.yml clauses).
+    expect:
+      frontmatter:
+        rule: "atomic writes to AGENTS.md/CLAUDE.md and eidos/eidos.yaml"
+        test_binding: "tests/test_dedup_wave1_core_plugin.py::test_inv_lifecycle_plugin_atomic_and_archive_dedup"
+  - operation: modify
+    target: ARCH-EIDOS
+    details: >-
+      Update C4 Level 3 component listing for CNT-EIDOS-PLUGIN in
+      eidos/architecture/system-architecture.adoc to CMP-AGENT-ONBOARDING (removing
+      CMP-PLUGIN-INSTALLER and CMP-PLUGIN-VALIDATOR).
+    expect:
+      body:
+        contains:
+          - "CMP-AGENT-ONBOARDING"
+        not_contains:
+          - "CMP-PLUGIN-INSTALLER"
+          - "CMP-PLUGIN-VALIDATOR"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: >-
+      Update docs/guides/agent-plugin.md and docs/guides/cli.md summaries in
+      eidos/architecture/components/docs-user-guides.adoc for npx skills /
+      uvx npx-skills installation, doctor.updates_check, eidos init --agents-md,
+      eidos doctor skew reporting, and removal of eidos plugin.
+    expect:
+      body:
+        contains:
+          - "npx skills"
+          - "uvx npx-skills"
+          - "doctor.updates_check"
+        not_contains:
+          - "24 natively supported coding assistants"
+          - "plugin install"
+          - "eidos plugin"
+          - "plugin.updates_check"
+  - operation: modify
+    target: CMP-DOCS-CORE-CONCEPTS
+    details: >-
+      Update docs/concepts/how-eidos-works.md summary in
+      eidos/architecture/components/docs-core-concepts.adoc to remove the retired
+      24-native-target Python projection claim.
+    expect:
+      body:
+        contains:
+          - "npx skills"
+        not_contains:
+          - "24 native targets"
+tombstone:
+  search_tokens:
+    - "CMP-PLUGIN-INSTALLER"
+    - "CMP-PLUGIN-VALIDATOR"
+    - "CMP-CLI-PLUGIN-COMMANDS"
+    - "INV-PLUGIN-INSTALL-TRUTHFULNESS"
+    - "PluginInstallTarget"
+    - "NATIVE_CUSTOM_SKILLS_DIRS"
+    - "CONCRETE_PLUGIN_TARGETS"
+    - "PluginConfig"
+    - "plugin.updates_check"
+    - "eidos plugin install"
+    - "eidos plugin validate"
+    - "eidos plugin version"
+    - "assets/plugin_reference"
+    - "get_plugin_reference_dir"
+  allowed_reasons:
+    - path: "eidos/deltas/"
+      reason: "Historical SpecDelta records documenting prior plugin installer, validator, asset, and CLI evolution."
+    - path: "eidos/memory/"
+      reason: "Historical or archived team operational memories."
+    - path: "eidos/architecture/containers/plugin.adoc"
+      pattern: "PluginInstallTarget|eidos plugin install|assets/plugin_reference"
+      reason: "Historical superseded decisions: entries preserved in CNT-EIDOS-PLUGIN frontmatter."
+    - path: "eidos/architecture/containers/core.adoc"
+      pattern: "eidos plugin"
+      reason: "Historical DEC-CORE-REPO-CONFIG-YAML-BOUNDARY decision record preserved in CNT-EIDOS-CORE frontmatter."
+    - path: "CHANGELOG.md"
+      reason: "Generated release history referencing historical SpecDeltas and commits."
+    - path: "docs/changelog.md"
+      reason: "Generated documentation changelog referencing historical SpecDeltas."
+---
+= SpecDelta: Remove Built-In Plugin CLI, Installer & Validator in Favor of npx skills and Doctor Skew Diagnostics
+:toc: left
+
+== Problem Statement
+Maintaining a full Python re-implementation of `vercel-labs/skills`, a runtime skill package validator, and a dedicated `eidos plugin` CLI command group (`src/eidos/plugin/installer.py` at 1,740 LOC, `src/eidos/plugin/skills_lock.py` at 363 LOC, `src/eidos/plugin/validator.py` at 307 LOC, `src/eidos/cli/plugin_commands.py` at 447 LOC, the obsolete `plugins/eidos` symlink, and legacy `assets/plugin_reference/` copies inside the Python wheel) creates continuous client-layout churn across 24 coding harnesses, duplicates `npx skills add mchawa/eidos` / `uvx npx-skills add mchawa/eidos`, expands the symlink/junction/lockfile security surface, and leaves redundant runtime CLI, asset, and config surfaces once `eidos doctor` owns bidirectional skill skew diagnostics and `eidos init` owns root `AGENTS.md` projection.
+
+Bundling PyPI's `npx-skills` package as a required dependency in `pyproject.toml` was evaluated and rejected: its wheels weigh 28.8-43.4 MiB (embedding a full Node.js runtime ~10x larger than `eidos-ai`), ship no `sdist` or `musllinux`/Alpine wheels, lag upstream npm `skills` by months (`1.5.20` vs. `1.10.1`), and lack PyPI author/project provenance metadata.
+
+**Zero Backward Compatibility Policy**: This SpecDelta intentionally makes a clean break with **no backward-compatibility shims** — no `eidos plugin` CLI command group, no `plugin:` config section (`additionalProperties: false` fails closed; PyPI update checks move to `doctor.updates_check` / `DoctorConfig`), no `plugins/` symlink directory, no `assets/plugin_reference/` directory or `get_plugin_reference_dir()` alias (replaced by flattened `assets/onboarding/` + `get_onboarding_assets_dir()`), no legacy JSON fields (`bundled_version`, `skipped_files`, `installed_targets`, `configured_targets`, `missing_configured_targets`), no `targets=...` marker preservation, no Python re-export shims for deleted `installer.py`/`skills_lock.py`/`validator.py`/`plugin_commands.py` symbols, and no `.aider.conf.yml` / `.eidos-manifest.json` migration.
+
+== Proposed Specification Changes
+1. **Replace `CMP-PLUGIN-INSTALLER` & `CMP-PLUGIN-VALIDATOR` with Focused `CMP-AGENT-ONBOARDING` (`CNT-EIDOS-PLUGIN`)**:
+   * Delete `src/eidos/plugin/installer.py`, `src/eidos/plugin/skills_lock.py`, `src/eidos/plugin/validator.py`, `eidos/architecture/components/plugin-installer.adoc`, `eidos/architecture/components/plugin-validator.adoc`, `plugins/eidos`, and `assets/plugin_reference/`, flattening wheel onboarding assets into `assets/onboarding/VERSION` and `assets/onboarding/agents-md.md` (resolved via `get_onboarding_assets_dir()` in `src/eidos/core/workspace/assets.py`, updating `assets/` exclusion tuples in `project_git.py` and `project_paths.py` while keeping `.agents/plugins/`, `.claude/plugins/`, and `.cursor/plugins/` checks intact, and removing `"/plugins"` from `pyproject.toml` sdist excludes).
+   * Introduce `CMP-AGENT-ONBOARDING` (`src/eidos/plugin/agents_md.py` `< 350` LOC, `src/eidos/plugin/managed_block.py`, and slimmed `src/eidos/plugin/version.py` `< 600` LOC) as the sole runtime component under `CNT-EIDOS-PLUGIN`.
+   * Keep `assets/onboarding/agents-md.md` (and root `AGENTS.md`) clean of skill installation commands, while consistently presenting both Node (`npx skills ...`) and Python (`uvx npx-skills ...`) skill install/update options everywhere else (`eidos init`, `eidos info`, `eidos doctor`, `version.py`, `skills/eidos/`, `.agents/skills/eidos/`, `README.md`, `docs/`).
+   * Generic contained skill discovery (`find_installed_eidos_skill`, with `resolve_git_root=False` for isolated sub-project/snapshot checks) checks `.agents/skills/eidos/SKILL.md` **first** (preventing alphabetical shadowing by `.agent`), then sorted top-level `.<client>/skills/eidos/SKILL.md` excluding `.git`, `.venv`, and `.cache`, rejecting symlinked workspace roots, symlinked parent dirs, escaping targets, `ELOOP`, and symlinked `SKILL.md` leaves. Multi-segment XDG paths (e.g. `.config/agents/skills/`) are explicitly out of scope.
+   * Record `DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS` on `CNT-EIDOS-PLUGIN` and bump `assets/onboarding/VERSION` and `skills/eidos/SKILL.md` `metadata.version` to `4.0.0` (with `metadata.min_cli_version: "0.41.0"`).
+   * Enforce `skills/eidos/` `agentskills.io` conformance validation (frontmatter, naming parity, 1-level `references/`, strict SemVer 2.0.0 strings on `metadata.version` and `metadata.min_cli_version` rejecting floats/nulls, publisher `VERSION` parity, and symlink refusal) directly inside `tests/test_plugin.py` and the CI `validate` job.
+2. **Bidirectional Skill-to-CLI Version Skew Diagnostics (`INV-DOCTOR-SKILL-SKEW-DETECTION`, `CMP-CLI-DOCTOR-COMMANDS`)**:
+   * `check_plugin_version_status` evaluates skew in strict precedence order using `_to_comparable_semver` for PEP 440 pre-release/dev ordering against `metadata.min_cli_version`:
+     ** `not_installed`: `skill_path is None` -> **non-blocking** (`ok: true`, exit `0`), advises `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`.
+     ** `invalid`: `skill_path` exists AND (`metadata.version` is missing or not a strict SemVer 2.0.0 string, OR `metadata.min_cli_version` is present and not a strict SemVer 2.0.0 string including `null`) -> **blocking** (`ok: false`, `healthy: false`, exit `1` in `eidos doctor`).
+     ** `cli_too_old`: `metadata.min_cli_version` is present AND `cli_version < min_cli_version` -> **blocking** (`ok: false`, `healthy: false`, exit `1` in `eidos doctor`), advises `uv tool upgrade eidos-ai`.
+     ** `outdated`: `installed_version < expected_version` -> **blocking** (`ok: false`, `healthy: false`, exit `1` in `eidos doctor`), advises `npx skills update` / `uvx npx-skills update` (or `npx skills add mchawa/eidos` / `uvx npx-skills add mchawa/eidos`).
+     ** `newer`: `installed_version > expected_version` (skill ahead of CLI without violating `min_cli_version`) -> **non-blocking** warning (`ok: true`, `healthy: true`, exit `0`), advises `uv tool upgrade eidos-ai`.
+     ** `up_to_date`: `installed_version == expected_version` and CLI satisfies `min_cli_version` -> **non-blocking** (`ok: true`, exit `0`).
+   * Clean JSON schema on `checks.agent_plugin`: `{expected_version, installed_version, min_cli_version, cli_version, skill_path, status, status_text}` (zero legacy keys).
+3. **Slimmed CLI Contract (`CTR-EIDOS-CLI` `4.0.0`), `eidos init` Onboarding & Config/VCS Alignment**:
+   * Remove `src/eidos/cli/plugin_commands.py`, `eidos/architecture/components/cli-plugin-commands.adoc`, and the `plugin` command group / sixth help panel from `src/eidos/cli/main.py` (`CTR-EIDOS-CLI` `4.0.0`, 5 functional panels).
+   * Add `--agents-md/--no-agents-md` (default `--agents-md`) to `eidos init` (`CMP-CLI-INIT-COMMAND`, `INV-CLI-INIT-COMMAND-IDEMPOTENCY`) to create/refresh target-free root `AGENTS.md` (with monorepo sub-project paths) and conditional `CLAUDE.md` `@AGENTS.md` import strictly when `(plugin_root / "CLAUDE.md").exists()` or `(plugin_root / ".claude").is_dir()`, catching read-only `AGENTS.md` `OSError` cleanly via `fail_cli`, never overwriting `BlockStatus.MALFORMED` even under `--force`, and printing `npx skills add mchawa/eidos` and `uvx npx-skills add mchawa/eidos` as next steps.
+   * Update `src/eidos/plugin/managed_block.py` marker footer to ``managed by `eidos init` `` and hand-edit detail messages to `re-run 'eidos init --force' to overwrite` (dropping legacy `targets=` preservation cleanly while retaining `remove_managed_block` unit test coverage for `> 90.0%` statement coverage).
+   * Replace the `plugin:` config section (`PluginConfig`, `CONCRETE_PLUGIN_TARGETS`, `plugin.targets`, `$defs.plugin_target`, `plugin.updates_check`) with `doctor.updates_check` (`DoctorConfig`) across `src/eidos/core/workspace/config.py`, `assets/schemas/config/eidos-config.v1.schema.yaml`, `eidos/eidos.yaml`, and `src/eidos/cli/doctor_commands.py`, rewiring `EIDOS_NO_UPDATE_CHECK` / `EIDOS_FORCE_UPDATE_CHECK` with zero backward compatibility for `plugin:`.
+   * Update `src/eidos/vcs/diff.py` (`CMP-GIT-DIFF-INSPECTOR`), `src/eidos/vcs/snapshot.py` (`CMP-DRIFT-DETECTOR`, remaining strictly `< 1,200` LOC), and `CNT-EIDOS-VCS` to use generic top-level dot-dir `.*/skills/**/SKILL.md` onboarding detection (excluding `.git`/`.venv`/`.cache`, never classifying non-dot `skills/eidos/SKILL.md` as `onboarding_files`, calling `has_installed_eidos_skill(eval_root, resolve_git_root=False)`, keeping `ob_parts[2] == "eidos"` in `snapshot.py`, and dropping `.aider.conf.yml`).
+4. **Quality, Coverage & Packaging Guardrails**:
+   * Preserve `POL-STATEMENT-TEST-COVERAGE` (`> 90.0%` per-file statement coverage and `>= 90.0%` diff-line coverage), `< 1,200` LOC on all newly added modules and `INV-DECOMPOSED-CORE-PIPELINE-FACADES` modules (including `snapshot.py`), `INV-SAFE-FS-ATOMIC-WRITE-GUARDRAIL` (keeping `safe_rmtree` untouched), and all `INV-PLUGIN-SKILL-SIZE-CEILING` word ceilings (`skills/eidos/SKILL.md <= 2,050`, `assets/onboarding/agents-md.md <= 250` template / `<= 320` rendered).
+
+== Implementation Plan
+1. **Extract `CMP-AGENT-ONBOARDING`, Flatten `assets/onboarding/` & Delete Legacy Installer, Validator & Obsolete Directories**:
+   * Create `src/eidos/plugin/agents_md.py` (`< 350` LOC) loading `assets/onboarding/agents-md.md` via `get_onboarding_assets_dir()`, with `resolve_plugin_root`, `discover_monorepo_subproject_eidos_paths`, `render_agents_md_block`, `project_agents_md_block`, `project_claude_import_block`, and `refresh_agents_md_subprojects`.
+   * Update `src/eidos/plugin/managed_block.py` (`CMP-AGENT-ONBOARDING`) marker attribution to ``managed by `eidos init` `` and omit `targets=...` emission cleanly.
+   * Refactor `src/eidos/plugin/version.py` (`< 600` LOC) to read `assets/onboarding/VERSION` and implement `find_installed_eidos_skill(..., resolve_git_root=True)`, `has_installed_eidos_skill(..., resolve_git_root=True)`, read-only `has_eidos_skills_lock_entry`, and strict-precedence bidirectional skew + PEP 440-comparable `metadata.min_cli_version` diagnostics in `check_plugin_version_status` showing both `npx skills` and `uvx npx-skills` commands.
+   * Update `src/eidos/core/workspace/assets.py` (`CMP-ASSET-LOCATOR`) to probe `onboarding/` in `get_assets_root()` and replace `get_plugin_reference_dir()` with `get_onboarding_assets_dir()`; update `"plugin_reference"` -> `"onboarding"` in `assets/` exclusion tuples in `src/eidos/core/workspace/project_git.py` and `src/eidos/core/workspace/project_paths.py` (body-only; keeping `.agents/plugins/`, `.claude/plugins/`, and `.cursor/plugins/` checks intact).
+   * Delete `src/eidos/plugin/installer.py`, `src/eidos/plugin/skills_lock.py`, `src/eidos/plugin/validator.py`, `plugins/eidos`, and `assets/plugin_reference/`; remove `"/plugins"` from `pyproject.toml`; slim `src/eidos/plugin/__init__.py`; populate `assets/onboarding/VERSION` (`4.0.0`) and `assets/onboarding/agents-md.md` (free of skill install commands, `<= 250` words).
+2. **Remove `eidos plugin` CLI, Migrate Config to `doctor.updates_check` & Update VCS**:
+   * Delete `src/eidos/cli/plugin_commands.py` and unregister `plugin` + `_PANEL_PLUGINS` from `src/eidos/cli/main.py` (`CMP-CLI-APP`).
+   * Update `src/eidos/cli/init_command.py` (`CMP-CLI-INIT-COMMAND`) for `--agents-md/--no-agents-md` root `AGENTS.md` / conditional `CLAUDE.md` projection and Node + Python skill next-step output.
+   * Update `src/eidos/cli/doctor_commands.py` (`CMP-CLI-DOCTOR-COMMANDS`) to consume `repo_cfg.doctor.updates_check`, report blocking vs. non-blocking bidirectional skill skew, and show both `npx skills` and `uvx npx-skills` guidance.
+   * Replace `PluginConfig` / `plugin:` with `DoctorConfig` / `doctor.updates_check` across `src/eidos/core/workspace/config.py` (`CMP-REPO-CONFIG`), `assets/schemas/config/eidos-config.v1.schema.yaml`, and `eidos/eidos.yaml`.
+   * Update `src/eidos/vcs/diff.py` (`CMP-GIT-DIFF-INSPECTOR`) and `src/eidos/vcs/snapshot.py` (`CMP-DRIFT-DETECTOR`, `< 1,200` LOC) for generic top-level dot-dir skill detection and `resolve_git_root=False` onboarding isolation.
+3. **Update Canonical Skill, Docs, Team Memories, CI & Living Specs**:
+   * Update `skills/eidos/SKILL.md` (`metadata.version: "4.0.0"`, `metadata.min_cli_version: "0.41.0"`), `skills/eidos/references/setup.md`, mirror into `.agents/skills/eidos/`, and refresh root `AGENTS.md`.
+   * Update `README.md`, `docs/index.md`, `docs/contributing.md`, `docs/guides/agent-plugin.md`, `docs/guides/cli.md`, `docs/concepts/how-eidos-works.md`, and `.github/workflows/ci.yml` (replacing `eidos plugin validate` with a fast targeted `pytest` skill conformance check in the `validate` job).
+   * Update team memories `MEM-RUN-EIDOS-PLUGIN-UPDATE-AFTER-6E84` and `MEM-ABSOLUTIZE-RELATIVE-PATHS-BEFORE-OS-6641` via `eidos memory update`.
+   * Apply all declared living-spec mutations across `eidos/` (deleting `plugin-installer.adoc`, `plugin-validator.adoc`, and `cli-plugin-commands.adoc`; creating `agent-onboarding.adoc`; updating all modified specs).
+4. **Update Test Suites, CLI Snapshot, Wheel Smoke E2E & Verify All Gates**:
+   * Move `skills/eidos/` `agentskills.io` conformance checks directly into `tests/test_plugin.py`, regenerate `tests/fixtures/cli_command_tree.json`, update `tests/smoke_wheel_e2e.py`, `tests/test_config.py`, `tests/test_validator.py`, `tests/test_memory.py`, `tests/test_monorepo_subprojects.py`, `tests/test_ci_plan.py`, `tests/test_cli_lazy_startup.py`, `tests/test_cli_hostile_workspace_matrix.py`, `tests/test_docs_sync.py`, `tests/ci_plan.py`, and all remaining affected test modules.
+   * Run `eidos delta verify DLT-2026-224 --json`, `eidos delta apply DLT-2026-224`, `eidos delta audit DLT-2026-224 --strict --json`, `eidos validate --fail-on-warnings`, `eidos doctor --json`, `eidos drift --uncommitted --json`, `ruff`, `ty check src/`, `prek`, `vitest`, wheel E2E smoke, full `pytest` (`> 90.0%` per-file & `>= 90.0%` diff-line coverage), and an adversarial `git diff` review.
