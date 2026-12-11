@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -93,18 +94,24 @@ def validate_contained_path(
             if res_b is not None:
                 stop_resolved.add(res_b)
 
+    has_dotdot = ".." in uncollapsed.parts
     at_boundary = False
-    if stop_raw or stop_resolved:
+    if not has_dotdot and (stop_raw or stop_resolved):
         if raw_p in stop_raw or uncollapsed in stop_raw or norm_path in stop_raw:
             at_boundary = True
         else:
             res_p = _safe_resolve_or_none(uncollapsed)
-            if res_p is not None and res_p in stop_resolved:
+            if (
+                res_p is not None
+                and res_p in stop_resolved
+                and not any(norm_path != sr and norm_path.is_relative_to(sr) for sr in stop_raw)
+            ):
                 at_boundary = True
 
     if not at_boundary:
+        ambient_stops = _ambient_stop_ancestors() if (not stop_raw and not stop_resolved) else set()
         # 1. Check uncollapsed lexical segments when path contains '..' so sub/symlink/../file cannot hide a symlink.
-        if ".." in uncollapsed.parts:
+        if has_dotdot:
             bound_ancestors: set[Path] = set()
             for b_path in stop_raw:
                 bound_ancestors.update(b_path.parents)
@@ -122,7 +129,10 @@ def validate_contained_path(
                     if part in ("", "."):
                         continue
                     scan_cur = scan_cur / part
-                    if scan_cur in stop_raw or (_safe_resolve_or_none(scan_cur) in stop_resolved):
+                    is_strictly_inside_stop = any(scan_cur != sr and scan_cur.is_relative_to(sr) for sr in stop_raw)
+                    if scan_cur in stop_raw or (
+                        not is_strictly_inside_stop and (_safe_resolve_or_none(scan_cur) in stop_resolved)
+                    ):
                         bound_prefix_idx = idx
                         cur = scan_cur
             for idx in range(bound_prefix_idx + 1, len(uncollapsed.parts)):
@@ -135,7 +145,7 @@ def validate_contained_path(
                 cur = cur / part
                 if cur in bound_ancestors or cur in stop_raw:
                     continue
-                if not stop_raw and not stop_resolved and _is_root_mount_exemption(cur):
+                if not stop_raw and not stop_resolved and (cur in ambient_stops or _is_root_mount_exemption(cur)):
                     continue
                 is_sym = False
                 with contextlib.suppress(OSError):
@@ -145,9 +155,9 @@ def validate_contained_path(
                         f"Parent directory '{cur}' of '{path}' is a symlink; refusing to operate through symlink."
                     )
 
-        # 2. Walk normalized parents up to explicit stop bounds (or OS root-mount exemptions).
+        # 2. Walk normalized parents up to explicit stop bounds (or ambient/OS root-mount exemptions).
         for parent in norm_path.parents:
-            if not stop_raw and not stop_resolved and _is_root_mount_exemption(parent):
+            if not stop_raw and not stop_resolved and (parent in ambient_stops or _is_root_mount_exemption(parent)):
                 break
             is_sym = False
             with contextlib.suppress(OSError):
@@ -159,9 +169,10 @@ def validate_contained_path(
             if stop_raw or stop_resolved:
                 if parent in stop_raw:
                     break
-                res_parent = _safe_resolve_or_none(parent)
-                if res_parent is not None and res_parent in stop_resolved:
-                    break
+                if not any(parent != sr and parent.is_relative_to(sr) for sr in stop_raw):
+                    res_parent = _safe_resolve_or_none(parent)
+                    if res_parent is not None and res_parent in stop_resolved:
+                        break
 
     resolved_path = _safe_resolve_or_none(uncollapsed)
     if root is not None and require_contained:
@@ -190,8 +201,6 @@ def check_not_symlink(
 def _is_repo_named_eidos_path(path: Path) -> bool:
     """Return True when ``path`` is named ``eidos`` but is a repository root rather than a spec directory."""
     if path.name != "eidos":
-        return False
-    if _has_eidos_markers(path):
         return False
     return _safe_is_dir(path / "eidos") or (path / ".git").exists()
 
@@ -251,13 +260,18 @@ def find_repo_root(start_dir: Path | None = None) -> Path:
         cwd = cwd.parent
 
     for parent in (cwd, *cwd.parents):
-        if parent.name == "eidos" and _has_eidos_markers(parent) and not _is_inside_plugin_or_assets(parent):
-            return parent.parent
         eidos_cand = parent / "eidos"
         if eidos_cand.is_dir() and not _is_inside_plugin_or_assets(eidos_cand) and _has_eidos_markers(eidos_cand):
             return parent
         if (parent / ".git").exists():
             return parent
+        if (
+            parent.name == "eidos"
+            and _has_eidos_markers(parent)
+            and not _is_inside_plugin_or_assets(parent)
+            and not _is_repo_named_eidos_path(parent)
+        ):
+            return parent.parent
 
     if (
         not _has_symlink_loop(cwd)
@@ -473,6 +487,7 @@ def resolve_workspace_context(
     head_ref: str = "HEAD",
     base_ref: str | None = None,
     repo_config: EidosConfig | None = None,
+    config_errors: Sequence[str] | None = None,
     compute_nested_prefixes: bool = True,
 ) -> WorkspaceContext:
     """Construct a validated ``WorkspaceContext`` preserving unresolved paths for fail-closed symlink/containment checks."""
@@ -653,12 +668,15 @@ def resolve_workspace_context(
         cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=raw_eidos, repo_root=config_root)
     else:
         cfg = repo_config
-        cfg_cand = raw_eidos / CONFIG_FILENAME
-        cfg_errors = (
-            validate_config_file(cfg_cand, repo_root=config_root)
-            if (cfg_cand.exists() or cfg_cand.is_symlink() or _has_symlink_loop(cfg_cand))
-            else []
-        )
+        if config_errors is not None:
+            cfg_errors = list(config_errors)
+        else:
+            cfg_cand = raw_eidos / CONFIG_FILENAME
+            cfg_errors = (
+                validate_config_file(cfg_cand, repo_root=config_root)
+                if (cfg_cand.exists() or cfg_cand.is_symlink() or _has_symlink_loop(cfg_cand))
+                else []
+            )
 
     git_root = None if _has_symlink_loop(resolved_root) else find_git_root(resolved_root)
     eidos_rel_prefix = _compute_eidos_rel_prefix(raw_eidos, resolved_eidos, config_root, resolved_root)

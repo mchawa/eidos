@@ -18,11 +18,6 @@ function splitMermaidLineStatements(line: string): string[] {
     const ch = line[i];
     if (inQuote) {
       cur += ch;
-      if (ch === "\\" && i + 1 < line.length) {
-        cur += line[i + 1];
-        i += 1;
-        continue;
-      }
       if (ch === '"') {
         inQuote = false;
       }
@@ -32,7 +27,12 @@ function splitMermaidLineStatements(line: string): string[] {
       inQuote = true;
       cur += ch;
     } else if (ch === ";") {
-      if (/(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
+      const isHtmlEntity = /&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$/.test(cur);
+      const isMermaidNumEntity =
+        /#[0-9]+$/.test(cur) &&
+        !/^\s*(?:style|classDef|linkStyle)\b/i.test(cur) &&
+        !/(?:fill|stroke|color|background)\s*:\s*#[0-9]+$/i.test(cur);
+      if (isHtmlEntity || isMermaidNumEntity) {
         cur += ch;
       } else {
         parts.push(cur);
@@ -83,24 +83,71 @@ const MERMAID_KEYWORD_RE =
 
 const NODE_ID_PATTERN = "[A-Za-z_][A-Za-z0-9_-]*";
 
-// Matches directed Mermaid flowchart edges:
-//   A --> B, A -->|label| B, A -->|"label | with pipe"| B, A -- "label" --> B,
-//   A ==> B, A ==>|label| B, A -.-> B, A -. "label" .-> B, A -.->|label| B
-const DIRECTED_EDGE_RE = new RegExp(
-  `^(${NODE_ID_PATTERN})(?:\\s*(?:\\[[^\\]]*\\]|\\([^)]*\\)|\\{[^}]*\\}))?\\s*` +
-    `(?:` +
-    `--\\s*(?:"([^"]*)"|([^>-]+?))\\s*-->|` +
-    `==\\s*(?:"([^"]*)"|([^>=]+?))\\s*==>|` +
-    `-\\.\\s*(?:"([^"]*)"|([^>.]+?))\\s*\\.->|` +
-    `(?:-->|==>|-.->)(?:\\s*\\|\\s*(?:"([^"]*)"|([^|]*))\\s*\\|)?` +
-    `)\\s*` +
-    `(${NODE_ID_PATTERN})(?:\\s*(?:\\[[^\\]]*\\]|\\([^)]*\\)|\\{[^}]*\\}))?`
-);
+const NODE_ID_RE = new RegExp(`^(${NODE_ID_PATTERN})`);
+const CLASS_SUFFIX_RE = new RegExp(`^:::${NODE_ID_PATTERN}`);
 
-const STANDALONE_NODE_RE = new RegExp(`^(${NODE_ID_PATTERN})\\s*(?:\\[|\\(|\\{)`);
+// Matches a directed Mermaid flowchart edge operator starting at index 0:
+//   --> , -->|label| , -->|"label | with pipe"| , -- "label" --> , -- label --> ,
+//   ==> , ==>|label| , == "label" ==> , -.-> , -.->|label| , -. "label" .->
+const EDGE_OP_RE =
+  /^(?:--\s*(?:"([^"]*)"|([^>-]+?))\s*-->|==\s*(?:"([^"]*)"|([^>=]+?))\s*==>|-\.\s*(?:"([^"]*)"|([^>.]+?))\s*\.->|(?:-->|==>|-.->)(?:\s*\|\s*(?:"([^"]*)"|([^|]*))\s*\|)?)/;
+
+function consumeNodeToken(
+  stmt: string,
+  startPos: number
+): { id: string; hasShape: boolean; nextPos: number } | null {
+  let pos = startPos;
+  while (pos < stmt.length && /\s/.test(stmt[pos])) pos += 1;
+  const idMatch = NODE_ID_RE.exec(stmt.slice(pos));
+  if (!idMatch) return null;
+  const id = idMatch[1];
+  pos += id.length;
+
+  let afterWs = pos;
+  while (afterWs < stmt.length && /\s/.test(stmt[afterWs])) afterWs += 1;
+
+  let hasShape = false;
+  const openCh = stmt[afterWs];
+  if (openCh === "[" || openCh === "(" || openCh === "{") {
+    const closeMap: Record<string, string> = { "[": "]", "(": ")", "{": "}" };
+    const stack: string[] = [closeMap[openCh]];
+    let i = afterWs + 1;
+    let inQuote = false;
+    while (i < stmt.length && stack.length > 0) {
+      const ch = stmt[i];
+      if (inQuote) {
+        if (ch === '"') inQuote = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = true;
+      } else if (ch === "[" || ch === "(" || ch === "{") {
+        // Only push nested opening delimiters immediately after an opener (e.g. `[[`, `([`, `((`, `{{`, `[(`)
+        if (i === afterWs + 1 || stmt[i - 1] === "[" || stmt[i - 1] === "(" || stmt[i - 1] === "{") {
+          stack.push(closeMap[ch]);
+        }
+      } else if (ch === stack[stack.length - 1]) {
+        stack.pop();
+      }
+      i += 1;
+    }
+    if (stack.length === 0) {
+      hasShape = true;
+      pos = i;
+    }
+  }
+
+  const clsMatch = CLASS_SUFFIX_RE.exec(stmt.slice(pos));
+  if (clsMatch) {
+    pos += clsMatch[0].length;
+  }
+
+  return { id, hasShape, nextPos: pos };
+}
 
 /**
- * Parse directed Mermaid flowchart edges (`-->`, `==>`, `-.->`) and declared node IDs from source.
+ * Parse directed Mermaid flowchart edges (`-->`, `==>`, `-.->`, including chained edges) and declared node IDs from source.
  */
 export function parseMermaidEdges(source: string): ParsedMermaidDiagram {
   const edges: ParsedMermaidEdge[] = [];
@@ -111,38 +158,48 @@ export function parseMermaidEdges(source: string): ParsedMermaidDiagram {
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("%%")) continue;
-    if (MERMAID_KEYWORD_RE.test(trimmed)) continue;
 
-    // Support semicolon-separated statements on a single line (quote- and entity-aware)
+    // Support semicolon-separated statements on a single line (quote- and entity-aware) BEFORE keyword skipping
     const statements = splitMermaidLineStatements(trimmed)
       .map((s) => s.trim())
       .filter(Boolean);
     for (const stmt of statements) {
       if (MERMAID_KEYWORD_RE.test(stmt)) continue;
 
-      const edgeMatch = DIRECTED_EDGE_RE.exec(stmt);
-      if (edgeMatch) {
-        const src = edgeMatch[1];
-        const dst = edgeMatch[10];
+      const first = consumeNodeToken(stmt, 0);
+      if (!first) continue;
+
+      let prevId = first.id;
+      let pos = first.nextPos;
+      let foundEdge = false;
+
+      while (pos < stmt.length) {
+        while (pos < stmt.length && /\s/.test(stmt[pos])) pos += 1;
+        const opMatch = EDGE_OP_RE.exec(stmt.slice(pos));
+        if (!opMatch) break;
+        pos += opMatch[0].length;
+        const nextNode = consumeNodeToken(stmt, pos);
+        if (!nextNode) break;
         const rawLabel =
-          edgeMatch[2] ??
-          edgeMatch[3] ??
-          edgeMatch[4] ??
-          edgeMatch[5] ??
-          edgeMatch[6] ??
-          edgeMatch[7] ??
-          edgeMatch[8] ??
-          edgeMatch[9];
+          opMatch[1] ??
+          opMatch[2] ??
+          opMatch[3] ??
+          opMatch[4] ??
+          opMatch[5] ??
+          opMatch[6] ??
+          opMatch[7] ??
+          opMatch[8];
         const label = rawLabel ? rawLabel.trim().replace(/^"(.*)"$/, "$1") : undefined;
-        nodeIds.add(src);
-        nodeIds.add(dst);
-        edges.push({ source: src, target: dst, ...(label ? { label } : {}) });
-        continue;
+        nodeIds.add(prevId);
+        nodeIds.add(nextNode.id);
+        edges.push({ source: prevId, target: nextNode.id, ...(label ? { label } : {}) });
+        prevId = nextNode.id;
+        pos = nextNode.nextPos;
+        foundEdge = true;
       }
 
-      const nodeMatch = STANDALONE_NODE_RE.exec(stmt);
-      if (nodeMatch) {
-        nodeIds.add(nodeMatch[1]);
+      if (!foundEdge && first.hasShape) {
+        nodeIds.add(first.id);
       }
     }
   }
@@ -216,9 +273,9 @@ export function matchSvgEdgeEndpoints(
     }
   }
 
-  // 2. Mermaid v12 `data-id` / `id`: `L_<src>_<dst>_<n>`, `L-<src>-<dst>-<n>`, or `<uniqueId>-L_<src>_<dst>_<n>`
+  // 2. Mermaid v12 `data-id` / `id`: `L_<src>_<dst>_<n>`, `L-<src>-<dst>-<n>`, or `<uniqueId>-L[_-]<src>[_-]<dst>[_-]<n>`
   const rawId = (edgeEl.getAttribute("data-id") || edgeEl.getAttribute("id") || "").trim();
-  const bodyMatch = /^(L[_-])(.+)[_-]\d+$/.exec(rawId) || /^.+-(L_)(.+)[_-]\d+$/.exec(rawId);
+  const bodyMatch = /^(L[_-])(.+)[_-]\d+$/.exec(rawId) || /^.+-(L[_-])(.+)[_-]\d+$/.exec(rawId);
   if (bodyMatch) {
     const sep = bodyMatch[1] === "L_" ? "_" : "-";
     const body = bodyMatch[2];

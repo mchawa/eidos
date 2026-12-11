@@ -13,6 +13,7 @@ from eidos.cli._shared import (
     echo_json,
     fail_cli,
     load_cli_repo_config,
+    reject_symlinked_cli_eidos_dir,
     require_cli_eidos_dir,
     resolve_cli_repo_root,
     resolve_cli_spec_target_and_dir,
@@ -173,7 +174,8 @@ def delta_show_cmd(
     intent = raw_intent if isinstance(raw_intent, dict) else {}
     kind_str = str(intent.get("kind") or "feature")
     motivation_str = str(intent.get("motivation") or "").strip()
-    mutations = list(fm.get("mutations") or [])
+    raw_mutations = fm.get("mutations")
+    mutations = list(raw_mutations) if isinstance(raw_mutations, list) else []
     body_str = doc.body or ""
 
     if json_output:
@@ -506,6 +508,7 @@ def delta_apply_cmd(
 ):
     """Reconcile a SpecDelta in-place, updating status to 'applied'."""
     eidos_dir, target = resolve_cli_spec_target_and_dir(target, path, json_output=json_output)
+    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
     success, msg, applied_file = apply_delta(eidos_dir, target, verify=verify)
     if json_output:
         echo_json(
@@ -557,6 +560,7 @@ def delta_status_cmd(
     else:
         eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
     if delta_id and new_status:
+        reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
         ok, msg, file_path, old_status = set_delta_status(eidos_dir, delta_id, new_status)
         if json_output:
             echo_json(
@@ -778,6 +782,7 @@ def delta_delete_cmd(
 ):
     """Delete a SpecDelta file."""
     eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
+    reject_symlinked_cli_eidos_dir(eidos_dir)
     success, msg, _ = delete_delta(eidos_dir, target, force=force)
     if not success:
         fail_cli(msg, label="✗ Failed to delete SpecDelta")

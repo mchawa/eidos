@@ -552,9 +552,11 @@ def doctor_cmd(
     table.add_row(
         "CLI Binary on PATH",
         "[bold green]PASS[/bold green]" if cli_on_path else "[bold yellow]WARN[/bold yellow]",
-        f"{eidos_bin} (v{eidos.__version__})"
-        if cli_on_path
-        else f"Active via virtualenv/interpreter ({eidos_bin}); not on global PATH (v{eidos.__version__})",
+        escape(
+            f"{eidos_bin} (v{eidos.__version__})"
+            if cli_on_path
+            else f"Active via virtualenv/interpreter ({eidos_bin}); not on global PATH (v{eidos.__version__})"
+        ),
     )
     update_status = cli_update.get("status")
     table.add_row(
@@ -562,12 +564,12 @@ def doctor_cmd(
         "[bold green]PASS[/bold green]"
         if update_status in ("up_to_date", "newer")
         else ("[bold yellow]WARN[/bold yellow]" if update_status == "update_available" else "[dim]SKIPPED[/dim]"),
-        str(cli_update.get("status_text") or f"Installed: v{eidos.__version__}"),
+        escape(str(cli_update.get("status_text") or f"Installed: v{eidos.__version__}")),
     )
     table.add_row(
         "Git Repository",
         "[bold green]PASS[/bold green]" if git_ok else "[bold red]FAIL[/bold red]",
-        str(repo_root),
+        escape(str(repo_root)),
     )
     if cfg_status == "invalid":
         cfg_badge = "[bold red]FAIL[/bold red]"
@@ -578,19 +580,21 @@ def doctor_cmd(
     table.add_row(
         "Repo Configuration",
         cfg_badge,
-        cfg_detail,
+        escape(str(cfg_detail)),
     )
     table.add_row(
         "Living Specifications",
         "[bold green]PASS[/bold green]"
         if (specs_exist and specs_valid)
         else ("[bold yellow]UNINITIALIZED[/bold yellow]" if not specs_exist else "[bold red]FAIL[/bold red]"),
-        living_specs_detail,
+        escape(str(living_specs_detail)),
     )
     table.add_row(
         "SQLite Knowledge Graph",
         "[bold green]PASS[/bold green]" if index_ok else "[bold yellow]WARN[/bold yellow]",
-        f"{index_entities} entities indexed ({db_path.relative_to(repo_root) if db_path.is_relative_to(repo_root) else db_path})",
+        escape(
+            f"{index_entities} entities indexed ({db_path.relative_to(repo_root) if db_path.is_relative_to(repo_root) else db_path})"
+        ),
     )
     if plugin_installed:
         base_plugin_detail = (
@@ -609,7 +613,7 @@ def doctor_cmd(
         )
 
     if plugin_installed and not plugin_up_to_date:
-        plugin_badge = f"[bold yellow]{plugin_status.get('status', '').upper()}[/bold yellow]"
+        plugin_badge = f"[bold yellow]{escape(str(plugin_status.get('status', '')).upper())}[/bold yellow]"
     elif plugin_up_to_date and not missing_configured_targets:
         plugin_badge = "[bold green]PASS[/bold green]"
     elif missing_configured_targets:
@@ -620,7 +624,7 @@ def doctor_cmd(
     table.add_row(
         "Agent Plugin Status",
         plugin_badge,
-        plugin_details,
+        escape(plugin_details),
     )
 
     if not agents_md_check["ok"]:
@@ -635,7 +639,7 @@ def doctor_cmd(
     table.add_row(
         "Onboarding Governance",
         onboarding_badge,
-        str(agents_md_check["detail"]),
+        escape(str(agents_md_check["detail"])),
     )
 
     deltas_badge = (
@@ -646,7 +650,7 @@ def doctor_cmd(
     table.add_row(
         "Open SpecDeltas",
         deltas_badge,
-        str(open_deltas_check["detail"]),
+        escape(str(open_deltas_check["detail"])),
     )
 
     mem_status = team_memories_check["status"]
@@ -661,7 +665,7 @@ def doctor_cmd(
     table.add_row(
         "Team Memories",
         mem_badge,
-        str(team_memories_check["detail"]),
+        escape(str(team_memories_check["detail"])),
     )
 
     sem_chk_status = str(semantic_index_check.get("status") or "unavailable")

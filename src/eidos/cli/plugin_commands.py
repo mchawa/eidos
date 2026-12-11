@@ -168,10 +168,14 @@ def plugin_install(
         )
         for res in results:
             if res.success:
-                console.print(f"[bold green]✓[/bold green] [bold]{res.target.upper()}:[/bold] {res.message}")
-                console.print(f"  [dim]Destination: {res.destination}[/dim]")
+                console.print(
+                    f"[bold green]✓[/bold green] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+                )
+                console.print(f"  [dim]Destination: {escape(str(res.destination))}[/dim]")
             else:
-                console.print(f"[bold red]✗[/bold red] [bold]{res.target.upper()}:[/bold] {res.message}")
+                console.print(
+                    f"[bold red]✗[/bold red] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+                )
 
         console.print("\n[bold green]Success![/bold green] The Eidos Agent Plugin is installed and ready.")
         console.print("AI agents can now discover Eidos living specifications, C4 architectures, and Agent Skills.\n")
@@ -248,27 +252,32 @@ def plugin_version(
     table.add_column("Property", style="bold cyan")
     table.add_column("Value", style="white")
 
-    table.add_row("Bundled Version", f"[bold green]{status_info['bundled_version']}[/bold green] (bundled plugin)")
+    table.add_row(
+        "Bundled Version",
+        f"[bold green]{escape(str(status_info['bundled_version']))}[/bold green] (bundled plugin)",
+    )
 
     inst_ver = status_info["installed_version"]
     if inst_ver:
-        table.add_row("Installed Version", f"[bold cyan]{inst_ver}[/bold cyan]")
+        table.add_row("Installed Version", f"[bold cyan]{escape(str(inst_ver))}[/bold cyan]")
     else:
         table.add_row("Installed Version", "[dim]Not installed[/dim]")
 
-    table.add_row("Plugin Location", str(status_info["plugin_dir"]))
+    table.add_row("Plugin Location", escape(str(status_info["plugin_dir"])))
 
     status = status_info["status"]
     if status == "up_to_date":
         status_badge = "[bold green]✓ Up to date[/bold green]"
     elif status == "modified":
-        status_badge = f"[bold yellow]✎ Modified ({status_info['status_text']})[/bold yellow]"
+        status_badge = f"[bold yellow]✎ Modified ({escape(str(status_info['status_text']))})[/bold yellow]"
     elif status == "outdated":
-        status_badge = f"[bold yellow]▲ Outdated ({status_info['status_text']})[/bold yellow]"
+        status_badge = f"[bold yellow]▲ Outdated ({escape(str(status_info['status_text']))})[/bold yellow]"
     elif status == "newer":
-        status_badge = f"[bold blue]◆ Newer ({inst_ver} > {status_info['bundled_version']})[/bold blue]"
+        status_badge = (
+            f"[bold blue]◆ Newer ({escape(str(inst_ver))} > {escape(str(status_info['bundled_version']))})[/bold blue]"
+        )
     elif status == "invalid":
-        status_badge = f"[bold red]✗ Invalid SemVer ({inst_ver})[/bold red]"
+        status_badge = f"[bold red]✗ Invalid SemVer ({escape(str(inst_ver))})[/bold red]"
     else:
         status_badge = "[dim]○ Not installed in project scope[/dim]"
 
@@ -320,21 +329,25 @@ def plugin_update(
         )
         for res in results:
             if res.success:
-                console.print(f"[bold green]✓[/bold green] [bold]{res.target.upper()}:[/bold] {res.message}")
+                console.print(
+                    f"[bold green]✓[/bold green] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+                )
             else:
-                console.print(f"[bold red]✗[/bold red] [bold]{res.target.upper()}:[/bold] {res.message}")
+                console.print(
+                    f"[bold red]✗[/bold red] [bold]{escape(str(res.target).upper())}:[/bold] {escape(str(res.message))}"
+                )
 
         if prev_ver is None:
             console.print(
-                f"\n[bold green]Success![/bold green] Installed Eidos Agent Plugin at [bold cyan]v{current_ver}[/bold cyan].\n"
+                f"\n[bold green]Success![/bold green] Installed Eidos Agent Plugin at [bold cyan]v{escape(str(current_ver))}[/bold cyan].\n"
             )
         elif prev_ver == current_ver:
             console.print(
-                f"\n[bold green]Success![/bold green] Plugin is already at latest version [bold cyan]v{current_ver}[/bold cyan] (files refreshed).\n"
+                f"\n[bold green]Success![/bold green] Plugin is already at latest version [bold cyan]v{escape(str(current_ver))}[/bold cyan] (files refreshed).\n"
             )
         else:
             console.print(
-                f"\n[bold green]Success![/bold green] Upgraded Eidos Agent Plugin from [bold yellow]v{prev_ver}[/bold yellow] to [bold cyan]v{current_ver}[/bold cyan]!\n"
+                f"\n[bold green]Success![/bold green] Upgraded Eidos Agent Plugin from [bold yellow]v{escape(str(prev_ver))}[/bold yellow] to [bold cyan]v{escape(str(current_ver))}[/bold cyan]!\n"
             )
     except FileExistsError as e:
         fail_cli(str(e), label="✗ Error")
@@ -422,10 +435,10 @@ def plugin_info(
     grid.add_column(style="bold cyan", justify="right")
     grid.add_column(style="white")
 
-    grid.add_row("Package Identifier:", f"[bold green]{report.plugin_name or 'eidos'}[/bold green]")
-    grid.add_row("Version:", str(report.plugin_version or get_bundled_plugin_version()))
+    grid.add_row("Package Identifier:", f"[bold green]{escape(str(report.plugin_name or 'eidos'))}[/bold green]")
+    grid.add_row("Version:", escape(str(report.plugin_version or get_bundled_plugin_version())))
     grid.add_row("Specification:", "agentskills.io")
-    grid.add_row("Skills:", ", ".join(report.skills) or "None")
+    grid.add_row("Skills:", escape(", ".join(report.skills) or "None"))
 
     console.print(Panel(grid, title="[bold blue]Eidos Agent Skills Package[/bold blue]", expand=False))
 

@@ -45,12 +45,21 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
         report.add_error(f"Plugin path '{plugin_dir}' is not a directory.")
         return report
 
+    plugin_root = plugin_dir.resolve()
     report.plugin_name = "eidos-agent-skills"
     version_file = plugin_dir / PLUGIN_VERSION_FILENAME
     if version is not None:
         resolved_version = version
+    elif version_file.is_symlink():
+        report.add_error(
+            f"Plugin version file '{version_file}' is a symlink; symlinks are not allowed in plugin packages."
+        )
+        return report
     elif version_file.is_file():
         try:
+            if not version_file.resolve().is_relative_to(plugin_root):
+                report.add_error(f"Plugin version file '{version_file}' escapes the plugin directory.")
+                return report
             resolved_version = version_file.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError) as exc:
             report.add_error(f"Error reading plugin version file '{version_file}': {exc}")
@@ -65,8 +74,14 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
         )
 
     skills_dir: Path | None = plugin_dir / "skills"
-    if not (skills_dir.exists() and skills_dir.is_dir()):
-        has_direct_skills = any((d / "SKILL.md").is_file() for d in plugin_dir.iterdir() if d.is_dir())
+    if skills_dir.is_symlink():
+        report.add_error("Plugin 'skills' directory is a symlink; symlinks are not allowed in plugin packages.")
+        skills_dir = None
+    elif not (skills_dir.exists() and skills_dir.is_dir()):
+        has_direct_skills = any(
+            not d.is_symlink() and d.is_dir() and not (d / "SKILL.md").is_symlink() and (d / "SKILL.md").is_file()
+            for d in plugin_dir.iterdir()
+        )
         if has_direct_skills:
             skills_dir = plugin_dir
         else:
@@ -75,10 +90,25 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
 
     if skills_dir is not None:
         for item in sorted(skills_dir.iterdir()):
-            if item.is_dir() and not item.name.startswith("."):
+            if item.name.startswith("."):
+                continue
+            if item.is_symlink():
+                report.add_error(
+                    f"Skill entry '{item.name}' is a symlink; symlinks are not allowed in plugin packages."
+                )
+                continue
+            if item.is_dir():
                 skill_md = item / "SKILL.md"
+                if skill_md.is_symlink():
+                    report.add_error(
+                        f"Skill '{item.name}' SKILL.md is a symlink; symlinks are not allowed in plugin packages."
+                    )
+                    continue
                 if not skill_md.exists():
                     report.add_warning(f"Skill directory '{item.name}' missing 'SKILL.md'.")
+                    continue
+                if not item.resolve().is_relative_to(plugin_root) or not skill_md.resolve().is_relative_to(plugin_root):
+                    report.add_error(f"Skill '{item.name}' escapes the plugin directory.")
                     continue
 
                 try:
@@ -129,13 +159,17 @@ def _validate_skill_references(skill_dir: Path, body_text: str, report: PluginVa
     seen_refs: set[str] = set()
     skill_root = skill_dir.resolve()
     for match in _SKILL_REFERENCE_LINK_RE.finditer(body_text):
-        rel_after_refs = match.group(1).rstrip(".,;:")
+        raw_ref = match.group(1).rstrip(",;:")
+        while raw_ref.endswith(".") and not raw_ref.endswith("..") and not raw_ref.endswith("/.") and raw_ref != ".":
+            raw_ref = raw_ref[:-1]
+        rel_after_refs = raw_ref
         if not rel_after_refs or rel_after_refs in seen_refs:
             continue
         seen_refs.add(rel_after_refs)
         rel_path = f"references/{rel_after_refs}"
+        raw_segs = [seg for seg in rel_after_refs.replace("\\", "/").split("/") if seg != ""]
         parts = Path(rel_path).parts
-        if ".." in parts or len(parts) != 2:
+        if any(seg in (".", "..") for seg in raw_segs) or ".." in parts or len(parts) != 2:
             report.add_error(
                 f"Skill '{skill_dir.name}' references '{rel_path}': references must be one level deep inside 'references/' without '..'."
             )

@@ -413,47 +413,111 @@ export function DesignView({
     setTimeout(() => setCopiedToken(null), 1800);
   };
 
+  const formatTokenValue = (raw: unknown, fallback = ""): string => {
+    if (raw === null || raw === undefined) return fallback;
+    if (typeof raw === "string") return raw || fallback;
+    if (typeof raw === "number" || typeof raw === "boolean") return String(raw);
+    if (Array.isArray(raw)) {
+      const joined = raw.map((item) => (typeof item === "string" || typeof item === "number" ? String(item) : JSON.stringify(item))).join(", ");
+      return joined || fallback;
+    }
+    if (typeof raw === "object") {
+      const obj = raw as Record<string, unknown>;
+      if (typeof obj.hex === "string" && obj.hex.trim()) {
+        return obj.hex.trim();
+      }
+      if (typeof obj.value === "number" && typeof obj.unit === "string") {
+        return `${obj.value}${obj.unit}`;
+      }
+      if (
+        typeof obj.colorSpace === "string" &&
+        Array.isArray(obj.components) &&
+        obj.components.length >= 3 &&
+        obj.components.every((c) => typeof c === "number")
+      ) {
+        if (obj.colorSpace.toLowerCase() === "srgb") {
+          const [r, g, b] = (obj.components as number[]).map((c) =>
+            Math.max(0, Math.min(255, Math.round(c * 255)))
+          );
+          const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+          return typeof obj.alpha === "number" && obj.alpha < 1
+            ? `rgba(${r}, ${g}, ${b}, ${obj.alpha})`
+            : hex;
+        }
+        return `color(${obj.colorSpace} ${(obj.components as number[]).join(" ")})`;
+      }
+      try {
+        return JSON.stringify(raw) || fallback;
+      } catch {
+        return fallback;
+      }
+    }
+    return fallback;
+  };
+
+  const parseSpacingPx = (val: string, fallbackPx: number): number => {
+    const trimmed = val.trim();
+    const pxMatch = /^(-?\d+(?:\.\d+)?)\s*px$/i.exec(trimmed);
+    if (pxMatch) return Math.max(0, Number.parseFloat(pxMatch[1]));
+    const remMatch = /^(-?\d+(?:\.\d+)?)\s*(?:rem|em)$/i.exec(trimmed);
+    if (remMatch) return Math.max(0, Number.parseFloat(remMatch[1]) * 16);
+    const numMatch = /^(-?\d+(?:\.\d+)?)$/.exec(trimmed);
+    if (numMatch) return Math.max(0, Number.parseFloat(numMatch[1]));
+    return fallbackPx;
+  };
+
   const brandColors = [
-    { label: "Primary Brand", hex: activeDS?.tokens?.color?.brand?.primary?.$value || "#3b82f6", path: "color.brand.primary", desc: activeDS?.tokens?.color?.brand?.primary?.$description },
-    { label: "Primary Hover", hex: activeDS?.tokens?.color?.brand?.primary_hover?.$value || "#2563eb", path: "color.brand.primary_hover", desc: activeDS?.tokens?.color?.brand?.primary_hover?.$description },
-    { label: "Accent Highlight", hex: activeDS?.tokens?.color?.brand?.accent?.$value || "#8b5cf6", path: "color.brand.accent", desc: activeDS?.tokens?.color?.brand?.accent?.$description },
+    { label: "Primary Brand", hex: formatTokenValue(activeDS?.tokens?.color?.brand?.primary?.$value, "#3b82f6"), path: "color.brand.primary", desc: formatTokenValue(activeDS?.tokens?.color?.brand?.primary?.$description) },
+    { label: "Primary Hover", hex: formatTokenValue(activeDS?.tokens?.color?.brand?.primary_hover?.$value, "#2563eb"), path: "color.brand.primary_hover", desc: formatTokenValue(activeDS?.tokens?.color?.brand?.primary_hover?.$description) },
+    { label: "Accent Highlight", hex: formatTokenValue(activeDS?.tokens?.color?.brand?.accent?.$value, "#8b5cf6"), path: "color.brand.accent", desc: formatTokenValue(activeDS?.tokens?.color?.brand?.accent?.$description) },
   ];
 
   const feedbackColors = [
-    { label: "Success", hex: activeDS?.tokens?.color?.feedback?.success?.$value || "#10b981", path: "color.feedback.success", desc: activeDS?.tokens?.color?.feedback?.success?.$description },
-    { label: "Warning", hex: activeDS?.tokens?.color?.feedback?.warning?.$value || "#f59e0b", path: "color.feedback.warning", desc: activeDS?.tokens?.color?.feedback?.warning?.$description },
-    { label: "Danger", hex: activeDS?.tokens?.color?.feedback?.danger?.$value || "#ef4444", path: "color.feedback.danger", desc: activeDS?.tokens?.color?.feedback?.danger?.$description },
+    { label: "Success", hex: formatTokenValue(activeDS?.tokens?.color?.feedback?.success?.$value, "#10b981"), path: "color.feedback.success", desc: formatTokenValue(activeDS?.tokens?.color?.feedback?.success?.$description) },
+    { label: "Warning", hex: formatTokenValue(activeDS?.tokens?.color?.feedback?.warning?.$value, "#f59e0b"), path: "color.feedback.warning", desc: formatTokenValue(activeDS?.tokens?.color?.feedback?.warning?.$description) },
+    { label: "Danger", hex: formatTokenValue(activeDS?.tokens?.color?.feedback?.danger?.$value, "#ef4444"), path: "color.feedback.danger", desc: formatTokenValue(activeDS?.tokens?.color?.feedback?.danger?.$description) },
   ];
 
   const surfaceColors = [
-    { label: "Dark Background", hex: activeDS?.tokens?.color?.surface?.dark_bg?.$value || "#090d16", path: "color.surface.dark_bg", desc: activeDS?.tokens?.color?.surface?.dark_bg?.$description },
-    { label: "Dark Surface", hex: activeDS?.tokens?.color?.surface?.dark_card?.$value || "#111827", path: "color.surface.dark_card", desc: activeDS?.tokens?.color?.surface?.dark_card?.$description },
-    { label: "Dark Hover", hex: activeDS?.tokens?.color?.surface?.dark_card_hover?.$value || "#1f2937", path: "color.surface.dark_card_hover", desc: activeDS?.tokens?.color?.surface?.dark_card_hover?.$description },
-    { label: "Light Background", hex: activeDS?.tokens?.color?.surface?.light_bg?.$value || "#f8fafc", path: "color.surface.light_bg", desc: activeDS?.tokens?.color?.surface?.light_bg?.$description },
-    { label: "Light Surface", hex: activeDS?.tokens?.color?.surface?.light_card?.$value || "#ffffff", path: "color.surface.light_card", desc: activeDS?.tokens?.color?.surface?.light_card?.$description },
-    { label: "Light Hover", hex: activeDS?.tokens?.color?.surface?.light_card_hover?.$value || "#f1f5f9", path: "color.surface.light_card_hover", desc: activeDS?.tokens?.color?.surface?.light_card_hover?.$description },
+    { label: "Dark Background", hex: formatTokenValue(activeDS?.tokens?.color?.surface?.dark_bg?.$value, "#090d16"), path: "color.surface.dark_bg", desc: formatTokenValue(activeDS?.tokens?.color?.surface?.dark_bg?.$description) },
+    { label: "Dark Surface", hex: formatTokenValue(activeDS?.tokens?.color?.surface?.dark_card?.$value, "#111827"), path: "color.surface.dark_card", desc: formatTokenValue(activeDS?.tokens?.color?.surface?.dark_card?.$description) },
+    { label: "Dark Hover", hex: formatTokenValue(activeDS?.tokens?.color?.surface?.dark_card_hover?.$value, "#1f2937"), path: "color.surface.dark_card_hover", desc: formatTokenValue(activeDS?.tokens?.color?.surface?.dark_card_hover?.$description) },
+    { label: "Light Background", hex: formatTokenValue(activeDS?.tokens?.color?.surface?.light_bg?.$value, "#f8fafc"), path: "color.surface.light_bg", desc: formatTokenValue(activeDS?.tokens?.color?.surface?.light_bg?.$description) },
+    { label: "Light Surface", hex: formatTokenValue(activeDS?.tokens?.color?.surface?.light_card?.$value, "#ffffff"), path: "color.surface.light_card", desc: formatTokenValue(activeDS?.tokens?.color?.surface?.light_card?.$description) },
+    { label: "Light Hover", hex: formatTokenValue(activeDS?.tokens?.color?.surface?.light_card_hover?.$value, "#f1f5f9"), path: "color.surface.light_card_hover", desc: formatTokenValue(activeDS?.tokens?.color?.surface?.light_card_hover?.$description) },
   ];
 
   const allColorSwatches = [...brandColors, ...feedbackColors, surfaceColors[0], surfaceColors[1]];
 
-  const spacingTokens = [
-    { name: "Extra Small", val: activeDS?.tokens?.spacing?.xs?.$value || "4px", px: 4 },
-    { name: "Small", val: activeDS?.tokens?.spacing?.sm?.$value || "8px", px: 8 },
-    { name: "Medium", val: activeDS?.tokens?.spacing?.md?.$value || "16px", px: 16 },
-    { name: "Large", val: activeDS?.tokens?.spacing?.lg?.$value || "24px", px: 24 },
-    { name: "Extra Large", val: activeDS?.tokens?.spacing?.xl?.$value || "32px", px: 32 },
-  ];
+  const spacingTokens = (
+    [
+      { name: "Extra Small", raw: activeDS?.tokens?.spacing?.xs?.$value, def: "4px", fallbackPx: 4 },
+      { name: "Small", raw: activeDS?.tokens?.spacing?.sm?.$value, def: "8px", fallbackPx: 8 },
+      { name: "Medium", raw: activeDS?.tokens?.spacing?.md?.$value, def: "16px", fallbackPx: 16 },
+      { name: "Large", raw: activeDS?.tokens?.spacing?.lg?.$value, def: "24px", fallbackPx: 24 },
+      { name: "Extra Large", raw: activeDS?.tokens?.spacing?.xl?.$value, def: "32px", fallbackPx: 32 },
+    ] as const
+  ).map((item) => {
+    const val = formatTokenValue(item.raw, item.def);
+    return { name: item.name, val, px: parseSpacingPx(val, item.fallbackPx) };
+  });
 
   const radiusTokens = [
-    { name: "Small", val: activeDS?.tokens?.border?.radius?.sm?.$value || "4px", cls: "rounded-xs" },
-    { name: "Medium", val: activeDS?.tokens?.border?.radius?.md?.$value || "8px", cls: "rounded-md" },
-    { name: "Large", val: activeDS?.tokens?.border?.radius?.lg?.$value || "12px", cls: "rounded-xl" },
-    { name: "Pill", val: activeDS?.tokens?.border?.radius?.full?.$value || "9999px", cls: "rounded-full" },
+    { name: "Small", val: formatTokenValue(activeDS?.tokens?.border?.radius?.sm?.$value, "4px"), cls: "rounded-xs" },
+    { name: "Medium", val: formatTokenValue(activeDS?.tokens?.border?.radius?.md?.$value, "8px"), cls: "rounded-md" },
+    { name: "Large", val: formatTokenValue(activeDS?.tokens?.border?.radius?.lg?.$value, "12px"), cls: "rounded-xl" },
+    { name: "Pill", val: formatTokenValue(activeDS?.tokens?.border?.radius?.full?.$value, "9999px"), cls: "rounded-full" },
   ];
 
-  const typographyTokens = activeDS?.tokens?.typography?.font_family || {
-    sans: { $value: "'Inter', system-ui, -apple-system, sans-serif" },
-    mono: { $value: "'JetBrains Mono', monospace" },
+  const typographyTokens = {
+    sans: formatTokenValue(
+      activeDS?.tokens?.typography?.font_family?.sans?.$value,
+      "'Inter', system-ui, -apple-system, sans-serif"
+    ),
+    mono: formatTokenValue(
+      activeDS?.tokens?.typography?.font_family?.mono?.$value,
+      "'JetBrains Mono', monospace"
+    ),
   };
 
   const activeDSTitle = activeDS ? formatDisplayTitle(activeDS.title || activeDS.brand_name, activeDS.id) : "";
@@ -697,12 +761,9 @@ export function DesignView({
                         <div className="flex-1 max-w-[160px] flex items-center justify-start px-2">
                           <div
                             className="h-3 bg-primary/60 rounded-xs"
-                            style={{ width: `${Math.min(140, sp.px * 3.5)}px` }}
+                            style={{ width: `${Math.max(4, Math.min(140, sp.px * 3.5))}px` }}
                           />
                         </div>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {sp.px}px
-                        </span>
                       </div>
                     ))}
                   </div>
@@ -749,8 +810,8 @@ export function DesignView({
                       <span className="text-xs font-bold text-foreground">Sans-Serif Font Family</span>
                       <Badge variant="outline" className="text-[10px]">Body &amp; UI</Badge>
                     </div>
-                    <p className="text-[11px] text-primary">{typographyTokens.sans?.$value}</p>
-                    <p className="text-xs text-muted-foreground pt-1" style={{ fontFamily: typographyTokens.sans?.$value }}>
+                    <p className="text-[11px] text-primary">{typographyTokens.sans}</p>
+                    <p className="text-xs text-muted-foreground pt-1" style={{ fontFamily: typographyTokens.sans }}>
                       The quick brown fox jumps over the lazy dog. 0123456789
                     </p>
                   </div>
@@ -759,8 +820,8 @@ export function DesignView({
                       <span className="text-xs font-bold text-foreground">Monospace Font Family</span>
                       <Badge variant="outline" className="text-[10px]">Code</Badge>
                     </div>
-                    <p className="text-[11px] text-primary">{typographyTokens.mono?.$value}</p>
-                    <p className="text-xs text-muted-foreground font-mono pt-1" style={{ fontFamily: typographyTokens.mono?.$value }}>
+                    <p className="text-[11px] text-primary">{typographyTokens.mono}</p>
+                    <p className="text-xs text-muted-foreground font-mono pt-1" style={{ fontFamily: typographyTokens.mono }}>
                       0123456789 — ABCDEF abcdef &#123;&#125; [] =&gt;
                     </p>
                   </div>
@@ -842,7 +903,7 @@ export function DesignView({
               </label>
               <select
                 id="designClientSelect"
-                value={selectedClientId}
+                value={activeClient?.id || ""}
                 onChange={(e) => setSelectedClientId(e.target.value)}
                 className="bg-card border border-border text-xs rounded-xl px-3 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
               >
@@ -1130,7 +1191,7 @@ export function DesignView({
           {/* Screen Pills Selector */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
             {screens.map((scr) => {
-              const isSelected = scr.id === selectedScreenId;
+              const isSelected = scr.id === activeScreen?.id;
               return (
                 <button
                   key={scr.id}

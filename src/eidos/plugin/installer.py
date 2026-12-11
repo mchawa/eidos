@@ -355,11 +355,12 @@ def _unquote_yaml_scalar(val: str) -> str:
 
 
 def _split_yaml_flow_items(inner: str) -> list[str]:
-    """Split items inside a YAML flow sequence ``[...]`` respecting single/double quotes and nested brackets."""
+    """Split items inside a YAML flow sequence ``[...]`` respecting scalar-start quotes and nested brackets."""
     items: list[str] = []
     buf: list[str] = []
     quote: str | None = None
     depth = 0
+    at_scalar_start = True
     i = 0
     n = len(inner)
     while i < n:
@@ -378,21 +379,27 @@ def _split_yaml_flow_items(inner: str) -> list[str]:
                 quote = None
             i += 1
             continue
-        if ch in ("'", '"'):
+        if ch in ("'", '"') and at_scalar_start:
             quote = ch
+            at_scalar_start = False
             buf.append(ch)
         elif ch == "[":
             depth += 1
+            at_scalar_start = False
             buf.append(ch)
         elif ch == "]" and depth > 0:
             depth -= 1
+            at_scalar_start = False
             buf.append(ch)
         elif ch == "," and depth == 0:
             tok = "".join(buf).strip()
             if tok:
                 items.append(tok)
             buf = []
+            at_scalar_start = True
         else:
+            if not ch.isspace():
+                at_scalar_start = False
             buf.append(ch)
         i += 1
     tail_tok = "".join(buf).strip()
@@ -405,12 +412,14 @@ def _scan_yaml_flow_sequence(
     lines: list[str],
     flow_start: int,
     col_start: int,
-) -> tuple[int, list[str], list[str], str] | None:
+) -> tuple[int, list[str], str, list[str], str] | None:
     """Scan a single- or multi-line YAML flow sequence starting at ``lines[flow_start][col_start] == '['``."""
     inner_chunks: list[str] = []
+    open_comment = ""
     interior_comments: list[str] = []
     depth = 0
     quote: str | None = None
+    at_scalar_start = True
     for cur in range(flow_start, len(lines)):
         raw_line = lines[cur].rstrip("\r\n")
         seg = raw_line[col_start:] if cur == flow_start else raw_line
@@ -436,13 +445,23 @@ def _scan_yaml_flow_sequence(
                 i += 1
                 continue
             if ch == "#" and (i == 0 or seg[i - 1] in (" ", "\t")):
+                comment_slice = seg[i:].rstrip()
+                if cur == flow_start and not "".join(inner_chunks).strip():
+                    open_comment = f" {comment_slice}"
+                else:
+                    lead_ws = seg[: len(seg) - len(seg.lstrip(" \t"))] if cur > flow_start else "  "
+                    interior_comments.append(f"{lead_ws or '  '}{comment_slice}")
                 break
-            if ch in ("'", '"'):
+            if ch in ("'", '"') and at_scalar_start:
                 quote = ch
+                at_scalar_start = False
                 inner_chunks.append(ch)
             elif ch == "[":
                 if depth > 0:
                     inner_chunks.append(ch)
+                    at_scalar_start = False
+                else:
+                    at_scalar_start = True
                 depth += 1
             elif ch == "]":
                 depth -= 1
@@ -451,9 +470,15 @@ def _scan_yaml_flow_sequence(
                     after_stripped = after.strip()
                     if after_stripped and not after_stripped.startswith("#"):
                         return None
-                    return cur, _split_yaml_flow_items("".join(inner_chunks)), interior_comments, after
+                    return cur, _split_yaml_flow_items("".join(inner_chunks)), open_comment, interior_comments, after
                 inner_chunks.append(ch)
+                at_scalar_start = False
+            elif ch == "," and depth == 1:
+                inner_chunks.append(ch)
+                at_scalar_start = True
             else:
+                if not ch.isspace():
+                    at_scalar_start = False
                 inner_chunks.append(ch)
             i += 1
         if depth > 0:
@@ -467,6 +492,7 @@ class _AiderFlowSeq:
     end_idx: int
     indent: str
     tokens: list[str]
+    open_comment: str
     interior_comments: list[str]
     trailing_comment: str
 
@@ -486,13 +512,13 @@ def _parse_aider_read_section(
             col_start = len(raw_line) - len(rest) + rest.find("[")
             scanned = _scan_yaml_flow_sequence(lines, idx, col_start)
             if scanned is not None:
-                end_idx, tokens, interior_comments, trailing = scanned
+                end_idx, tokens, open_comment, interior_comments, trailing = scanned
                 return (
                     idx,
                     val_str,
                     inline_comment,
                     [],
-                    _AiderFlowSeq(idx, end_idx, "", tokens, interior_comments, trailing),
+                    _AiderFlowSeq(idx, end_idx, "", tokens, open_comment, interior_comments, trailing),
                 )
             return idx, val_str, inline_comment, [], None
         if val_str and val_str not in ("null", "~"):
@@ -509,13 +535,13 @@ def _parse_aider_read_section(
                 indent = s_line[: len(s_line) - len(s_line.lstrip(" \t"))]
                 scanned = _scan_yaml_flow_sequence(lines, scan_idx, len(indent))
                 if scanned is not None:
-                    end_idx, tokens, interior_comments, trailing = scanned
+                    end_idx, tokens, open_comment, interior_comments, trailing = scanned
                     return (
                         idx,
                         val_str,
                         inline_comment,
                         [],
-                        _AiderFlowSeq(scan_idx, end_idx, indent, tokens, interior_comments, trailing),
+                        _AiderFlowSeq(scan_idx, end_idx, indent, tokens, open_comment, interior_comments, trailing),
                     )
                 break
             m_item = _LIST_ITEM_RE.match(s_line)
@@ -543,7 +569,7 @@ def _render_aider_flow_replacement(
     if flow.start_idx > idx and flow.end_idx == flow.start_idx:
         return flow.start_idx, flow.end_idx + 1, [f"{flow.indent}[{', '.join(tokens)}]{flow.trailing_comment}{nl}"]
     item_indent = f"{flow.indent}  " if flow.start_idx > idx else "  "
-    open_line = f"{flow.indent}[{nl}" if flow.start_idx > idx else f"read: [{nl}"
+    open_line = f"{flow.indent}[{flow.open_comment}{nl}" if flow.start_idx > idx else f"read: [{flow.open_comment}{nl}"
     out = [open_line]
     for comment_line in flow.interior_comments:
         out.append(f"{comment_line}{nl}")
@@ -668,8 +694,10 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
                     preserved_comments.append(
                         between_line if between_line.endswith(("\n", "\r\n")) else between_line + nl
                     )
+            if flow.open_comment.strip():
+                preserved_comments.append(f"{flow.open_comment.lstrip()}{nl}")
             for c_line in flow.interior_comments:
-                preserved_comments.append(f"{c_line}{nl}")
+                preserved_comments.append(f"{c_line.lstrip()}{nl}")
             if flow.trailing_comment.strip():
                 preserved_comments.append(f"{flow.trailing_comment.lstrip()}{nl}")
             lines[idx : flow.end_idx + 1] = preserved_comments

@@ -476,6 +476,9 @@ def find_symbol_in_db(
     q_norm_like = f"%{_escape_like(q_norm)}%"
     q_alt_like = f"%{_escape_like(q_alt)}%"
     q_sep_alt_like = f"%{_escape_like(q_sep_alt)}%"
+    if limit <= 0:
+        return []
+    sql_limit = max(limit * 4, limit + 25)
     cursor.execute(
         """
         WITH all_mappings(symbol, entity_id, kind, is_test) AS (
@@ -518,11 +521,13 @@ def find_symbol_in_db(
         ORDER BY CASE WHEN s.symbol IN (?, ?, ?) THEN 0 ELSE 1 END, s.is_test ASC, length(s.symbol) ASC, s.symbol ASC
         LIMIT ?;
         """,
-        (q_norm, q_alt, q_sep_alt, q_norm_like, q_alt_like, q_sep_alt_like, q_norm, q_alt, q_sep_alt, limit),
+        (q_norm, q_alt, q_sep_alt, q_norm_like, q_alt_like, q_sep_alt_like, q_norm, q_alt, q_sep_alt, sql_limit),
     )
     results: list[dict[str, Any]] = []
     seen_loc_keys: set[tuple[str, str, str, int, str, str]] = set()
     for r in cursor.fetchall():
+        if len(results) >= limit:
+            break
         is_test_flag = bool(r["is_test"])
         rk = str(r["kind"] or "")
         sym_prov = (

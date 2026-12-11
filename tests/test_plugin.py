@@ -3180,7 +3180,7 @@ def test_skills_lock_cli_delegation_multi_target_and_symlinks(tmp_path, monkeypa
     ext_ws.mkdir()
     invoked_cmds: list[list[str]] = []
 
-    def _fake_subprocess_run(cmd, cwd, capture_output, text, timeout, check):
+    def _fake_subprocess_run(cmd, cwd, capture_output, text, timeout, check, **kwargs):
         invoked_cmds.append(list(cmd))
         skill_dir = Path(cwd) / ".agents" / "skills" / "eidos"
         skill_dir.mkdir(parents=True, exist_ok=True)
@@ -3330,7 +3330,7 @@ def test_skills_lock_cli_delegation_multi_target_and_symlinks(tmp_path, monkeypa
     exact_ws = tmp_path / "exact_ext_ws"
     exact_ws.mkdir()
 
-    def _fake_exact_run(cmd, cwd, capture_output, text, timeout, check):
+    def _fake_exact_run(cmd, cwd, capture_output, text, timeout, check, **kwargs):
         dest = Path(cwd) / ".agents" / "skills" / "eidos"
         if dest.exists():
             shutil.rmtree(dest)
@@ -3409,7 +3409,7 @@ def test_skills_lock_cli_delegation_multi_target_and_symlinks(tmp_path, monkeypa
     # When external CLI IS available, non-major slug installs and uninstalls via skills add / skills remove
     nm_cmds: list[list[str]] = []
 
-    def _fake_nm_run(cmd, cwd, capture_output, text, timeout, check):
+    def _fake_nm_run(cmd, cwd, capture_output, text, timeout, check, **kwargs):
         nm_cmds.append(list(cmd))
         dest = Path(cwd) / ".agents" / "skills" / "eidos"
         if "add" in cmd:

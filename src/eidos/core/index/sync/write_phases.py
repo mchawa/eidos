@@ -142,7 +142,7 @@ def _prune_deleted_entries(ctx: _SyncWriteContext) -> None:
                     norm_surv = str(surv_rel).replace("\\", "/")
                     if norm_surv in ctx.deleted_rel_paths or not norm_surv.lower().endswith(".adoc"):
                         continue
-                    surv_path = ctx.index.root / norm_surv
+                    surv_path = Path(os.path.normpath(str(ctx.index.root / norm_surv)))
                     if _safe_is_file(surv_path) and surv_path not in ctx.to_update:
                         ctx.to_update.append(surv_path)
             conn.execute("DELETE FROM indexed_files WHERE rel_path = ?", (d_rel,))
@@ -227,7 +227,7 @@ def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
                     for (surv_rel,) in surviving_dup_rows:
                         if surv_rel in queued_spec_rel_paths or surv_rel in ctx.deleted_rel_paths:
                             continue
-                        surv_p = ctx.index.root / surv_rel
+                        surv_p = Path(os.path.normpath(str(ctx.index.root / surv_rel)))
                         if (
                             surv_p.suffix != ".adoc"
                             or ctx.eidos_res is None

@@ -32,7 +32,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "8"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "9"
 
 
 def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
@@ -495,7 +495,25 @@ class PublicSurfaceValidator:
             with contextlib.suppress(RuntimeError, ValueError):
                 root = SgRoot(source, sg_lang).root()
                 php_file_namespaces: list[tuple[int, str]] = []
-                php_use_aliases: dict[str, str] = {}
+                php_use_aliases_by_scope: dict[tuple[str, int], dict[str, str]] = {}
+
+                def _php_node_ns_and_scope(node: Any) -> tuple[str, tuple[str, int]]:
+                    anc = node.parent()
+                    while anc is not None:
+                        if anc.kind() == "namespace_definition":
+                            ns_n = anc.field("name")
+                            ns_txt = ns_n.text().strip().strip("\\") if ns_n is not None else ""
+                            return ns_txt, ("braced", anc.range().start.line)
+                        anc = anc.parent()
+                    c_line = node.range().start.line
+                    active_ns, active_line = "", -1
+                    for ns_line, ns_txt in php_file_namespaces:
+                        if ns_line <= c_line:
+                            active_ns, active_line = ns_txt, ns_line
+                        else:
+                            break
+                    return active_ns, ("file", active_line)
+
                 if sg_lang == "php":
                     for top_ch in root.children():
                         if top_ch.kind() == "namespace_definition" and top_ch.field("body") is None:
@@ -503,11 +521,22 @@ class PublicSurfaceValidator:
                             ns_txt = ns_n.text().strip().strip("\\") if ns_n is not None else ""
                             php_file_namespaces.append((top_ch.range().start.line, ns_txt))
                     for udecl in root.find_all(kind="namespace_use_declaration"):
-                        grp_prefix_node = next((c for c in udecl.children() if c.kind() == "namespace_name"), None)
+                        decl_children = list(udecl.children())
+                        if any(
+                            c.kind() in ("function", "const") or c.text().strip().lower() in ("function", "const")
+                            for c in decl_children
+                        ):
+                            continue
+                        _u_ns, u_scope = _php_node_ns_and_scope(udecl)
+                        scope_map = php_use_aliases_by_scope.setdefault(u_scope, {})
+                        grp_prefix_node = next((c for c in decl_children if c.kind() == "namespace_name"), None)
                         grp_prefix = grp_prefix_node.text().strip().strip("\\") if grp_prefix_node is not None else ""
                         for uclause in udecl.find_all(kind="namespace_use_clause"):
                             u_children = list(uclause.children())
                             if not u_children:
+                                continue
+                            first_tok = u_children[0].text().strip().lower()
+                            if u_children[0].kind() in ("function", "const") or first_tok in ("function", "const"):
                                 continue
                             tgt_txt = u_children[0].text().strip().lstrip("\\")
                             if not tgt_txt:
@@ -519,7 +548,7 @@ class PublicSurfaceValidator:
                                     alias_u = u_children[idx_u + 1].text().strip()
                                     break
                             if alias_u:
-                                php_use_aliases[alias_u] = fqn_u
+                                scope_map[alias_u] = fqn_u
                 for ck in cls_kinds:
                     with contextlib.suppress(RuntimeError, ValueError):
                         for cnode in root.find_all(kind=ck):
@@ -538,26 +567,17 @@ class PublicSurfaceValidator:
                             if not cname:
                                 continue
                             php_ns = ""
+                            php_scope_aliases: dict[str, str] = {}
                             if sg_lang == "php":
-                                anc = cnode.parent()
-                                while anc is not None:
-                                    if anc.kind() == "namespace_definition":
-                                        ns_n = anc.field("name")
-                                        php_ns = ns_n.text().strip().strip("\\") if ns_n is not None else ""
-                                        break
-                                    anc = anc.parent()
-                                if not php_ns and php_file_namespaces:
-                                    c_line = cnode.range().start.line
-                                    for ns_line, ns_txt in php_file_namespaces:
-                                        if ns_line <= c_line:
-                                            php_ns = ns_txt
-                                        else:
-                                            break
+                                php_ns, php_scope = _php_node_ns_and_scope(cnode)
+                                php_scope_aliases = php_use_aliases_by_scope.get(php_scope, {})
                             fqn_cname = f"{php_ns}\\{cname}" if (sg_lang == "php" and php_ns) else cname
                             for ch in cnode.children():
                                 if ch.kind() not in base_clause_kinds:
                                     continue
                                 raw_clause = ch.text()
+                                if sg_lang == "php":
+                                    raw_clause = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*|#[^\n]*", " ", raw_clause)
                                 if ch.kind() == "superclass" or raw_clause.lstrip().startswith("<"):
                                     raw_clause = raw_clause.lstrip().lstrip("<").strip()
                                 cleaned = cls._strip_balanced_angle_and_paren_args(raw_clause)
@@ -572,17 +592,19 @@ class PublicSurfaceValidator:
                                     m_b = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", stripped_item)
                                     if m_b:
                                         base_leaf = m_b.group(1)
-                                        bases_by_class.setdefault(cname, set()).add(base_leaf)
                                         if sg_lang == "php":
                                             raw_php_b = re.sub(r"[^A-Za-z0-9_\\]", "", stripped_item)
                                             if raw_php_b.startswith("\\"):
                                                 resolved_php_b = raw_php_b.lstrip("\\")
-                                            elif "\\" not in raw_php_b and raw_php_b in php_use_aliases:
-                                                resolved_php_b = php_use_aliases[raw_php_b]
+                                            elif raw_php_b.lower().startswith("namespace\\"):
+                                                rel_ns_tail = raw_php_b.split("\\", 1)[1]
+                                                resolved_php_b = f"{php_ns}\\{rel_ns_tail}" if php_ns else rel_ns_tail
+                                            elif "\\" not in raw_php_b and raw_php_b in php_scope_aliases:
+                                                resolved_php_b = php_scope_aliases[raw_php_b]
                                             elif "\\" in raw_php_b:
                                                 head_b, rest_b = raw_php_b.split("\\", 1)
-                                                if head_b in php_use_aliases:
-                                                    resolved_php_b = f"{php_use_aliases[head_b]}\\{rest_b}"
+                                                if head_b in php_scope_aliases:
+                                                    resolved_php_b = f"{php_scope_aliases[head_b]}\\{rest_b}"
                                                 else:
                                                     resolved_php_b = f"{php_ns}\\{raw_php_b}" if php_ns else raw_php_b
                                             elif php_ns:
@@ -591,6 +613,10 @@ class PublicSurfaceValidator:
                                                 resolved_php_b = raw_php_b
                                             if resolved_php_b:
                                                 bases_by_class.setdefault(fqn_cname, set()).add(resolved_php_b)
+                                            if fqn_cname != cname:
+                                                bases_by_class.setdefault(cname, set()).add(base_leaf)
+                                        else:
+                                            bases_by_class.setdefault(cname, set()).add(base_leaf)
                 if bases_by_class:
                     return bases_by_class
 
@@ -1625,13 +1651,8 @@ class PublicSurfaceValidator:
                         cls_hits = php_symbols.get(cls_ident, set())
                         if len(cls_hits) == 1:
                             hit_cf, hit_line, canonical_cls = next(iter(cls_hits))
-                            mem_candidates = {mem_ident, mem_ident.lstrip("$")}
                             inherited_meths = resolved_methods_by_class.get(canonical_cls, set())
-                            if not inherited_meths and "\\" in canonical_cls:
-                                inherited_meths = resolved_methods_by_class.get(
-                                    canonical_cls.rsplit("\\", 1)[-1], set()
-                                )
-                            if mem_candidates & inherited_meths:
+                            if mem_ident in inherited_meths:
                                 hits = {(hit_cf, hit_line, f"{canonical_cls}::{mem_ident}")}
                     if len(hits) != 1:
                         if ident not in seen_missing:
@@ -1656,13 +1677,18 @@ class PublicSurfaceValidator:
             ident = ms.group(1)
             if ident in seen_missing:
                 continue
-            if is_php_only and "." in ident and len(php_symbols.get(ident.replace(".", "::"), set())) > 1:
-                seen_missing.add(ident)
-                report.broken_references.append(
-                    f"Public surface drift in {doc.file_path.name}: PHP symbol '{ident}' is missing or ambiguous; "
-                    "use its namespace-qualified declaration"
-                )
-                continue
+            if is_php_only and "." in ident:
+                dot_cls = ident.rsplit(".", 1)[0]
+                if (
+                    len(php_symbols.get(ident.replace(".", "::"), set())) > 1
+                    or len(php_symbols.get(dot_cls, set())) > 1
+                ):
+                    seen_missing.add(ident)
+                    report.broken_references.append(
+                        f"Public surface drift in {doc.file_path.name}: PHP symbol '{ident}' is missing or ambiguous; "
+                        "use its namespace-qualified declaration"
+                    )
+                    continue
             exists = ident in defined_symbols
             if not exists and "::" in ident:
                 ns_parts = ident.split("::")

@@ -916,33 +916,33 @@ export function BusinessView({
                 )}
 
                 {/* Collapsible Structured Scope & Capabilities */}
-                {(selectedEntity.item.boundaries?.responsibilities?.length ||
-                  selectedEntity.item.boundaries?.out_of_scope?.length) && (
+                {((selectedEntity.item.boundaries?.responsibilities?.length ?? 0) > 0 ||
+                  (selectedEntity.item.boundaries?.out_of_scope?.length ?? 0) > 0) && (
                   <details className="portal-disclosure border-y border-border/60 py-2.5">
                     <summary className="flex items-center gap-2 text-xs font-semibold text-foreground select-none">
                       <ChevronRight className="disclosure-chevron h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                       <span>Scope &amp; Boundaries</span>
                     </summary>
                     <div className="pt-3 pl-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {selectedEntity.item.boundaries?.responsibilities && (
+                      {(selectedEntity.item.boundaries?.responsibilities?.length ?? 0) > 0 && (
                         <div className="space-y-1.5">
                           <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
                             In Scope
                           </span>
                           <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
-                            {selectedEntity.item.boundaries.responsibilities.map((r, i) => (
+                            {selectedEntity.item.boundaries!.responsibilities!.map((r, i) => (
                               <li key={i}>{r}</li>
                             ))}
                           </ul>
                         </div>
                       )}
-                      {selectedEntity.item.boundaries?.out_of_scope && (
+                      {(selectedEntity.item.boundaries?.out_of_scope?.length ?? 0) > 0 && (
                         <div className="space-y-1.5">
                           <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                             Out of Scope
                           </span>
                           <ul className="space-y-1 list-disc pl-4 text-xs text-muted-foreground">
-                            {selectedEntity.item.boundaries.out_of_scope.map((o, i) => (
+                            {selectedEntity.item.boundaries!.out_of_scope!.map((o, i) => (
                               <li key={i}>{o}</li>
                             ))}
                           </ul>
@@ -1245,33 +1245,47 @@ export function BusinessView({
                   />
                 </div>
 
-                {(selectedEntity.item.goals?.length ||
-                  selectedEntity.item.pain_points?.length ||
-                  selectedEntity.item.interaction_modes?.length) && (
+                {((selectedEntity.item.goals?.length ?? 0) > 0 ||
+                  (selectedEntity.item.pain_points?.length ?? 0) > 0 ||
+                  (selectedEntity.item.interaction_modes?.length ?? 0) > 0) && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pb-4 border-b border-border/60">
-                    {selectedEntity.item.goals && selectedEntity.item.goals.length > 0 && (
+                    {(selectedEntity.item.goals?.length ?? 0) > 0 && (
                       <div className="space-y-1.5">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-purple-500 dark:text-purple-400">
                           Goals &amp; Desired Outcomes
                         </span>
                         <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
-                          {selectedEntity.item.goals.map((goal, i) => (
+                          {selectedEntity.item.goals!.map((goal, i) => (
                             <li key={i}>{goal}</li>
                           ))}
                         </ul>
                       </div>
                     )}
-                    {selectedEntity.item.pain_points && selectedEntity.item.pain_points.length > 0 && (
+                    {(selectedEntity.item.pain_points?.length ?? 0) > 0 && (
                       <div className="space-y-1.5">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-rose-500 dark:text-rose-400 flex items-center gap-1">
                           <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                           Pain Points &amp; Challenges
                         </span>
                         <ul className="space-y-1 list-disc pl-4 text-xs text-foreground/90">
-                          {selectedEntity.item.pain_points.map((pain, i) => (
+                          {selectedEntity.item.pain_points!.map((pain, i) => (
                             <li key={i}>{pain}</li>
                           ))}
                         </ul>
+                      </div>
+                    )}
+                    {(selectedEntity.item.interaction_modes?.length ?? 0) > 0 && (
+                      <div className="space-y-1.5 md:col-span-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Interaction Modes
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedEntity.item.interaction_modes!.map((mode, i) => (
+                            <Badge key={i} variant="secondary" className="text-xs font-normal">
+                              {mode}
+                            </Badge>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>

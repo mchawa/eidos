@@ -689,14 +689,36 @@ def normalize_cli_repo_paths(
                 normalized.append(abs_cwd_cand.relative_to(resolved_root).as_posix())
                 continue
         if _has_cli_glob_magic(clean_raw):
+            from eidos.core.workspace.project import _safe_resolve_or_none
+
             clean_pat = clean_posix
             if clean_pat.startswith(root_prefix):
                 clean_pat = clean_pat[len(root_prefix) :]
+            elif Path(clean_pat).is_absolute():
+                p_abs = Path(clean_pat)
+                abs_parts = p_abs.parts
+                first_abs_glob = next(
+                    (i for i, part in enumerate(abs_parts) if _has_cli_glob_magic(part) or "{" in part),
+                    len(abs_parts),
+                )
+                static_parts = abs_parts[:first_abs_glob]
+                tail_parts = abs_parts[first_abs_glob:]
+                if static_parts:
+                    res_static = _safe_resolve_or_none(Path(*static_parts))
+                    if res_static is not None and res_static.is_relative_to(resolved_root):
+                        rel_static = res_static.relative_to(resolved_root).as_posix()
+                        tail_str = "/".join(tail_parts)
+                        if rel_static == ".":
+                            clean_pat = tail_str
+                        elif tail_str:
+                            clean_pat = f"{rel_static}/{tail_str}"
+                        else:
+                            clean_pat = rel_static
             while clean_pat.startswith("./"):
                 clean_pat = clean_pat[2:]
             if not clean_pat.startswith("/"):
                 segs = [s for s in clean_pat.split("/") if s]
-                first_glob = next((i for i, s in enumerate(segs) if _has_cli_glob_magic(s)), len(segs))
+                first_glob = next((i for i, s in enumerate(segs) if _has_cli_glob_magic(s) or "{" in s), len(segs))
                 static_head = "/".join(segs[:first_glob])
                 glob_tail = "/".join(segs[first_glob:])
                 if clean_pat.startswith("../") or (
@@ -706,9 +728,10 @@ def normalize_cli_repo_paths(
                     if resolved_head == resolved_root:
                         clean_pat = glob_tail
                     elif resolved_head.is_relative_to(resolved_root):
-                        clean_pat = f"{resolved_head.relative_to(resolved_root).as_posix()}/{glob_tail}"
+                        rel_head = resolved_head.relative_to(resolved_root).as_posix()
+                        clean_pat = f"{rel_head}/{glob_tail}" if glob_tail else rel_head
                     elif clean_pat.startswith("../") and allow_cwd_glob_fallback:
-                        clean_pat = f"{resolved_head.as_posix()}/{glob_tail}"
+                        clean_pat = f"{resolved_head.as_posix()}/{glob_tail}" if glob_tail else resolved_head.as_posix()
                 elif (
                     allow_cwd_glob_fallback
                     and cwd_resolved != resolved_root
@@ -817,6 +840,25 @@ def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
     if abs_cand.is_relative_to(resolved_eidos):
         return abs_cand.relative_to(resolved_eidos).as_posix()
     return target
+
+
+def reject_symlinked_cli_eidos_dir(eidos_dir: Path, *, json_output: bool = False) -> None:
+    """Fail closed when ``eidos_dir`` is a symlink, traverses a symlinked ancestor, or contains a symlink loop."""
+    from eidos.core.workspace.config import CONFIG_FILENAME, _find_symlink_parent_for_config
+    from eidos.core.workspace.project import _has_symlink_loop
+
+    raw_eidos, config_repo_root, _, _ = _resolve_cli_config_roots(eidos_dir)
+    if _has_symlink_loop(eidos_dir) or _has_symlink_loop(raw_eidos):
+        fail_cli(
+            f"Specifications directory '{eidos_dir}' traverses a symbolic link loop.",
+            json_output=json_output,
+        )
+    sym_parent = _find_symlink_parent_for_config(raw_eidos / CONFIG_FILENAME, repo_root=config_repo_root)
+    if sym_parent is not None:
+        fail_cli(
+            f"Specifications directory '{eidos_dir}' traverses a symbolic link ('{sym_parent}').",
+            json_output=json_output,
+        )
 
 
 def resolve_cli_spec_target_and_dir(

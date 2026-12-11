@@ -299,13 +299,21 @@ def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[
             if entry.name == "eidos" and rel_prefix:
                 with contextlib.suppress(OSError):
                     sig.append((f"{rel_prefix}/eidos", entry.stat(follow_symlinks=False).st_mtime_ns))
+                    with os.scandir(entry.path) as eidos_it:
+                        for child in sorted(eidos_it, key=lambda e: e.name):
+                            if child.name.startswith("."):
+                                continue
+                            with contextlib.suppress(OSError):
+                                sig.append(
+                                    (f"{rel_prefix}/eidos/{child.name}", child.stat(follow_symlinks=False).st_mtime_ns)
+                                )
                 continue
             if entry.name in skip_dirs or entry.name.startswith("."):
                 continue
             child_rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
             with contextlib.suppress(OSError):
                 sig.append((child_rel, entry.stat(follow_symlinks=False).st_mtime_ns))
-            if depth < 3:
+            if depth < 16:
                 _scan_dir(Path(entry.path), child_rel, depth + 1)
 
     with contextlib.suppress(OSError):
@@ -324,6 +332,8 @@ def _list_gitignored_dirs(root: Path) -> set[Path]:
             cwd=root,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if res.returncode == 0 and res.stdout:
@@ -367,8 +377,17 @@ def discover_nested_subproject_roots(
                     continue
             else:
                 eidos_cand = cur / "eidos"
-                if _has_eidos_markers(eidos_cand) and not _is_inside_plugin_or_assets(eidos_cand, repo_root=root):
-                    nested.append(cur.resolve())
+                cur_res = _safe_resolve_or_none(cur)
+                eidos_res = _safe_resolve_or_none(eidos_cand) if not eidos_cand.is_symlink() else None
+                if (
+                    cur_res is not None
+                    and eidos_res is not None
+                    and eidos_res.is_relative_to(cur_res)
+                    and eidos_res != (root / "eidos")
+                    and _has_eidos_markers(eidos_cand)
+                    and not _is_inside_plugin_or_assets(eidos_cand, repo_root=root)
+                ):
+                    nested.append(cur_res)
                     dirnames[:] = []
                     continue
         next_dirs: list[str] = []
@@ -458,6 +477,8 @@ def is_generated_or_vendored(
             input=input_data,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if source_ref is not None and res.returncode != 0:
@@ -469,6 +490,8 @@ def is_generated_or_vendored(
                     input=input_data,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     check=False,
                 )
         if res.returncode == 0 and res.stdout:
@@ -564,6 +587,8 @@ def get_tracked_files(
                 cwd=root,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if tracked.returncode == 0:
@@ -584,6 +609,8 @@ def get_tracked_files(
                         cwd=root,
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         check=False,
                     )
                     if untracked.returncode == 0:

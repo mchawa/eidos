@@ -149,9 +149,17 @@ def _clean_mermaid_summary(text: str, max_len: int = 140) -> str:
     return cleaned
 
 
+def _neutralize_mermaid_directives(text: str) -> str:
+    """Iteratively collapse `%%` sequences so titles/labels can never inject Mermaid `%%{...}%%` directives."""
+    out = str(text or "")
+    while "%%" in out:
+        out = out.replace("%%", "%")
+    return out
+
+
 def _escape_mermaid_html_text(text: str) -> str:
     """HTML-escape text for Mermaid v12 htmlLabels without emitting `&#x27;` (which Mermaid mangles)."""
-    return html.escape(str(text or ""), quote=True).replace("&#x27;", "'")
+    return html.escape(_neutralize_mermaid_directives(text), quote=True).replace("&#x27;", "'")
 
 
 def _escape_mermaid_edge_label(text: str) -> str:
@@ -851,7 +859,7 @@ def _sanitize_state_transition_label(raw: Any) -> str:
     """Sanitize a Mermaid v12 `stateDiagram-v2` transition description without `;`-bearing HTML entities."""
     text = re.sub(r"[\r\n]+", " ", str(raw or ""))
     text = text.replace(";", ",").replace(":", " - ").replace('"', "'")
-    text = text.replace("<", "\u2039").replace(">", "\u203a").replace("%%", "%")
+    text = _neutralize_mermaid_directives(text.replace("<", "\u2039").replace(">", "\u203a"))
     cleaned = " ".join(text.split()).strip()
     return cleaned or "action"
 
@@ -925,8 +933,30 @@ _UNSAFE_MERMAID_CLICK_STMT_RE = re.compile(
 )
 
 
+def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
+    """Return True when a Mermaid statement is a `click` directive using JS callbacks or unsafe URI schemes."""
+    s = stmt.strip()
+    if not re.match(r"^click\b", s, flags=re.IGNORECASE):
+        return False
+    decoded = html.unescape(s)
+    compact = re.sub(r"[\x00-\x20]+", "", decoded)
+    if re.search(r"(?:javascript|data|vbscript)\s*:", decoded, flags=re.IGNORECASE) or re.search(
+        r"(?:javascript|data|vbscript):", compact, flags=re.IGNORECASE
+    ):
+        return True
+    if re.search(r"\bcall\b", s, flags=re.IGNORECASE):
+        return True
+    m = re.match(r'^click\s+\S+\s+(?:href\s+)?(["\'])(.*?)\1', s, flags=re.IGNORECASE)
+    if not m:
+        return True
+    raw_url = html.unescape(m.group(2))
+    normalized_url = re.sub(r"[\x00-\x20]+", "", raw_url)
+    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", normalized_url)
+    return bool(scheme_match and scheme_match.group(1).lower() not in ("http", "https"))
+
+
 def _split_mermaid_statements(line: str) -> list[str]:
-    """Split a Mermaid line on unquoted ';' delimiters while preserving double-quoted strings."""
+    """Split a Mermaid line on unquoted ';' delimiters while preserving double-quoted strings and entities."""
     parts: list[str] = []
     cur: list[str] = []
     in_q = False
@@ -936,10 +966,6 @@ def _split_mermaid_statements(line: str) -> list[str]:
         ch = line[i]
         if in_q:
             cur.append(ch)
-            if ch == "\\" and i + 1 < n:
-                cur.append(line[i + 1])
-                i += 2
-                continue
             if ch == '"':
                 in_q = False
             i += 1
@@ -949,7 +975,13 @@ def _split_mermaid_statements(line: str) -> list[str]:
             cur.append(ch)
         elif ch == ";":
             cur_s = "".join(cur)
-            if re.search(r"(?:&[A-Za-z0-9#]+|#[0-9]+)$", cur_s):
+            is_html_entity = bool(re.search(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$", cur_s))
+            is_mermaid_num_entity = (
+                bool(re.search(r"#[0-9]+$", cur_s))
+                and not re.match(r"^\s*(?:style|classDef|linkStyle)\b", cur_s, flags=re.IGNORECASE)
+                and not re.search(r"(?:fill|stroke|color|background)\s*:\s*#[0-9]+$", cur_s, flags=re.IGNORECASE)
+            )
+            if is_html_entity or is_mermaid_num_entity:
                 cur.append(ch)
             else:
                 parts.append(cur_s)
@@ -978,7 +1010,7 @@ def _sanitize_mermaid_block(raw_code: str) -> str:
         safe_lines: list[str] = []
         for line in next_cleaned.split("\n"):
             stmts = _split_mermaid_statements(line)
-            kept = [s for s in stmts if not _UNSAFE_MERMAID_CLICK_STMT_RE.search(s)]
+            kept = [s for s in stmts if not _is_unsafe_mermaid_click_statement(s)]
             if len(kept) == len(stmts):
                 safe_lines.append(line)
                 continue
@@ -999,7 +1031,7 @@ _SEQ_ESCAPE_TABLE = str.maketrans({"#": "#35;", ";": "#59;", "<": "#60;", ">": "
 
 def _sanitize_sequence_text(raw: str) -> str:
     """Sanitize prose for Mermaid v12 sequenceDiagram using Mermaid numeric entity codes (never HTML named entities or raw `;`)."""
-    text = re.sub(r"[\r\n]+", " ", raw or "").translate(_SEQ_ESCAPE_TABLE)
+    text = _neutralize_mermaid_directives(re.sub(r"[\r\n]+", " ", raw or "")).translate(_SEQ_ESCAPE_TABLE)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -1022,7 +1054,9 @@ def _extract_or_generate_flow_mermaid(
         if not sanitized:
             return "flowchart LR\n  Start --> End"
         combined_lookup = {**scr_lookup, **clt_lookup}
-        return _humanize_explicit_mermaid_block(sanitized, combined_lookup)
+        humanized = _humanize_explicit_mermaid_block(sanitized, combined_lookup)
+        resanitized = _sanitize_mermaid_block(humanized)
+        return resanitized or "flowchart LR\n  Start --> End"
 
     if not steps:
         return "flowchart LR\n  Start --> End"

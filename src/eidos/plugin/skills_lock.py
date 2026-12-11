@@ -160,7 +160,11 @@ def upsert_skills_lock_entry(
     raw_skills = existing.get("skills")
     skills: dict[str, Any] = dict(raw_skills) if isinstance(raw_skills, dict) else {}
     version_raw = existing.get("version")
-    version = version_raw if isinstance(version_raw, int) and version_raw >= 1 else SKILLS_LOCK_VERSION
+    version = (
+        version_raw
+        if isinstance(version_raw, int) and not isinstance(version_raw, bool) and version_raw >= 1
+        else SKILLS_LOCK_VERSION
+    )
 
     skills[skill_name] = {
         "source": source,
@@ -196,7 +200,11 @@ def remove_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAME) 
         return True
 
     version_raw = existing.get("version")
-    version = version_raw if isinstance(version_raw, int) and version_raw >= 1 else SKILLS_LOCK_VERSION
+    version = (
+        version_raw
+        if isinstance(version_raw, int) and not isinstance(version_raw, bool) and version_raw >= 1
+        else SKILLS_LOCK_VERSION
+    )
     payload: dict[str, Any] = {
         "version": version,
         "skills": dict(sorted(skills.items())),
@@ -297,6 +305,8 @@ def run_external_skills_add(
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -342,6 +352,8 @@ def run_external_skills_remove(
             cwd=str(root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )

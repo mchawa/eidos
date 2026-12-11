@@ -215,7 +215,7 @@ def memory_add_cmd(
             status=status,
             use_semantic=eff_semantic,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
 
     if json_output:
@@ -308,7 +308,7 @@ def memory_update_cmd(
             status=status,
             use_semantic=eff_semantic,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
 
     if json_output:
@@ -379,7 +379,7 @@ def memory_list_cmd(
 @memory_app.command("search")
 def memory_search_cmd(
     query: str = typer.Argument(..., help="Search keywords or phrase across active team memories."),
-    limit: int = typer.Option(10, "--limit", "-l", help="Maximum number of results to return."),
+    limit: int = typer.Option(10, "--limit", "-l", min=1, help="Maximum number of results to return."),
     semantic: bool = typer.Option(
         True,
         "--semantic/--no-semantic",
@@ -467,7 +467,7 @@ def memory_verify_cmd(
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         res = verify_memory(eidos_dir, id_or_path, expires_at=expires, clear_expires=clear_expires)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
 
     if json_output:
@@ -492,7 +492,7 @@ def memory_archive_cmd(
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         res = archive_memory(eidos_dir, id_or_path, reason=reason)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
 
     if json_output:
@@ -589,7 +589,7 @@ def memory_promote_cmd(
     load_cli_repo_config(eidos_dir, json_output=json_output)
     try:
         res = promote_memory(eidos_dir, id_or_path, to_kind=to, spec_id=spec_id, archive=archive)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), json_output=json_output)
 
     if json_output:

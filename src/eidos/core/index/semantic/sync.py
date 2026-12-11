@@ -10,10 +10,12 @@ Extracted internal pipeline stage from ``eidos.core.index.semantic`` under
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import logging
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
@@ -21,7 +23,9 @@ from typing import Any
 
 from eidos.core.index.graph.storage import (
     _acquire_os_file_lock,
+    _clear_lock_payload,
     _release_os_file_lock,
+    _write_lock_payload,
     is_conn_read_only,
 )
 from eidos.core.index.semantic.model import (
@@ -283,37 +287,26 @@ def get_semantic_index_status(
 
 
 def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
-    """Atomically acquire ``semantic_sync.lock`` via non-blocking ``flock`` / ``O_EXCL`` before worker spawn."""
+    """Atomically acquire ``semantic_sync.lock`` via non-blocking OS advisory lock before worker spawn."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":  # pragma: no cover
-        for attempt in range(2):
-            try:
-                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o666)
-                with contextlib.suppress(OSError):
-                    os.write(fd, f"{os.getpid()}\n".encode())
-                return fd
-            except FileExistsError:
-                if attempt == 0 and not _is_lockfile_pid_alive(lock_path):
-                    with contextlib.suppress(OSError):
-                        lock_path.unlink(missing_ok=True)
-                    continue
-                return None
-            except OSError:
-                return None
-        return None
-
     try:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
     except OSError:
         return None
-    if not _acquire_os_file_lock(fd, blocking=False):
+    if not _acquire_os_file_lock(fd, blocking=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET):
         with contextlib.suppress(OSError):
             os.close(fd)
         return None
-    with contextlib.suppress(OSError):
+    if os.name == "nt" and _is_lockfile_pid_alive(lock_path):  # pragma: no cover
+        # Another freshly spawned Windows worker is still in the parent->child startup handoff window.
+        _release_os_file_lock(fd, clear_payload=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        return None
+    if os.name != "nt":
         # Keep POSIX lockfile empty until the child worker writes its own PID; kernel flock already
         # enforces mutual exclusion across parent->child handoff without risking stale parent-PID poisoning.
-        os.ftruncate(fd, 0)
+        _clear_lock_payload(fd)
     return fd
 
 
@@ -342,8 +335,10 @@ def _is_pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
-        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno == errno.EPERM
 
 
 def _is_lockfile_pid_alive(lock_path: Path) -> bool:
@@ -358,16 +353,11 @@ def _is_lockfile_pid_alive(lock_path: Path) -> bool:
 
 
 def _release_semantic_worker_lock(fd: int, lock_path: Path) -> None:
-    """Release ``semantic_sync.lock`` cleanly on failed worker startup (truncating without unlinking on POSIX)."""
-    if os.name != "nt":
-        _release_os_file_lock(fd, clear_payload=True)
-        with contextlib.suppress(OSError):
-            os.close(fd)
-        return
+    """Release ``semantic_sync.lock`` cleanly on failed worker startup without unlinking the shared lockfile."""
+    _ = lock_path
+    _release_os_file_lock(fd, clear_payload=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
     with contextlib.suppress(OSError):
         os.close(fd)
-    with contextlib.suppress(OSError):
-        lock_path.unlink(missing_ok=True)
 
 
 def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
@@ -376,7 +366,6 @@ def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
     if not lock_path.is_file():
         return False
     if os.name != "nt":
-        import errno
         import fcntl
 
         probe_fd: int | None = None
@@ -389,6 +378,19 @@ def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
                 return True
+        finally:
+            if probe_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(probe_fd)
+    else:  # pragma: no cover
+        probe_fd = None
+        try:
+            probe_fd = os.open(str(lock_path), os.O_RDWR)
+            if not _acquire_os_file_lock(probe_fd, blocking=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET):
+                return True
+            _release_os_file_lock(probe_fd, clear_payload=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
+        except OSError:
+            pass
         finally:
             if probe_fd is not None:
                 with contextlib.suppress(OSError):
@@ -412,20 +414,13 @@ def _semantic_sync_lock(eidos_dir: Path) -> Generator[None, None, None]:
     try:
         _acquire_os_file_lock(fd, blocking=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
         locked = True
-        with contextlib.suppress(OSError):
-            if os.name != "nt":
-                os.ftruncate(fd, 0)
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, f"{os.getpid()}\n".encode())
+        _write_lock_payload(fd, f"{os.getpid()}\n".encode())
         yield
     finally:
         if locked:
             _release_os_file_lock(fd, clear_payload=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
         with contextlib.suppress(OSError):
             os.close(fd)
-        if os.name == "nt":  # pragma: no cover
-            with contextlib.suppress(OSError):
-                lock_path.unlink(missing_ok=True)
 
 
 def _collect_embeddable_spec_records(conn: sqlite3.Connection) -> list[dict[str, str]]:
@@ -765,17 +760,20 @@ def _run_detached_semantic_worker(
     resolved_eidos = Path(eidos_dir).resolve()
     resolved_lock = Path(lock_path).resolve()
     conn: sqlite3.Connection | None = None
+    owned_fd: int | None = None
+    active_lock_fd: int | None = None
     exit_code = 0
     try:
         if lock_fd is not None and os.name != "nt":
-            with contextlib.suppress(OSError):
-                os.ftruncate(lock_fd, 0)
-                os.lseek(lock_fd, 0, os.SEEK_SET)
-                os.write(lock_fd, f"{os.getpid()}\n".encode())
+            active_lock_fd = lock_fd
+            _write_lock_payload(active_lock_fd, f"{os.getpid()}\n".encode())
         else:
             with contextlib.suppress(OSError):
                 resolved_lock.parent.mkdir(parents=True, exist_ok=True)
-                resolved_lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+                owned_fd = os.open(str(resolved_lock), os.O_CREAT | os.O_RDWR, 0o666)
+                _acquire_os_file_lock(owned_fd, blocking=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
+                active_lock_fd = owned_fd
+                _write_lock_payload(active_lock_fd, f"{os.getpid()}\n".encode())
 
         conn = sqlite3.connect(str(resolved_db), timeout=30.0)
         conn.execute("PRAGMA busy_timeout=30000;")
@@ -801,17 +799,30 @@ def _run_detached_semantic_worker(
         if conn is not None:
             with contextlib.suppress(sqlite3.Error):
                 conn.close()
-        if lock_fd is not None and os.name != "nt":
-            _release_os_file_lock(lock_fd, clear_payload=True)
+        if active_lock_fd is not None:
+            _release_os_file_lock(active_lock_fd, clear_payload=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
             with contextlib.suppress(OSError):
-                os.close(lock_fd)
-        else:
+                os.close(active_lock_fd)
+        elif owned_fd is not None:
             with contextlib.suppress(OSError):
-                resolved_lock.unlink(missing_ok=True)
+                os.close(owned_fd)
     if exit_code:
         import sys
 
         sys.exit(exit_code)
+
+
+def _reap_detached_worker_process(proc: Any) -> None:
+    """Wait on a detached background ``Popen`` in a daemon thread so POSIX never leaks ``<defunct>`` zombies."""
+    wait_fn = getattr(proc, "wait", None)
+    if not callable(wait_fn) or getattr(proc, "returncode", None) is not None:
+        return
+
+    def _reaper() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            wait_fn()
+
+    threading.Thread(target=_reaper, name="eidos-semantic-worker-reaper", daemon=True).start()
 
 
 def _spawn_detached_semantic_worker(
@@ -855,17 +866,10 @@ def _spawn_detached_semantic_worker(
         import sys
 
         popen_succeeded = False
-        fd_open = True
         log_path = _get_semantic_worker_log_path(resolved_eidos)
         log_file: Any = None
         try:
             inherited_fd = lock_fd if os.name != "nt" else None
-            if os.name == "nt":  # pragma: no cover
-                # On Windows, close the parent's O_EXCL handle before spawning so the child worker
-                # can write its PID and unlink semantic_sync.lock without WinError 32 contention.
-                with contextlib.suppress(OSError):
-                    os.close(lock_fd)
-                fd_open = False
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
                 log_file = open(log_path, "wb")  # noqa: SIM115
@@ -883,21 +887,32 @@ def _spawn_detached_semantic_worker(
                 "stdout": subprocess.DEVNULL,
                 "stderr": log_file if log_file is not None else subprocess.DEVNULL,
             }
+            if os.name == "nt":  # pragma: no cover
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200) | getattr(
+                    subprocess, "DETACHED_PROCESS", 0x00000008
+                )
             if inherited_fd is not None:
                 popen_kwargs["pass_fds"] = (inherited_fd,)
-            subprocess.Popen([sys.executable, "-c", worker_code], **popen_kwargs)
+            proc = subprocess.Popen([sys.executable, "-c", worker_code], **popen_kwargs)
             popen_succeeded = True
+            if os.name == "nt":  # pragma: no cover
+                child_pid = getattr(proc, "pid", None)
+                if isinstance(child_pid, int) and child_pid > 0:
+                    _write_lock_payload(lock_fd, f"{child_pid}\n".encode())
+            else:
+                _reap_detached_worker_process(proc)
         finally:
             if log_file is not None:
                 with contextlib.suppress(OSError):
                     log_file.close()
             if not popen_succeeded:
-                if fd_open:
-                    _release_semantic_worker_lock(lock_fd, lock_path)
-                else:  # pragma: no cover
-                    with contextlib.suppress(OSError):
-                        lock_path.unlink(missing_ok=True)
-            elif fd_open:
+                _release_semantic_worker_lock(lock_fd, lock_path)
+            elif os.name == "nt":  # pragma: no cover
+                # Release parent's byte-range lock while preserving child PID payload so child acquires it immediately.
+                _release_os_file_lock(lock_fd, clear_payload=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
+                with contextlib.suppress(OSError):
+                    os.close(lock_fd)
+            else:
                 with contextlib.suppress(OSError):
                     os.close(lock_fd)
     except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:

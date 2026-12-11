@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import os
 import re
 import urllib.error
@@ -101,7 +102,7 @@ def compare_semver(v1: str, v2: str) -> int:
     return 0
 
 
-_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+_PEP440_BASE_SEMVER_PATTERN = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)")
 _PEP440_PRERELEASE_PATTERN = re.compile(
     r"^v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)"
     r"(?:"
@@ -262,8 +263,8 @@ def _to_comparable_semver(version: str) -> str | None:
             parts[0] = str(int(first) + 1)
         elif first.lower() == "dev":
             parts[0] = "dev"
-        elif first in _PEP440_STAGE_MAP:
-            parts[0] = _PEP440_STAGE_MAP[first][0]
+        elif first.lower() in _PEP440_STAGE_MAP:
+            parts[0] = _PEP440_STAGE_MAP[first.lower()][0]
         else:
             parts[0] = f"pre-{first}"
         cand = f"{maj}.{minor}.{pat}-{'.'.join(parts)}"
@@ -692,7 +693,15 @@ def check_cli_update_status(
             "upgrade_command": None,
             "status_text": f"Ahead of latest PyPI release (v{installed_raw} > v{latest_raw})",
         }
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, orjson.JSONDecodeError):
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+        ValueError,
+        KeyError,
+        orjson.JSONDecodeError,
+    ):
         return {
             "ok": True,
             "status": "offline",

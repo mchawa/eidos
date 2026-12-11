@@ -265,21 +265,26 @@ def _match_exclude_pattern(norm_path: str, pattern: str) -> bool:
 
 
 def _is_dir_excluded_by_patterns(rel_dir: str, patterns: tuple[str, ...] | Iterable[str]) -> bool:
-    """Return True if a directory and its descendants are excluded by glob/prefix patterns."""
+    """Return True if a directory and all its possible descendants are structurally excluded by glob/prefix patterns."""
     pat_list = tuple(patterns)
     if not pat_list:
         return False
     norm = normalize_rel_path(rel_dir)
     if not norm:
         return False
-    probe_alpha = f"{norm}/a"
-    probe_digits = f"{norm}/1/2"
-    return any(
-        _match_exclude_pattern(norm, pat)
-        and _match_exclude_pattern(probe_alpha, pat)
-        and _match_exclude_pattern(probe_digits, pat)
-        for pat in pat_list
-    )
+    for raw_pat in pat_list:
+        for branch in expand_brace_globs(raw_pat.strip()):
+            pat = normalize_rel_path(branch, strip_trailing_slash=False)
+            if not pat:
+                continue
+            if pat.endswith("/") or pat == "**" or pat.endswith("/**"):
+                if _match_exclude_pattern(norm, pat):
+                    return True
+            elif not any(ch in pat for ch in ("*", "?", "[")):
+                clean_pat = pat.rstrip("/")
+                if clean_pat and (norm == clean_pat or norm.startswith(f"{clean_pat}/")):
+                    return True
+    return False
 
 
 def is_excluded_by_config(
@@ -343,6 +348,14 @@ def is_polyglot_test_file(
             rel_path = target_p.relative_to(effective_root)
         except ValueError:
             if not p.is_absolute():
+                return False
+            lex_norm = Path(os.path.normpath(str(p)))
+            raw_root_norm = (
+                Path(os.path.normpath(str(repo_root))) if repo_root is not None and repo_root.is_absolute() else None
+            )
+            if lex_norm.is_relative_to(effective_root) or (
+                raw_root_norm is not None and lex_norm.is_relative_to(raw_root_norm)
+            ):
                 return False
             with contextlib.suppress(OSError, RuntimeError):
                 if p.is_symlink() and p.parent.resolve().is_relative_to(effective_root):

@@ -124,7 +124,7 @@ def compute_affected_tests(
         return []
 
     root_res = repo_root.resolve()
-    eidos_res = eidos_dir.resolve()
+    eidos_res = (root_res / eidos_dir).resolve() if not eidos_dir.is_absolute() else eidos_dir.resolve()
     if repo_config is not None:
         eff_cfg = repo_config
     else:
@@ -401,6 +401,8 @@ def compute_affected_tests(
         is_go_src = cf.endswith(".go") and not cf.endswith("_test.go")
         cf_dir = posixpath.dirname(cf) if is_go_src else ""
         for tf in sorted(reverse_test_imports.get(cf, ())):
+            if not _is_allowed_binding(tf):
+                continue
             importing_tests_for_changed.setdefault(tf, set()).add(cf)
             same_pkg_go = is_go_src and tf.endswith("_test.go") and posixpath.dirname(tf) == cf_dir
             _add_record(
@@ -462,7 +464,7 @@ def compute_affected_tests(
                         tf = normalize_rel_path(str(r["source_file"] or ""))
                         raw_sym = str(r["referenced_symbol"] or "").strip()
                         sym_low = raw_sym.lstrip("\\").lower()
-                        if not tf or not sym_low:
+                        if not tf or not sym_low or not _is_allowed_binding(tf):
                             continue
                         defining_files = sym_to_changed_files.get(sym_low, set())
                         is_unique_toplevel = (
@@ -559,6 +561,8 @@ def compute_affected_tests(
             is_go_sib = sib_file.endswith(".go") and not sib_file.endswith("_test.go")
             sib_dir = posixpath.dirname(sib_file) if is_go_sib else ""
             for tf in sorted(reverse_test_imports.get(sib_file, ())):
+                if not _is_allowed_binding(tf):
+                    continue
                 same_pkg_go = is_go_sib and tf.endswith("_test.go") and posixpath.dirname(tf) == sib_dir
                 _add_record(
                     target=tf,

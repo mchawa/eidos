@@ -29,11 +29,13 @@ from eidos.core.workspace.project import (
     _POLYGLOT_TEST_CODE_EXTS,
     STANDARD_EXCLUDED_DIRS,
     _is_test_dir_segment,
+    _safe_resolve_or_none,
     extract_entity_paths,
     is_dotnet_bin_dir,
     is_polyglot_test_file,
     match_path_pattern,
 )
+from eidos.core.workspace.workspace_context import validate_contained_path
 
 
 def _scan_live_specs_by_id(eidos_dir: Path) -> dict[str, tuple[Path, str, dict[str, Any]]]:
@@ -41,7 +43,9 @@ def _scan_live_specs_by_id(eidos_dir: Path) -> dict[str, tuple[Path, str, dict[s
     if not eidos_dir.is_dir():
         return {}
     specs_by_id: dict[str, tuple[Path, str, dict[str, Any]]] = {}
-    resolved_root = eidos_dir.resolve()
+    resolved_root = _safe_resolve_or_none(eidos_dir)
+    if resolved_root is None:
+        return {}
     for p in sorted(eidos_dir.rglob("*.adoc")):
         if p.is_symlink() or not p.is_file():
             continue
@@ -153,9 +157,7 @@ def create_spec(
     fm: dict[str, Any]
     body: str
 
-    if eidos_dir.is_symlink():
-        raise ValueError(f"Specification directory '{eidos_dir}' cannot be a symbolic link.")
-    eidos_resolved = eidos_dir.resolve()
+    eidos_resolved = validate_contained_path(eidos_dir, root=None, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
 
@@ -333,10 +335,15 @@ def create_spec(
         dest_dir = eidos_dir / "explorations"
         dest_file = dest_dir / f"{slug}.adoc"
         archive_dir = dest_dir / "archive"
-        if archive_dir.is_dir():
-            for arch_p in archive_dir.glob("*.adoc"):
+        if archive_dir.is_dir() and not archive_dir.is_symlink():
+            for arch_p in sorted(archive_dir.glob("*.adoc")):
+                if arch_p.is_symlink() or not arch_p.is_file():
+                    continue
                 if arch_p.stem.lower().replace("_", "-") == slug:
                     raise FileExistsError(f"Specification document already exists in archive at: {arch_p}")
+                arch_doc = parse_spec_file(arch_p)
+                if arch_doc.doc_id and arch_doc.doc_id.upper() == doc_id.upper():
+                    raise FileExistsError(f"Specification document '{doc_id}' already exists in archive at: {arch_p}")
         fm = {
             "type": "product/exploration",
             "id": doc_id,
@@ -367,8 +374,10 @@ def create_spec(
     else:
         raise ValueError(f"Unsupported canonical key '{canonical_key}'")
 
-    dest_dir_resolved = dest_dir.resolve()
-    dest_file_resolved = dest_file.resolve()
+    dest_dir_resolved = _safe_resolve_or_none(dest_dir)
+    dest_file_resolved = _safe_resolve_or_none(dest_file)
+    if dest_dir_resolved is None or dest_file_resolved is None:
+        raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link or symlink loop.")
     if not dest_file_resolved.is_relative_to(eidos_resolved) or dest_file_resolved == eidos_resolved:
         raise ValueError(f"Destination file '{dest_file}' escapes '{eidos_dir}'.")
     if canonical_key == "system":
@@ -377,8 +386,11 @@ def create_spec(
     else:
         if not dest_dir_resolved.is_relative_to(eidos_resolved) or dest_dir_resolved == eidos_resolved:
             raise ValueError(f"Destination directory '{dest_dir}' must be a subdirectory inside '{eidos_dir}'.")
-    if dest_dir.is_symlink() or dest_file.is_symlink():
-        raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link.")
+    try:
+        validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
+        validate_contained_path(dest_file, root=eidos_dir, error_cls=ValueError)
+    except ValueError as exc:
+        raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link: {exc}") from exc
 
     existing_by_id = {k.upper(): v for k, v in specs_by_id.items()}
     if doc_id.upper() in existing_by_id:
@@ -408,8 +420,8 @@ def create_spec(
     created_dirs: list[Path] = []
     cur_d = dest_dir
     while True:
-        cur_res = cur_d.resolve()
-        if cur_res == eidos_resolved or not cur_res.is_relative_to(eidos_resolved):
+        cur_res = _safe_resolve_or_none(cur_d)
+        if cur_res is None or cur_res == eidos_resolved or not cur_res.is_relative_to(eidos_resolved):
             break
         if not cur_d.exists():
             created_dirs.append(cur_d)
@@ -853,15 +865,24 @@ def _slugify_entity_id(prefix: str, raw_name: str, seen_ids: set[str]) -> str:
 
 def _is_source_path_mapped(candidate_path: str, owned_patterns: list[str]) -> bool:
     """Return True when candidate_path is covered by (or encloses) an active CNT-*/CMP-* source_path pattern."""
-    norm = candidate_path.strip().replace("\\", "/").strip("/")
+    norm = candidate_path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.strip("/")
     if not norm or norm == ".":
         return bool(owned_patterns)
     for pat in owned_patterns:
-        norm_pat = pat.strip().replace("\\", "/").strip("/")
+        raw_pat = pat.strip().replace("\\", "/")
+        if not raw_pat:
+            continue
+        norm_pat = raw_pat
+        while norm_pat.startswith("./"):
+            norm_pat = norm_pat[2:]
+        norm_pat = norm_pat.strip("/")
+        if norm_pat == "." or (not norm_pat and raw_pat.startswith("./")):
+            return True
         if not norm_pat:
             continue
-        if norm_pat == ".":
-            return True
         if (
             norm_pat == norm
             or norm.startswith(f"{norm_pat}/")
@@ -1354,6 +1375,12 @@ def discover_repository_blueprint(
         in_non_code_top = bool(top_seg and top_seg.lower() in skip_top_non_code)
 
         for fn in sorted(filenames):
+            full_file = cur / fn
+            if full_file.is_symlink():
+                continue
+            res_file = _safe_resolve_or_none(full_file)
+            if res_file is None or not res_file.is_relative_to(root):
+                continue
             rel_file = fn if cur_rel == "." else f"{cur_rel}/{fn}"
             protocol = _detect_contract_protocol(fn)
             if protocol == "sql_ddl" and fn.lower().endswith(".sql") and in_non_code_top:

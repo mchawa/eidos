@@ -325,14 +325,39 @@ def _read_lock_holder(lock_path: Path) -> str:
     return ""
 
 
+def _write_lock_payload(fd: int, payload: bytes) -> None:
+    """Replace advisory lockfile bytes from offset 0 with ``payload`` without leaving stale trailing bytes."""
+    with contextlib.suppress(OSError):
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            os.ftruncate(fd, 0)
+        except OSError:
+            cur_size = os.fstat(fd).st_size
+            pad = max(0, min(cur_size, _WIN_DB_LOCK_OFFSET) - len(payload))
+            if pad:
+                payload = payload + (b" " * pad)
+            os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, payload)
+
+
+def _clear_lock_payload(fd: int) -> None:
+    """Clear advisory lockfile payload cleanly without leaving trailing PID digits."""
+    with contextlib.suppress(OSError):
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            os.ftruncate(fd, 0)
+        except OSError:
+            cur_size = os.fstat(fd).st_size
+            blank_len = min(cur_size, _WIN_DB_LOCK_OFFSET)
+            if blank_len > 0:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, b" " * blank_len)
+
+
 def _write_lock_holder(fd: int) -> None:
     """Record current process PID and timestamp inside the held advisory lockfile."""
-    with contextlib.suppress(OSError):
-        payload = f"pid={os.getpid()} started={time.time():.3f}\n".encode("ascii")
-        os.lseek(fd, 0, os.SEEK_SET)
-        if os.name != "nt":
-            os.ftruncate(fd, 0)
-        os.write(fd, payload)
+    payload = f"pid={os.getpid()} started={time.time():.3f}\n".encode("ascii")
+    _write_lock_payload(fd, payload)
 
 
 def _format_lock_wait_message(lock_path: Path) -> str:
@@ -394,9 +419,7 @@ def _release_os_file_lock(
         import msvcrt
 
         if clear_payload:
-            with contextlib.suppress(OSError):
-                os.lseek(fd, 0, os.SEEK_SET)
-                os.write(fd, b"\n")
+            _clear_lock_payload(fd)
         with contextlib.suppress(OSError):
             os.lseek(fd, win_offset, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
@@ -404,8 +427,7 @@ def _release_os_file_lock(
         import fcntl
 
         if clear_payload:
-            with contextlib.suppress(OSError):
-                os.ftruncate(fd, 0)
+            _clear_lock_payload(fd)
         with contextlib.suppress(OSError):
             fcntl.flock(fd, fcntl.LOCK_UN)
 
@@ -820,6 +842,11 @@ def open_cache_connection(
                 with _advisory_db_lock(db_path, non_blocking=False, notify_wait=True):
                     pass
                 continue
+            raise
+        except BaseException:
+            if conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.close()
             raise
     raise sqlite3.OperationalError(f"Failed to initialize SQLite cache at {db_path}")  # pragma: no cover
 

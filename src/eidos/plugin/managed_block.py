@@ -78,7 +78,16 @@ class ParsedBlock:
 
 def is_valid_skills_dir(skills_dir: str) -> bool:
     """Return True if a repository-relative skills directory can be recorded in a ``targets=`` marker."""
-    return bool(skills_dir) and bool(_SKILLS_DIR_RE.match(skills_dir)) and not skills_dir.startswith("/")
+    if not skills_dir or not _SKILLS_DIR_RE.match(skills_dir):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in skills_dir):
+        return False
+    if "\\" in skills_dir or skills_dir.startswith("/"):
+        return False
+    if len(skills_dir) >= 2 and skills_dir[0].isalpha() and skills_dir[1] == ":":
+        return False
+    parts = [p for p in skills_dir.split("/") if p]
+    return bool(parts) and all(p not in (".", "..") for p in parts)
 
 
 def content_hash(inner: str) -> str:
@@ -216,17 +225,14 @@ def render_managed_block(
 
 
 def _refuse_symlink(path: Path, root: Path | None) -> None:
-    if root is not None:
-        check_not_symlink(path, root=root, error_cls=FileExistsError)
-    else:
-        check_not_symlink(path, stop_at=path.parent, error_cls=FileExistsError)
+    check_not_symlink(path, root=root, error_cls=FileExistsError)
 
 
 def _atomic_write(path: Path, data: bytes, *, root: Path | None = None) -> None:
     atomic_write_bytes(
         path,
         data,
-        root=root if root is not None else path.parent,
+        root=root,
         error_cls=FileExistsError,
     )
 

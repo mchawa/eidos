@@ -13,6 +13,7 @@ from typing import Any
 
 from eidos.core.spec.parser import extract_frontmatter, parse_spec_file
 from eidos.core.workspace.project import _safe_resolve_or_none, find_git_root
+from eidos.core.workspace.workspace_context import validate_contained_path
 
 _logger = logging.getLogger(__name__)
 
@@ -289,7 +290,8 @@ class ChangelogGenerator:
                 if fm_id:
                     ids_by_fname.setdefault(fname_key, set()).add(fm_id)
                 if fm_status == "applied":
-                    applied_by_fname.setdefault(fname_key, sha)
+                    earliest_sha = commits_by_id.get(fm_id, sha) if fm_id else sha
+                    applied_by_fname.setdefault(fname_key, earliest_sha)
                     if fm_id:
                         commits_by_id.setdefault(fm_id, applied_by_fname[fname_key])
                 elif fm_status:
@@ -422,7 +424,7 @@ class ChangelogGenerator:
                 else:
                     summary = ""
 
-                commit = batched_commits.get(df.resolve()) or commits_by_id.get(canonical_id, "")
+                commit = commits_by_id.get(canonical_id) or batched_commits.get(df.resolve(), "")
 
                 results.append(
                     {
@@ -666,11 +668,13 @@ class ChangelogGenerator:
             raise ValueError(f"Changelog output path '{target_file}' cannot be a symbolic link.")
         target_file.write_text(content, encoding="utf-8")
 
-        docs_changelog = self.root / "docs" / "changelog.md"
+        docs_dir = self.root / "docs"
+        docs_changelog = docs_dir / "changelog.md"
         symlink_created = False
 
         if update_docs:
-            docs_changelog.parent.mkdir(parents=True, exist_ok=True)
+            validate_contained_path(docs_dir, root=self.root, error_cls=ValueError)
+            docs_dir.mkdir(parents=True, exist_ok=True)
             if docs_changelog.is_symlink() or docs_changelog.exists():
                 with contextlib.suppress(OSError):
                     docs_changelog.unlink()
@@ -697,8 +701,11 @@ class ChangelogGenerator:
     def _ensure_zensical_nav(self) -> bool:
         """Ensure { 'Changelog' = 'changelog.md' } is declared in zensical.toml nav."""
         cfg_file = self.root / "zensical.toml"
+        if cfg_file.is_symlink():
+            raise ValueError(f"Zensical configuration '{cfg_file}' cannot be a symbolic link.")
         if not cfg_file.exists():
             return False
+        validate_contained_path(cfg_file, root=self.root, error_cls=ValueError)
 
         text = cfg_file.read_text(encoding="utf-8")
         if "changelog.md" in text:

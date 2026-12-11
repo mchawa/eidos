@@ -438,8 +438,9 @@ class AuditEngine:
                 has_concrete_primary = bool(
                     primary_target
                     and primary_target != "unspecified_target"
-                    and not primary_target.endswith(".adoc")
+                    and not primary_target.lower().endswith(".adoc")
                     and "/" not in primary_target
+                    and "\\" not in primary_target
                 )
                 if has_concrete_primary:
                     targets.add(primary_target)
@@ -631,13 +632,16 @@ class AuditEngine:
     def _build_file_tokens_fts_query(all_terms: list[str]) -> tuple[str, bool]:
         """Build an FTS5 MATCH expression from target IDs and search tokens.
 
-        Returns ``(fts_query, has_unindexed_short_term)``. Dotted or path terms
-        (e.g. ``pkg.symbol`` or ``architecture/components/old-auth.adoc``) are split
-        into ``AND``-joined ``[A-Za-z0-9_-]{3,}`` sub-token clauses.
+        Returns ``(fts_query, has_unindexed_short_term)``. Pure identifier terms
+        (``[A-Za-z0-9_-]+``) match FTS5 ``tokenchars '-_'`` semantics directly;
+        punctuated or short terms set ``has_unindexed_short_term=True`` so callers
+        fall back to a full governed-file scan without missing hyphen-adjacent leaks.
         """
         clauses: list[str] = []
         has_short_term = False
         for term in all_terms:
+            if not re.match(r"^[A-Za-z0-9_-]+$", term):
+                has_short_term = True
             subtokens = list(
                 dict.fromkeys(m.group(0).lower().replace('"', '""') for m in _FILE_TOKEN_RE.finditer(term))
             )
@@ -651,6 +655,16 @@ class AuditEngine:
             if clause not in clauses:
                 clauses.append(clause)
         return " OR ".join(clauses), has_short_term
+
+    def _eidos_rel_prefix(self) -> str:
+        """Return the slash-terminated repo-relative prefix for ``self.eidos_dir`` (default ``eidos/``)."""
+        resolved_repo = _safe_resolve_or_none(self.repo_root)
+        resolved_eidos = _safe_resolve_or_none(self.eidos_dir)
+        if resolved_repo is not None and resolved_eidos is not None and resolved_eidos.is_relative_to(resolved_repo):
+            rel = resolved_eidos.relative_to(resolved_repo).as_posix().strip("/")
+            if rel:
+                return f"{rel}/"
+        return "eidos/"
 
     def _scan_and_classify_references(
         self,
@@ -679,13 +693,15 @@ class AuditEngine:
                 entity_meta_by_file[fp] = (str(row["type"] or ""), str(row["status"] or "").strip().lower())
 
         compiled_terms = [(term, self._compile_term_pattern(term)) for term in all_terms]
+        resolved_repo_root = _safe_resolve_or_none(self.repo_root)
         delta_resolved = _safe_resolve_or_none(delta_file) or delta_file
-        delta_rel = (
-            delta_resolved.relative_to(self.repo_root)
-            if delta_resolved.is_relative_to(self.repo_root)
-            else Path(delta_file.name)
+        delta_rel: Path | None = (
+            delta_resolved.relative_to(resolved_repo_root)
+            if (resolved_repo_root is not None and delta_resolved.is_relative_to(resolved_repo_root))
+            else None
         )
-        delta_rel_str = str(delta_rel).replace("\\", "/")
+        delta_rel_str = str(delta_rel).replace("\\", "/") if delta_rel is not None else ""
+        eidos_prefix = self._eidos_rel_prefix()
 
         approved: list[AuditFinding] = []
         unacknowledged: list[AuditFinding] = []
@@ -708,10 +724,9 @@ class AuditEngine:
                 if rel_s:
                     candidate_map[rel_s] = str(row["doc_type"] or "code/source")
 
-        if delta_rel_str not in candidate_map and _safe_is_file(self.repo_root / delta_rel):
+        if delta_rel is not None and delta_rel_str not in candidate_map and _safe_is_file(self.repo_root / delta_rel):
             candidate_map[delta_rel_str] = "delta/mutation"
 
-        resolved_repo_root = _safe_resolve_or_none(self.repo_root)
         for entry in allowed_reasons:
             if isinstance(entry, dict) and resolved_repo_root is not None:
                 raw_allowed = str(entry.get("path") or "").strip().replace("\\", "/")
@@ -726,7 +741,7 @@ class AuditEngine:
                     if allowed_p and allowed_p not in candidate_map:
                         candidate_map[allowed_p] = (
                             "unknown"
-                            if allowed_p.startswith("eidos/")
+                            if allowed_p.startswith(eidos_prefix)
                             else ("code/test" if is_polyglot_test_file(allowed_p) else "code/source")
                         )
 
@@ -779,7 +794,7 @@ class AuditEngine:
         line_number: int,
         line_text: str,
         matched_term: str,
-        delta_rel: Path,
+        delta_rel: Path | None,
         allowed_reasons: list[dict[str, Any]],
         prev_line: str,
         doc_type: str = "",
@@ -787,9 +802,10 @@ class AuditEngine:
     ) -> AuditFinding:
         """Classify a single occurrence into approved (exempt) or unacknowledged (leak)."""
         rel_str = str(rel_path).replace("\\", "/")
+        eidos_prefix = self._eidos_rel_prefix()
 
-        # 1. Current SpecDelta being audited
-        if rel_path == delta_rel or rel_path.name == delta_rel.name:
+        # 1. Current SpecDelta being audited (exact repo-relative match only; never bare filename)
+        if delta_rel is not None and rel_path == delta_rel:
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,
@@ -813,18 +829,13 @@ class AuditEngine:
             ):
                 is_historical_entity = True
         elif (
-            (rel_str.startswith("eidos/deltas/") and self._is_delta_applied(rel_path))
-            or rel_str.startswith("eidos/explorations/")
-            or rel_str.startswith("eidos/memory/archive/")
+            (rel_str.startswith(f"{eidos_prefix}deltas/") and self._is_delta_applied(rel_path))
+            or rel_str.startswith(f"{eidos_prefix}explorations/")
+            or rel_str.startswith(f"{eidos_prefix}memory/archive/")
         ):
             is_historical_entity = True
 
-        if (
-            is_historical_entity
-            or rel_str in ("CHANGELOG.md", "docs/changelog.md")
-            or rel_str.endswith("CHANGELOG.md")
-            or rel_str.endswith("changelog.md")
-        ):
+        if is_historical_entity or rel_path.name.lower() == "changelog.md":
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,
@@ -933,7 +944,12 @@ class AuditEngine:
                     risk_level="low",
                 )
 
-        # 6. Uninstaller / Cleanup Routines
+        # 6. Uninstaller / Cleanup Routines (code/test files only — never active living specs)
+        is_living_spec_file = (
+            rel_str.startswith(eidos_prefix)
+            or rel_path.suffix.lower() == ".adoc"
+            or bool(doc_type and doc_type not in ("code/source", "code/test"))
+        )
         cleanup_indicators = (
             "def _remove_",
             "def remove_",
@@ -943,7 +959,7 @@ class AuditEngine:
             "removed_",
             "_remove_project_",
         )
-        if any(ind in line_text for ind in cleanup_indicators):
+        if not is_living_spec_file and any(ind in line_text for ind in cleanup_indicators):
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,
@@ -984,7 +1000,7 @@ class AuditEngine:
         # --- UNACKNOWLEDGED LEAKS ---
 
         # 8. Active Living Specification Leak (Highest Risk)
-        if rel_str.startswith("eidos/") or (doc_type and doc_type not in ("code/source", "code/test")):
+        if rel_str.startswith(eidos_prefix) or (doc_type and doc_type not in ("code/source", "code/test")):
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,

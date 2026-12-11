@@ -25,6 +25,7 @@ from eidos.cli._shared import (
     is_explicit_cli_path,
     load_cli_repo_config,
     normalize_cli_repo_paths,
+    reject_symlinked_cli_eidos_dir,
     require_cli_eidos_dir,
     resolve_cli_repo_root,
     resolve_param_from_config,
@@ -101,8 +102,9 @@ def _require_existing_index_eidos_dir(
     hint_files: list[str] | None = None,
     json_output: bool = False,
 ) -> Path:
-    """Resolve the active eidos/ directory for index commands and fail closed when missing."""
+    """Resolve the active eidos/ directory for index commands and fail closed when missing or symlinked."""
     eidos_dir = require_cli_eidos_dir(path, hint_files=hint_files, json_output=json_output)
+    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
     if not eidos_dir.exists():
         fail_cli(f"Directory '{eidos_dir}' not found.", json_output=json_output)
     if not eidos_dir.is_dir():
@@ -480,6 +482,7 @@ def index_search_cmd(
         10,
         "--limit",
         "-l",
+        min=1,
         help="Maximum number of matches to display.",
     ),
     semantic: bool = typer.Option(
@@ -708,6 +711,7 @@ def index_find_symbol_cmd(
         20,
         "--limit",
         "-l",
+        min=1,
         help="Maximum number of symbol results to return.",
     ),
     json_output: bool = typer.Option(

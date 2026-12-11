@@ -677,22 +677,27 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
             p = Path(sub_clean)
             escaped_root = False
             if p.is_absolute():
-                try:
-                    norm_f = str(p.resolve().relative_to(state.index.root.resolve())).replace("\\", "/")
-                except ValueError:
+                res_p = _safe_resolve_or_none(p)
+                if res_p is not None and res_p.is_relative_to(resolved_root):
+                    norm_f = res_p.relative_to(resolved_root).as_posix()
+                else:
                     norm_f = sub_clean.replace("\\", "/")
                     escaped_root = True
             else:
-                norm_f = sub_clean.replace("\\", "/")
-                while norm_f.startswith("./"):
-                    norm_f = norm_f[2:]
-                if ".." in norm_f.split("/"):
-                    try:
-                        norm_f = str(
-                            (state.index.root / norm_f).resolve().relative_to(state.index.root.resolve())
-                        ).replace("\\", "/")
-                    except ValueError:
+                raw_rel = sub_clean.replace("\\", "/")
+                while raw_rel.startswith("./"):
+                    raw_rel = raw_rel[2:]
+                if ".." in raw_rel.split("/"):
+                    res_p = _safe_resolve_or_none(state.index.root / raw_rel)
+                    if res_p is not None and res_p.is_relative_to(resolved_root):
+                        norm_f = res_p.relative_to(resolved_root).as_posix()
+                    else:
+                        norm_f = raw_rel
                         escaped_root = True
+                else:
+                    norm_f = posixpath.normpath(raw_rel) if raw_rel else ""
+                    if norm_f == ".":
+                        norm_f = ""
             if norm_f not in state.requested_files:
                 state.requested_files.append(norm_f)
             if not escaped_root and norm_f not in seen_clean_files:

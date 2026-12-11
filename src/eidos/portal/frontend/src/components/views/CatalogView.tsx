@@ -434,14 +434,39 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         const screenSpecs = catSpecs.filter((s) => s.type === "design/screen");
         const flowSpecs = catSpecs.filter((s) => s.type === "design/flow");
 
+        const dirOf = (p?: string) => (p ? p.replace(/\\/g, "/").substring(0, p.replace(/\\/g, "/").lastIndexOf("/")) : "");
+        const dsDirCounts = new Map<string, number>();
         dsSpecs.forEach((ds) => {
-          const dsDir = ds.path ? ds.path.substring(0, ds.path.lastIndexOf("/")) : "";
-          const boundUics = uicSpecs.filter(
-            (u) =>
-              ds.id.toLowerCase() in (u.frontmatter || {}) ||
-              (Boolean(dsDir) && u.path.startsWith(`${dsDir}/`)) ||
-              findMatchingSpecs(u.frontmatter?.design_system, dsSpecs, u.path).some((m) => m.id === ds.id)
-          );
+          const d = dirOf(ds.path);
+          if (d) dsDirCounts.set(d, (dsDirCounts.get(d) ?? 0) + 1);
+        });
+        const bestPrefixOwner = (itemPath: string, owners: SpecItem[], dirCounts: Map<string, number>): string | null => {
+          const normItem = (itemPath || "").replace(/\\/g, "/");
+          let bestId: string | null = null;
+          let bestLen = -1;
+          owners.forEach((owner) => {
+            const oDir = dirOf(owner.path);
+            if (!oDir || !normItem.startsWith(`${oDir}/`)) return;
+            if ((dirCounts.get(oDir) ?? 0) > 1) return;
+            if (oDir.length > bestLen) {
+              bestLen = oDir.length;
+              bestId = owner.id;
+            }
+          });
+          return bestId;
+        };
+
+        dsSpecs.forEach((ds) => {
+          const boundUics = uicSpecs.filter((u) => {
+            const explicitMatches = findMatchingSpecs(u.frontmatter?.design_system, dsSpecs, u.path);
+            if (explicitMatches.length > 0) {
+              return explicitMatches.some((m) => m.id === ds.id);
+            }
+            if (ds.id.toLowerCase() in (u.frontmatter || {})) {
+              return true;
+            }
+            return bestPrefixOwner(u.path, dsSpecs, dsDirCounts) === ds.id;
+          });
           subgroups.push({
             id: `subgroup-${ds.id}`,
             name: formatDisplayTitle(ds.title, ds.id),
@@ -452,38 +477,71 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
           });
         });
 
+        const clientDirCounts = new Map<string, number>();
         clientSpecs.forEach((clt) => {
-          const cltDir = clt.path ? clt.path.substring(0, clt.path.lastIndexOf("/")) : "";
+          const d = dirOf(clt.path);
+          if (d) clientDirCounts.set(d, (clientDirCounts.get(d) ?? 0) + 1);
+        });
+
+        const explicitScreensByClient = new Map<string, Set<string>>();
+        const explicitFlowsByClient = new Map<string, Set<string>>();
+        const allExplicitScreenIds = new Set<string>();
+        const allExplicitFlowIds = new Set<string>();
+
+        clientSpecs.forEach((clt) => {
           const cltScreensList: string[] = Array.isArray(clt.frontmatter?.screens)
             ? clt.frontmatter.screens
             : [];
           const cltFlowsList: string[] = Array.isArray(clt.frontmatter?.flows)
             ? clt.frontmatter.flows
             : [];
-          const matchedScreenIds = new Set(
+          const sSet = new Set(
             cltScreensList.flatMap((ref) =>
               findMatchingSpecs(ref, screenSpecs, clt.path).map((m) => m.id)
             )
           );
-          const matchedFlowIds = new Set(
+          const fSet = new Set(
             cltFlowsList.flatMap((ref) =>
               findMatchingSpecs(ref, flowSpecs, clt.path).map((m) => m.id)
             )
           );
-          const clientScreens = screenSpecs.filter(
-            (sc) =>
-              matchedScreenIds.has(sc.id) ||
-              (Boolean(cltDir) && sc.path.startsWith(`${cltDir}/`))
-          );
-          const clientFlows = flowSpecs.filter(
-            (fl) =>
-              matchedFlowIds.has(fl.id) ||
-              (Boolean(cltDir) && fl.path.startsWith(`${cltDir}/`)) ||
-              (Array.isArray(fl.frontmatter?.steps) &&
-                fl.frontmatter.steps.some((st: any) =>
-                  findMatchingSpecs(st?.client, clientSpecs, fl.path).some((m) => m.id === clt.id)
-                ))
-          );
+          screenSpecs.forEach((sc) => {
+            if (findMatchingSpecs(sc.frontmatter?.client, clientSpecs, sc.path).some((m) => m.id === clt.id)) {
+              sSet.add(sc.id);
+            }
+          });
+          flowSpecs.forEach((fl) => {
+            const directMatch = findMatchingSpecs(fl.frontmatter?.client, clientSpecs, fl.path).some((m) => m.id === clt.id);
+            const stepMatch =
+              Array.isArray(fl.frontmatter?.steps) &&
+              fl.frontmatter.steps.some((st: any) =>
+                findMatchingSpecs(st?.client, clientSpecs, fl.path).some((m) => m.id === clt.id)
+              );
+            if (directMatch || stepMatch) {
+              fSet.add(fl.id);
+            }
+          });
+          explicitScreensByClient.set(clt.id, sSet);
+          explicitFlowsByClient.set(clt.id, fSet);
+          sSet.forEach((id) => allExplicitScreenIds.add(id));
+          fSet.forEach((id) => allExplicitFlowIds.add(id));
+        });
+
+        clientSpecs.forEach((clt) => {
+          const matchedScreenIds = explicitScreensByClient.get(clt.id) ?? new Set<string>();
+          const matchedFlowIds = explicitFlowsByClient.get(clt.id) ?? new Set<string>();
+          const clientScreens = screenSpecs.filter((sc) => {
+            if (allExplicitScreenIds.has(sc.id)) {
+              return matchedScreenIds.has(sc.id);
+            }
+            return bestPrefixOwner(sc.path, clientSpecs, clientDirCounts) === clt.id;
+          });
+          const clientFlows = flowSpecs.filter((fl) => {
+            if (allExplicitFlowIds.has(fl.id)) {
+              return matchedFlowIds.has(fl.id);
+            }
+            return bestPrefixOwner(fl.path, clientSpecs, clientDirCounts) === clt.id;
+          });
           subgroups.push({
             id: `subgroup-${clt.id}`,
             name: formatDisplayTitle(clt.title, clt.id),
@@ -608,10 +666,10 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
           isArchivedSpecItem({ path: s.path, status: s.frontmatter?.status }, "deltas/archive/");
         const archived = catSpecs.filter((s) => isArch(s));
         const applied = catSpecs.filter(
-          (s) => !isArch(s) && s.frontmatter?.status?.toLowerCase() === "applied"
+          (s) => !isArch(s) && String(s.frontmatter?.status ?? "").toLowerCase() === "applied"
         );
         const pending = catSpecs.filter(
-          (s) => !isArch(s) && s.frontmatter?.status?.toLowerCase() !== "applied"
+          (s) => !isArch(s) && String(s.frontmatter?.status ?? "").toLowerCase() !== "applied"
         );
 
         if (pending.length > 0) {
@@ -766,18 +824,22 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
     return initial;
   });
 
+  const [pendingExpandSpecId, setPendingExpandSpecId] = React.useState<string | null>(null);
+
   const activateSpecEntry = React.useCallback(
     (target: SpecItem) => {
       setSelectedSpecId(target.id);
       setViewMode("reader");
       const entry = orderedSpecs.find((e) => e.spec.id === target.id);
       if (entry) {
+        setPendingExpandSpecId(null);
         setExpandedNodes((prev) => ({
           ...prev,
           [entry.branchId]: true,
           [entry.subgroupId]: true,
         }));
       } else {
+        setPendingExpandSpecId(target.id);
         if (searchQuery) setSearchQuery("");
         if (selectedType !== "all" && target.type !== selectedType) {
           setSelectedType("all");
@@ -786,6 +848,19 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
     },
     [orderedSpecs, searchQuery, selectedType]
   );
+
+  React.useEffect(() => {
+    if (!pendingExpandSpecId) return;
+    const entry = orderedSpecs.find((e) => e.spec.id === pendingExpandSpecId);
+    if (entry) {
+      setExpandedNodes((prev) => ({
+        ...prev,
+        [entry.branchId]: true,
+        [entry.subgroupId]: true,
+      }));
+      setPendingExpandSpecId(null);
+    }
+  }, [pendingExpandSpecId, orderedSpecs]);
 
   // Open the spec targeted by an xref:/<<ID>>/link:*.adoc[] or mode='reader' click
   React.useEffect(() => {

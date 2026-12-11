@@ -230,6 +230,19 @@ def _iter_contained_eidos_spec_entries(eidos_dir: Path, root_res: Path) -> list[
     return entries
 
 
+def _spec_index_rel_path(path: Path | str, root_res: Path) -> str:
+    """Compute canonical slash-normalized ``indexed_files.rel_path`` key relative to ``root_res``."""
+    full_str = str(path)
+    root_str = str(root_res)
+    root_prefix = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
+    if full_str.startswith(root_prefix):
+        return full_str[len(root_prefix) :].replace("\\", "/")
+    try:
+        return os.path.relpath(full_str, root_str).replace("\\", "/")
+    except ValueError:
+        return full_str.replace("\\", "/")
+
+
 def _load_contained_spec_updates(
     conn: sqlite3.Connection,
     spec_updates: list[Path],
@@ -251,10 +264,7 @@ def _load_contained_spec_updates(
     for p in spec_updates:
         if _resolve_contained_spec_file(p, eidos_res, root_res, eidos_dir=eidos_dir) is None:
             continue
-        try:
-            rel_p = str(p.relative_to(repo_root)).replace("\\", "/")
-        except ValueError:
-            rel_p = str(p).replace("\\", "/")
+        rel_p = _spec_index_rel_path(p, root_res)
         try:
             st = p.stat()
             mtime = st.st_mtime

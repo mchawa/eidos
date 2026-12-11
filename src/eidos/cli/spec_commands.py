@@ -24,6 +24,7 @@ from eidos.cli._shared import (
     load_cli_repo_config,
     prefix_project_item,
     prefix_project_path,
+    reject_symlinked_cli_eidos_dir,
     require_cli_eidos_dir,
     resolve_cli_eidos_dir,
     resolve_cli_repo_root,
@@ -160,20 +161,20 @@ def _fail_is_spec_delta(resolved_id: str) -> NoReturn:
     )
 
 
-def _load_validate_repo_config(target_dir: Path) -> tuple[Any, Path]:
-    """Load repo config for ``validate`` without dereferencing symlinked spec directories."""
+def _load_validate_repo_config_with_errors(target_dir: Path) -> tuple[Any, Path, list[str]]:
+    """Load repo config and config errors for ``validate`` without dereferencing symlinked spec directories."""
     anchored = target_dir if target_dir.is_absolute() else (Path.cwd() / target_dir)
     sym_parent = _find_symlink_parent_for_config(anchored / CONFIG_FILENAME, repo_root=None)
     ambient_root = _infer_ambient_mount_repo_root(anchored, sym_parent) if sym_parent is not None else None
     if ambient_root is not None:
         repo_root = resolve_cli_repo_root(anchored)
-        repo_cfg, _ = load_repo_config_with_errors(eidos_dir=anchored, repo_root=ambient_root)
-        return repo_cfg, repo_root
+        repo_cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=anchored, repo_root=ambient_root)
+        return repo_cfg, repo_root, cfg_errors
     if sym_parent is not None or _has_symlink_loop(anchored):
         cfg_repo_root = sym_parent.parent if sym_parent is not None else anchored.parent
         repo_root = resolve_cli_repo_root(anchored)
-        repo_cfg, _ = load_repo_config_with_errors(eidos_dir=anchored, repo_root=cfg_repo_root)
-        return repo_cfg, repo_root
+        repo_cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=anchored, repo_root=cfg_repo_root)
+        return repo_cfg, repo_root, cfg_errors
     spec_root, repo_root = resolve_spec_and_repo_roots(anchored)
     raw_spec_root = anchored if _safe_resolve_or_none(anchored) == spec_root else spec_root
     if raw_spec_root == spec_root:
@@ -187,7 +188,13 @@ def _load_validate_repo_config(target_dir: Path) -> tuple[Any, Path]:
                 break
     child_sym = _find_symlink_parent_for_config(raw_spec_root / CONFIG_FILENAME, repo_root=repo_root)
     cfg_repo_root = child_sym.parent if child_sym is not None else repo_root
-    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=raw_spec_root, repo_root=cfg_repo_root)
+    repo_cfg, cfg_errors = load_repo_config_with_errors(eidos_dir=raw_spec_root, repo_root=cfg_repo_root)
+    return repo_cfg, repo_root, cfg_errors
+
+
+def _load_validate_repo_config(target_dir: Path) -> tuple[Any, Path]:
+    """Load repo config for ``validate`` without dereferencing symlinked spec directories."""
+    repo_cfg, repo_root, _ = _load_validate_repo_config_with_errors(target_dir)
     return repo_cfg, repo_root
 
 
@@ -221,7 +228,7 @@ def validate(
                 for proj_eidos in all_projects:
                     raw_proj_ed, cfg_proj_root, display_proj_ed, _ = _resolve_cli_config_roots(proj_eidos)
                     proj_sym = _find_symlink_parent_for_config(raw_proj_ed / CONFIG_FILENAME, repo_root=cfg_proj_root)
-                    repo_cfg, repo_root = _load_validate_repo_config(proj_eidos)
+                    repo_cfg, repo_root, proj_cfg_errors = _load_validate_repo_config_with_errors(proj_eidos)
                     eff_fail_warn = bool(
                         resolve_param_from_config("fail_on_warnings", fail_on_warnings, repo_cfg.drift.fail_on_warnings)
                     )
@@ -229,7 +236,13 @@ def validate(
                         from eidos.core.spec.models import ValidationReport
 
                         report = ValidationReport()
-                        rel_ed_key = format_rel_eidos_paths([proj_eidos], cwd_res)[0]
+                        proj_root_res = _safe_resolve_or_none(repo_root) or repo_root
+                        if raw_proj_ed.is_relative_to(proj_root_res):
+                            rel_ed_key = raw_proj_ed.relative_to(proj_root_res).as_posix()
+                        elif proj_eidos.is_relative_to(proj_root_res):
+                            rel_ed_key = proj_eidos.relative_to(proj_root_res).as_posix()
+                        else:
+                            rel_ed_key = proj_eidos.name or "eidos"
                         report.schema_errors[rel_ed_key] = [
                             f"Specifications directory '{proj_eidos}' traverses a symbolic link ('{proj_sym or raw_proj_ed}')."
                         ]
@@ -240,6 +253,7 @@ def validate(
                             eidos_dir=raw_proj_ed,
                             repo_root=cfg_proj_root,
                             repo_config=repo_cfg,
+                            config_errors=proj_cfg_errors,
                             compute_nested_prefixes=False,
                         )
                         report = validator.validate_directory(display_proj_ed, workspace=proj_ws)
@@ -342,7 +356,7 @@ def validate(
             extra_json={"is_clean": False},
         )
 
-    repo_cfg, _ = _load_validate_repo_config(target_path)
+    repo_cfg, _, val_cfg_errors = _load_validate_repo_config_with_errors(target_path)
     effective_fail_on_warnings = bool(
         resolve_param_from_config("fail_on_warnings", fail_on_warnings, repo_cfg.drift.fail_on_warnings)
     )
@@ -353,6 +367,7 @@ def validate(
         eidos_dir=raw_eidos,
         repo_root=config_repo_root,
         repo_config=repo_cfg,
+        config_errors=val_cfg_errors,
         compute_nested_prefixes=False,
     )
     validator = SpecValidator()
@@ -578,6 +593,7 @@ def spec_delete_cmd(
 ):
     """Safely delete a living specification with reference checks."""
     eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
+    reject_symlinked_cli_eidos_dir(eidos_dir)
     success, msg, refs = delete_spec(eidos_dir, target, force=force)
     if not success:
         console.print(f"[bold red]✗ Deletion Blocked:[/bold red] {escape(msg)}", soft_wrap=True)
@@ -726,7 +742,18 @@ def spec_discover_cmd(
     effective_path = path if path is not None else get_global_cli_path()
     if effective_path is None:
         repo_root = find_repo_root(None)
-        raw_eidos_dir = repo_root / "eidos"
+        dot_spec = repo_root / ".spec"
+        specs_dir = repo_root / "specs"
+        if (
+            not (repo_root / "eidos").is_dir()
+            and dot_spec.is_dir()
+            and (has_eidos_markers(dot_spec) or _safe_is_file(dot_spec / CONFIG_FILENAME))
+        ):
+            raw_eidos_dir = dot_spec
+        elif not (repo_root / "eidos").is_dir() and specs_dir.is_dir() and has_eidos_markers(specs_dir):
+            raw_eidos_dir = specs_dir
+        else:
+            raw_eidos_dir = repo_root / "eidos"
         config_repo_root = repo_root
         eidos_dir = raw_eidos_dir
     else:

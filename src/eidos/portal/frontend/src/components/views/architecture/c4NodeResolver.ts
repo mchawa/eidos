@@ -451,16 +451,17 @@ export function computeBlastRadiusReport(
     }
   });
 
+  const hop1 = new Set<string>([...upstream1, ...downstream1]);
+
   list.forEach((e) => {
-    if (upstream1.has(e.target) && e.source !== blastTargetId && !upstream1.has(e.source)) {
+    if (upstream1.has(e.target) && e.source !== blastTargetId && !hop1.has(e.source)) {
       upstream2.add(e.source);
     }
-    if (downstream1.has(e.source) && e.target !== blastTargetId && !downstream1.has(e.target)) {
+    if (downstream1.has(e.source) && e.target !== blastTargetId && !hop1.has(e.target)) {
       downstream2.add(e.target);
     }
   });
 
-  const hop1 = new Set<string>([...upstream1, ...downstream1]);
   const hop2 = new Set<string>([...upstream2, ...downstream2]);
   const allImpacted = new Set<string>([blastTargetId, ...hop1, ...hop2]);
 
@@ -490,15 +491,35 @@ export function buildHighlightOptions(
   const options: HighlightOption[] = [];
   const seen = new Set<string>();
 
+  const decodeBasicHtmlEntities = (raw: string): string =>
+    raw
+      .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+      })
+      .replace(/&#([0-9]+);/g, (_m, dec) => {
+        const cp = Number.parseInt(dec, 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+      })
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+
   const extractInlineLabel = (nid: string): string | null => {
     const escaped = nid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const m = new RegExp(`\\b${escaped}\\s*(?:\\[|\\(|\\{)\\s*"?([^"\\]\\)\\}]+)`, "m").exec(
+    const quotedMatch = new RegExp(`\\b${escaped}\\s*(?:\\[|\\(|\\{)+\\s*"([^"]*)"`, "m").exec(
       currentDiagramSource
     );
-    if (!m) return null;
-    const firstLine = m[1]
-      .replace(/<[^>]+>/g, " ")
-      .split(/\\n|\n/)[0]
+    const rawBody = quotedMatch
+      ? quotedMatch[1]
+      : new RegExp(`\\b${escaped}\\s*(?:\\[|\\(|\\{)+\\s*([^"\\]\\)\\}]+)`, "m").exec(
+          currentDiagramSource
+        )?.[1];
+    if (!rawBody) return null;
+    const firstChunk = rawBody.split(/<br\s*\/?>|\\n|\n/i)[0] ?? "";
+    const firstLine = decodeBasicHtmlEntities(firstChunk.replace(/<[^>]+>/g, " "))
       .replace(/\s+/g, " ")
       .trim();
     return firstLine || null;
