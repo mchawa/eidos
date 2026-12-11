@@ -37,7 +37,8 @@ repo = "https://github.com/astral-sh/uv-pre-commit"
 rev = "a4082238db3c89d91d857df2399780762c2cdf73" # 0.13.13
 hooks = [
   { id = "uv-lock" },
-  { id = "uv-audit", args = ["--preview-features", "audit-command"] },
+  # Temporary until upstream orjson ships a fix for PYSEC-2026-4403..4406 (auto-expires via --ignore-until-fixed)
+  { id = "uv-audit", args = ["--preview-features", "audit-command", "--ignore-until-fixed", "PYSEC-2026-4403", "--ignore-until-fixed", "PYSEC-2026-4404", "--ignore-until-fixed", "PYSEC-2026-4405", "--ignore-until-fixed", "PYSEC-2026-4406"] },
 ]
 
 [[repos]]
