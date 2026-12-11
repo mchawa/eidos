@@ -435,8 +435,9 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         const flowSpecs = catSpecs.filter((s) => s.type === "design/flow");
 
         const dirOf = (p?: string) => (p ? p.replace(/\\/g, "/").substring(0, p.replace(/\\/g, "/").lastIndexOf("/")) : "");
+        const allDsSpecs = data.specs.filter((s) => s.type === "design/system");
         const dsDirCounts = new Map<string, number>();
-        dsSpecs.forEach((ds) => {
+        allDsSpecs.forEach((ds) => {
           const d = dirOf(ds.path);
           if (d) dsDirCounts.set(d, (dsDirCounts.get(d) ?? 0) + 1);
         });
@@ -458,14 +459,15 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
 
         dsSpecs.forEach((ds) => {
           const boundUics = uicSpecs.filter((u) => {
-            const explicitMatches = findMatchingSpecs(u.frontmatter?.design_system, dsSpecs, u.path);
-            if (explicitMatches.length > 0) {
+            const rawDsRef = u.frontmatter?.design_system;
+            if (typeof rawDsRef === "string" && rawDsRef.trim()) {
+              const explicitMatches = findMatchingSpecs(rawDsRef, dsSpecs, u.path);
               return explicitMatches.some((m) => m.id === ds.id);
             }
             if (ds.id.toLowerCase() in (u.frontmatter || {})) {
               return true;
             }
-            return bestPrefixOwner(u.path, dsSpecs, dsDirCounts) === ds.id;
+            return bestPrefixOwner(u.path, allDsSpecs, dsDirCounts) === ds.id;
           });
           subgroups.push({
             id: `subgroup-${ds.id}`,
@@ -477,8 +479,9 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
           });
         });
 
+        const allClientSpecs = data.specs.filter((s) => s.type === "design/client");
         const clientDirCounts = new Map<string, number>();
-        clientSpecs.forEach((clt) => {
+        allClientSpecs.forEach((clt) => {
           const d = dirOf(clt.path);
           if (d) clientDirCounts.set(d, (clientDirCounts.get(d) ?? 0) + 1);
         });
@@ -487,6 +490,38 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
         const explicitFlowsByClient = new Map<string, Set<string>>();
         const allExplicitScreenIds = new Set<string>();
         const allExplicitFlowIds = new Set<string>();
+
+        allClientSpecs.forEach((clt) => {
+          const cltScreensList: string[] = Array.isArray(clt.frontmatter?.screens)
+            ? clt.frontmatter.screens
+            : [];
+          const cltFlowsList: string[] = Array.isArray(clt.frontmatter?.flows)
+            ? clt.frontmatter.flows
+            : [];
+          cltScreensList.forEach((ref) => {
+            findMatchingSpecs(ref, screenSpecs, clt.path).forEach((m) => allExplicitScreenIds.add(m.id));
+          });
+          cltFlowsList.forEach((ref) => {
+            findMatchingSpecs(ref, flowSpecs, clt.path).forEach((m) => allExplicitFlowIds.add(m.id));
+          });
+        });
+        screenSpecs.forEach((sc) => {
+          if (typeof sc.frontmatter?.client === "string" && sc.frontmatter.client.trim()) {
+            allExplicitScreenIds.add(sc.id);
+          }
+        });
+        flowSpecs.forEach((fl) => {
+          const hasDirectClient =
+            typeof fl.frontmatter?.client === "string" && fl.frontmatter.client.trim().length > 0;
+          const hasStepClient =
+            Array.isArray(fl.frontmatter?.steps) &&
+            fl.frontmatter.steps.some(
+              (st: any) => typeof st?.client === "string" && st.client.trim().length > 0
+            );
+          if (hasDirectClient || hasStepClient) {
+            allExplicitFlowIds.add(fl.id);
+          }
+        });
 
         clientSpecs.forEach((clt) => {
           const cltScreensList: string[] = Array.isArray(clt.frontmatter?.screens)
@@ -534,13 +569,13 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
             if (allExplicitScreenIds.has(sc.id)) {
               return matchedScreenIds.has(sc.id);
             }
-            return bestPrefixOwner(sc.path, clientSpecs, clientDirCounts) === clt.id;
+            return bestPrefixOwner(sc.path, allClientSpecs, clientDirCounts) === clt.id;
           });
           const clientFlows = flowSpecs.filter((fl) => {
             if (allExplicitFlowIds.has(fl.id)) {
               return matchedFlowIds.has(fl.id);
             }
-            return bestPrefixOwner(fl.path, clientSpecs, clientDirCounts) === clt.id;
+            return bestPrefixOwner(fl.path, allClientSpecs, clientDirCounts) === clt.id;
           });
           subgroups.push({
             id: `subgroup-${clt.id}`,
@@ -778,7 +813,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
       });
     }
     return branches;
-  }, [filteredSpecs]);
+  }, [filteredSpecs, data.specs]);
 
   // Flatten ordered entries for breadcrumbs and Prev/Next book navigation
   const orderedSpecs = React.useMemo<OrderedSpecEntry[]>(() => {

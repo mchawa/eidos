@@ -32,7 +32,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "9"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "10"
 
 
 def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
@@ -494,34 +494,44 @@ class PublicSurfaceValidator:
             )
             with contextlib.suppress(RuntimeError, ValueError):
                 root = SgRoot(source, sg_lang).root()
-                php_file_namespaces: list[tuple[int, str]] = []
-                php_use_aliases_by_scope: dict[tuple[str, int], dict[str, str]] = {}
+                php_file_namespaces: list[tuple[tuple[int, int], str]] = []
+                php_use_aliases_by_scope: dict[tuple[str, int, int], dict[str, str]] = {}
 
-                def _php_node_ns_and_scope(node: Any) -> tuple[str, tuple[str, int]]:
+                def _php_clean_name(n: Any) -> str:
+                    if n is None:
+                        return ""
+                    kids = list(n.children())
+                    if not kids:
+                        return "" if n.kind() == "comment" else n.text().strip()
+                    return "".join(_php_clean_name(k) for k in kids if k.kind() != "comment").strip()
+
+                def _php_node_ns_and_scope(node: Any) -> tuple[str, tuple[str, int, int]]:
                     anc = node.parent()
                     while anc is not None:
                         if anc.kind() == "namespace_definition":
                             ns_n = anc.field("name")
-                            ns_txt = ns_n.text().strip().strip("\\") if ns_n is not None else ""
-                            return ns_txt, ("braced", anc.range().start.line)
+                            ns_txt = _php_clean_name(ns_n).strip("\\") if ns_n is not None else ""
+                            st = anc.range().start
+                            return ns_txt, ("braced", st.line, st.column)
                         anc = anc.parent()
-                    c_line = node.range().start.line
-                    active_ns, active_line = "", -1
-                    for ns_line, ns_txt in php_file_namespaces:
-                        if ns_line <= c_line:
-                            active_ns, active_line = ns_txt, ns_line
+                    c_pos = (node.range().start.line, node.range().start.column)
+                    active_ns, active_pos = "", (-1, -1)
+                    for ns_pos, ns_txt in php_file_namespaces:
+                        if ns_pos <= c_pos:
+                            active_ns, active_pos = ns_txt, ns_pos
                         else:
                             break
-                    return active_ns, ("file", active_line)
+                    return active_ns, ("file", active_pos[0], active_pos[1])
 
                 if sg_lang == "php":
                     for top_ch in root.children():
                         if top_ch.kind() == "namespace_definition" and top_ch.field("body") is None:
                             ns_n = top_ch.field("name")
-                            ns_txt = ns_n.text().strip().strip("\\") if ns_n is not None else ""
-                            php_file_namespaces.append((top_ch.range().start.line, ns_txt))
+                            ns_txt = _php_clean_name(ns_n).strip("\\") if ns_n is not None else ""
+                            st = top_ch.range().start
+                            php_file_namespaces.append(((st.line, st.column), ns_txt))
                     for udecl in root.find_all(kind="namespace_use_declaration"):
-                        decl_children = list(udecl.children())
+                        decl_children = [c for c in udecl.children() if c.kind() != "comment"]
                         if any(
                             c.kind() in ("function", "const") or c.text().strip().lower() in ("function", "const")
                             for c in decl_children
@@ -530,22 +540,22 @@ class PublicSurfaceValidator:
                         _u_ns, u_scope = _php_node_ns_and_scope(udecl)
                         scope_map = php_use_aliases_by_scope.setdefault(u_scope, {})
                         grp_prefix_node = next((c for c in decl_children if c.kind() == "namespace_name"), None)
-                        grp_prefix = grp_prefix_node.text().strip().strip("\\") if grp_prefix_node is not None else ""
+                        grp_prefix = _php_clean_name(grp_prefix_node).strip("\\") if grp_prefix_node is not None else ""
                         for uclause in udecl.find_all(kind="namespace_use_clause"):
-                            u_children = list(uclause.children())
+                            u_children = [c for c in uclause.children() if c.kind() != "comment"]
                             if not u_children:
                                 continue
                             first_tok = u_children[0].text().strip().lower()
                             if u_children[0].kind() in ("function", "const") or first_tok in ("function", "const"):
                                 continue
-                            tgt_txt = u_children[0].text().strip().lstrip("\\")
+                            tgt_txt = _php_clean_name(u_children[0]).lstrip("\\")
                             if not tgt_txt:
                                 continue
                             fqn_u = f"{grp_prefix}\\{tgt_txt}" if grp_prefix else tgt_txt
                             alias_u = fqn_u.rsplit("\\", 1)[-1]
                             for idx_u, uch in enumerate(u_children):
                                 if uch.kind() == "as" and idx_u + 1 < len(u_children):
-                                    alias_u = u_children[idx_u + 1].text().strip()
+                                    alias_u = _php_clean_name(u_children[idx_u + 1])
                                     break
                             if alias_u:
                                 scope_map[alias_u] = fqn_u
@@ -613,8 +623,8 @@ class PublicSurfaceValidator:
                                                 resolved_php_b = raw_php_b
                                             if resolved_php_b:
                                                 bases_by_class.setdefault(fqn_cname, set()).add(resolved_php_b)
-                                            if fqn_cname != cname:
-                                                bases_by_class.setdefault(cname, set()).add(base_leaf)
+                                                if fqn_cname != cname:
+                                                    bases_by_class.setdefault(cname, set()).add(resolved_php_b)
                                         else:
                                             bases_by_class.setdefault(cname, set()).add(base_leaf)
                 if bases_by_class:
@@ -1678,10 +1688,36 @@ class PublicSurfaceValidator:
             if ident in seen_missing:
                 continue
             if is_php_only and "." in ident:
+                dot_parts = ident.split(".")
                 dot_cls = ident.rsplit(".", 1)[0]
+                if len(dot_parts) > 2:
+                    php_fqn_cls = dot_cls.replace(".", "\\")
+                    php_fqn_ident = f"{php_fqn_cls}::{dot_parts[-1]}"
+                    fqn_hits = php_symbols.get(php_fqn_ident, set())
+                    if (
+                        not fqn_hits
+                        and (php_fqn_cls in defined_classes or php_fqn_cls in methods_by_class)
+                        and _class_has_member(php_fqn_cls, dot_parts[-1])
+                    ):
+                        fqn_hits = php_symbols.get(php_fqn_cls, set()) or {(None, 0, php_fqn_cls)}
+                    if len(fqn_hits) != 1:
+                        seen_missing.add(ident)
+                        report.broken_references.append(
+                            f"Public surface drift in {doc.file_path.name}: PHP symbol '{ident}' is missing or ambiguous; "
+                            "use its namespace-qualified declaration"
+                        )
+                        continue
+                    matched_surface_count += 1
+                    hit_cf = next(iter(fqn_hits))[0]
+                    if hit_cf is not None:
+                        for raw_sp, ef in entry_files:
+                            if hit_cf in ef:
+                                matched_entries.add(raw_sp)
+                    continue
                 if (
                     len(php_symbols.get(ident.replace(".", "::"), set())) > 1
                     or len(php_symbols.get(dot_cls, set())) > 1
+                    or len(php_symbols.get(dot_parts[-2], set())) > 1
                 ):
                     seen_missing.add(ident)
                     report.broken_references.append(

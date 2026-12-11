@@ -768,12 +768,11 @@ def _run_detached_semantic_worker(
             active_lock_fd = lock_fd
             _write_lock_payload(active_lock_fd, f"{os.getpid()}\n".encode())
         else:
-            with contextlib.suppress(OSError):
-                resolved_lock.parent.mkdir(parents=True, exist_ok=True)
-                owned_fd = os.open(str(resolved_lock), os.O_CREAT | os.O_RDWR, 0o666)
-                _acquire_os_file_lock(owned_fd, blocking=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
-                active_lock_fd = owned_fd
-                _write_lock_payload(active_lock_fd, f"{os.getpid()}\n".encode())
+            resolved_lock.parent.mkdir(parents=True, exist_ok=True)
+            owned_fd = os.open(str(resolved_lock), os.O_CREAT | os.O_RDWR, 0o666)
+            _acquire_os_file_lock(owned_fd, blocking=True, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
+            active_lock_fd = owned_fd
+            _write_lock_payload(active_lock_fd, f"{os.getpid()}\n".encode())
 
         conn = sqlite3.connect(str(resolved_db), timeout=30.0)
         conn.execute("PRAGMA busy_timeout=30000;")
@@ -899,8 +898,7 @@ def _spawn_detached_semantic_worker(
                 child_pid = getattr(proc, "pid", None)
                 if isinstance(child_pid, int) and child_pid > 0:
                     _write_lock_payload(lock_fd, f"{child_pid}\n".encode())
-            else:
-                _reap_detached_worker_process(proc)
+            _reap_detached_worker_process(proc)
         finally:
             if log_file is not None:
                 with contextlib.suppress(OSError):

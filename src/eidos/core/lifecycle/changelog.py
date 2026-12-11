@@ -291,9 +291,11 @@ class ChangelogGenerator:
                     ids_by_fname.setdefault(fname_key, set()).add(fm_id)
                 if fm_status == "applied":
                     earliest_sha = commits_by_id.get(fm_id, sha) if fm_id else sha
-                    applied_by_fname.setdefault(fname_key, earliest_sha)
                     if fm_id:
-                        commits_by_id.setdefault(fm_id, applied_by_fname[fname_key])
+                        commits_by_id.setdefault(fm_id, earliest_sha)
+                        applied_by_fname[fname_key] = commits_by_id[fm_id]
+                    else:
+                        applied_by_fname.setdefault(fname_key, sha)
                 elif fm_status:
                     applied_by_fname.pop(fname_key, None)
                     if fm_id:
@@ -333,10 +335,12 @@ class ChangelogGenerator:
                 head_blobs = _git_batch_read_blobs(git_root, head_specs)
                 for rel_f, row_specs in dirty_candidates:
                     was_applied_at_head = False
+                    had_any_head_blob = False
                     head_ids: set[str] = set()
                     for sp in row_specs:
                         htext = head_blobs.get(sp)
                         if htext is not None:
+                            had_any_head_blob = True
                             hst, hid = _frontmatter_status_and_id(htext)
                             if hid:
                                 head_ids.add(hid)
@@ -352,13 +356,17 @@ class ChangelogGenerator:
                             *paths_by_fname.get(fname_key, set()),
                         ):
                             commits_by_path.pop(p, None)
+                        disk_id = ""
                         disk_p = (git_root / rel_f).resolve()
                         if disk_p.is_file():
                             with contextlib.suppress(OSError):
                                 _, disk_id = _frontmatter_status_and_id(disk_p.read_text(encoding="utf-8"))
                                 if disk_id:
                                     head_ids.add(disk_id)
-                        for hid in head_ids | ids_by_fname.get(fname_key, set()):
+                        preserve_ids = (
+                            {disk_id} if (not had_any_head_blob and disk_id and disk_id in commits_by_id) else set()
+                        )
+                        for hid in (head_ids | ids_by_fname.get(fname_key, set())) - preserve_ids:
                             commits_by_id.pop(hid, None)
         return commits_by_path, commits_by_id
 
@@ -676,14 +684,21 @@ class ChangelogGenerator:
             validate_contained_path(docs_dir, root=self.root, error_cls=ValueError)
             docs_dir.mkdir(parents=True, exist_ok=True)
             if docs_changelog.is_symlink() or docs_changelog.exists():
-                with contextlib.suppress(OSError):
+                try:
                     docs_changelog.unlink()
+                except OSError as exc:
+                    if docs_changelog.is_symlink():
+                        raise ValueError(f"Refusing to write through symbolic link '{docs_changelog}': {exc}") from exc
+            if docs_changelog.is_symlink():
+                raise ValueError(f"Refusing to write through symbolic link '{docs_changelog}'.")
             if target_file == default_target:
                 try:
                     os.symlink("../CHANGELOG.md", docs_changelog)
                     symlink_created = True
                 except OSError:
-                    # Fallback to direct content copy
+                    # Fallback to direct content copy (never through a remaining symlink)
+                    if docs_changelog.is_symlink():
+                        raise ValueError(f"Refusing to write through symbolic link '{docs_changelog}'.") from None
                     docs_changelog.write_text(content, encoding="utf-8")
             else:
                 docs_changelog.write_text(content, encoding="utf-8")

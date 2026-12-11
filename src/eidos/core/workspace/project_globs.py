@@ -322,13 +322,19 @@ def glob_with_literal_brackets(resolved_root: Path, pat: str) -> tuple[list[Path
 def _escape_regex_char_class_body(cls_body: str) -> str:
     """Escape nested '[' and set-operator runs inside '[...]' to prevent Python 3.14 FutureWarnings and bogus ranges."""
     escaped = re.sub(r"(?<!\\)\[", r"\\[", cls_body)
-    for op_ch in ("&", "~", "|", "-"):
+    for op_ch in ("&", "~", "|"):
         escaped = re.sub(
             rf"(?<!\\){re.escape(op_ch)}{{2,}}",
             lambda m, c=op_ch: f"\\{c}" * len(m.group(0)),
             escaped,
         )
-    return escaped
+    # Preserve valid leading POSIX range starting at literal '-' (e.g. '[--z]' -> '[\--z]') while escaping
+    # any interior or 3+-hyphen runs ('a--z' -> 'a\-\-z', 'a---' -> 'a\-\-\-') so they never form bogus ranges.
+    if escaped.startswith("--") and len(escaped) >= 3 and escaped[2] != "-":
+        head = r"\--"
+        tail = re.sub(r"(?<!\\)-{2,}", lambda m: r"\-" * len(m.group(0)), escaped[2:])
+        return head + tail
+    return re.sub(r"(?<!\\)-{2,}", lambda m: r"\-" * len(m.group(0)), escaped)
 
 
 def _glob_fragment_to_regex(glob_pat: str, *, literal_brackets: bool = False) -> str:
@@ -530,12 +536,16 @@ def matches_owned_paths(rel_file: str, patterns: list[str]) -> tuple[bool, int]:
 
 def match_pattern_with_literal_brackets(sym: str, pat: str) -> bool:
     """Match indexed literal path ``sym`` against query ``pat`` while preserving literal ``[segment]`` routes."""
-    norm_sym = normalize_rel_path(sym)
-    norm_pat = normalize_rel_path(pat)
+    if has_brace_glob(pat):
+        return any(match_pattern_with_literal_brackets(sym, opt) for opt in expand_brace_globs(pat) if opt != pat)
+    norm_sym_keep_slash = normalize_rel_path(sym, strip_trailing_slash=False)
+    norm_sym = norm_sym_keep_slash.rstrip("/")
+    norm_pat_keep_slash = normalize_rel_path(pat, strip_trailing_slash=False)
+    norm_pat = norm_pat_keep_slash.rstrip("/")
     if "[" not in norm_pat:
         return match_path_pattern(sym, pat) > 0
     has_wc = has_wildcard_glob(norm_pat)
     has_cc = any(is_char_class_bracket_segment(s) for s in norm_pat.split("/"))
     if not has_wc and not has_cc:
         return bool(norm_pat) and (norm_sym == norm_pat or norm_sym.startswith(f"{norm_pat}/"))
-    return match_path_pattern(norm_sym, escape_literal_bracket_segments(norm_pat)) > 0
+    return match_path_pattern(norm_sym_keep_slash, escape_literal_bracket_segments(norm_pat_keep_slash)) > 0

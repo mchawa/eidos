@@ -933,23 +933,43 @@ _UNSAFE_MERMAID_CLICK_STMT_RE = re.compile(
 )
 
 
+def _decode_mermaid_entities(text: str) -> str:
+    """Iteratively decode HTML entities and Mermaid's native `#<dec>;` / `#x<hex>;` / `#<name>;` entities."""
+    cur = text
+    for _ in range(5):
+        expanded = re.sub(
+            r"(?<!&)#([0-9]+|[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);",
+            lambda m: f"&#{m.group(1)};" if re.fullmatch(r"[0-9]+|[xX][0-9a-fA-F]+", m.group(1)) else f"&{m.group(1)};",
+            cur,
+        )
+        nxt = html.unescape(expanded)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
 def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     """Return True when a Mermaid statement is a `click` directive using JS callbacks or unsafe URI schemes."""
     s = stmt.strip()
     if not re.match(r"^click\b", s, flags=re.IGNORECASE):
         return False
-    decoded = html.unescape(s)
+    decoded = _decode_mermaid_entities(s)
     compact = re.sub(r"[\x00-\x20]+", "", decoded)
     if re.search(r"(?:javascript|data|vbscript)\s*:", decoded, flags=re.IGNORECASE) or re.search(
         r"(?:javascript|data|vbscript):", compact, flags=re.IGNORECASE
     ):
         return True
-    if re.search(r"\bcall\b", s, flags=re.IGNORECASE):
+    if re.match(r"^click\s+\S+\s+call\b", s, flags=re.IGNORECASE):
         return True
-    m = re.match(r'^click\s+\S+\s+(?:href\s+)?(["\'])(.*?)\1', s, flags=re.IGNORECASE)
+    m = re.match(
+        r'^click\s+\S+\s+(?:href\s+)?(["\'])(.*?)\1(?:\s+(["\'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$',
+        s,
+        flags=re.IGNORECASE,
+    )
     if not m:
         return True
-    raw_url = html.unescape(m.group(2))
+    raw_url = _decode_mermaid_entities(m.group(2))
     normalized_url = re.sub(r"[\x00-\x20]+", "", raw_url)
     scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", normalized_url)
     return bool(scheme_match and scheme_match.group(1).lower() not in ("http", "https"))
@@ -960,6 +980,7 @@ def _split_mermaid_statements(line: str) -> list[str]:
     parts: list[str] = []
     cur: list[str] = []
     in_q = False
+    bracket_depth = 0
     i = 0
     n = len(line)
     while i < n:
@@ -973,19 +994,28 @@ def _split_mermaid_statements(line: str) -> list[str]:
         if ch == '"':
             in_q = True
             cur.append(ch)
+        elif ch in "[({":
+            bracket_depth += 1
+            cur.append(ch)
+        elif ch in "])}":
+            if bracket_depth > 0:
+                bracket_depth -= 1
+            cur.append(ch)
         elif ch == ";":
             cur_s = "".join(cur)
+            next_is_click = bool(re.match(r"^\s*click\b", line[i + 1 :], flags=re.IGNORECASE))
             is_html_entity = bool(re.search(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$", cur_s))
             is_mermaid_num_entity = (
                 bool(re.search(r"#[0-9]+$", cur_s))
                 and not re.match(r"^\s*(?:style|classDef|linkStyle)\b", cur_s, flags=re.IGNORECASE)
                 and not re.search(r"(?:fill|stroke|color|background)\s*:\s*#[0-9]+$", cur_s, flags=re.IGNORECASE)
             )
-            if is_html_entity or is_mermaid_num_entity:
+            if (is_html_entity or is_mermaid_num_entity) and not (bracket_depth == 0 and next_is_click):
                 cur.append(ch)
             else:
                 parts.append(cur_s)
                 cur = []
+                bracket_depth = 0
         else:
             cur.append(ch)
         i += 1

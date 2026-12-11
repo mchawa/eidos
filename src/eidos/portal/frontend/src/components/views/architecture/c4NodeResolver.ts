@@ -495,11 +495,11 @@ export function buildHighlightOptions(
     raw
       .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
         const cp = Number.parseInt(hex, 16);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m;
       })
       .replace(/&#([0-9]+);/g, (_m, dec) => {
         const cp = Number.parseInt(dec, 10);
-        return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m;
       })
       .replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'")
@@ -509,14 +509,16 @@ export function buildHighlightOptions(
 
   const extractInlineLabel = (nid: string): string | null => {
     const escaped = nid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const quotedMatch = new RegExp(`\\b${escaped}\\s*(?:\\[|\\(|\\{)+\\s*"([^"]*)"`, "m").exec(
-      currentDiagramSource
-    );
+    const quotedMatch = new RegExp(
+      `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])\\s*(?:\\[|\\(|\\{)+\\s*"([^"]*)"`,
+      "m"
+    ).exec(currentDiagramSource);
     const rawBody = quotedMatch
       ? quotedMatch[1]
-      : new RegExp(`\\b${escaped}\\s*(?:\\[|\\(|\\{)+\\s*([^"\\]\\)\\}]+)`, "m").exec(
-          currentDiagramSource
-        )?.[1];
+      : new RegExp(
+          `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])\\s*(?:\\[|\\(|\\{)+\\s*([^"\\]\\)\\}]+)`,
+          "m"
+        ).exec(currentDiagramSource)?.[1];
     if (!rawBody) return null;
     const firstChunk = rawBody.split(/<br\s*\/?>|\\n|\n/i)[0] ?? "";
     const firstLine = decodeBasicHtmlEntities(firstChunk.replace(/<[^>]+>/g, " "))

@@ -95,17 +95,25 @@ def validate_contained_path(
                 stop_resolved.add(res_b)
 
     has_dotdot = ".." in uncollapsed.parts
+    all_stop_bases = stop_raw | stop_resolved
+    stop_raw_prefixes = tuple(f"{str(b).rstrip(os.sep)}{os.sep}" for b in stop_raw if str(b))
+    norm_under_stop_raw = bool(stop_raw_prefixes and str(norm_path).startswith(stop_raw_prefixes))
+
+    def _is_strictly_below_stop(cand: Path) -> bool:
+        if any(cand != base and cand.is_relative_to(base) for base in all_stop_bases):
+            return True
+        return any(anc in all_stop_bases or (_safe_resolve_or_none(anc) in stop_resolved) for anc in cand.parents)
+
+    resolved_path: Path | None = None
+    resolved_computed = False
     at_boundary = False
     if not has_dotdot and (stop_raw or stop_resolved):
         if raw_p in stop_raw or uncollapsed in stop_raw or norm_path in stop_raw:
             at_boundary = True
-        else:
-            res_p = _safe_resolve_or_none(uncollapsed)
-            if (
-                res_p is not None
-                and res_p in stop_resolved
-                and not any(norm_path != sr and norm_path.is_relative_to(sr) for sr in stop_raw)
-            ):
+        elif not norm_under_stop_raw:
+            resolved_path = _safe_resolve_or_none(uncollapsed)
+            resolved_computed = True
+            if resolved_path is not None and resolved_path in stop_resolved and not _is_strictly_below_stop(norm_path):
                 at_boundary = True
 
     if not at_boundary:
@@ -118,23 +126,25 @@ def validate_contained_path(
             anchor = uncollapsed.anchor
             cur = Path(anchor) if anchor else Path(".")
             start_idx = 1 if anchor else 0
-            # Start checking strictly below the deepest explicit boundary (if any) to respect benign mount parents.
+            # Start checking strictly below the deepest explicit/ambient boundary to respect benign mount parents.
             bound_prefix_idx = start_idx - 1
-            if stop_raw or stop_resolved:
-                scan_cur = cur
-                for idx in range(start_idx, len(uncollapsed.parts)):
-                    part = uncollapsed.parts[idx]
-                    if part == "..":
-                        break
-                    if part in ("", "."):
-                        continue
-                    scan_cur = scan_cur / part
-                    is_strictly_inside_stop = any(scan_cur != sr and scan_cur.is_relative_to(sr) for sr in stop_raw)
+            scan_cur = cur
+            for idx in range(start_idx, len(uncollapsed.parts)):
+                part = uncollapsed.parts[idx]
+                if part == "..":
+                    break
+                if part in ("", "."):
+                    continue
+                scan_cur = scan_cur / part
+                if stop_raw or stop_resolved:
                     if scan_cur in stop_raw or (
-                        not is_strictly_inside_stop and (_safe_resolve_or_none(scan_cur) in stop_resolved)
+                        not _is_strictly_below_stop(scan_cur) and (_safe_resolve_or_none(scan_cur) in stop_resolved)
                     ):
                         bound_prefix_idx = idx
                         cur = scan_cur
+                elif scan_cur in ambient_stops or _is_root_mount_exemption(scan_cur):
+                    bound_prefix_idx = idx
+                    cur = scan_cur
             for idx in range(bound_prefix_idx + 1, len(uncollapsed.parts)):
                 part = uncollapsed.parts[idx]
                 if part in ("", "."):
@@ -169,12 +179,13 @@ def validate_contained_path(
             if stop_raw or stop_resolved:
                 if parent in stop_raw:
                     break
-                if not any(parent != sr and parent.is_relative_to(sr) for sr in stop_raw):
+                if not norm_under_stop_raw and not _is_strictly_below_stop(parent):
                     res_parent = _safe_resolve_or_none(parent)
                     if res_parent is not None and res_parent in stop_resolved:
                         break
 
-    resolved_path = _safe_resolve_or_none(uncollapsed)
+    if not resolved_computed:
+        resolved_path = _safe_resolve_or_none(uncollapsed)
     if root is not None and require_contained:
         raw_root = Path(root)
         anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
@@ -276,6 +287,7 @@ def find_repo_root(start_dir: Path | None = None) -> Path:
     if (
         not _has_symlink_loop(cwd)
         and not _is_inside_plugin_or_assets(cwd)
+        and not _is_repo_named_eidos_path(cwd)
         and (cwd.name == "eidos" or _has_eidos_markers(cwd))
     ):
         return cwd.parent

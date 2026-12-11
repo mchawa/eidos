@@ -14,6 +14,8 @@ function splitMermaidLineStatements(line: string): string[] {
   const parts: string[] = [];
   let cur = "";
   let inQuote = false;
+  let inPipe = false;
+  let bracketDepth = 0;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (inQuote) {
@@ -26,9 +28,20 @@ function splitMermaidLineStatements(line: string): string[] {
     if (ch === '"') {
       inQuote = true;
       cur += ch;
+    } else if (ch === "|" && bracketDepth === 0) {
+      inPipe = !inPipe;
+      cur += ch;
+    } else if (ch === "[" || ch === "(" || ch === "{") {
+      bracketDepth += 1;
+      cur += ch;
+    } else if (ch === "]" || ch === ")" || ch === "}") {
+      if (bracketDepth > 0) bracketDepth -= 1;
+      cur += ch;
     } else if (ch === ";") {
-      const isHtmlEntity = /&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$/.test(cur);
+      const inLabel = bracketDepth > 0 || inPipe;
+      const isHtmlEntity = inLabel && /&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$/.test(cur);
       const isMermaidNumEntity =
+        inLabel &&
         /#[0-9]+$/.test(cur) &&
         !/^\s*(?:style|classDef|linkStyle)\b/i.test(cur) &&
         !/(?:fill|stroke|color|background)\s*:\s*#[0-9]+$/i.test(cur);
@@ -37,6 +50,8 @@ function splitMermaidLineStatements(line: string): string[] {
       } else {
         parts.push(cur);
         cur = "";
+        inPipe = false;
+        bracketDepth = 0;
       }
     } else {
       cur += ch;
@@ -81,7 +96,9 @@ export interface Size2D {
 const MERMAID_KEYWORD_RE =
   /^(?:graph|flowchart|subgraph|end|direction|classDef|class|style|linkStyle|click|accTitle|accDescr)\b/i;
 
-const NODE_ID_PATTERN = "[A-Za-z_][A-Za-z0-9_-]*";
+// Allow hyphens inside node IDs (e.g. `CNT-API-1`, `L-CACHE`) without consuming Mermaid edge operators
+// (`-->`, `-- text -->`, `-.->`, `-. text .->`) when no whitespace separates the node ID from the operator.
+const NODE_ID_PATTERN = "[A-Za-z_](?:[A-Za-z0-9_]|-(?![-.>]))*";
 
 const NODE_ID_RE = new RegExp(`^(${NODE_ID_PATTERN})`);
 const CLASS_SUFFIX_RE = new RegExp(`^:::${NODE_ID_PATTERN}`);
@@ -275,31 +292,42 @@ export function matchSvgEdgeEndpoints(
 
   // 2. Mermaid v12 `data-id` / `id`: `L_<src>_<dst>_<n>`, `L-<src>-<dst>-<n>`, or `<uniqueId>-L[_-]<src>[_-]<dst>[_-]<n>`
   const rawId = (edgeEl.getAttribute("data-id") || edgeEl.getAttribute("id") || "").trim();
-  const bodyMatch = /^(L[_-])(.+)[_-]\d+$/.exec(rawId) || /^.+-(L[_-])(.+)[_-]\d+$/.exec(rawId);
-  if (bodyMatch) {
-    const sep = bodyMatch[1] === "L_" ? "_" : "-";
-    const body = bodyMatch[2];
+  const suffixStripped = rawId.replace(/[_-]\d+$/, "");
+  if (suffixStripped !== rawId) {
     const sortedKnown = Array.from(knownNodeIds).sort((a, b) => b.length - a.length);
-    const matches: Array<{ source: string; target: string }> = [];
-
-    for (const src of sortedKnown) {
-      const prefix = `${src}${sep}`;
-      if (body.startsWith(prefix)) {
-        const dst = body.slice(prefix.length);
-        if (knownNodeIds.has(dst)) {
-          matches.push({ source: src, target: dst });
-        }
+    const candidateBodies: Array<{ sep: string; body: string }> = [];
+    if (suffixStripped.startsWith("L_") || suffixStripped.startsWith("L-")) {
+      candidateBodies.push({ sep: suffixStripped[1], body: suffixStripped.slice(2) });
+    }
+    const markerRe = /-(L[_-])/g;
+    let markerMatch: RegExpExecArray | null;
+    while ((markerMatch = markerRe.exec(suffixStripped)) !== null) {
+      const sep = markerMatch[1][1];
+      const body = suffixStripped.slice(markerMatch.index + markerMatch[0].length);
+      if (body) {
+        candidateBodies.push({ sep, body });
       }
     }
-
-    if (matches.length === 1) {
-      return matches[0];
-    }
-    if (matches.length > 1) {
-      const declared = matches.find((m) =>
-        parsedEdges.some((pe) => pe.source === m.source && pe.target === m.target)
-      );
-      return declared ?? matches[0];
+    for (const { sep, body } of candidateBodies) {
+      const matches: Array<{ source: string; target: string }> = [];
+      for (const src of sortedKnown) {
+        const prefix = `${src}${sep}`;
+        if (body.startsWith(prefix)) {
+          const dst = body.slice(prefix.length);
+          if (knownNodeIds.has(dst)) {
+            matches.push({ source: src, target: dst });
+          }
+        }
+      }
+      if (matches.length === 1) {
+        return matches[0];
+      }
+      if (matches.length > 1) {
+        const declared = matches.find((m) =>
+          parsedEdges.some((pe) => pe.source === m.source && pe.target === m.target)
+        );
+        return declared ?? matches[0];
+      }
     }
   }
 

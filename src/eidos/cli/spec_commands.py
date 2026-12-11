@@ -426,6 +426,7 @@ def spec_list_cmd(
 ):
     """List living specifications in the repository (excludes SpecDeltas; use `eidos delta list`)."""
     eidos_dir = require_cli_eidos_dir(path, json_output=json_output)
+    reject_symlinked_cli_eidos_dir(eidos_dir, json_output=json_output)
     try:
         specs = list_specs(
             eidos_dir,
@@ -477,6 +478,7 @@ def spec_show_cmd(
 ):
     """Display frontmatter metadata and preview of a living specification document."""
     eidos_dir, target = resolve_cli_spec_target_and_dir(target, path)
+    reject_symlinked_cli_eidos_dir(eidos_dir)
     target_clean = target.strip()
     if target_clean.upper().startswith("DLT-"):
         try:
@@ -552,6 +554,7 @@ def spec_create_cmd(
 ):
     """Scaffold a minimal, schema-valid draft blueprint (`status: draft`) for any living specification type."""
     eidos_dir = require_cli_eidos_dir(path)
+    reject_symlinked_cli_eidos_dir(eidos_dir)
     try:
         dest_file = create_spec(
             eidos_dir=eidos_dir,

@@ -390,4 +390,230 @@ describe("Scope 5 frontend audit regressions", () => {
     expect(perModesDrawer?.textContent).toContain("CLI");
     expect(perModesDrawer?.textContent).toContain("IDE");
   });
+
+  test("Diff review P1 #4 & P2 #12: compact arrows, B&C semicolon split, and non-greedy L- edge matching", () => {
+    const compact = parseMermaidEdges(
+      [
+        "graph TD",
+        "  A-->B",
+        "  CNT-API-->CNT-DB",
+        "  A-.->B",
+        '  A-->|"calls"|B',
+        "  X-->Y-->Z",
+        '  P-- "uses" -->Q',
+        '  R-. "async" .->S',
+        "  T:::cls-->U",
+      ].join("\n")
+    );
+    expect(compact.edges).toEqual([
+      { source: "A", target: "B" },
+      { source: "CNT-API", target: "CNT-DB" },
+      { source: "A", target: "B" },
+      { source: "A", target: "B", label: "calls" },
+      { source: "X", target: "Y" },
+      { source: "Y", target: "Z" },
+      { source: "P", target: "Q", label: "uses" },
+      { source: "R", target: "S", label: "async" },
+      { source: "T", target: "U" },
+    ]);
+
+    const ampSplit = parseMermaidEdges("graph TD\n  A --> B&C; C --> D\n  E[Foo &amp; Bar]; E --> F");
+    expect(ampSplit.edges).toEqual([
+      { source: "A", target: "B" },
+      { source: "C", target: "D" },
+      { source: "E", target: "F" },
+    ]);
+
+    const svgEdge = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    svgEdge.setAttribute("data-id", "dia-L-API-L-CACHE-0");
+    expect(
+      matchSvgEdgeEndpoints(
+        svgEdge,
+        new Set(["API", "L-CACHE"]),
+        [{ source: "API", target: "L-CACHE" }],
+        -1
+      )
+    ).toEqual({ source: "API", target: "L-CACHE" });
+
+    svgEdge.setAttribute("data-id", "mermaid-L-9-L-API-DB-0");
+    expect(
+      matchSvgEdgeEndpoints(svgEdge, new Set(["API", "DB"]), [{ source: "API", target: "DB" }], -1)
+    ).toEqual({ source: "API", target: "DB" });
+  });
+
+  test("Diff review P1 #5 & P2 #13: out-of-range numeric HTML entities and hyphenated node ID boundaries", () => {
+    const data = makeBasePortalData();
+    const diagram = [
+      "flowchart LR",
+      '  NODE_BAD["Bad &#99999999; and &#x110000; ok &#65;"]',
+      '  EXT-API["External API"] --> API["Core API"]',
+    ].join("\n");
+    const opts = buildHighlightOptions(["NODE_BAD", "API", "EXT-API"], diagram, data);
+    const byId = Object.fromEntries(opts.map((o) => [o.nodeId, o.label]));
+    expect(byId.NODE_BAD).toBe("Bad &#99999999; and &#x110000; ok A");
+    expect(byId.API).toBe("Core API");
+    expect(byId["EXT-API"]).toBe("External API");
+  });
+
+  test("Diff review P2 #14: DesignView formats flattenedTokenTree W3C DTCG values and preserves alpha with hex/colorSpace", () => {
+    const data = makeBasePortalData();
+    data.design_systems = [
+      {
+        id: "DS-ALPHA",
+        title: "Alpha DS",
+        status: "active",
+        brand_name: "Alpha",
+        tokens: {
+          color: {
+            brand: {
+              primary: {
+                $value: { colorSpace: "srgb", components: [1, 0, 0], hex: "#ff0000", alpha: 0.5 },
+                $type: "color",
+              },
+              accent: {
+                $value: { hex: "#0f0", alpha: 0.25 },
+                $type: "color",
+              },
+              p3: {
+                $value: { colorSpace: "display-p3", components: [1, 0.2, 0.1], alpha: 0.5 },
+                $type: "color",
+              },
+            },
+          },
+          spacing: {
+            md: { $value: { value: 16, unit: "px" }, $type: "dimension" },
+          },
+        },
+        body: "= Alpha DS",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(EntityLabelProvider, { data }, React.createElement(DesignView, { data }))
+    );
+    expect(html).toContain("rgba(255, 0, 0, 0.5)");
+    expect(html).toContain("rgba(0, 255, 0, 0.25)");
+    expect(html).toContain("color(display-p3 1 0.2 0.1 / 0.5)");
+    expect(html).toContain("16px");
+    expect(html).not.toContain('{"value":16,"unit":"px"}');
+    expect(html).toContain("background-color:rgba(255, 0, 0, 0.5)");
+    expect(html).toContain("background-color:color(display-p3 1 0.2 0.1 / 0.5)");
+  });
+
+  test("Diff review P2 #15: CatalogView never misassigns explicit or multi-owner design children when sibling owner is filtered out", async () => {
+    const data = makeBasePortalData();
+    data.specs = [
+      {
+        id: "DS-ALPHA",
+        title: "Alpha System SharedTag",
+        type: "design/system",
+        path: "eidos/design/system-a.adoc",
+        is_valid: true,
+        frontmatter: { type: "design/system", id: "DS-ALPHA", status: "active" },
+        body: "= Alpha",
+      },
+      {
+        id: "DS-BETA",
+        title: "Beta System Hidden",
+        type: "design/system",
+        path: "eidos/design/system-b.adoc",
+        is_valid: true,
+        frontmatter: { type: "design/system", id: "DS-BETA", status: "active" },
+        body: "= Beta",
+      },
+      {
+        id: "UIC-BETA-BTN",
+        title: "Beta Button SharedTag",
+        type: "design/ui-component",
+        path: "eidos/design/components/btn.adoc",
+        is_valid: true,
+        frontmatter: {
+          type: "design/ui-component",
+          id: "UIC-BETA-BTN",
+          design_system: "DS-BETA",
+          status: "active",
+        },
+        body: "= Beta Button",
+      },
+      {
+        id: "UIC-UNBOUND",
+        title: "Unbound Card SharedTag",
+        type: "design/ui-component",
+        path: "eidos/design/components/card.adoc",
+        is_valid: true,
+        frontmatter: { type: "design/ui-component", id: "UIC-UNBOUND", status: "active" },
+        body: "= Unbound Card",
+      },
+      {
+        id: "CLT-WEB",
+        title: "Web App SharedTag",
+        type: "design/client",
+        path: "eidos/design/clients/web.adoc",
+        is_valid: true,
+        frontmatter: { type: "design/client", id: "CLT-WEB", status: "active" },
+        body: "= Web",
+      },
+      {
+        id: "CLT-IOS",
+        title: "iOS App Hidden",
+        type: "design/client",
+        path: "eidos/design/clients/ios.adoc",
+        is_valid: true,
+        frontmatter: { type: "design/client", id: "CLT-IOS", status: "active" },
+        body: "= iOS",
+      },
+      {
+        id: "SCR-IOS",
+        title: "iOS Home SharedTag",
+        type: "design/screen",
+        path: "eidos/design/clients/screens/home.adoc",
+        is_valid: true,
+        frontmatter: { type: "design/screen", id: "SCR-IOS", client: "CLT-IOS", status: "active" },
+        body: "= iOS Home",
+      },
+      {
+        id: "FLOW-IOS",
+        title: "iOS Login SharedTag",
+        type: "design/flow",
+        path: "eidos/design/clients/flows/login.adoc",
+        is_valid: true,
+        frontmatter: {
+          type: "design/flow",
+          id: "FLOW-IOS",
+          steps: [{ client: "CLT-IOS", action: "Sign in" }],
+          status: "active",
+        },
+        body: "= iOS Login",
+      },
+    ];
+
+    mountedContainer = document.createElement("div");
+    document.body.appendChild(mountedContainer);
+    mountedRoot = createRoot(mountedContainer);
+
+    await React.act(async () => {
+      mountedRoot!.render(
+        React.createElement(EntityLabelProvider, { data }, React.createElement(CatalogView, { data }))
+      );
+    });
+
+    const searchInput = mountedContainer.querySelector("#catalogSearchInput") as HTMLInputElement | null;
+    expect(searchInput).not.toBeNull();
+    await React.act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(searchInput!, "SharedTag");
+      searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const sidebar = mountedContainer.querySelector("aside, nav") || mountedContainer;
+    const text = sidebar.textContent || "";
+    expect(text).toContain("Other Design Documents");
+    // DS-ALPHA and CLT-WEB must appear BEFORE "Other Design Documents", while all 4 orphaned/explicit-other items
+    // must appear AFTER "Other Design Documents" (not nested under DS-ALPHA or CLT-WEB)
+    const otherIdx = text.indexOf("Other Design Documents");
+    expect(otherIdx).toBeGreaterThan(-1);
+    expect(text.indexOf("Beta Button SharedTag")).toBeGreaterThan(otherIdx);
+    expect(text.indexOf("Unbound Card SharedTag")).toBeGreaterThan(otherIdx);
+    expect(text.indexOf("iOS Home SharedTag")).toBeGreaterThan(otherIdx);
+    expect(text.indexOf("iOS Login SharedTag")).toBeGreaterThan(otherIdx);
+  });
 });

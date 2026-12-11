@@ -296,7 +296,7 @@ def _nearest_existing_dir_depth(base_dir: Path, rel_parents: list[Path]) -> int:
 
 def _resolve_hint_file_eidos_dir(raw_hint: str) -> Path | None:
     """Resolve a target file/glob hint (including planned non-existent subpaths) to its owning sub-project eidos/ dir."""
-    from eidos.core.workspace.project import find_git_root, find_repo_root
+    from eidos.core.workspace.project import _has_symlink_loop, find_git_root, find_repo_root
 
     cleaned = _strip_glob_prefix(raw_hint)
     if not cleaned:
@@ -350,11 +350,11 @@ def _resolve_hint_file_eidos_dir(raw_hint: str) -> Path | None:
     ):
         return None
     if existing.name == "eidos" and has_eidos_markers(existing):
-        return existing.resolve()
+        return existing if existing.is_symlink() else existing.resolve()
     hint_repo = find_repo_root(existing)
     hint_eidos = hint_repo / "eidos"
-    if has_eidos_markers(hint_eidos):
-        return hint_eidos.resolve()
+    if has_eidos_markers(hint_eidos) or (hint_eidos.is_symlink() and _has_symlink_loop(hint_eidos)):
+        return hint_eidos if hint_eidos.is_symlink() else hint_eidos.resolve()
     return None
 
 
@@ -675,7 +675,6 @@ def normalize_cli_repo_paths(
         return []
     resolved_root = repo_root.resolve()
     cwd_resolved = Path.cwd().resolve()
-    root_prefix = f"{resolved_root.as_posix().rstrip('/')}/"
     normalized: list[str] = []
     for raw_f in raw_paths:
         clean_raw = raw_f.strip()
@@ -692,9 +691,8 @@ def normalize_cli_repo_paths(
             from eidos.core.workspace.project import _safe_resolve_or_none
 
             clean_pat = clean_posix
-            if clean_pat.startswith(root_prefix):
-                clean_pat = clean_pat[len(root_prefix) :]
-            elif Path(clean_pat).is_absolute():
+            was_absolute_glob = Path(clean_pat).is_absolute()
+            if was_absolute_glob:
                 p_abs = Path(clean_pat)
                 abs_parts = p_abs.parts
                 first_abs_glob = next(
@@ -714,9 +712,12 @@ def normalize_cli_repo_paths(
                             clean_pat = f"{rel_static}/{tail_str}"
                         else:
                             clean_pat = rel_static
+                    elif res_static is not None:
+                        tail_str = "/".join(tail_parts)
+                        clean_pat = f"{res_static.as_posix()}/{tail_str}" if tail_str else res_static.as_posix()
             while clean_pat.startswith("./"):
                 clean_pat = clean_pat[2:]
-            if not clean_pat.startswith("/"):
+            if not clean_pat.startswith("/") and not was_absolute_glob:
                 segs = [s for s in clean_pat.split("/") if s]
                 first_glob = next((i for i, s in enumerate(segs) if _has_cli_glob_magic(s) or "{" in s), len(segs))
                 static_head = "/".join(segs[:first_glob])
@@ -833,7 +834,9 @@ def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
     raw = target.strip()
     if not raw or not _looks_like_path_hint(raw):
         return target
-    resolved_eidos = eidos_dir.resolve()
+    from eidos.core.workspace.project import _safe_resolve_or_none
+
+    resolved_eidos = _safe_resolve_or_none(eidos_dir) or Path(os.path.normpath(str(eidos_dir)))
     cwd_res = Path.cwd().resolve()
     cand = Path(raw)
     abs_cand = _lexical_abs_path(cand, cwd_res)

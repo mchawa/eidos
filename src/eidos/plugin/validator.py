@@ -48,13 +48,13 @@ def validate_plugin_package(plugin_dir: Path, version: str | None = None) -> Plu
     plugin_root = plugin_dir.resolve()
     report.plugin_name = "eidos-agent-skills"
     version_file = plugin_dir / PLUGIN_VERSION_FILENAME
-    if version is not None:
-        resolved_version = version
-    elif version_file.is_symlink():
+    if version_file.is_symlink():
         report.add_error(
             f"Plugin version file '{version_file}' is a symlink; symlinks are not allowed in plugin packages."
         )
         return report
+    if version is not None:
+        resolved_version = version
     elif version_file.is_file():
         try:
             if not version_file.resolve().is_relative_to(plugin_root):
@@ -160,6 +160,11 @@ def _validate_skill_references(skill_dir: Path, body_text: str, report: PluginVa
     skill_root = skill_dir.resolve()
     for match in _SKILL_REFERENCE_LINK_RE.finditer(body_text):
         raw_ref = match.group(1).rstrip(",;:")
+        # Sentence-ending prose like "See all guides in references/." is punctuation, not a dot segment.
+        if raw_ref == "." and (match.end() >= len(body_text) or body_text[match.end()].isspace()):
+            continue
+        if re.search(r"[^/.]\.{3,}$", raw_ref):
+            raw_ref = raw_ref.rstrip(".")
         while raw_ref.endswith(".") and not raw_ref.endswith("..") and not raw_ref.endswith("/.") and raw_ref != ".":
             raw_ref = raw_ref[:-1]
         rel_after_refs = raw_ref

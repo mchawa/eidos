@@ -357,6 +357,19 @@ def is_polyglot_test_file(
                 raw_root_norm is not None and lex_norm.is_relative_to(raw_root_norm)
             ):
                 return False
+            # Reject any absolute path that entered effective_root (via benign mount symlink or before '..')
+            # and subsequently escaped outside effective_root via an in-repo symlink or '..'.
+            anchor = p.anchor
+            scan_cur = Path(anchor) if anchor else Path(".")
+            for part in p.parts[1 if anchor else 0 :]:
+                if part == "..":
+                    break
+                if part in ("", "."):
+                    continue
+                scan_cur = scan_cur / part
+                res_anc = _safe_resolve_or_none(scan_cur)
+                if res_anc is not None and (res_anc == effective_root or res_anc.is_relative_to(effective_root)):
+                    return False
             with contextlib.suppress(OSError, RuntimeError):
                 if p.is_symlink() and p.parent.resolve().is_relative_to(effective_root):
                     return False
@@ -608,10 +621,19 @@ def _is_under_nested_subproject_on_disk(
             if is_excluded_by_config(rel_cur, sub_excl) or is_excluded_by_config(f"{rel_cur}/eidos", sub_excl):
                 continue
         eidos_cand = cur / "eidos"
-        if active_eidos_res is not None:
-            cand_res = _safe_resolve_or_none(eidos_cand)
-            if cand_res is not None and cand_res == active_eidos_res:
-                continue
+        if eidos_cand.is_symlink() or _has_symlink_loop(eidos_cand):
+            continue
+        cand_res = _safe_resolve_or_none(eidos_cand)
+        cur_res = _safe_resolve_or_none(cur)
+        if (
+            cand_res is None
+            or cur_res is None
+            or not cand_res.is_relative_to(cur_res)
+            or cand_res == root_res / "eidos"
+        ):
+            continue
+        if active_eidos_res is not None and cand_res == active_eidos_res:
+            continue
         if _has_eidos_markers_local(eidos_cand):
             return True
     return False

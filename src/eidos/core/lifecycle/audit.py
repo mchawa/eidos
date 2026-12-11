@@ -458,12 +458,10 @@ class AuditEngine:
                         clean_p = clean_p[2:]
                     resolved_repo_root = _safe_resolve_or_none(self.repo_root)
                     resolved_eidos_dir = _safe_resolve_or_none(self.eidos_dir)
-                    eidos_prefix = (
-                        f"{resolved_eidos_dir.name}/"
-                        if (resolved_eidos_dir is not None and resolved_eidos_dir.name)
-                        else "eidos/"
-                    )
-                    clean_no_prefix = clean_p.removeprefix(eidos_prefix)
+                    eidos_prefix = self._eidos_rel_prefix()
+                    clean_no_prefix = clean_p.removeprefix(eidos_prefix) if eidos_prefix else clean_p
+                    if clean_no_prefix == clean_p and resolved_eidos_dir is not None and resolved_eidos_dir.name:
+                        clean_no_prefix = clean_p.removeprefix(f"{resolved_eidos_dir.name}/")
                     if clean_no_prefix == clean_p:
                         clean_no_prefix = clean_p.removeprefix("eidos/")
 
@@ -657,14 +655,23 @@ class AuditEngine:
         return " OR ".join(clauses), has_short_term
 
     def _eidos_rel_prefix(self) -> str:
-        """Return the slash-terminated repo-relative prefix for ``self.eidos_dir`` (default ``eidos/``)."""
+        """Return the slash-terminated repo-relative prefix for ``self.eidos_dir`` (``""`` when ``eidos_dir == repo_root``)."""
         resolved_repo = _safe_resolve_or_none(self.repo_root)
         resolved_eidos = _safe_resolve_or_none(self.eidos_dir)
         if resolved_repo is not None and resolved_eidos is not None and resolved_eidos.is_relative_to(resolved_repo):
+            if resolved_eidos == resolved_repo:
+                return ""
             rel = resolved_eidos.relative_to(resolved_repo).as_posix().strip("/")
-            if rel:
+            if rel and rel != ".":
                 return f"{rel}/"
         return "eidos/"
+
+    @staticmethod
+    def _is_under_eidos_prefix(rel_str: str, eidos_prefix: str) -> bool:
+        """Return True when ``rel_str`` belongs to the spec root (handles empty prefix when ``eidos_dir == repo_root``)."""
+        if eidos_prefix:
+            return rel_str.startswith(eidos_prefix)
+        return rel_str.lower().endswith(".adoc")
 
     def _scan_and_classify_references(
         self,
@@ -741,7 +748,7 @@ class AuditEngine:
                     if allowed_p and allowed_p not in candidate_map:
                         candidate_map[allowed_p] = (
                             "unknown"
-                            if allowed_p.startswith(eidos_prefix)
+                            if self._is_under_eidos_prefix(allowed_p, eidos_prefix)
                             else ("code/test" if is_polyglot_test_file(allowed_p) else "code/source")
                         )
 
@@ -946,7 +953,7 @@ class AuditEngine:
 
         # 6. Uninstaller / Cleanup Routines (code/test files only — never active living specs)
         is_living_spec_file = (
-            rel_str.startswith(eidos_prefix)
+            self._is_under_eidos_prefix(rel_str, eidos_prefix)
             or rel_path.suffix.lower() == ".adoc"
             or bool(doc_type and doc_type not in ("code/source", "code/test"))
         )
@@ -1000,7 +1007,9 @@ class AuditEngine:
         # --- UNACKNOWLEDGED LEAKS ---
 
         # 8. Active Living Specification Leak (Highest Risk)
-        if rel_str.startswith(eidos_prefix) or (doc_type and doc_type not in ("code/source", "code/test")):
+        if self._is_under_eidos_prefix(rel_str, eidos_prefix) or (
+            doc_type and doc_type not in ("code/source", "code/test")
+        ):
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,

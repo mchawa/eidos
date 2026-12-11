@@ -82,12 +82,32 @@ def _rewrite_adoc_path_ref(
     if target_abs is None and source_file != new_source_file:
         # Archived spec itself moved one directory deeper: update its doc-relative refs that didn't move
         # (including deleted target specs from applied removal SpecDeltas whose path stays inside spec_root/repo_root).
-        if norm_val.startswith("./") or norm_val.startswith("../"):
+        spec_res = spec_root.resolve(strict=False)
+        repo_res = repo_root.resolve(strict=False)
+        if norm_val.startswith("../"):
             doc_res = (source_file.parent / norm_val).resolve(strict=False)
-            spec_res = spec_root.resolve(strict=False)
-            repo_res = repo_root.resolve(strict=False)
             if doc_res.is_file() or doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res):
                 return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
+        elif norm_val.startswith("./"):
+            stripped_rel = norm_val[2:]
+            first_seg = stripped_rel.split("/", 1)[0].lower()
+            is_repo_or_spec_live = (repo_res / stripped_rel).is_file() or (spec_res / stripped_rel).is_file()
+            root_prefixes = {
+                spec_res.name.lower(),
+                "eidos",
+                "architecture",
+                "domains",
+                "policies",
+                "personas",
+                "design",
+                "explorations",
+                "deltas",
+                "memory",
+            }
+            if not is_repo_or_spec_live and first_seg not in root_prefixes:
+                doc_res = (source_file.parent / norm_val).resolve(strict=False)
+                if doc_res.is_file() or doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res):
+                    return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
         return val
     if target_abs is None or matched_kind is None:
         return val

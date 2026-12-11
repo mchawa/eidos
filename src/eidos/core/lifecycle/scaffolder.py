@@ -157,7 +157,15 @@ def create_spec(
     fm: dict[str, Any]
     body: str
 
-    eidos_resolved = validate_contained_path(eidos_dir, root=None, error_cls=ValueError)
+    raw_eidos_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    git_stop_bound: Path | None = None
+    for anc in raw_eidos_abs.parents:
+        if anc.is_symlink():
+            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link.")
+        if (anc / ".git").exists():
+            git_stop_bound = anc
+            break
+    eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop_bound, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
 
@@ -334,6 +342,10 @@ def create_spec(
     elif canonical_key == "exploration":
         dest_dir = eidos_dir / "explorations"
         dest_file = dest_dir / f"{slug}.adoc"
+        try:
+            validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
+        except ValueError as exc:
+            raise ValueError(f"Destination path '{dest_file}' cannot traverse a symbolic link: {exc}") from exc
         archive_dir = dest_dir / "archive"
         if archive_dir.is_dir() and not archive_dir.is_symlink():
             for arch_p in sorted(archive_dir.glob("*.adoc")):
@@ -1342,10 +1354,15 @@ def discover_repository_blueprint(
         pruned_dirs: list[str] = []
         for d in sorted(dirnames):
             child = cur / d
+            if child.is_symlink():
+                continue
+            child_res = _safe_resolve_or_none(child)
             if (
-                d in STANDARD_EXCLUDED_DIRS
+                child_res is None
+                or not child_res.is_relative_to(root)
+                or d in STANDARD_EXCLUDED_DIRS
                 or d.startswith(".")
-                or child.resolve() == spec_dir
+                or child_res == spec_dir
                 or is_dotnet_bin_dir(child)
             ):
                 continue

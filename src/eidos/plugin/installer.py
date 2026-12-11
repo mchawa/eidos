@@ -385,17 +385,20 @@ def _split_yaml_flow_items(inner: str) -> list[str]:
             buf.append(ch)
         elif ch == "[":
             depth += 1
-            at_scalar_start = False
+            at_scalar_start = True
             buf.append(ch)
         elif ch == "]" and depth > 0:
             depth -= 1
             at_scalar_start = False
             buf.append(ch)
-        elif ch == "," and depth == 0:
-            tok = "".join(buf).strip()
-            if tok:
-                items.append(tok)
-            buf = []
+        elif ch == ",":
+            if depth == 0:
+                tok = "".join(buf).strip()
+                if tok:
+                    items.append(tok)
+                buf = []
+            else:
+                buf.append(ch)
             at_scalar_start = True
         else:
             if not ch.isspace():
@@ -459,9 +462,7 @@ def _scan_yaml_flow_sequence(
             elif ch == "[":
                 if depth > 0:
                     inner_chunks.append(ch)
-                    at_scalar_start = False
-                else:
-                    at_scalar_start = True
+                at_scalar_start = True
                 depth += 1
             elif ch == "]":
                 depth -= 1
@@ -473,7 +474,7 @@ def _scan_yaml_flow_sequence(
                     return cur, _split_yaml_flow_items("".join(inner_chunks)), open_comment, interior_comments, after
                 inner_chunks.append(ch)
                 at_scalar_start = False
-            elif ch == "," and depth == 1:
+            elif ch == ",":
                 inner_chunks.append(ch)
                 at_scalar_start = True
             else:

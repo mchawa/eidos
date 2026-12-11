@@ -664,7 +664,7 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
                 res_probe = _safe_resolve_or_none(cand_probe)
                 is_existing_literal = res_probe is not None and res_probe.exists()
             if _has_glob_magic(sub_clean) and not is_existing_literal:
-                norm_pat = sub_clean.replace("\\", "/")
+                norm_pat = re.sub(r"/+", "/", sub_clean.replace("\\", "/"))
                 while norm_pat.startswith("./"):
                     norm_pat = norm_pat[2:]
                 if norm_pat not in state.requested_files:
@@ -684,7 +684,7 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
                     norm_f = sub_clean.replace("\\", "/")
                     escaped_root = True
             else:
-                raw_rel = sub_clean.replace("\\", "/")
+                raw_rel = re.sub(r"/+", "/", sub_clean.replace("\\", "/"))
                 while raw_rel.startswith("./"):
                     raw_rel = raw_rel[2:]
                 if ".." in raw_rel.split("/"):
@@ -698,6 +698,10 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
                     norm_f = posixpath.normpath(raw_rel) if raw_rel else ""
                     if norm_f == ".":
                         norm_f = ""
+                    if norm_f:
+                        res_p = _safe_resolve_or_none(resolved_root / norm_f)
+                        if res_p is None or not res_p.is_relative_to(resolved_root):
+                            escaped_root = True
             if norm_f not in state.requested_files:
                 state.requested_files.append(norm_f)
             if not escaped_root and norm_f not in seen_clean_files:
