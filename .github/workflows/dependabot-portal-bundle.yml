@@ -14,6 +14,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  UV_VERSION: "0.13.13"
+
 jobs:
   build-bundle:
     name: Build Portal Bundle (Read-Only)
@@ -67,7 +70,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          mapfile -t changed_files < <(git diff --name-only "origin/${BASE_REF}...HEAD")
+          mapfile -t changed_files < <(git -c core.quotepath=false diff --name-only --no-renames "origin/${BASE_REF}...HEAD")
           if [ "${#changed_files[@]}" -eq 0 ]; then
             echo "No changed files detected; skipping."
             exit 0
@@ -82,6 +85,22 @@ jobs:
                 ;;
             esac
           done
+
+      - name: Set up uv
+        if: steps.verify_pr.outputs.eligible == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-suffix: "portal-bundle-py315"
+          version: ${{ env.UV_VERSION }}
+
+      - name: Set up Python
+        if: steps.verify_pr.outputs.eligible == 'true'
+        run: uv python install 3.15
+
+      - name: Install Python runtime dependencies
+        if: steps.verify_pr.outputs.eligible == 'true'
+        run: uv sync --frozen --python 3.15 --no-dev
 
       - name: Set up pnpm
         if: steps.verify_pr.outputs.eligible == 'true'
@@ -224,5 +243,15 @@ jobs:
             fi
           done
 
-          gh workflow run ci.yml --ref "$HEAD_REF"
-          gh workflow run dependabot-auto-merge.yml --ref "$HEAD_REF"
+          for dispatch_wf in ci.yml dependabot-auto-merge.yml; do
+            for dispatch_try in 1 2 3; do
+              if gh workflow run "$dispatch_wf" --ref "$HEAD_REF"; then
+                break
+              fi
+              if [ "$dispatch_try" -eq 3 ]; then
+                echo "::error::Failed to dispatch ${dispatch_wf} on ${HEAD_REF} after 3 attempts."
+                exit 1
+              fi
+              sleep "$((dispatch_try * 5))"
+            done
+          done

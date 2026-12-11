@@ -89,8 +89,6 @@ ALL_TRUE = _flags(
         (
             [
                 "prek.toml",
-                ".github/workflows/dependabot-auto-merge.yml",
-                ".github/workflows/dependabot-portal-bundle.yml",
                 ".devcontainer/devcontainer.json",
                 ".devcontainer/devcontainer-lock.json",
                 ".devcontainer/post-create.sh",
@@ -102,9 +100,15 @@ ALL_TRUE = _flags(
         ([".devcontainer/setup.py"], ALL_TRUE),
         # LICENSE -> prek + wheel-e2e (embedded by Hatchling)
         (["LICENSE"], _flags(wheel=True)),
-        # release.yml / dependabot.yml / devcontainer-features -> prek + validate_python + test
+        # release & dependabot workflows / dependabot.yml / devcontainer-features -> prek + validate_python + test
         (
-            [".github/workflows/release.yml", ".github/dependabot.yml", "devcontainer-features/src/eidos/install.sh"],
+            [
+                ".github/workflows/release.yml",
+                ".github/workflows/dependabot-auto-merge.yml",
+                ".github/workflows/dependabot-portal-bundle.yml",
+                ".github/dependabot.yml",
+                "devcontainer-features/src/eidos/install.sh",
+            ],
             _flags(validate=True, val_py=True, test=True),
         ),
         # Portal frontend TS/Vitest change -> frontend tests + build + validate_python + test
@@ -895,3 +899,29 @@ def test_workflow_wiring_and_release_permissions_consistency() -> None:
     gh_actions_updates = [u for u in dep_doc["updates"] if u.get("package-ecosystem") == "github-actions"]
     assert len(gh_actions_updates) == 1
     assert gh_actions_updates[0].get("groups"), "github-actions ecosystem should define update groups"
+
+    # dependabot-portal-bundle.yml must sync Python .venv via uv before pnpm test (Vitest runs eidos.portal.*)
+    bundle_doc = safe_load_yaml(
+        (REPO_ROOT / ".github" / "workflows" / "dependabot-portal-bundle.yml").read_text(encoding="utf-8")
+    )
+    bundle_steps = bundle_doc["jobs"]["build-bundle"]["steps"]
+    step_names = [str(s.get("name", "")) for s in bundle_steps]
+    uv_sync_idx = next(
+        (i for i, s in enumerate(bundle_steps) if "uv sync" in str(s.get("run", ""))),
+        None,
+    )
+    pnpm_test_idx = next(
+        (i for i, s in enumerate(bundle_steps) if "pnpm test" in str(s.get("run", ""))),
+        None,
+    )
+    assert uv_sync_idx is not None, f"dependabot-portal-bundle.yml missing uv sync step: {step_names}"
+    assert pnpm_test_idx is not None, f"dependabot-portal-bundle.yml missing pnpm test step: {step_names}"
+    assert uv_sync_idx < pnpm_test_idx, "uv sync must run before pnpm test so .venv/bin/python exists for Vitest"
+
+    # dependabot-auto-merge.yml must retry gh pr merge on transient 5xx/504 errors and guard against double-merge
+    automerge_raw = (REPO_ROOT / ".github" / "workflows" / "dependabot-auto-merge.yml").read_text(encoding="utf-8")
+    automerge_doc = safe_load_yaml(automerge_raw)
+    automerge_run = str(automerge_doc["jobs"]["auto-merge"]["steps"][0]["run"])
+    assert "for merge_try in" in automerge_run
+    assert "gh pr merge" in automerge_run
+    assert ".merged" in automerge_run

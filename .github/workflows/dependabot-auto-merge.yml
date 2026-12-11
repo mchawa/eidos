@@ -195,8 +195,33 @@ jobs:
           fi
 
           echo "Squash-merging green Dependabot PR #${target_pr_number} at ${HEAD_SHA}..."
-          gh pr merge "$target_pr_number" \
-            --repo "$GH_REPO" \
-            --squash \
-            --delete-branch \
-            --match-head-commit "$HEAD_SHA"
+          for merge_try in 1 2 3 4 5; do
+            if gh pr merge "$target_pr_number" \
+              --repo "$GH_REPO" \
+              --squash \
+              --delete-branch \
+              --match-head-commit "$HEAD_SHA"; then
+              echo "PR #${target_pr_number} merged cleanly."
+              exit 0
+            fi
+
+            pr_after=$(gh api "repos/${GH_REPO}/pulls/${target_pr_number}" || true)
+            if [ -n "$pr_after" ]; then
+              if [ "$(jq -r '.merged // false' <<< "$pr_after")" = "true" ]; then
+                echo "PR #${target_pr_number} already merged after transient merge API error."
+                exit 0
+              fi
+              if ! verify_pr_state "$pr_after"; then
+                exit 0
+              fi
+            fi
+
+            if [ "$merge_try" -lt 5 ]; then
+              sleep_secs=$((merge_try * 10))
+              echo "gh pr merge attempt ${merge_try}/5 failed (transient GitHub API error?); retrying in ${sleep_secs}s..."
+              sleep "$sleep_secs"
+            fi
+          done
+
+          echo "::error::Failed to squash-merge green Dependabot PR #${target_pr_number} after 5 attempts."
+          exit 1
