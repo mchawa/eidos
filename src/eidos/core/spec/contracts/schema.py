@@ -250,17 +250,27 @@ def strip_c_comments(
                     i += 1
                 continue
             if nxt == "*":
+                if is_rust:
+                    depth, j, nl_cnt = 1, i + 2, 0
+                    while j < n and depth > 0:
+                        pair = text[j : j + 2]
+                        if pair == "/*":
+                            depth += 1
+                            j += 2
+                        elif pair == "*/":
+                            depth -= 1
+                            j += 2
+                        else:
+                            nl_cnt += text[j] == "\n"
+                            j += 1
+                    out.append("\n" * nl_cnt if nl_cnt else " ")
+                    i = j
+                    continue
                 end_c = text.find("*/", i + 2)
+                nl_cnt = text[i + 2 : (n if end_c == -1 else end_c)].count("\n")
+                out.append("\n" * nl_cnt if nl_cnt else ("" if end_c == -1 else " "))
                 if end_c == -1:
-                    nl_cnt = text[i + 2 :].count("\n")
-                    if nl_cnt:
-                        out.append("\n" * nl_cnt)
                     break
-                nl_cnt = text[i + 2 : end_c].count("\n")
-                if nl_cnt:
-                    out.append("\n" * nl_cnt)
-                else:
-                    out.append(" ")
                 i = end_c + 2
                 continue
         # C# verbatim / verbatim-interpolated string (@"...", $@"...", @$"...")
@@ -325,15 +335,54 @@ def strip_c_comments(
         if ch == "`":
             out.append("`")
             i += 1
+            tpl_stack: list[int] = []  # >0: `${...}` brace depth; -1: nested template literal
             while i < n:
                 c = text[i]
-                if c == "\\" and not is_go and i + 1 < n:
+                if not is_go and tpl_stack and tpl_stack[-1] > 0:
+                    if c == "\\" and i + 1 < n:
+                        out.append(text[i : i + 2])
+                        i += 2
+                    elif c in ('"', "'"):
+                        q = c
+                        out.append(q)
+                        i += 1
+                        while i < n:
+                            if text[i] == "\\" and i + 1 < n:
+                                out.append(text[i : i + 2])
+                                i += 2
+                            else:
+                                out.append(text[i])
+                                done = text[i] == q
+                                i += 1
+                                if done:
+                                    break
+                    elif c == "`":
+                        out.append("`")
+                        i += 1
+                        tpl_stack.append(-1)
+                    elif c in ("{", "}"):
+                        tpl_stack[-1] += 1 if c == "{" else -1
+                        out.append(c)
+                        i += 1
+                        if tpl_stack[-1] == 0:
+                            tpl_stack.pop()
+                    else:
+                        out.append(c)
+                        i += 1
+                elif c == "\\" and not is_go and i + 1 < n:
                     out.append(text[i : i + 2])
                     i += 2
+                elif not is_go and c == "$" and i + 1 < n and text[i + 1] == "{":
+                    out.append("${")
+                    i += 2
+                    tpl_stack.append(1)
                 elif c == "`":
                     out.append("`")
                     i += 1
-                    break
+                    if tpl_stack and tpl_stack[-1] == -1:
+                        tpl_stack.pop()
+                    else:
+                        break
                 else:
                     out.append(c)
                     i += 1
@@ -374,7 +423,7 @@ def load_contract_mapping_file(
     """Load a YAML/JSON contract ``specification_file`` and verify that its root value is a mapping."""
     try:
         data = safe_load_yaml(spec_file.read_text(encoding="utf-8"))
-    except (OSError, YamlError) as exc:
+    except (OSError, UnicodeDecodeError, YamlError) as exc:
         report.broken_references.append(
             f"Invalid {protocol_label} specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
         )
@@ -587,18 +636,26 @@ def _parse_asciidoc_table_block(
 
     cur_lines: list[str] = []
     cur_cells: list[str] = []
+    cur_span = 0
     for raw_line, line_cells, has_closing_pipe, _p_idx in entries:
         effective_cells = line_cells[:-1] if (has_closing_pipe and len(line_cells) == col_count + 1) else line_cells
-        if cur_cells and (len(cur_cells) >= col_count or len(cur_cells) + len(effective_cells) > col_count):
+        span_matches = [
+            int(m.group(1)) for m in re.finditer(r"(?:^|\s)(\d+)\+(?:\.\d+)?[<>^.=a-z]*\|", raw_line.strip())
+        ]
+        line_span = len(effective_cells) + sum(max(0, sp - 1) for sp in span_matches)
+        if cur_cells and (cur_span >= col_count or cur_span + line_span > col_count):
             _emit_row(cur_lines, cur_cells)
             cur_lines = []
             cur_cells = []
+            cur_span = 0
         cur_lines.append(raw_line)
         cur_cells.extend(effective_cells)
-        if len(cur_cells) >= col_count:
+        cur_span += line_span
+        if cur_span >= col_count:
             _emit_row(cur_lines, cur_cells)
             cur_lines = []
             cur_cells = []
+            cur_span = 0
     if cur_cells:
         _emit_row(cur_lines, cur_cells)
 
@@ -713,6 +770,7 @@ def collect_protocol_source_files(
     skip_tests: bool = True,
 ) -> list[Path]:
     """Safely expand a file, directory, or list of Paths into concrete files matching ``allowed_exts``."""
+    is_multi_list = not isinstance(spec_file, Path)
     raw_targets = [spec_file] if isinstance(spec_file, Path) else list(spec_file)
     files: list[Path] = []
     seen: set[Path] = set()
@@ -723,12 +781,30 @@ def collect_protocol_source_files(
 
     for target in raw_targets:
         if target.is_file():
-            if _matches_ext(target) and target not in seen:
-                seen.add(target)
+            try:
+                target_res = target.resolve()
+                parent_res = target.parent.resolve()
+            except OSError:
+                continue
+            _, t_repo = resolve_spec_and_repo_roots(None, target.parent)
+            t_repo_res = t_repo.resolve() if t_repo.exists() else None
+            if target.is_symlink():
+                bound = t_repo_res if (t_repo_res is not None and parent_res.is_relative_to(t_repo_res)) else parent_res
+                if not target_res.is_relative_to(bound):
+                    continue
+            if (
+                is_multi_list
+                and skip_tests
+                and (is_polyglot_test_file(target, repo_root=t_repo_res) or is_polyglot_test_file(Path(target.name)))
+            ):
+                continue
+            if _matches_ext(target) and target_res not in seen:
+                seen.add(target_res)
                 files.append(target)
         elif target.is_dir():
             _, target_repo_root = resolve_spec_and_repo_roots(None, target)
             resolved_repo = target_repo_root.resolve() if target_repo_root.exists() else None
+            resolved_target = target.resolve()
             for root_s, dirnames, filenames in os.walk(target):
                 cur_dir = Path(root_s)
                 is_repo_top = resolved_repo is not None and cur_dir.resolve() == resolved_repo
@@ -742,13 +818,23 @@ def collect_protocol_source_files(
                 )
                 for fn in sorted(filenames):
                     cand = cur_dir / fn
+                    if not cand.is_file():
+                        continue
+                    try:
+                        cand_res = cand.resolve()
+                    except OSError:
+                        continue
+                    if not cand_res.is_relative_to(resolved_target):
+                        continue
+                    if resolved_repo is not None and not cand_res.is_relative_to(resolved_repo):
+                        continue
                     if skip_tests and (
                         is_polyglot_test_file(cand, repo_root=resolved_repo)
                         or is_polyglot_test_file(cand.relative_to(target))
                     ):
                         continue
-                    if _matches_ext(cand) and cand not in seen:
-                        seen.add(cand)
+                    if _matches_ext(cand) and cand_res not in seen:
+                        seen.add(cand_res)
                         files.append(cand)
     return files
 
@@ -832,14 +918,20 @@ def check_forward_and_reverse_symbols(
                     target_col_idx = None
                 if target_col_idx is not None and target_col_idx < len(cells):
                     raw_cell = cells[target_col_idx].strip()
-                    cand = raw_cell.split("(", 1)[0].strip()
+                    cand = raw_cell.split("(", 1)[0].strip().strip("`*")
                     if cell_re.fullmatch(cand):
                         _record_if_phantom(cand)
-                continue
+                    continue
+            else:
+                target_col_idx = None
 
-            target_col_idx = None
             for m_doc in backtick_re.finditer(raw_line):
-                clause_before = re.split(r"[.;!?]", raw_line[: m_doc.start()])[-1]
+                prefix_before = (
+                    re.split(r"(?<!\\)\|", raw_line[: m_doc.start()])[-1]
+                    if cells is not None
+                    else raw_line[: m_doc.start()]
+                )
+                clause_before = re.split(r"[.;!?]", prefix_before)[-1]
                 if CONTRAST_CUE_RE.search(clause_before):
                     continue
                 _record_if_phantom(m_doc.group(1))
@@ -853,19 +945,24 @@ def verify_wsdl_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
                 f"Invalid WSDL specification_file in {doc.file_path.name}: '{spec_file.name}' exceeds 5 MiB limit"
             )
             return
-        raw_xml = spec_file.read_text(encoding="utf-8")
+        raw_bytes = spec_file.read_bytes()
     except OSError:
         return
 
-    if _XML_UNSAFE_DTD_RE.search(raw_xml):
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raw_xml_probe = raw_bytes.decode("utf-16", errors="replace")
+    else:
+        raw_xml_probe = raw_bytes.decode("utf-8", errors="replace")
+
+    if _XML_UNSAFE_DTD_RE.search(raw_xml_probe):
         report.broken_references.append(
             f"Invalid WSDL specification_file in {doc.file_path.name}: '{spec_file.name}' contains disallowed XML DTD/ENTITY declaration"
         )
         return
 
     try:
-        root = ET.fromstring(raw_xml)
-    except ET.ParseError as exc:
+        root = ET.fromstring(raw_bytes)
+    except (ET.ParseError, UnicodeDecodeError) as exc:
         report.broken_references.append(
             f"Invalid WSDL specification_file in {doc.file_path.name}: '{spec_file.name}' failed to parse ({exc})"
         )
@@ -915,83 +1012,54 @@ def _collect_avro_json_symbols(
     forward_aliases: dict[str, set[str]] | None = None,
     enclosing_ns: str = "",
 ) -> None:
-    if isinstance(node, list):
-        for item in node:
-            _collect_avro_json_symbols(
-                item,
-                types_out,
-                fields_out,
-                allowed_out=allowed_out,
-                forward_aliases=forward_aliases,
-                enclosing_ns=enclosing_ns,
-            )
-        return
-    if not isinstance(node, dict):
-        return
-    avro_type = node.get("type")
-    raw_ns = node.get("namespace")
-    cur_ns = raw_ns.strip() if isinstance(raw_ns, str) else enclosing_ns
-    name = node.get("name")
-    if avro_type in ("record", "enum", "fixed", "error") and isinstance(name, str) and name.strip():
-        clean_name = name.strip()
-        if "." in clean_name:
-            full_name = clean_name
-            base_name = clean_name.rsplit(".", 1)[-1]
-            cur_ns = clean_name.rsplit(".", 1)[0]
-            types_out.append(base_name)
-            if allowed_out is not None:
-                allowed_out.add(full_name)
-                allowed_out.add(base_name)
-            if forward_aliases is not None:
-                forward_aliases.setdefault(base_name, set()).add(full_name)
-        else:
-            types_out.append(clean_name)
-            if cur_ns:
-                full_name = f"{cur_ns}.{clean_name}"
+    def _walk(cur: object, ns: str) -> None:
+        if isinstance(cur, list):
+            for item in cur:
+                _walk(item, ns)
+            return
+        if not isinstance(cur, dict):
+            return
+        avro_type = cur.get("type")
+        raw_ns = cur.get("namespace")
+        cur_ns = raw_ns.strip() if isinstance(raw_ns, str) else ns
+        name = cur.get("name")
+        if avro_type in ("record", "enum", "fixed", "error") and isinstance(name, str) and name.strip():
+            clean_name = name.strip()
+            if "." in clean_name:
+                full_name = clean_name
+                base_name = clean_name.rsplit(".", 1)[-1]
+                cur_ns = clean_name.rsplit(".", 1)[0]
+                types_out.append(base_name)
                 if allowed_out is not None:
-                    allowed_out.add(full_name)
+                    allowed_out.update((full_name, base_name))
                 if forward_aliases is not None:
-                    forward_aliases.setdefault(clean_name, set()).add(full_name)
-    if avro_type == "enum":
-        raw_symbols = node.get("symbols")
-        if isinstance(raw_symbols, list) and allowed_out is not None:
-            for sym in raw_symbols:
+                    forward_aliases.setdefault(base_name, set()).add(full_name)
+            else:
+                types_out.append(clean_name)
+                if cur_ns:
+                    full_name = f"{cur_ns}.{clean_name}"
+                    if allowed_out is not None:
+                        allowed_out.add(full_name)
+                    if forward_aliases is not None:
+                        forward_aliases.setdefault(clean_name, set()).add(full_name)
+        if avro_type == "enum" and allowed_out is not None and isinstance(cur.get("symbols"), list):
+            for sym in cur["symbols"]:
                 if isinstance(sym, str) and sym.strip():
                     allowed_out.add(sym.strip())
-    raw_fields = node.get("fields")
-    if isinstance(raw_fields, list):
-        for field in raw_fields:
-            if isinstance(field, dict):
-                fname = field.get("name")
-                if isinstance(fname, str) and fname.strip():
-                    fields_out.append(fname.strip())
-                _collect_avro_json_symbols(
-                    field.get("type"),
-                    types_out,
-                    fields_out,
-                    allowed_out=allowed_out,
-                    forward_aliases=forward_aliases,
-                    enclosing_ns=cur_ns,
-                )
-    if isinstance(avro_type, (dict, list)):
-        _collect_avro_json_symbols(
-            avro_type,
-            types_out,
-            fields_out,
-            allowed_out=allowed_out,
-            forward_aliases=forward_aliases,
-            enclosing_ns=cur_ns,
-        )
-    for nested_key in ("items", "values"):
-        if nested_key in node:
-            _collect_avro_json_symbols(
-                node[nested_key],
-                types_out,
-                fields_out,
-                allowed_out=allowed_out,
-                forward_aliases=forward_aliases,
-                enclosing_ns=cur_ns,
-            )
+        if isinstance(cur.get("fields"), list):
+            for field in cur["fields"]:
+                if isinstance(field, dict):
+                    fname = field.get("name")
+                    if isinstance(fname, str) and fname.strip():
+                        fields_out.append(fname.strip())
+                    _walk(field.get("type"), cur_ns)
+        if isinstance(avro_type, (dict, list)):
+            _walk(avro_type, cur_ns)
+        for nested_key in ("items", "values"):
+            if nested_key in cur:
+                _walk(cur[nested_key], cur_ns)
+
+    _walk(node, enclosing_ns)
 
 
 def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
@@ -999,6 +1067,11 @@ def verify_avro_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
     suffix = spec_file.suffix.lower()
     try:
         text = spec_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        report.broken_references.append(
+            f"Invalid Avro specification_file in {doc.file_path.name}: '{spec_file.name}' failed to decode ({exc})"
+        )
+        return
     except OSError:
         return
 

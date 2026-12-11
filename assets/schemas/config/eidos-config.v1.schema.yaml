@@ -42,38 +42,6 @@ $defs:
     maxItems: 2
     description: "Two-element non-negative integer pair [max_anchored, max_global] capping attached team memories per context tier."
 
-  plugin_target:
-    anyOf:
-      - type: string
-        enum:
-          - antigravity
-          - cursor
-          - claude
-          - aider
-          - cline
-          - kilocode
-          - open-code
-          - codex
-          - copilot
-          - amp
-          - gemini-cli
-          - zed
-          - warp
-          - windsurf
-          - roo
-          - goose
-          - continue
-          - kiro-cli
-          - junie
-          - trae
-          - augment
-          - devin
-          - openhands
-          - qwen-code
-      - type: string
-        pattern: "^[a-z0-9][a-z0-9-]*$"
-    description: "Agent plugin target slug (any of Eidos's 24 native targets or a lowercase skills.sh agent slug; run 'eidos plugin info' to list native targets)."
-
 properties:
   version:
     type: integer
@@ -294,22 +262,15 @@ properties:
             default: true
             description: "Also archive concluded Explorations when archiving SpecDeltas."
 
-  plugin:
+  doctor:
     type: object
     additionalProperties: false
-    description: "Default Agent Skills targets and PyPI update-check configuration."
+    description: "Workspace health diagnostics and PyPI CLI update-check configuration."
     properties:
-      targets:
-        type: array
-        items:
-          $ref: "#/$defs/plugin_target"
-        uniqueItems: true
-        default: []
-        description: "Default Agent Plugin targets used by 'eidos plugin install' and 'eidos plugin update' when TARGETS are omitted (run 'eidos plugin info' to list native targets)."
       updates_check:
         type: boolean
         default: true
-        description: "Allow non-blocking PyPI CLI update checks in doctor diagnostics."
+        description: "Allow non-blocking PyPI CLI update checks in eidos doctor."
 
   portal:
     type: object

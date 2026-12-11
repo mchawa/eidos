@@ -65,7 +65,7 @@ def _verify_extracted_cli_model(
 
     # 1. Forward verification (Code -> Spec): every discovered top-level CLI command must be documented
     for cmd_name in sorted(commands):
-        if not re.search(rf"(?:`|\b){re.escape(cmd_name)}\b", clean_body):
+        if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(cmd_name)}(?![A-Za-z0-9_-])", clean_body):
             report.broken_references.append(
                 f"Contract drift in {doc.file_path.name}: CLI command '{cmd_name}' defined in '{cli_label}' is not documented in contract '{doc.doc_id}'"
             )
@@ -101,7 +101,12 @@ def _verify_extracted_cli_model(
                 and len(t_clean) > 2
                 and not t_clean[1:-1].startswith("-")
             ):
-                inner = t_clean[1:-1].rstrip(".").strip()
+                inner = t_clean[1:-1].strip()
+                if inner.startswith("<") and inner.endswith(">") and len(inner) > 2:
+                    inner = inner[1:-1].strip()
+                inner = inner.rstrip(".").strip()
+                if inner.startswith("<") and inner.endswith(">") and len(inner) > 2:
+                    inner = inner[1:-1].strip()
                 if inner and inner.lower() not in ("options", "flags", "opts"):
                     out.append((inner, False))
             idx_t += 1
@@ -153,8 +158,7 @@ def _verify_extracted_cli_model(
         candidates = [hm.group(1)]
         if hm.group(2):
             candidates.append(hm.group(2))
-        resolved_cmd: str | None = None
-        matched_cand_expr = candidates[0]
+        parsed_heading_cmds: list[tuple[str, str]] = []
         for cand_expr in candidates:
             tokens = cand_expr.strip().split()
             if not tokens:
@@ -164,86 +168,115 @@ def _verify_extracted_cli_model(
                 tok = tokens[1]
             if tok.startswith(("-", "[", "<", "{")) or any(ch in tok for ch in ("*", "|", ".", "/")):
                 continue
-            resolved_cmd = tok
-            matched_cand_expr = cand_expr
-            if tok in commands:
-                break
+            parsed_heading_cmds.append((tok, cand_expr))
 
-        if resolved_cmd and resolved_cmd not in commands:
-            report.broken_references.append(
-                f"Contract drift in {doc.file_path.name}: documented CLI command '{resolved_cmd}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
-            )
-        elif resolved_cmd and resolved_cmd in cmd_pos_args and resolved_cmd not in subcommands_by_group:
-            doc_pos_top = _parse_doc_positional_placeholders(matched_cand_expr, resolved_cmd)
-            _verify_positional_parity(resolved_cmd, doc_pos_top, cmd_pos_args[resolved_cmd])
-        elif resolved_cmd and resolved_cmd in subcommands_by_group and "Sub-commands" in sec_body:
-            expected_subs = subcommands_by_group[resolved_cmd]
-            for sub_cmd in sorted(expected_subs):
-                if not re.search(rf"(?:`|\b){re.escape(sub_cmd)}\b", sec_body):
-                    report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: CLI subcommand '{resolved_cmd} {sub_cmd}' is not documented under '{resolved_cmd}' in contract '{doc.doc_id}'"
-                    )
-            sub_sec_m = re.search(
-                r"\*\s+\*\*Sub-commands\*\*\s*:(.*?)(?=^\*\s+\*\*|^={2,}\s+|\Z)",
-                sec_body,
-                re.MULTILINE | re.DOTALL,
-            )
-            sub_bullets_text = sub_sec_m.group(1) if sub_sec_m else sec_body
-            for bullet_m in re.finditer(
-                r"^\s*-\s+`([^`]+)`",
-                sub_bullets_text,
-                re.MULTILINE,
+        verified_groups: set[str] = set()
+        for resolved_cmd, matched_cand_expr in parsed_heading_cmds:
+            if resolved_cmd not in commands:
+                report.broken_references.append(
+                    f"Contract drift in {doc.file_path.name}: documented CLI command '{resolved_cmd}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
+                )
+                continue
+            if resolved_cmd in cmd_pos_args and resolved_cmd not in subcommands_by_group:
+                doc_pos_top = _parse_doc_positional_placeholders(matched_cand_expr, resolved_cmd)
+                _verify_positional_parity(resolved_cmd, doc_pos_top, cmd_pos_args[resolved_cmd])
+            elif (
+                resolved_cmd in subcommands_by_group
+                and "Sub-commands" in sec_body
+                and resolved_cmd not in verified_groups
             ):
-                raw_bullet_sig = bullet_m.group(1).strip()
-                bullet_tokens = [
-                    t
-                    for t in raw_bullet_sig.split()
-                    if not t.startswith(("-", "[", "<", "{")) and not any(ch in t for ch in ("*", "|", ".", "/"))
-                ]
-                if not bullet_tokens:
-                    continue
-                if resolved_cmd in bullet_tokens:
-                    rc_idx = bullet_tokens.index(resolved_cmd)
-                    if rc_idx + 1 < len(bullet_tokens):
-                        doc_sub = bullet_tokens[rc_idx + 1]
-                    else:
-                        continue
-                else:
-                    rc_idx = -1
-                    doc_sub = bullet_tokens[0]
-                if not re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", doc_sub):
-                    continue
-                nested_leaf: str | None = None
-                if (
-                    (resolved_cmd, doc_sub) in nested_subcommands_by_group
-                    and rc_idx >= 0
-                    and rc_idx + 2 < len(bullet_tokens)
-                    and re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", bullet_tokens[rc_idx + 2])
-                ):
-                    nested_leaf = bullet_tokens[rc_idx + 2]
-                if doc_sub not in expected_subs:
-                    report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
-                    )
-                elif nested_leaf is not None:
-                    if nested_leaf not in nested_subcommands_by_group[(resolved_cmd, doc_sub)]:
+                verified_groups.add(resolved_cmd)
+                expected_subs = subcommands_by_group[resolved_cmd]
+                for sub_cmd in sorted(expected_subs):
+                    if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(sub_cmd)}(?![A-Za-z0-9_-])", sec_body):
                         report.broken_references.append(
-                            f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub} {nested_leaf}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
+                            f"Contract drift in {doc.file_path.name}: CLI subcommand '{resolved_cmd} {sub_cmd}' is not documented under '{resolved_cmd}' in contract '{doc.doc_id}'"
                         )
-                    elif (resolved_cmd, doc_sub, nested_leaf) in sub_pos_args:
-                        doc_pos_nested = _parse_doc_positional_placeholders(raw_bullet_sig, nested_leaf)
+                sub_sec_m = re.search(
+                    r"\*\s+\*\*Sub-commands\*\*\s*:(.*?)(?=^\*\s+\*\*|^={2,}\s+|\Z)",
+                    sec_body,
+                    re.MULTILINE | re.DOTALL,
+                )
+                sub_bullets_text = sub_sec_m.group(1) if sub_sec_m else sec_body
+                for bullet_m in re.finditer(
+                    r"^\s*-\s+`([^`]+)`",
+                    sub_bullets_text,
+                    re.MULTILINE,
+                ):
+                    raw_bullet_sig = bullet_m.group(1).strip()
+                    cleaned_sig = re.sub(r"\[-[^\]]*\]", " ", raw_bullet_sig)
+                    raw_toks = cleaned_sig.split()
+                    bullet_tokens: list[str] = []
+                    bi = 0
+                    while bi < len(raw_toks):
+                        bt = raw_toks[bi]
+                        if bt.startswith("-") and bt != "-":
+                            if "=" not in bt and bi + 1 < len(raw_toks):
+                                nxt = raw_toks[bi + 1]
+                                if not nxt.startswith("-") and (
+                                    nxt.startswith(("<", "[", "{"))
+                                    or nxt.isupper()
+                                    or (
+                                        bullet_tokens
+                                        and nxt not in expected_subs
+                                        and not any(
+                                            nxt in leaves
+                                            for (g, _s), leaves in nested_subcommands_by_group.items()
+                                            if g == resolved_cmd
+                                        )
+                                    )
+                                ):
+                                    bi += 2
+                                    continue
+                            bi += 1
+                            continue
+                        if not bt.startswith(("[", "<", "{")) and not any(ch in bt for ch in ("*", "|", ".", "/")):
+                            bullet_tokens.append(bt)
+                        bi += 1
+                    if not bullet_tokens:
+                        continue
+                    if resolved_cmd in bullet_tokens:
+                        rc_idx = bullet_tokens.index(resolved_cmd)
+                        if rc_idx + 1 < len(bullet_tokens):
+                            sub_idx = rc_idx + 1
+                            doc_sub = bullet_tokens[sub_idx]
+                        else:
+                            continue
+                    else:
+                        sub_idx = 0
+                        doc_sub = bullet_tokens[0]
+                    if not re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", doc_sub):
+                        continue
+                    nested_leaf: str | None = None
+                    if (
+                        (resolved_cmd, doc_sub) in nested_subcommands_by_group
+                        and sub_idx + 1 < len(bullet_tokens)
+                        and re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", bullet_tokens[sub_idx + 1])
+                    ):
+                        nested_leaf = bullet_tokens[sub_idx + 1]
+                    if doc_sub not in expected_subs:
+                        report.broken_references.append(
+                            f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
+                        )
+                    elif nested_leaf is not None:
+                        if nested_leaf not in nested_subcommands_by_group[(resolved_cmd, doc_sub)]:
+                            report.broken_references.append(
+                                f"Contract drift in {doc.file_path.name}: documented CLI subcommand '{resolved_cmd} {doc_sub} {nested_leaf}' in contract '{doc.doc_id}' does not exist in '{cli_label}'"
+                            )
+                        elif (resolved_cmd, doc_sub, nested_leaf) in sub_pos_args:
+                            doc_pos_nested = _parse_doc_positional_placeholders(raw_bullet_sig, nested_leaf)
+                            _verify_positional_parity(
+                                f"{resolved_cmd} {doc_sub} {nested_leaf}",
+                                doc_pos_nested,
+                                sub_pos_args[(resolved_cmd, doc_sub, nested_leaf)],
+                            )
+                    elif (resolved_cmd, doc_sub) in sub_pos_args:
+                        doc_pos_sub = _parse_doc_positional_placeholders(raw_bullet_sig, doc_sub)
                         _verify_positional_parity(
-                            f"{resolved_cmd} {doc_sub} {nested_leaf}",
-                            doc_pos_nested,
-                            sub_pos_args[(resolved_cmd, doc_sub, nested_leaf)],
+                            f"{resolved_cmd} {doc_sub}",
+                            doc_pos_sub,
+                            sub_pos_args[(resolved_cmd, doc_sub)],
                         )
-                elif (resolved_cmd, doc_sub) in sub_pos_args:
-                    doc_pos_sub = _parse_doc_positional_placeholders(raw_bullet_sig, doc_sub)
-                    _verify_positional_parity(
-                        f"{resolved_cmd} {doc_sub}",
-                        doc_pos_sub,
-                        sub_pos_args[(resolved_cmd, doc_sub)],
-                    )
 
 
 def verify_cli_contract_commands(doc: SpecDocument, cli_file: Path, report: ValidationReport) -> None:
@@ -327,17 +360,52 @@ def verify_cli_contract_commands_multi(
         all_consumed.update(consumed)
         per_file_results.append((pf, cmds, subs, nested, c_pos, s_pos, consumed, root_vars))
 
+    # Detect modules that mount local Typer sub-apps onto an imported root app before Pass 1 aggregation
+    known_root_vars: set[str] = set()
+    for pf, _cmds, _subs, _nested, _c_pos, _s_pos, _consumed, root_vars in per_file_results:
+        if pf.resolve() not in all_consumed:
+            known_root_vars.update(root_vars)
+
+    mounted_on_imported_root: set[Path] = set()
+    if known_root_vars:
+        for pf, _cmds, _subs, _nested, _c_pos, _s_pos, _consumed, _rv in per_file_results:
+            res_pf = pf.resolve()
+            if res_pf in all_consumed:
+                continue
+            try:
+                mod_tree = _parse_python_ast(pf.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, SyntaxError, ValueError):
+                continue
+            local_aliases: set[str] = set()
+            for n_i in ast.walk(mod_tree):
+                if isinstance(n_i, ast.ImportFrom):
+                    for al in n_i.names:
+                        if al.name in known_root_vars:
+                            local_aliases.add(al.asname or al.name)
+            if not local_aliases:
+                continue
+            for n_c in ast.walk(mod_tree):
+                if (
+                    isinstance(n_c, ast.Call)
+                    and isinstance(n_c.func, ast.Attribute)
+                    and isinstance(n_c.func.value, ast.Name)
+                    and n_c.func.value.id in local_aliases
+                    and n_c.func.attr == "add_typer"
+                    and n_c.args
+                ):
+                    mounted_on_imported_root.add(res_pf)
+                    break
+
     agg_commands: set[str] = set()
     agg_subs: dict[str, set[str]] = {}
     agg_nested: dict[tuple[str, str], set[str]] = {}
     agg_cmd_pos: dict[str, list[tuple[str, str | None, bool]]] = {}
     agg_sub_pos: dict[tuple[str, ...], list[tuple[str, str | None, bool]]] = {}
-    known_root_vars: set[str] = set()
 
-    for pf, cmds, subs, nested, c_pos, s_pos, _consumed, root_vars in per_file_results:
-        if pf.resolve() in all_consumed:
+    for pf, cmds, subs, nested, c_pos, s_pos, _consumed, _root_vars in per_file_results:
+        res_pf = pf.resolve()
+        if res_pf in all_consumed or res_pf in mounted_on_imported_root:
             continue
-        known_root_vars.update(root_vars)
         agg_commands.update(cmds)
         for gk, gv in subs.items():
             agg_subs.setdefault(gk, set()).update(gv)
@@ -348,25 +416,45 @@ def verify_cli_contract_commands_multi(
         for sk, sv in s_pos.items():
             agg_sub_pos.setdefault(sk, sv)
 
-    # Also harvest side-effect `@imported_app.command(...)` decorators in sibling modules that import a root Typer app
+    # Also harvest side-effect `@imported_app.command(...)` and `imported_app.add_typer(...)` in sibling modules
     if known_root_vars:
+        from eidos.core.spec.contracts.cli_python import _extract_typer_positional_args, _PythonCliExtractor
+
         for pf in ordered_files:
-            if pf.resolve() in all_consumed:
+            res_pf = pf.resolve()
+            if res_pf in all_consumed:
                 continue
             try:
                 src = pf.read_text(encoding="utf-8", errors="replace")
                 mod_tree = _parse_python_ast(src)
             except (OSError, SyntaxError, ValueError):
                 continue
-            if "Typer(" in src:
-                continue
-            local_aliases: set[str] = set()
+            local_aliases = set()
             for n_i in ast.walk(mod_tree):
                 if isinstance(n_i, ast.ImportFrom):
                     for al in n_i.names:
                         if al.name in known_root_vars:
                             local_aliases.add(al.asname or al.name)
             if not local_aliases:
+                continue
+            if res_pf in mounted_on_imported_root:
+                from eidos.core.workspace.project import resolve_spec_and_repo_roots
+
+                _, cli_repo_root = resolve_spec_and_repo_roots(pf)
+                ext = _PythonCliExtractor(pf, mod_tree, cli_repo_root, False)
+                ext._register_typer_aliases(mod_tree)
+                s_cmds, s_subs, s_c_pos, s_s_pos, s_nested = ext._collect_commands_from_ast(
+                    mod_tree, local_aliases, mod_tree
+                )
+                agg_commands.update(s_cmds)
+                for gk, gv in s_subs.items():
+                    agg_subs.setdefault(gk, set()).update(gv)
+                for nk, nv in s_nested.items():
+                    agg_nested.setdefault(nk, set()).update(nv)
+                for ck, cv in s_c_pos.items():
+                    agg_cmd_pos.setdefault(ck, cv)
+                for sk, sv in s_s_pos.items():
+                    agg_sub_pos.setdefault(sk, sv)
                 continue
             for node in ast.walk(mod_tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -400,14 +488,18 @@ def verify_cli_contract_commands_multi(
                                 and isinstance(dec.args[0].value, str)
                             ):
                                 explicit = dec.args[0].value
-                            agg_commands.add(explicit or node.name.replace("_", "-"))
+                            c_lbl = explicit or node.name.replace("_", "-")
+                            agg_commands.add(c_lbl)
+                            agg_cmd_pos.setdefault(c_lbl, _extract_typer_positional_args(node))
                         elif (
                             isinstance(dec, ast.Attribute)
                             and isinstance(dec.value, ast.Name)
                             and dec.value.id in local_aliases
                             and dec.attr == "command"
                         ):
-                            agg_commands.add(node.name.replace("_", "-"))
+                            c_lbl = node.name.replace("_", "-")
+                            agg_commands.add(c_lbl)
+                            agg_cmd_pos.setdefault(c_lbl, _extract_typer_positional_args(node))
 
     label = target_label or (py_files[0].name if len(py_files) == 1 else f"{len(py_files)} files")
     _verify_extracted_cli_model(

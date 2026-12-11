@@ -73,8 +73,6 @@ DEDUP_BLOCKED_PREFIXES: tuple[str, ...] = (
 PREK_ONLY_EXACT: frozenset[str] = frozenset(
     {
         "prek.toml",
-        ".github/workflows/dependabot-auto-merge.yml",
-        ".github/workflows/dependabot-portal-bundle.yml",
         ".devcontainer/devcontainer.json",
         ".devcontainer/devcontainer-lock.json",
         ".devcontainer/post-create.sh",
@@ -197,8 +195,13 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
             flags["run_wheel_e2e"] = True
             continue
 
-        # 4. Release workflow, Dependabot config & Dev Container Features (read by pytest)
-        if p in {".github/workflows/release.yml", ".github/dependabot.yml"} or p.startswith("devcontainer-features/"):
+        # 4. Release & Dependabot workflows/config & Dev Container Features (read by pytest)
+        if p in {
+            ".github/workflows/release.yml",
+            ".github/workflows/dependabot-auto-merge.yml",
+            ".github/workflows/dependabot-portal-bundle.yml",
+            ".github/dependabot.yml",
+        } or p.startswith("devcontainer-features/"):
             flags["run_prek"] = True
             flags["run_validate"] = True
             flags["run_validate_python"] = True
@@ -273,8 +276,8 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
             flags["run_wheel_e2e"] = True
             continue
 
-        # 11. Agent plugin / skills metadata (verified by eidos plugin validate & pytest; excluded from sdist/wheel)
-        if p.startswith(("skills/", ".agents/", "plugins/")) or p in {"skills-lock.json", "AGENTS.md"}:
+        # 11. Agent skills / onboarding metadata (verified by pytest skill conformance & parity checks; excluded from sdist/wheel)
+        if p.startswith(("skills/", ".agents/")) or p in {"skills-lock.json", "AGENTS.md"}:
             flags["run_prek"] = True
             flags["run_validate"] = True
             flags["run_validate_python"] = True

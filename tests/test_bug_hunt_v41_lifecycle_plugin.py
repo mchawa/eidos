@@ -18,21 +18,14 @@ from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.memory.format import _derive_memory_summary, sanitize_memory_asciidoc_body
 from eidos.core.lifecycle.scaffolder import create_spec
 from eidos.core.spec.parser import parse_spec_file
-from eidos.plugin import installer as installer_mod
-from eidos.plugin.installer import (
-    _any_eidos_skill_installed,
-    _is_target_still_installed,
-    install_plugin,
-    uninstall_plugin,
-)
-from eidos.plugin.managed_block import BlockStatus, read_managed_block, remove_managed_block
+from eidos.plugin.managed_block import BlockStatus, read_managed_block, remove_managed_block, upsert_managed_block
 from eidos.plugin.version import (
-    _discover_installed_targets,
-    _resolve_installed_eidos_skill_dir,
     _to_comparable_semver,
     check_cli_update_status,
     compare_semver,
+    find_installed_eidos_skill,
     get_installed_plugin_version,
+    has_installed_eidos_skill,
 )
 
 
@@ -72,74 +65,55 @@ def _write_delta(
 # ---------------------------------------------------------------------------
 
 
-def test_bug_1_1_uninstall_and_discovery_never_traverse_symlinked_plugin_parents(tmp_path: Path) -> None:
-    """Uninstall, pruning, and discovery must never traverse symlinked parent dirs or external skill symlinks."""
+def test_bug_1_1_discovery_never_traverses_symlinked_plugin_parents(tmp_path: Path) -> None:
+    """Skill discovery must never traverse symlinked parent dirs or external skill symlinks."""
     # 1. Symlinked parent directory: proj/.claude -> outside_claude
     outside_claude = tmp_path / "outside_claude"
     outside_skill_md = outside_claude / "skills" / "eidos" / "SKILL.md"
     outside_skill_md.parent.mkdir(parents=True)
-    outside_skill_md.write_text("---\nname: eidos\nmetadata:\n  version: '3.2.0'\n---\n# Outside\n", encoding="utf-8")
+    outside_skill_md.write_text("---\nname: eidos\nmetadata:\n  version: '4.0.0'\n---\n# Outside\n", encoding="utf-8")
 
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / ".claude").symlink_to(outside_claude)
 
-    assert _any_eidos_skill_installed(proj, {}) is False
-    assert _is_target_still_installed(proj, "claude", ".claude/skills") is False
-    assert _discover_installed_targets(proj) == []
-    assert _resolve_installed_eidos_skill_dir(proj)[1] is None
+    assert find_installed_eidos_skill(proj) is None
+    assert has_installed_eidos_skill(proj) is False
     assert get_installed_plugin_version(proj) is None
-
-    res = uninstall_plugin("claude", project_dir=proj, allow_external_cli=False)
-    assert len(res) == 1
-    assert outside_skill_md.is_file(), "External SKILL.md must not be deleted through symlinked .claude!"
-    assert (outside_claude / "skills").is_dir(), "External skills directory must not be pruned!"
-    assert (proj / ".claude").is_symlink()
 
     # 2. Non-canonical custom skill symlink escaping project root: proj/.windsurf/skills/eidos -> outside_skill
     outside_ws_skill = tmp_path / "outside_ws_skill"
     outside_ws_skill.mkdir()
     outside_ws_md = outside_ws_skill / "SKILL.md"
-    outside_ws_md.write_text("---\nname: eidos\nmetadata:\n  version: '3.2.0'\n---\n# External\n", encoding="utf-8")
+    outside_ws_md.write_text("---\nname: eidos\nmetadata:\n  version: '4.0.0'\n---\n# External\n", encoding="utf-8")
 
     (proj / ".windsurf" / "skills").mkdir(parents=True)
     ws_link = proj / ".windsurf" / "skills" / "eidos"
     ws_link.symlink_to(outside_ws_skill)
 
-    assert _resolve_installed_eidos_skill_dir(proj)[1] is None
-    assert _discover_installed_targets(proj) == []
-    assert _any_eidos_skill_installed(proj, {}) is False
-    assert _is_target_still_installed(proj, "windsurf", ".windsurf/skills") is False
-
-    uninstall_plugin("windsurf", project_dir=proj, allow_external_cli=False)
-    assert outside_ws_md.is_file(), "External skill target must never be deleted!"
-    assert ws_link.is_symlink(), "Non-canonical user symlink must not be removed!"
+    assert find_installed_eidos_skill(proj) is None
+    assert has_installed_eidos_skill(proj) is False
 
     # 3. Symlinked .agents parent directory: proj_agents/.agents -> outside_agents
     outside_agents = tmp_path / "outside_agents"
     outside_agents_md = outside_agents / "skills" / "eidos" / "SKILL.md"
     outside_agents_md.parent.mkdir(parents=True)
-    outside_agents_md.write_text("---\nname: eidos\nmetadata:\n  version: '3.2.0'\n---\n# Outside\n", encoding="utf-8")
+    outside_agents_md.write_text("---\nname: eidos\nmetadata:\n  version: '4.0.0'\n---\n# Outside\n", encoding="utf-8")
 
     proj_agents = tmp_path / "proj_agents"
     proj_agents.mkdir()
     (proj_agents / ".agents").symlink_to(outside_agents)
 
-    assert _resolve_installed_eidos_skill_dir(proj_agents)[1] is None
-    assert _discover_installed_targets(proj_agents) == []
-    uninstall_plugin("cursor", project_dir=proj_agents, allow_external_cli=False)
-    assert outside_agents_md.is_file()
-    assert (outside_agents / "skills").is_dir()
+    assert find_installed_eidos_skill(proj_agents) is None
+    assert has_installed_eidos_skill(proj_agents) is False
 
-    # 4. Positive control: real in-project claude + cursor install/discover/uninstall still works
+    # 4. Positive control: real in-project .agents/skills/eidos/SKILL.md discovery works cleanly
     clean_ws = tmp_path / "clean_ws"
-    clean_ws.mkdir()
-    install_plugin(["claude", "cursor"], project_dir=clean_ws, allow_external_cli=False)
-    assert get_installed_plugin_version(clean_ws) is not None
-    assert _discover_installed_targets(clean_ws) == ["claude", "cursor"]
-    uninstall_plugin(["claude", "cursor"], project_dir=clean_ws, allow_external_cli=False)
-    assert not (clean_ws / ".claude").exists()
-    assert not (clean_ws / ".agents").exists()
+    clean_skill = clean_ws / ".agents" / "skills" / "eidos" / "SKILL.md"
+    clean_skill.parent.mkdir(parents=True)
+    clean_skill.write_text("---\nname: eidos\nmetadata:\n  version: '4.0.0'\n---\n# Eidos\n", encoding="utf-8")
+    assert get_installed_plugin_version(clean_ws) == "4.0.0"
+    assert find_installed_eidos_skill(clean_ws) == clean_skill.resolve()
 
 
 # ---------------------------------------------------------------------------
@@ -194,13 +168,17 @@ def test_bug_1_2_batch_archive_destination_collision_preserves_both_specs(tmp_pa
 
 def test_bug_1_3_remove_managed_block_preserves_remaining_targets_when_content_is_none(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Pruning one target with content=None must keep AGENTS.md and remaining sibling targets intact."""
     ws = tmp_path / "managed_block_ws"
     ws.mkdir()
-    install_plugin(["cursor", "claude"], project_dir=ws, allow_external_cli=False)
     agents_md = ws / "AGENTS.md"
+    upsert_managed_block(
+        agents_md, "agents-md", "## Eidos Living Specifications\n", target="cursor", skills_dir=".agents/skills"
+    )
+    upsert_managed_block(
+        agents_md, "agents-md", "## Eidos Living Specifications\n", target="claude", skills_dir=".claude/skills"
+    )
     before_block = read_managed_block(agents_md, "agents-md")
     assert before_block is not None
     assert before_block.targets == {"claude": ".claude/skills", "cursor": ".agents/skills"}
@@ -224,8 +202,13 @@ def test_bug_1_3_remove_managed_block_preserves_remaining_targets_when_content_i
     # 2. Hand-edited block with remaining targets and content=None returns MODIFIED (does not delete)
     ws_mod = tmp_path / "managed_block_mod_ws"
     ws_mod.mkdir()
-    install_plugin(["cursor", "claude"], project_dir=ws_mod, allow_external_cli=False)
     mod_agents = ws_mod / "AGENTS.md"
+    upsert_managed_block(
+        mod_agents, "agents-md", "## Eidos Living Specifications\n", target="cursor", skills_dir=".agents/skills"
+    )
+    upsert_managed_block(
+        mod_agents, "agents-md", "## Eidos Living Specifications\n", target="claude", skills_dir=".claude/skills"
+    )
     mod_agents.write_text(
         mod_agents.read_text(encoding="utf-8").replace("Living Specifications", "Hand-Edited Specs"),
         encoding="utf-8",
@@ -234,30 +217,6 @@ def test_bug_1_3_remove_managed_block_preserves_remaining_targets_when_content_i
     assert res_mod.status is BlockStatus.MODIFIED
     assert mod_agents.is_file()
     assert "Hand-Edited Specs" in mod_agents.read_text(encoding="utf-8")
-
-    # 3. Uninstalling claude when locate_plugin_bundle() fails must NOT wipe cursor, .agents/skills, or skills-lock.json
-    ws_uninst = tmp_path / "bundle_missing_ws"
-    ws_uninst.mkdir()
-    install_plugin(["cursor", "claude"], project_dir=ws_uninst, allow_external_cli=False)
-
-    def _fail_bundle() -> Path:
-        raise FileNotFoundError("Simulated missing bundle")
-
-    monkeypatch.setattr(installer_mod, "locate_plugin_bundle", _fail_bundle)
-    u_claude = uninstall_plugin("claude", project_dir=ws_uninst, allow_external_cli=False)
-    assert u_claude[0].success is True
-    assert (ws_uninst / "AGENTS.md").is_file()
-    rem_block = read_managed_block(ws_uninst / "AGENTS.md", "agents-md")
-    assert rem_block is not None and rem_block.targets == {"cursor": ".agents/skills"}
-    assert (ws_uninst / ".agents" / "skills" / "eidos" / "SKILL.md").is_file()
-    assert (ws_uninst / "skills-lock.json").is_file()
-
-    # Uninstalling the last remaining target (cursor) removes everything cleanly even without bundle
-    u_cursor = uninstall_plugin("cursor", project_dir=ws_uninst, allow_external_cli=False)
-    assert u_cursor[0].success is True
-    assert not (ws_uninst / "AGENTS.md").exists()
-    assert not (ws_uninst / ".agents" / "skills" / "eidos").exists()
-    assert not (ws_uninst / "skills-lock.json").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -370,57 +329,6 @@ def test_bug_1_5_find_spec_by_id_or_path_and_resolve_delta_lookup_explicit_paths
 
     resolved_escape, err_escape = _resolve_delta_lookup(svc_eidos, "../dlt-2026-211.adoc")
     assert err_escape is None and resolved_escape is None
-
-
-# ---------------------------------------------------------------------------
-# Bug 1.6 [High]: Switching canonical symlink target to --copy preserves local edits
-# ---------------------------------------------------------------------------
-
-
-def test_bug_1_6_switch_canonical_symlink_to_copy_preserves_local_edits(tmp_path: Path) -> None:
-    """Switching a symlinked custom skill target to --copy with force=False must preserve local edits and warn."""
-    ws = tmp_path / "copy_preserve_ws"
-    ws.mkdir()
-
-    install_plugin("claude", project_dir=ws, copy=False, allow_external_cli=False)
-    claude_skill_dir = ws / ".claude" / "skills" / "eidos"
-    assert claude_skill_dir.is_symlink()
-
-    skill_md = claude_skill_dir / "SKILL.md"
-    custom_marker = "\n<!-- local team customization -->\n"
-    skill_md.write_text(skill_md.read_text(encoding="utf-8") + custom_marker, encoding="utf-8")
-    extra_note = claude_skill_dir / "references" / "local-team-note.md"
-    extra_note.write_text("# Local Team Note\n", encoding="utf-8")
-
-    # Switch to --copy with force=False: edits and extra files must survive + warning reported
-    res_copy = install_plugin("claude", project_dir=ws, copy=True, force=False, allow_external_cli=False)
-    assert len(res_copy) == 1 and res_copy[0].success is True
-    assert not claude_skill_dir.is_symlink() and claude_skill_dir.is_dir()
-    assert custom_marker in (claude_skill_dir / "SKILL.md").read_text(encoding="utf-8")
-    assert (claude_skill_dir / "references" / "local-team-note.md").read_text(encoding="utf-8") == "# Local Team Note\n"
-    assert "locally modified skill file(s) skipped" in res_copy[0].message
-    assert not (ws / ".agents" / "skills" / "eidos").exists()
-
-    # Negative/force control: switching to --copy with force=True DOES overwrite local edits
-    ws_force = tmp_path / "copy_force_ws"
-    ws_force.mkdir()
-    install_plugin("claude", project_dir=ws_force, copy=False, allow_external_cli=False)
-    f_skill_md = ws_force / ".claude" / "skills" / "eidos" / "SKILL.md"
-    f_skill_md.write_text(f_skill_md.read_text(encoding="utf-8") + custom_marker, encoding="utf-8")
-    res_force = install_plugin("claude", project_dir=ws_force, copy=True, force=True, allow_external_cli=False)
-    assert res_force[0].success is True
-    assert not (ws_force / ".claude" / "skills" / "eidos").is_symlink()
-    assert custom_marker not in (ws_force / ".claude" / "skills" / "eidos" / "SKILL.md").read_text(encoding="utf-8")
-    assert "locally modified" not in res_force[0].message
-
-    # Unmodified symlink -> --copy with force=False emits zero warnings
-    ws_clean = tmp_path / "copy_clean_ws"
-    ws_clean.mkdir()
-    install_plugin("claude", project_dir=ws_clean, copy=False, allow_external_cli=False)
-    res_clean = install_plugin("claude", project_dir=ws_clean, copy=True, force=False, allow_external_cli=False)
-    assert res_clean[0].success is True
-    assert not (ws_clean / ".claude" / "skills" / "eidos").is_symlink()
-    assert "locally modified" not in res_clean[0].message
 
 
 # ---------------------------------------------------------------------------

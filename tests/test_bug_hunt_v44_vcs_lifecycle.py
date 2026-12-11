@@ -38,8 +38,8 @@ from eidos.core.lifecycle.scaffolder import (
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 from eidos.core.workspace.project import _safe_resolve_or_none
-from eidos.plugin.installer import install_plugin, uninstall_plugin
-from eidos.plugin.managed_block import render_managed_block
+from eidos.plugin.agents_md import project_agents_md_block
+from eidos.plugin.managed_block import remove_managed_block, render_managed_block
 from eidos.vcs.drift import detect_drift
 from eidos.vcs.snapshot import (
     _materialize_head_snapshot,
@@ -425,7 +425,7 @@ def test_bug_31_uninstall_last_plugin_passes_agents_md_drift(tmp_path: Path) -> 
     )
     assert "AGENTS.md" in rep_active.schema_errors
 
-    # 2. End-to-end: install single plugin -> commit -> uninstall -> detect_drift (both deleted & prose-preserved AGENTS.md)
+    # 2. End-to-end: project agents-md -> commit -> remove managed block -> detect_drift (both deleted & prose-preserved AGENTS.md)
     for preserve_prose in (False, True):
         repo = tmp_path / f"e2e_uninstall_{'prose' if preserve_prose else 'delete'}"
         repo.mkdir()
@@ -433,11 +433,11 @@ def test_bug_31_uninstall_last_plugin_passes_agents_md_drift(tmp_path: Path) -> 
         eidos_dir = _write_minimal_eidos(repo / "eidos")
         if preserve_prose:
             (repo / "AGENTS.md").write_text("# Existing Team Rules\nKeep tests green.\n", encoding="utf-8")
-        install_plugin(["cursor"], project_dir=repo, allow_external_cli=False)
+        project_agents_md_block(repo, force=True)
         _git(repo, "add", "-A")
-        _git(repo, "commit", "-qm", "install cursor plugin")
+        _git(repo, "commit", "-qm", "init agents-md")
 
-        uninstall_plugin("cursor", project_dir=repo, allow_external_cli=False)
+        remove_managed_block(repo / "AGENTS.md", "agents-md", root=repo)
         if preserve_prose:
             assert (repo / "AGENTS.md").is_file()
             assert "eidos:begin agents-md" not in (repo / "AGENTS.md").read_text(encoding="utf-8")
@@ -456,16 +456,19 @@ def test_bug_31_uninstall_last_plugin_passes_agents_md_drift(tmp_path: Path) -> 
         assert dr_range.is_clean is True
         assert "AGENTS.md" not in dr_range.validation_report.schema_errors
 
-    # 3. Multi-plugin partial uninstall: stripping AGENTS.md while cursor remains installed MUST still fail drift
+    # 3. Stripping AGENTS.md while .agents/skills/eidos/SKILL.md remains installed MUST still fail drift
     repo_multi = tmp_path / "e2e_multi_plugin"
     repo_multi.mkdir()
     _init_git_repo(repo_multi)
     eidos_multi = _write_minimal_eidos(repo_multi / "eidos")
-    install_plugin(["cursor", "claude"], project_dir=repo_multi, allow_external_cli=False)
+    (repo_multi / ".agents" / "skills" / "eidos").mkdir(parents=True)
+    (repo_multi / ".agents" / "skills" / "eidos" / "SKILL.md").write_text(
+        "---\nname: eidos\ndescription: Eidos.\n---\n# Eidos\n", encoding="utf-8"
+    )
+    project_agents_md_block(repo_multi, force=True)
     _git(repo_multi, "add", "-A")
-    _git(repo_multi, "commit", "-qm", "install cursor and claude")
-    uninstall_plugin("claude", project_dir=repo_multi, allow_external_cli=False)
-    (repo_multi / "AGENTS.md").write_text("# Stripped while cursor still installed\n", encoding="utf-8")
+    _git(repo_multi, "commit", "-qm", "install skill and agents-md")
+    (repo_multi / "AGENTS.md").write_text("# Stripped while skill still installed\n", encoding="utf-8")
     dr_strip = detect_drift(repo_multi, uncommitted=True, eidos_dir=eidos_multi)
     assert dr_strip.drift_detected is True
     assert "AGENTS.md" in dr_strip.validation_report.schema_errors
@@ -1327,16 +1330,16 @@ def test_review4_finding_3_unclosed_agents_md_marker_fails_after_last_plugin_uni
         )
         assert rep_ok.schema_errors == {}
 
-    # 3. End-to-end: uninstall last plugin then corrupt AGENTS.md with unclosed begin marker -> fails uncommitted & commit-range
+    # 3. End-to-end: remove onboarding block then corrupt AGENTS.md with unclosed begin marker -> fails uncommitted & commit-range
     repo = tmp_path / "e2e_unclosed_agents"
     repo.mkdir()
     _init_git_repo(repo)
     eidos_dir = _write_minimal_eidos(repo / "eidos")
-    install_plugin(["cursor"], project_dir=repo, allow_external_cli=False)
+    project_agents_md_block(repo, force=True)
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "install cursor")
+    _git(repo, "commit", "-qm", "init agents-md")
 
-    uninstall_plugin("cursor", project_dir=repo, allow_external_cli=False)
+    remove_managed_block(repo / "AGENTS.md", "agents-md", root=repo)
     (repo / "AGENTS.md").write_text("<!-- eidos:begin agents-md sha256:1234567890ab\n", encoding="utf-8")
 
     dr_unc = detect_drift(repo, uncommitted=True, eidos_dir=eidos_dir)

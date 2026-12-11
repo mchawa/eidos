@@ -2009,7 +2009,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     from eidos.core.spec.parser import extract_frontmatter
     from eidos.core.workspace.assets import (
         get_assets_path,
-        get_plugin_reference_dir,
+        get_onboarding_assets_dir,
         get_schemas_dir,
         get_v1_schemas_dir,
     )
@@ -2040,7 +2040,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     assert is_generated_or_vendored(Path.cwd(), ["src/eidos/core/spec/validator.py"]) == set()
     assert get_schemas_dir().is_dir()
     assert get_v1_schemas_dir().is_dir()
-    assert get_plugin_reference_dir().is_dir()
+    assert get_onboarding_assets_dir().is_dir()
     with pytest.raises(FileNotFoundError):
         get_assets_path("nonexistent_asset_subpath_999")
 
@@ -2260,7 +2260,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     # plus design/system inheritance path and planned status
     from eidos.core.spec.validator import is_entity_id
     from eidos.core.workspace.assets import (
-        get_plugin_reference_dir,
+        get_onboarding_assets_dir,
         get_schemas_dir,
         get_v1_schemas_dir,
     )
@@ -2268,7 +2268,7 @@ def test_validator_cache_second_tier_hit_and_parser_dtcg_protocol_edge_cases(tmp
     assert is_entity_id(123) is False  # type: ignore[arg-type]
     assert get_schemas_dir().is_dir()
     assert get_v1_schemas_dir().is_dir()
-    assert get_plugin_reference_dir().is_dir()
+    assert get_onboarding_assets_dir().is_dir()
 
     uic_dir = eidos_dir / "design" / "systems" / "clean" / "components"
     uic_dir.mkdir(parents=True, exist_ok=True)
@@ -4942,15 +4942,6 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
         split_frontmatter_and_body,
     )
     from eidos.core.spec.validator import ValidationReport
-    from eidos.plugin.installer import (
-        _copy_skills_flat,
-        locate_plugin_bundle,
-    )
-    from eidos.plugin.skills_lock import (
-        SKILLS_LOCK_FILENAME,
-        remove_skills_lock_entry,
-        upsert_skills_lock_entry,
-    )
     from eidos.vcs.diff import (
         GitResolutionError,
         _resolve_base_and_merge_base,
@@ -5421,20 +5412,6 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     )
     assert scoped == ["src/a.py"]
 
-    # Plugin installer helper edge cases (_copy_skills_flat, skills-lock.json upsert/remove)
-    bundle_dir = locate_plugin_bundle()
-    plug_dest = tmp_path / "plug_edge_dest"
-    _copy_skills_flat(bundle_dir, plug_dest, force=False)
-    (plug_dest / "eidos" / "SKILL.md").write_text("# modified eidos skill\n", encoding="utf-8")
-    copied_again = _copy_skills_flat(bundle_dir, plug_dest, force=True)
-    assert (plug_dest / "eidos" / "SKILL.md") in copied_again
-
-    lock_root = tmp_path / "lock_edge_dir"
-    lock_path = upsert_skills_lock_entry(lock_root, plug_dest / "eidos")
-    assert lock_path.name == SKILLS_LOCK_FILENAME and lock_path.is_file()
-    assert remove_skills_lock_entry(lock_root) is True
-    assert not lock_path.exists()
-
 
 def test_safe_dump_yaml_fast_yaml_08_compatibility():
     """Verify INV-SPEC-VALIDATION: safe_dump_yaml and spec schema introspection run natively on fastyaml-rs >= 0.8.0."""
@@ -5648,9 +5625,9 @@ def test_contract_protocol_schema_and_grpc_proto_parity(tmp_path: Path):
     assert "custom_protocol" in schema_info["properties"]
     assert "soap_wcf" not in proto_prop["description"]
 
-    skill_text = (
-        Path(__file__).parent.parent / "assets" / "plugin_reference" / "skills" / "eidos" / "references" / "spec.md"
-    ).read_text(encoding="utf-8")
+    skill_text = (Path(__file__).parent.parent / "skills" / "eidos" / "references" / "spec.md").read_text(
+        encoding="utf-8"
+    )
     glossary_text = (Path(__file__).parent.parent / "docs" / "concepts" / "schema-glossary.md").read_text(
         encoding="utf-8"
     )

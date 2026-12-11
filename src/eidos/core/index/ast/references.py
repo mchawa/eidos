@@ -76,7 +76,7 @@ def enclosing_caller_symbol(node: Any, lang: str = "") -> str:
                 "public_field_definition",
                 "field_definition",
             ):
-                name_node = holder.field("name")
+                name_node = holder.field("name") or holder.field("property")
                 if name_node is not None and name_node.kind() in ("identifier", "property_identifier"):
                     fn_name = name_node.text().strip()
             if not fn_name and k in ("function_expression", "function", "generator_function"):
@@ -328,7 +328,17 @@ def extract_sg_references_from_block(
             trait_node = impl_node.field("trait")
             type_node = impl_node.field("type")
             if trait_node is not None:
-                caller = extract_callee_leaf(type_node.text()) if type_node is not None else ""
+                caller = ""
+                if type_node is not None:
+                    raw_t = type_node.text().strip()
+                    while "<" in raw_t and ">" in raw_t:
+                        stripped_t = re.sub(r"<[^<>]*>", "", raw_t)
+                        if stripped_t == raw_t:
+                            break
+                        raw_t = stripped_t
+                    t_toks = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", re.sub(r"'[A-Za-z_][A-Za-z0-9_]*", " ", raw_t))
+                    t_toks = [t for t in t_toks if t not in ("mut", "const", "dyn")]
+                    caller = t_toks[-1] if t_toks else ""
                 if _add(caller, trait_node.text(), "inheritance", trait_node.range().start.line + 1 + line_offset):
                     return refs
     else:
@@ -349,6 +359,7 @@ def extract_sg_references_from_block(
             "scoped_type_identifier",
             "scoped_identifier",
             "qualified_name",
+            "alias_qualified_name",
             "nested_type_identifier",
             "member_expression",
             "scope_resolution",

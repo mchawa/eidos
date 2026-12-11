@@ -123,11 +123,17 @@ def validate_contained_path(
             bound_ancestors: set[Path] = set()
             for b_path in stop_raw:
                 bound_ancestors.update(b_path.parents)
+            root_res_bound: Path | None = None
+            if root is not None and require_contained:
+                raw_rb = Path(root)
+                anchored_rb = raw_rb if raw_rb.is_absolute() else (Path.cwd() / raw_rb)
+                root_res_bound = _safe_resolve_or_none(anchored_rb)
             anchor = uncollapsed.anchor
             cur = Path(anchor) if anchor else Path(".")
             start_idx = 1 if anchor else 0
             # Start checking strictly below the deepest explicit/ambient boundary to respect benign mount parents.
             bound_prefix_idx = start_idx - 1
+            entered_root_bound = False
             scan_cur = cur
             for idx in range(start_idx, len(uncollapsed.parts)):
                 part = uncollapsed.parts[idx]
@@ -137,9 +143,10 @@ def validate_contained_path(
                     continue
                 scan_cur = scan_cur / part
                 if stop_raw or stop_resolved:
-                    if scan_cur in stop_raw or (
-                        not _is_strictly_below_stop(scan_cur) and (_safe_resolve_or_none(scan_cur) in stop_resolved)
-                    ):
+                    scan_res = _safe_resolve_or_none(scan_cur)
+                    if root_res_bound is not None and scan_res == root_res_bound:
+                        entered_root_bound = True
+                    if scan_cur in stop_raw or (not _is_strictly_below_stop(scan_cur) and (scan_res in stop_resolved)):
                         bound_prefix_idx = idx
                         cur = scan_cur
                 elif scan_cur in ambient_stops or _is_root_mount_exemption(scan_cur):
@@ -151,9 +158,17 @@ def validate_contained_path(
                     continue
                 if part == "..":
                     cur = cur.parent
+                    if entered_root_bound and root_res_bound is not None:
+                        cur_res = _safe_resolve_or_none(cur)
+                        if cur_res is None or (
+                            cur_res != root_res_bound and not cur_res.is_relative_to(root_res_bound)
+                        ):
+                            raise error_cls(f"Path '{path}' escapes repository root '{root}' via '..' traversal.")
                     continue
                 cur = cur / part
                 if cur in bound_ancestors or cur in stop_raw:
+                    if root_res_bound is not None and _safe_resolve_or_none(cur) == root_res_bound:
+                        entered_root_bound = True
                     continue
                 if not stop_raw and not stop_resolved and (cur in ambient_stops or _is_root_mount_exemption(cur)):
                     continue
@@ -164,6 +179,10 @@ def validate_contained_path(
                     raise error_cls(
                         f"Parent directory '{cur}' of '{path}' is a symlink; refusing to operate through symlink."
                     )
+                if root_res_bound is not None and not entered_root_bound:
+                    cur_res = _safe_resolve_or_none(cur)
+                    if cur_res is not None and (cur_res == root_res_bound or cur_res.is_relative_to(root_res_bound)):
+                        entered_root_bound = True
 
         # 2. Walk normalized parents up to explicit stop bounds (or ambient/OS root-mount exemptions).
         for parent in norm_path.parents:

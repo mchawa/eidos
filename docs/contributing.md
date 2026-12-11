@@ -35,10 +35,10 @@ uv run eidos validate eidos
 uv run eidos drift --uncommitted
 ```
 
-### 2. Validate Agent Plugin
+### 2. Validate Agent Skill Conformance & Parity
 
 ```bash
-uv run eidos plugin validate
+uv run pytest --no-cov tests/test_plugin.py -k "test_bundled_plugin_package_is_valid or test_bundled_skill_size_ceilings or test_bundled_skill_cli_parity or test_skills_and_installed_plugin_parity"
 ```
 
 ### 3. Run the Test Suite

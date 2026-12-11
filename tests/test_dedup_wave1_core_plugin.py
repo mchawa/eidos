@@ -80,17 +80,9 @@ from eidos.core.workspace.project import (
     resolve_spec_and_repo_roots,
     scope_git_paths_to_subproject,
 )
-from eidos.plugin.installer import (
-    _remove_project_aider_conf,
-    _update_project_aider_conf,
-    install_plugin,
-    uninstall_plugin,
-    update_plugin,
-)
+from eidos.plugin.agents_md import project_agents_md_block, project_claude_import_block
 from eidos.plugin.managed_block import BlockStatus, remove_managed_block, upsert_managed_block
-from eidos.plugin.skills_lock import remove_skills_lock_entry, upsert_skills_lock_entry
-from eidos.plugin.validator import validate_plugin_package
-from eidos.plugin.version import resolve_plugin_root
+from eidos.plugin.version import read_skill_version_metadata, resolve_plugin_root
 
 
 def _git_init_with_commit(repo_root: Path) -> str:
@@ -425,13 +417,9 @@ def test_inv_lifecycle_plugin_atomic_and_archive_dedup(tmp_path: Path) -> None:
             symlink_root / "AGENTS.md",
             "agents-md",
             "managed content\n",
-            target="codex",
-            skills_dir=".agents/skills",
+            keep_target=lambda _t, _d: False,
             root=symlink_root,
         )
-
-    with pytest.raises(FileExistsError, match="symlink"):
-        remove_skills_lock_entry(symlink_root)
 
     with pytest.raises(FileExistsError, match="symlink"):
         init_config_file(symlink_root / "eidos")
@@ -444,13 +432,6 @@ def test_inv_lifecycle_plugin_atomic_and_archive_dedup(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError, match="symlink"):
         init_config_file(linked_eidos, force=True)
 
-    lock_target = tmp_path / "outside_lock.json"
-    lock_target.write_text('{"skills": {"eidos": {}}}\n', encoding="utf-8")
-    (real_proj / "skills-lock.json").symlink_to(lock_target)
-    assert remove_skills_lock_entry(real_proj) is False
-    assert lock_target.exists()
-    (real_proj / "skills-lock.json").unlink()
-
     # 3. Mode-preserving / umask-compatible atomic writes (never clobbering to 0o600)
     cur_umask = os.umask(0o022)
     os.umask(cur_umask)
@@ -462,24 +443,12 @@ def test_inv_lifecycle_plugin_atomic_and_archive_dedup(tmp_path: Path) -> None:
     init_config_file(real_proj / "eidos", force=True)
     assert (cfg_path.stat().st_mode & 0o777) == 0o640
 
-    skill_dir = real_proj / ".agents" / "skills" / "eidos"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("---\nname: eidos\ndescription: skill\n---\nBody\n", encoding="utf-8")
-
-    lock_file = upsert_skills_lock_entry(real_proj, skill_dir=skill_dir)
-    assert (lock_file.stat().st_mode & 0o777) == expected_default_mode
-    os.chmod(lock_file, 0o640)
-    upsert_skills_lock_entry(real_proj, skill_dir=skill_dir)
-    assert (lock_file.stat().st_mode & 0o777) == 0o640
-    assert remove_skills_lock_entry(real_proj) is True
-
     agents_md = real_proj / "AGENTS.md"
     res_block = upsert_managed_block(
         agents_md,
         "agents-md",
         "managed body\n",
-        target="codex",
-        skills_dir=".agents/skills",
+        keep_target=lambda _t, _d: False,
         root=real_proj,
     )
     assert res_block.status == BlockStatus.CREATED
@@ -489,8 +458,7 @@ def test_inv_lifecycle_plugin_atomic_and_archive_dedup(tmp_path: Path) -> None:
         agents_md,
         "agents-md",
         "updated managed body\n",
-        target="codex",
-        skills_dir=".agents/skills",
+        keep_target=lambda _t, _d: False,
         force=True,
         root=real_proj,
     )
@@ -540,7 +508,7 @@ def test_inv_lifecycle_plugin_atomic_and_archive_dedup(tmp_path: Path) -> None:
     ok_del2, _, _ = delete_delta(real_proj / "eidos", d2.stem)
     assert ok_del1 and ok_del2
 
-    # 6. SKILL.md BOM + multiline '---' frontmatter validation & .aider.conf.yml '' inline comment handling
+    # 6. SKILL.md BOM + multiline '---' frontmatter validation via canonical SpecParser primitives
     plugin_pkg = tmp_path / "plugin_pkg"
     skill_sub = plugin_pkg / "skills" / "acme-helper"
     skill_sub.mkdir(parents=True)
@@ -552,26 +520,14 @@ def test_inv_lifecycle_plugin_atomic_and_archive_dedup(tmp_path: Path) -> None:
         "  First line of skill description\n"
         "  ---\n"
         "  Second line after embedded horizontal rule\n"
+        "metadata:\n"
+        '  version: "1.2.0"\n'
         "---\n"
         "# Acme Helper\n",
         encoding="utf-8",
     )
-    pv_report = validate_plugin_package(plugin_pkg)
-    assert pv_report.is_valid is True, pv_report.errors
-
-    aider_conf = real_proj / ".aider.conf.yml"
-    aider_conf.write_text(
-        "read:\n  - 'docs/guide''s#1.md' # keep user's inline comment\n",
-        encoding="utf-8",
-    )
-    assert _update_project_aider_conf(aider_conf) == aider_conf
-    updated_aider = aider_conf.read_text(encoding="utf-8")
-    assert "AGENTS.md" in updated_aider
-    assert "# keep user's inline comment" in updated_aider
-    assert _remove_project_aider_conf(aider_conf) is True
-    restored_aider = aider_conf.read_text(encoding="utf-8")
-    assert "AGENTS.md" not in restored_aider
-    assert "'docs/guide''s#1.md' # keep user's inline comment" in restored_aider
+    ver, min_cli, err = read_skill_version_metadata(skill_sub / "SKILL.md")
+    assert err is None and ver == "1.2.0" and min_cli is None
 
 
 def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) -> None:
@@ -807,7 +763,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Regression suite for Wave 1 differential review findings DR-01 through DR-07."""
-    # --- DR-01: Plugin installer/uninstaller/updater symlinked project_dir + atomic .aider.conf.yml ---
+    # --- DR-01: Managed block projection symlinked project_dir + permission-preserving atomic AGENTS.md/CLAUDE.md ---
     real_repo = tmp_path / "acme_real"
     real_repo.mkdir()
     init_repository(real_repo, title="Acme Real")
@@ -817,33 +773,27 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
     linked_repo = tmp_path / "acme_link"
     linked_repo.symlink_to(real_repo, target_is_directory=True)
 
-    for sym_dir in (linked_repo, linked_repo / "sub"):
-        with pytest.raises(FileExistsError, match="symlink"):
-            install_plugin("codex", project_dir=sym_dir, allow_external_cli=False)
-        with pytest.raises(FileExistsError, match="symlink"):
-            uninstall_plugin("codex", project_dir=sym_dir, allow_external_cli=False)
-        with pytest.raises(FileExistsError, match="symlink"):
-            update_plugin("codex", project_dir=sym_dir, allow_external_cli=False)
+    res_sym_ag = project_agents_md_block(linked_repo, force=True)
+    assert res_sym_ag is not None and res_sym_ag.status is BlockStatus.SKIPPED
+    res_sym_cl = project_claude_import_block(linked_repo, force=True)
+    assert res_sym_cl is not None and res_sym_cl.status is BlockStatus.SKIPPED
+    with pytest.raises(FileExistsError, match="symlink"):
+        upsert_managed_block(
+            linked_repo / "sub" / "AGENTS.md",
+            "agents-md",
+            "blocked\n",
+            keep_target=lambda _t, _d: False,
+            root=tmp_path,
+        )
     assert not (real_repo / "AGENTS.md").exists()
+    assert not (real_repo / "CLAUDE.md").exists()
 
-    aider_conf = real_repo / ".aider.conf.yml"
-    aider_conf.write_text("model: sonnet\n", encoding="utf-8")
-    os.chmod(aider_conf, 0o640)
-    _update_project_aider_conf(aider_conf)
-    assert (aider_conf.stat().st_mode & 0o777) == 0o640
-    assert _remove_project_aider_conf(aider_conf) is True
-    assert (aider_conf.stat().st_mode & 0o777) == 0o640
-
-    with pytest.raises(FileExistsError, match="symlink"):
-        _remove_project_aider_conf(linked_repo / ".aider.conf.yml")
-
-    ext_aider = tmp_path / "ext_aider.yml"
-    ext_aider.write_text("read:\n  - AGENTS.md\n", encoding="utf-8")
-    sym_aider = real_repo / "sym_aider.yml"
-    sym_aider.symlink_to(ext_aider)
-    with pytest.raises(FileExistsError, match="symlink"):
-        _remove_project_aider_conf(sym_aider)
-    sym_aider.unlink()
+    claude_md = real_repo / "CLAUDE.md"
+    claude_md.write_text("# Team\n", encoding="utf-8")
+    os.chmod(claude_md, 0o640)
+    res_cl = project_claude_import_block(real_repo)
+    assert res_cl is not None and res_cl.status is BlockStatus.APPENDED
+    assert (claude_md.stat().st_mode & 0o777) == 0o640
 
     # --- DR-02: Memory engine & archiver symlinked eidos_dir / memory dir + atomic writes ---
     eidos_dir = real_repo / "eidos"

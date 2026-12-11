@@ -2,11 +2,11 @@
 
 Unlike in-process ``typer.testing.CliRunner`` unit tests, this script verifies:
 - Wheel packaging completeness (templates, JSON/YAML schemas, ``assets/portal/bundle.html.gz``,
-  ``assets/plugin_reference/`` skills/hooks, and Mermaid validation assets).
+  ``assets/onboarding/`` VERSION and AGENTS.md template, and Mermaid validation assets).
 - Console script entrypoint resolution (``eidos`` binary outside the source tree).
-- Real subprocess execution across init, spec scaffolding, validation, index sync/status/search,
-  context slicing, memory, SpecDelta creation, plugin install/validate, portal static build,
-  Git drift detection, and ``eidos doctor``.
+- Real subprocess execution across init (with root ``AGENTS.md`` projection), spec scaffolding,
+  validation, index sync/status/search, context slicing, memory, SpecDelta creation,
+  portal static build, Git drift detection, and ``eidos doctor`` (including skill skew checks).
 """
 
 from __future__ import annotations
@@ -130,6 +130,9 @@ def run_wheel_e2e(wheel_path: Path) -> None:
             raise RuntimeError("eidos --version returned empty output")
 
         _run([str(eidos_bin), "init", "--title", "Wheel Smoke Repo"], cwd=workspace, env=run_env, label="eidos init")
+        agents_md = workspace / "AGENTS.md"
+        if not agents_md.is_file() or "<!-- eidos:begin agents-md" not in agents_md.read_text(encoding="utf-8"):
+            raise RuntimeError("eidos init did not project the managed Eidos block into root AGENTS.md")
 
         # 5. Scaffold domain, container, capability (exercises bundled templates & schemas)
         _run(
@@ -233,16 +236,7 @@ def run_wheel_e2e(wheel_path: Path) -> None:
             label="eidos delta create",
         )
 
-        # 9. Agent plugin install + validation (verifies bundled assets/plugin_reference/)
-        _run(
-            [str(eidos_bin), "plugin", "install", "antigravity"],
-            cwd=workspace,
-            env=run_env,
-            label="eidos plugin install",
-        )
-        _run([str(eidos_bin), "plugin", "validate"], cwd=workspace, env=run_env, label="eidos plugin validate")
-
-        # 10. Static portal build (verifies bundled assets/portal/bundle.html.gz)
+        # 9. Static portal build (verifies bundled assets/portal/bundle.html.gz)
         portal_out = workspace / "portal_out"
         _run(
             [str(eidos_bin), "portal", "build", "--path", "eidos", "--out", str(portal_out)],
@@ -253,7 +247,7 @@ def run_wheel_e2e(wheel_path: Path) -> None:
         if not (portal_out / "index.html").is_file() or not (portal_out / "data.json").is_file():
             raise RuntimeError("eidos portal build did not produce index.html and data.json")
 
-        # 11. Commit baseline and run eidos drift + eidos doctor
+        # 10. Commit baseline and run eidos drift + eidos doctor (verifies bundled assets/onboarding/VERSION)
         _run(["git", "add", "."], cwd=workspace, env=run_env, label="git add")
         _run(["git", "commit", "-m", "chore: initial smoke specs"], cwd=workspace, env=run_env, label="git commit")
 
@@ -270,6 +264,19 @@ def run_wheel_e2e(wheel_path: Path) -> None:
             raise RuntimeError(f"Expected healthy eidos doctor report, got: {doc_payload}")
         if "semantic_index" not in doc_payload.get("checks", {}):
             raise RuntimeError(f"Missing semantic_index check in doctor payload: {doc_payload}")
+        expected_skill_ver = (
+            (Path(__file__).resolve().parent.parent / "assets" / "onboarding" / "VERSION")
+            .read_text(encoding="utf-8")
+            .strip()
+        )
+        agent_plugin_check = doc_payload.get("checks", {}).get("agent_plugin", {})
+        if (
+            agent_plugin_check.get("status") != "not_installed"
+            or agent_plugin_check.get("expected_version") != expected_skill_ver
+        ):
+            raise RuntimeError(
+                f"Unexpected doctor agent_plugin check payload (expected VERSION={expected_skill_ver}): {agent_plugin_check}"
+            )
 
         print(f"OK: Wheel E2E smoke passed ({wheel_path.name} -> {imported_file})")
 

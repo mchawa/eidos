@@ -9,13 +9,12 @@ eidos -p packages/api/eidos validate
 eidos -p packages/api/eidos index status --json
 ```
 
-Commands are semantically organized into six functional panels in CLI help output (`eidos --help`):
-1. **Setup & Workspace**: Environment information, versioning, workspace diagnostics, repository bootstrapping, and optional repository configuration (`eidos config`).
+Commands are semantically organized into five functional panels in CLI help output (`eidos --help`):
+1. **Setup & Workspace**: Environment information, versioning, workspace diagnostics (`eidos doctor`, including bidirectional Agent Skill skew checks), repository bootstrapping (`eidos init`, including root `AGENTS.md` onboarding), and optional repository configuration (`eidos config`).
 2. **Governance & Verification**: Schema validation and spec-to-code drift detection.
 3. **Knowledge Graph & AI Context**: Subgraph context extraction and SQLite/FTS5 knowledge graph maintenance.
 4. **Living Catalog & Mutations**: Specifications (`eidos spec`) and SpecDeltas (`eidos delta`).
 5. **Living Web Portal**: Local interactive web portal preview server and static site compilation.
-6. **Agent Ecosystem & Plugins**: Multi-agent skills installation, verification, and updates conforming to `agentskills.io`.
 
 > **Monorepo Multi-`eidos/` Auto-Routing**: When invoked from a Git monorepo root containing nested sub-project `eidos/` directories (both sub-project-only layouts and root + sub-project layouts), path-taking commands (`eidos context -f <path>`, `eidos index blast-radius <path>`, `eidos memory add -f <path>`, and path-shaped `spec`/`delta`/`memory` targets) auto-route to the owning sub-project, `eidos drift` and `eidos validate` automatically evaluate dirty or discovered sub-projects (preventing false-green root checks), and rootless monorepo commands without `--path` fail closed with `discovered_subprojects` hints instructing `-p <subproject>/eidos`.
 
@@ -44,7 +43,7 @@ eidos info
 ---
 
 ### `eidos doctor`
-Verify optional repository configuration (`checks.repo_config`), Eidos tool installation, non-blocking PyPI release update availability (`checks.cli_update`, honoring `plugin.updates_check`), root `AGENTS.md` managed-block integrity (`checks.agents_md`), non-blocking open SpecDelta verification readiness (`checks.open_deltas`), non-blocking team operational memory health (`checks.team_memories`), Git repository status, specification directory health, knowledge graph index freshness, and installed agent plugin currency with non-blocking advisories for missing concrete `plugin.targets`:
+Verify optional repository configuration (`checks.repo_config`), Eidos tool installation, non-blocking PyPI release update availability (`checks.cli_update`, honoring `doctor.updates_check`), root `AGENTS.md` managed-block integrity (`checks.agents_md`), non-blocking open SpecDelta verification readiness (`checks.open_deltas`), non-blocking team operational memory health (`checks.team_memories`), Git repository status, specification directory health, knowledge graph index freshness, and bidirectional Agent Skill version / `min_cli_version` skew (`checks.agent_plugin`):
 
 ```bash
 eidos doctor
@@ -54,20 +53,23 @@ eidos doctor --json
 
 Options:
 * `--path, -p PATH`: Path to the project or specifications directory (default: current directory).
-* `--json`: Output diagnostic report in JSON format (including `checks.repo_config`, `checks.cli_update`, `checks.agents_md`, `checks.open_deltas`, `checks.team_memories`, and `checks.agent_plugin` with `installed_targets`, `configured_targets`, and `missing_configured_targets`).
+* `--json`: Output diagnostic report in JSON format (including `checks.repo_config`, `checks.cli_update`, `checks.agents_md`, `checks.open_deltas`, `checks.team_memories`, and `checks.agent_plugin` with `expected_version`, `installed_version`, `min_cli_version`, `cli_version`, `skill_path`, `status`, and `status_text`).
 
 ---
 
 ### `eidos init`
-Initialize a Git repository (or an independent sub-project inside a monorepo) with an Eidos living specification skeleton, tracking empty directories with `.gitkeep` files, self-contained `eidos/.gitignore`, and immediate validation. Passing either `<repo>` or `<repo>/eidos` initializes `<repo>/eidos` directly without nesting `eidos/eidos`. Note that `eidos init` operates 100% zero-config and does not create `eidos/eidos.yaml` by default (preserving any pre-existing `eidos/eidos.yaml` untouched; optional config can be scaffolded via `eidos config init`, and agent plugins are installed separately via `eidos plugin install`).
+Initialize a Git repository (or an independent sub-project inside a monorepo) with an Eidos living specification skeleton, tracking empty directories with `.gitkeep` files, self-contained `eidos/.gitignore`, canonical root `AGENTS.md` managed block (plus conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), and immediate validation. Passing either `<repo>` or `<repo>/eidos` initializes `<repo>/eidos` directly without nesting `eidos/eidos`. Note that `eidos init` operates 100% zero-config and does not create `eidos/eidos.yaml` by default (preserving any pre-existing `eidos/eidos.yaml` untouched; optional config can be scaffolded via `eidos config init`, and the Eidos Agent Skill is installed via `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`).
 
 ```bash
-# Initialize living specification skeleton in current repository
+# Initialize living specification skeleton + root AGENTS.md managed block
 eidos init
 
 # Initialize at a custom repository or monorepo sub-project path:
 eidos init /path/to/repo --title "My System"
 eidos init packages/api --title "API Service"
+
+# Opt out of root AGENTS.md / CLAUDE.md projection:
+eidos init --title "My System" --no-agents-md
 
 # Initialize with a turnkey GitHub Actions or GitLab CI drift gate workflow:
 eidos init --title "My System" --ci github
@@ -77,8 +79,9 @@ eidos init --title "My System" --ci gitlab
 Options:
 * `PATH`: Target project or `eidos/` directory to initialize (default: current working directory `.`).
 * `--title, -t TEXT`: Human-readable display title.
-* `--force, -f`: Overwrite existing files if present (preserving an existing authored `system.adoc` when `--title` is omitted).
+* `--force, -f`: Overwrite existing files if present (preserving an existing authored `system.adoc` when `--title` is omitted; also overwrites a hand-edited root `AGENTS.md` block while never overwriting malformed markers).
 * `--ci TEXT`: Optional turnkey CI workflow template to scaffold (`github` for `.github/workflows/eidos-drift.yml` or `gitlab` for `.gitlab-ci.eidos.yml`; preserves existing workflow files unless `--force` is set).
+* `--agents-md / --no-agents-md`: Project or refresh the canonical Eidos managed block in root `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` if `CLAUDE.md` or `.claude/` exists; default: `--agents-md`).
 
 ---
 
@@ -166,9 +169,8 @@ lifecycle:
     keep_recent: 15
     include_explorations: true
 
-plugin:
-  targets: ["claude", "cursor"]      # concrete targets only (excludes "all")
-  updates_check: true
+doctor:
+  updates_check: true                # set false to skip PyPI CLI update checks in eidos doctor
 
 portal:
   serve:
@@ -200,8 +202,8 @@ Environment variables override `eidos/eidos.yaml` and are themselves overridden 
 | `EIDOS_SEMANTIC_VARIANT` | `context.semantic.variant` | `quantized \| fp32 \| fp16` |
 | `EIDOS_SEMANTIC_MIRROR_URL` | `context.semantic.model_mirror_url` | `http(s) URL` |
 | `EIDOS_COCHANGE_ENABLED` | `context.cochange.enabled` | `boolean` |
-| `EIDOS_NO_UPDATE_CHECK` | `plugin.updates_check` (`false`) | `boolean` |
-| `EIDOS_FORCE_UPDATE_CHECK` | `plugin.updates_check` (`true`, when `EIDOS_NO_UPDATE_CHECK` is unset) | `boolean` |
+| `EIDOS_NO_UPDATE_CHECK` | `doctor.updates_check` (`false`) | `boolean` |
+| `EIDOS_FORCE_UPDATE_CHECK` | `doctor.updates_check` (`true`, when `EIDOS_NO_UPDATE_CHECK` is unset) | `boolean` |
 
 ---
 
@@ -277,7 +279,7 @@ Extract a compact, rank-ordered, token-budgeted architectural subgraph slice (C4
 # Slice context for touched code files, comma-separated paths, or quoted globs (defaults to guardrails tier)
 eidos context -f src/eidos/cli/main.py
 eidos context -f src/eidos/cli/main.py,src/eidos/cli/context_command.py
-eidos context -f "src/eidos/*/installer.py" --json
+eidos context -f "src/eidos/*/agents_md.py" --json
 
 # Lightweight anchor context (<= 300 tokens)
 eidos context -c CNT-EIDOS-CORE --tier anchor
@@ -717,60 +719,3 @@ Options:
 * `--path, -p PATH`: Path to the specifications directory (default: `eidos`).
 * `--out, -o PATH`: Destination directory for generated static assets (resolves default from `portal.build.out_dir`; built-in default: `./site`).
 * `--single-file / --no-single-file`: Inline scripts, styles, and specification bodies directly into `index.html` and `data.json` instead of emitting `./assets/*` and lazy local `specs/<id>.json` chunks, or explicitly disable `portal.build.single_file: true` (built-in default: `False`).
-
----
-
-## 6. Agent Ecosystem & Skills
-
-### `eidos plugin`
-Manage and validate Eidos Agent Skills complying with the `agentskills.io` specification across Eidos's 24 natively supported AI coding assistants (`antigravity`, `claude`, `cursor`, `aider`, `cline`, `kilocode`, `open-code`, `codex`, `copilot`, `amp`, `gemini-cli`, `zed`, `warp`, `windsurf`, `roo`, `goose`, `continue`, `kiro-cli`, `junie`, `trae`, `augment`, `devin`, `openhands`, `qwen-code`) plus any other lowercase `skills.sh` agent slug when `npx-skills` or `npx` is installed on `PATH`, harmonized with `npx-skills` / `npx skills` and root `skills-lock.json`:
-
-```bash
-# Install Agent Skills for multiple harnesses (skills + AGENTS.md + skills-lock.json)
-eidos plugin install claude cursor windsurf
-
-# Copy files into custom skill directories instead of creating relative symlinks
-eidos plugin install claude kilocode windsurf --copy
-
-# Omit [TARGETS] when plugin.targets is configured in eidos/eidos.yaml:
-eidos plugin install
-eidos plugin update
-
-# Or install for a specific target:
-eidos plugin install antigravity
-eidos plugin install claude
-eidos plugin install cursor
-eidos plugin install codex
-eidos plugin install copilot
-eidos plugin install cline
-eidos plugin install kilocode
-eidos plugin install open-code
-eidos plugin install aider
-eidos plugin install windsurf
-eidos plugin install roo
-eidos plugin install gemini-cli
-
-# Inspect installed vs bundled skills version
-eidos plugin version
-
-# Validate Agent Skills bundle conformance against agentskills.io standard
-eidos plugin validate
-
-# Display Agent Skills metadata and all 24 natively supported targets (or JSON)
-eidos plugin info
-eidos plugin info --json
-
-# Update installed skills to latest bundled engine version
-eidos plugin update claude cursor windsurf
-
-# Uninstall skill files and managed block references (at least one target is always required)
-eidos plugin uninstall claude cursor windsurf
-```
-
-Sub-commands:
-* `install [TARGETS]...`: Installs the unified `eidos` Agent Skill into canonical `.agents/skills/eidos/` (delegating to `npx-skills` / `npx --yes skills` when available with an offline pure-Python fallback for all 24 native targets, symlinking custom skill directories such as `.claude/skills/eidos`, `.kilocode/skills/eidos`, `.aider/skills/eidos`, `.windsurf/skills/eidos`, `.roo/skills/eidos`, etc. unless `--copy` is passed; other external `skills.sh` slugs require `npx-skills` or `npx` on `PATH`), updates root `skills-lock.json` while preserving third-party skills, and projects the canonical root `AGENTS.md` managed block (`[TARGETS]...` falls back to `plugin.targets` in `eidos/eidos.yaml`, exiting with code `2` if neither is provided; options: `--project-dir, -p`, `--force/--no-force`, `--copy/--no-copy`).
-* `uninstall <TARGETS>...`: Safely cleans up Eidos skill files (delegating `skills remove` for external `skills.sh` slugs when `npx-skills`/`npx` is available), `"eidos"` in `skills-lock.json`, and managed block target references while preserving user-owned files and third-party skills (`<TARGETS>...` is strictly required for safety; `--project-dir, -p`).
-* `version`: Displays and compares bundled vs installed skills version (`--project-dir, -p`).
-* `update [TARGETS]...`: Updates project-scoped skills to the latest bundled version (`[TARGETS]...` falls back to `plugin.targets` in `eidos/eidos.yaml`, exiting with code `2` if neither is provided; `--project-dir, -p`).
-* `validate`: Validates an Agent Skills bundle against `agentskills.io` frontmatter rules and SemVer 2.0.0 versioning.
-* `info [PATH] [--json]`: Displays Agent Skills package metadata, bundled skills, and all 24 natively supported targets (directory, canonical/symlink layout, and `AGENTS.md` bridges) in Rich tabular or `--json` format.

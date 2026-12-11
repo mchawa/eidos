@@ -139,6 +139,8 @@ def _query_merge_base(repo: Path, base_ref: str, head_ref: str = "HEAD") -> str 
             cwd=repo,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if check.returncode == 0:
@@ -434,6 +436,8 @@ def get_git_diff_files(
                 cwd=repo,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if diff_res.returncode == 0:
@@ -444,6 +448,8 @@ def get_git_diff_files(
                 cwd=repo,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if staged_res.returncode == 0:
@@ -454,6 +460,8 @@ def get_git_diff_files(
                 cwd=repo,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if status_res.returncode == 0:
@@ -512,7 +520,15 @@ def get_git_diff_files(
                 "--",
             ]
 
-        res = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=False)
+        res = subprocess.run(
+            cmd,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         if res.returncode == 0:
             lines = _split_git_name_only_output(res.stdout)
             return _scope_git_paths_to_subproject(lines, repo, git_root, nested_prefixes)
@@ -600,37 +616,21 @@ def collect_polyglot_test_files(
 _discover_container_package_paths = discover_container_package_paths
 
 
-_ONBOARDING_SKILL_PREFIXES: tuple[tuple[str, ...], ...] | None = None
-
-
-def _known_onboarding_skill_prefixes() -> tuple[tuple[str, ...], ...]:
-    """Return lowercased path prefixes for `.agents/skills` and all `NATIVE_CUSTOM_SKILLS_DIRS` roots."""
-    global _ONBOARDING_SKILL_PREFIXES
-    if _ONBOARDING_SKILL_PREFIXES is None:
-        from eidos.plugin.skills_lock import NATIVE_CUSTOM_SKILLS_DIRS
-
-        raw_dirs = (".agents/skills", ".claude/skills", ".aider/skills", *NATIVE_CUSTOM_SKILLS_DIRS.values())
-        prefixes: list[tuple[str, ...]] = []
-        seen: set[tuple[str, ...]] = set()
-        for rel_dir in raw_dirs:
-            pref = tuple(p.lower() for p in Path(rel_dir).parts if p not in ("", "."))
-            if pref and pref not in seen:
-                seen.add(pref)
-                prefixes.append(pref)
-        _ONBOARDING_SKILL_PREFIXES = tuple(prefixes)
-    return _ONBOARDING_SKILL_PREFIXES
+_EXCLUDED_ONBOARDING_DOT_DIRS: frozenset[str] = frozenset({".git", ".venv", ".cache"})
 
 
 def _is_onboarding_governance_file(parts: list[str]) -> bool:
     """Return True if repo-relative lowercased path parts match an Eidos onboarding governance artifact."""
     if not parts:
         return False
-    if len(parts) == 1 and parts[0] in ("agents.md", "claude.md", ".aider.conf.yml"):
+    if len(parts) == 1 and parts[0] in ("agents.md", "claude.md"):
         return True
-    if parts[-1] != "skill.md":
-        return False
-    return any(
-        len(parts) > len(pref) and tuple(parts[: len(pref)]) == pref for pref in _known_onboarding_skill_prefixes()
+    return (
+        len(parts) >= 4
+        and parts[0].startswith(".")
+        and parts[0] not in _EXCLUDED_ONBOARDING_DOT_DIRS
+        and parts[1] == "skills"
+        and parts[-1] == "skill.md"
     )
 
 

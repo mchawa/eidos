@@ -324,6 +324,7 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
         "eidos.core.workspace.safe_fs": (
             "atomic_write_bytes",
             "safe_mkdir",
+            "safe_rmtree",
             "safe_write_bytes",
             "safe_write_text",
             "safe_unlink",

@@ -48,9 +48,7 @@ lifecycle:
     keep_recent: 15
     include_explorations: true
 
-plugin:
-  targets:
-    - antigravity
+doctor:
   updates_check: true
 
 portal:

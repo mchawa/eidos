@@ -14,7 +14,6 @@ from pathlib import Path
 
 import orjson
 import pytest
-import yaml
 from typer.testing import CliRunner
 
 from eidos.cli._shared import normalize_cli_repo_paths
@@ -57,24 +56,16 @@ from eidos.core.workspace.workspace_context import (
     find_repo_root,
     validate_contained_path,
 )
-from eidos.plugin.installer import _remove_project_aider_conf, _update_project_aider_conf
 from eidos.plugin.managed_block import (
     is_valid_skills_dir,
     remove_managed_block,
     upsert_managed_block,
 )
-from eidos.plugin.skills_lock import (
-    SKILLS_LOCK_FILENAME,
-    remove_skills_lock_entry,
-    run_external_skills_add,
-    run_external_skills_remove,
-    upsert_skills_lock_entry,
-)
-from eidos.plugin.validator import _validate_skill_references, validate_plugin_package
 from eidos.plugin.version import (
     _to_comparable_semver,
     check_cli_update_status,
     compare_semver,
+    find_installed_eidos_skill,
     normalize_to_semver,
 )
 from eidos.portal.mermaid import (
@@ -101,57 +92,8 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Scope 1: installer.py (.aider.conf.yml) & surface_validator.py (PHP)
+# Scope 1: surface_validator.py (PHP)
 # ---------------------------------------------------------------------------
-
-
-def test_scope1_aider_flow_mid_scalar_quotes_and_inline_comments(tmp_path: Path) -> None:
-    """Verify mid-scalar quotes in YAML flow sequences and inline '#' comment preservation."""
-    # 1. Indented flow sequence with mid-scalar apostrophe
-    f1 = tmp_path / "a1.yml"
-    f1.write_text("read:\n  [\n    docs/it's-guide.md\n  ]\n", encoding="utf-8")
-    _update_project_aider_conf(f1)
-    parsed1 = yaml.safe_load(f1.read_text(encoding="utf-8"))
-    assert parsed1["read"] == ["docs/it's-guide.md", "AGENTS.md"]
-    assert _remove_project_aider_conf(f1) is True
-    assert yaml.safe_load(f1.read_text(encoding="utf-8"))["read"] == ["docs/it's-guide.md"]
-
-    # 2. Single-line flow sequence with mid-scalar apostrophe & existing AGENTS.md
-    f2 = tmp_path / "a2.yml"
-    f2.write_text("read: [docs/it's-guide.md, AGENTS.md]\n", encoding="utf-8")
-    _update_project_aider_conf(f2)
-    assert yaml.safe_load(f2.read_text(encoding="utf-8"))["read"] == ["docs/it's-guide.md", "AGENTS.md"]
-    assert _remove_project_aider_conf(f2) is True
-    assert yaml.safe_load(f2.read_text(encoding="utf-8"))["read"] == ["docs/it's-guide.md"]
-
-    # 3. Paired apostrophes across separate items
-    f3 = tmp_path / "a3.yml"
-    f3.write_text("read: [docs/a'1.md, AGENTS.md, docs/b'2.md]\n", encoding="utf-8")
-    _update_project_aider_conf(f3)
-    assert yaml.safe_load(f3.read_text(encoding="utf-8"))["read"] == ["docs/a'1.md", "AGENTS.md", "docs/b'2.md"]
-    assert _remove_project_aider_conf(f3) is True
-    assert yaml.safe_load(f3.read_text(encoding="utf-8"))["read"] == ["docs/a'1.md", "docs/b'2.md"]
-
-    # 4. Inline '#' comments on opening '[', items, and closing ']' preserved across install & uninstall
-    f4 = tmp_path / "a4.yml"
-    f4.write_text(
-        "read: [ # opening comment\n  CONVENTIONS.md, # keep conventions\n  STYLE.md # style rules\n] # closing comment\n",
-        encoding="utf-8",
-    )
-    _update_project_aider_conf(f4)
-    text4 = f4.read_text(encoding="utf-8")
-    assert "# opening comment" in text4
-    assert "# keep conventions" in text4
-    assert "# style rules" in text4
-    assert "# closing comment" in text4
-    assert yaml.safe_load(text4)["read"] == ["CONVENTIONS.md", "STYLE.md", "AGENTS.md"]
-
-    f5 = tmp_path / "a5.yml"
-    f5.write_text("read: [ # important comment\n  AGENTS.md # eidos\n]\n", encoding="utf-8")
-    assert _remove_project_aider_conf(f5) is True
-    assert f5.exists()
-    text5 = f5.read_text(encoding="utf-8")
-    assert "# important comment" in text5
 
 
 def test_scope1_php_surface_validator_namespaces_aliases_and_sigils(tmp_path: Path) -> None:
@@ -409,7 +351,7 @@ def test_scope2_project_git_paths_and_globs(tmp_path: Path, monkeypatch: pytest.
 def test_scope2_plugin_safety_validator_skills_lock_and_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify P1-6..P1-11, P2-7, P2-8 across managed_block, validator, skills_lock, and version."""
+    """Verify P1-6..P1-11, P2-7, P2-8 across managed_block and version."""
     # P1-6: managed_block rejects symlinked grandparent even when root=None
     outside = tmp_path / "outside_mb"
     (outside / "sub").mkdir(parents=True)
@@ -427,7 +369,7 @@ def test_scope2_plugin_safety_validator_skills_lock_and_version(
         assert is_valid_skills_dir(bad_dir) is False
     assert is_valid_skills_dir(".agents/skills") is True
 
-    # P1-8 & P1-9: plugin validator rejects symlinks on VERSION/skills/skill/SKILL.md and references/..
+    # P1-8 & P1-9: installed skill discovery rejects symlinked .agents parent and symlinked SKILL.md leaf
     ext_pkg = tmp_path / "ext_pkg"
     (ext_pkg / "skills" / "eidos").mkdir(parents=True)
     (ext_pkg / "VERSION").write_text("1.0.0\n", encoding="utf-8")
@@ -435,83 +377,15 @@ def test_scope2_plugin_safety_validator_skills_lock_and_version(
         "---\nname: eidos\ndescription: Valid test skill description.\nmetadata:\n  version: '1.0.0'\n---\n# Skill\n",
         encoding="utf-8",
     )
-    sym_pkg = tmp_path / "sym_pkg"
-    sym_pkg.mkdir()
-    os.symlink(ext_pkg / "VERSION", sym_pkg / "VERSION")
-    os.symlink(ext_pkg / "skills", sym_pkg / "skills")
-    rep_sym = validate_plugin_package(sym_pkg)
-    assert rep_sym.is_valid is False
-    assert any("symlink" in e.lower() for e in rep_sym.errors)
-
-    # Also test symlinked skills/ directory, symlinked skills/<name>/, and symlinked SKILL.md separately
-    sym_skills_dir = tmp_path / "sym_skills_dir"
-    sym_skills_dir.mkdir()
-    (sym_skills_dir / "VERSION").write_text("1.0.0\n", encoding="utf-8")
-    os.symlink(ext_pkg / "skills", sym_skills_dir / "skills")
-    rep_sd = validate_plugin_package(sym_skills_dir)
-    assert rep_sd.is_valid is False and any("skills" in e.lower() and "symlink" in e.lower() for e in rep_sd.errors)
-
-    sym_skill_entry = tmp_path / "sym_skill_entry"
-    (sym_skill_entry / "skills").mkdir(parents=True)
-    (sym_skill_entry / "VERSION").write_text("1.0.0\n", encoding="utf-8")
-    (sym_skill_entry / "skills" / ".hidden").write_text("ignored\n", encoding="utf-8")
-    os.symlink(ext_pkg / "skills" / "eidos", sym_skill_entry / "skills" / "eidos")
-    rep_se = validate_plugin_package(sym_skill_entry)
-    assert rep_se.is_valid is False and any("symlink" in e.lower() for e in rep_se.errors)
+    sym_agents = tmp_path / "sym_agents_ws"
+    sym_agents.mkdir()
+    os.symlink(ext_pkg, sym_agents / ".agents")
+    assert find_installed_eidos_skill(sym_agents) is None
 
     sym_skill_md = tmp_path / "sym_skill_md"
-    (sym_skill_md / "skills" / "eidos").mkdir(parents=True)
-    (sym_skill_md / "VERSION").write_text("1.0.0\n", encoding="utf-8")
-    os.symlink(ext_pkg / "skills" / "eidos" / "SKILL.md", sym_skill_md / "skills" / "eidos" / "SKILL.md")
-    rep_sm = validate_plugin_package(sym_skill_md)
-    assert rep_sm.is_valid is False and any("skill.md" in e.lower() and "symlink" in e.lower() for e in rep_sm.errors)
-
-    real_skill = tmp_path / "ref_pkg" / "skills" / "eidos"
-    (real_skill / "references").mkdir(parents=True)
-    (real_skill / "references" / "foo").write_text("file\n", encoding="utf-8")
-    from eidos.plugin.validator import PluginValidationReport
-
-    rep_ref = PluginValidationReport(plugin_path=real_skill)
-    _validate_skill_references(real_skill, "See references/.. and references/foo/.. for details.", rep_ref)
-    assert rep_ref.is_valid is False
-    assert len(rep_ref.errors) >= 2
-
-    # P1-10: skills_lock subprocess calls pass encoding="utf-8", errors="replace"
-    captured_lock_kw: list[dict[str, object]] = []
-
-    def _fake_lock_run(cmd, **kwargs):
-        captured_lock_kw.append(dict(kwargs))
-        if "add" in cmd:
-            skill_dest = Path(kwargs["cwd"]) / ".agents" / "skills" / "eidos"
-            skill_dest.mkdir(parents=True, exist_ok=True)
-            (skill_dest / "SKILL.md").write_text("---\nname: eidos\ndescription: d\n---\n", encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
-
-    monkeypatch.setenv("EIDOS_FORCE_EXTERNAL_SKILLS_CLI", "1")
-    monkeypatch.delenv("EIDOS_OFFLINE_PLUGIN", raising=False)
-    monkeypatch.setattr("eidos.plugin.skills_lock.detect_skills_cli", lambda: ["npx-skills"])
-    monkeypatch.setattr("eidos.plugin.skills_lock.subprocess.run", _fake_lock_run)
-    assert run_external_skills_add(tmp_path, ["windsurf"]) is True
-    assert run_external_skills_remove(tmp_path, ["windsurf"]) is True
-    assert len(captured_lock_kw) == 2
-    assert all(kw.get("encoding") == "utf-8" and kw.get("errors") == "replace" for kw in captured_lock_kw)
-
-    # P2-7: JSON boolean "version": true normalized to int 1
-    lock_ws = tmp_path / "lock_bool"
-    lock_ws.mkdir()
-    (lock_ws / SKILLS_LOCK_FILENAME).write_text(
-        '{"version": true, "skills": {"other": {"source": "x"}}}\n', encoding="utf-8"
-    )
-    upsert_skills_lock_entry(lock_ws, ext_pkg / "skills" / "eidos")
-    written_lock = orjson.loads((lock_ws / SKILLS_LOCK_FILENAME).read_bytes())
-    assert type(written_lock["version"]) is int and written_lock["version"] == 1
-    (lock_ws / SKILLS_LOCK_FILENAME).write_text(
-        '{"version": true, "skills": {"eidos": {"source": "mchawa/eidos"}, "other": {"source": "x"}}}\n',
-        encoding="utf-8",
-    )
-    assert remove_skills_lock_entry(lock_ws) is True
-    after_rm = orjson.loads((lock_ws / SKILLS_LOCK_FILENAME).read_bytes())
-    assert type(after_rm["version"]) is int and after_rm["version"] == 1
+    (sym_skill_md / ".agents" / "skills" / "eidos").mkdir(parents=True)
+    os.symlink(ext_pkg / "skills" / "eidos" / "SKILL.md", sym_skill_md / ".agents" / "skills" / "eidos" / "SKILL.md")
+    assert find_installed_eidos_skill(sym_skill_md) is None
 
     # P1-11: check_cli_update_status catches http.client.HTTPException cleanly
     res_bad_url = check_cli_update_status(
@@ -1157,24 +1031,19 @@ def test_scope5_cli_robustness_limits_globs_and_markup_escaping(
             assert res_mem.exit_code == 1
             assert "read-only fs" in orjson.loads(res_mem.stdout)["error"]
 
-    # P2 #16: plugin version & info escape Rich markup tokens
+    # P2 #16: doctor escapes Rich markup tokens in invalid skill metadata cleanly
     plug_proj = tmp_path / "plug_markup"
+    (plug_proj / "eidos").mkdir(parents=True)
     (plug_proj / ".agents" / "skills" / "eidos").mkdir(parents=True)
     (plug_proj / ".agents" / "skills" / "eidos" / "SKILL.md").write_text(
         '---\nname: "eidos[/bold green]"\ndescription: Valid test skill description.\nmetadata:\n  version: "[/bold red]boom"\n---\n# Skill\n',
         encoding="utf-8",
     )
-    res_pv = runner.invoke(app, ["plugin", "version", "-p", str(plug_proj)])
-    assert res_pv.exit_code == 0, res_pv.output
-    custom_plug = tmp_path / "custom_plug"
-    (custom_plug / "skills" / "eidos").mkdir(parents=True)
-    (custom_plug / "VERSION").write_text("1.0.0\n", encoding="utf-8")
-    (custom_plug / "skills" / "eidos" / "SKILL.md").write_text(
-        '---\nname: "eidos[/bold green]"\ndescription: Valid test skill description.\nmetadata:\n  version: "1.0.0"\n---\n# Skill\n',
-        encoding="utf-8",
-    )
-    res_pi = runner.invoke(app, ["plugin", "info", str(custom_plug)])
-    assert res_pi.exit_code == 0, res_pi.output
+    res_doc = runner.invoke(app, ["doctor", "-p", str(plug_proj)])
+    assert res_doc.exit_code == 1, res_doc.output
+    compact_out = "".join(res_doc.output.split())
+    assert "[/boldred]boom" in compact_out or "[/bold" in res_doc.output
+    assert "boom" in res_doc.output
 
 
 def test_scope5_portal_mermaid_sanitization_and_directives() -> None:

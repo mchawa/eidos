@@ -254,6 +254,9 @@ class BaseAstIndexer(ABC):
                             _emit_rust_use(full, mod_stack)
 
                 def _walk_rust_items(container: Any, mod_stack: list[str]) -> None:
+                    for ch in container.children():
+                        if ch.kind() == "inner_attribute_item" and _is_rust_cfg_test_attr(ch.text()):
+                            return
                     pending_cfg_test = False
                     for ch in container.children():
                         ck = ch.kind()
@@ -261,7 +264,7 @@ class BaseAstIndexer(ABC):
                             if _is_rust_cfg_test_attr(ch.text()):
                                 pending_cfg_test = True
                             continue
-                        if ck in ("line_comment", "block_comment"):
+                        if ck in ("line_comment", "block_comment", "inner_attribute_item"):
                             continue
                         is_cfg_test = pending_cfg_test
                         pending_cfg_test = False
@@ -280,12 +283,10 @@ class BaseAstIndexer(ABC):
                                     _add("::".join(["self", *mod_stack, m_name]))
                             elif m_name:
                                 _walk_rust_items(m_body, [*mod_stack, m_name])
-                        elif ck in ("function_item", "impl_item", "trait_item", "block"):
-                            # Also capture function-scoped use_declaration statements inside production blocks.
-                            for udecl in ch.find_all(kind="use_declaration"):
-                                arg = udecl.field("argument")
-                                if arg is not None:
-                                    _walk_rust_use(arg, mod_stack)
+                        elif ck in ("function_item", "impl_item", "trait_item", "block", "declaration_list"):
+                            body_node = ch.field("body") if ck in ("function_item", "impl_item", "trait_item") else ch
+                            if body_node is not None:
+                                _walk_rust_items(body_node, mod_stack)
 
                 _walk_rust_items(rs_root, [])
                 return imports
@@ -309,8 +310,10 @@ class BaseAstIndexer(ABC):
             if suffix in (".kt", ".kts"):
                 kt_root = SgRoot(content, "kotlin").root()
                 for ihdr in kt_root.find_all(kind="import_header"):
-                    txt = re.sub(r"^import\s+", "", ihdr.text().strip())
-                    txt = txt.split(" as ", 1)[0].strip().rstrip(";")
+                    txt = re.sub(r"/\*.*?\*/", "", ihdr.text(), flags=re.DOTALL)
+                    txt = re.sub(r"//[^\r\n]*", "", txt).strip()
+                    txt = re.sub(r"^import\s+", "", txt)
+                    txt = re.split(r"\s+as\s+", txt, maxsplit=1)[0].strip().rstrip(";")
                     if txt:
                         _add(txt)
                 return imports
@@ -327,10 +330,17 @@ class BaseAstIndexer(ABC):
                 cs_root = SgRoot(content, "csharp").root()
                 for udir in cs_root.find_all(kind="using_directive"):
                     targets = [
-                        ch.text().strip() for ch in udir.children() if ch.kind() in ("qualified_name", "identifier")
+                        ch.text().strip()
+                        for ch in udir.children()
+                        if ch.kind() in ("qualified_name", "identifier", "generic_name", "alias_qualified_name")
                     ]
                     if targets:
-                        _add(targets[-1])
+                        raw_t = targets[-1]
+                        if raw_t.startswith("global::"):
+                            raw_t = raw_t[len("global::") :].strip()
+                        raw_t = raw_t.split("<", 1)[0].strip()
+                        if raw_t:
+                            _add(raw_t)
                 return imports
 
             if suffix == ".rb":
@@ -345,8 +355,12 @@ class BaseAstIndexer(ABC):
                         continue
                     args = call.field("arguments")
                     if args is not None:
-                        for str_node in args.find_all(kind="string"):
-                            sc = "".join(c.text() for c in str_node.children() if c.kind() == "string_content")
+                        for arg_ch in args.children():
+                            if arg_ch.kind() != "string":
+                                continue
+                            if any(c.kind() == "interpolation" for c in arg_ch.children()):
+                                continue
+                            sc = "".join(c.text() for c in arg_ch.children() if c.kind() == "string_content")
                             if sc:
                                 if method_name == "require_relative" and not sc.startswith((".", "/")):
                                     sc = f"./{sc}"

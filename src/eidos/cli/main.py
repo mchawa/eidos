@@ -22,7 +22,6 @@ _PANEL_GOVERNANCE = "Governance & Verification"
 _PANEL_SPECS = "Living Catalog & Mutations"
 _PANEL_KNOWLEDGE = "Knowledge Graph & AI Context"
 _PANEL_PORTAL = "Living Web Portal"
-_PANEL_PLUGINS = "Agent Ecosystem & Plugins"
 
 # Declarative lazy registries: (module_path, attr_or_register_fn, short_help, rich_help_panel)
 LAZY_SUBCOMMANDS: dict[str, tuple[str, str, str, str]] = {
@@ -61,12 +60,6 @@ LAZY_SUBCOMMANDS: dict[str, tuple[str, str, str, str]] = {
         "portal_app",
         "Serve, preview, and build the interactive Eidos Living Web Portal.",
         _PANEL_PORTAL,
-    ),
-    "plugin": (
-        "eidos.cli.plugin_commands",
-        "plugin_app",
-        "Manage, install, and validate Eidos Agent Skills (agentskills.io).",
-        _PANEL_PLUGINS,
     ),
 }
 
@@ -117,7 +110,6 @@ ROOT_COMMAND_ORDER: tuple[str, ...] = (
     "index",
     "memory",
     "portal",
-    "plugin",
 )
 
 _LAZY_COMMAND_CACHE: dict[tuple[str, str, str, str, str | None], Any] = {}
@@ -350,10 +342,9 @@ def info() -> None:
         grid.add_row("", f"• {s}")
     grid.add_row("Supported VCS:", "Git (local repository)")
     grid.add_row(
-        "Supported Agents:",
-        "Antigravity (agy), Claude Code, Cursor, Aider, Cline, Kilo Code, OpenCode, Codex, Copilot",
+        "Agent Skills:",
+        "agentskills.io — install via 'npx skills add mchawa/eidos' (or 'uvx npx-skills add mchawa/eidos')",
     )
-    grid.add_row("Plugin Standard:", "agentskills.io (Agent Skills)")
 
     console.print(Panel(grid, title="[bold blue]Eidos AI Ecosystem[/bold blue]", expand=False))
 

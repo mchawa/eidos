@@ -24,7 +24,7 @@ def test_devcontainer_feature_manifest_and_installer_conformance(tmp_path: Path)
     manifest = orjson.loads(manifest_path.read_bytes())
 
     assert manifest["id"] == "eidos"
-    assert manifest["version"] == "1.0.0"
+    assert manifest["version"] == "1.0.1"
     assert manifest["name"] == "Eidos CLI (eidos-ai)"
     assert "options" in manifest
 

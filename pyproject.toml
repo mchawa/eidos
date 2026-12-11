@@ -74,7 +74,6 @@ exclude = [
     "/.agents",
     "/.devcontainer",
     "/devcontainer-features",
-    "/plugins",
     "/prek.toml",
     "/skills",
     "/skills-lock.json",

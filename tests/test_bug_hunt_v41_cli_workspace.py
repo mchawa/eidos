@@ -21,7 +21,6 @@ from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.memory import add_memory
 from eidos.core.workspace.project import load_project
 from eidos.core.workspace.project_git import clear_subproject_roots_cache, discover_nested_subproject_roots
-from eidos.plugin.installer import AGENTS_MD_FILENAME, install_plugin
 
 runner = CliRunner()
 
@@ -422,63 +421,6 @@ def test_bug_3_5_delta_archive_negative_keep_recent_and_value_error(
     )
     assert res_ok.exit_code == 0
     assert json.loads(res_ok.stdout)["keep_recent"] == 0
-
-
-# ---------------------------------------------------------------------------
-# Bug 3.6 [Medium]: eidos plugin uninstall checks UninstallResult.success & exits 1 on failure
-# ---------------------------------------------------------------------------
-
-
-def test_bug_3_6_plugin_uninstall_propagates_failure_status_and_exit_code(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Bug 3.6: `eidos plugin uninstall` must display failure marker, omit Success!, and exit 1 when any target fails."""
-    # 1. Real reproduction: install cursor + codex, hand-edit managed AGENTS.md block, uninstall cursor
-    ws = tmp_path / "plugin_ws"
-    ws.mkdir()
-    install_plugin(target=["cursor", "codex"], project_dir=ws, force=True)
-    agents_md = ws / AGENTS_MD_FILENAME
-    assert agents_md.is_file()
-    agents_md.write_text(
-        agents_md.read_text(encoding="utf-8").replace("Living Specifications", "Hand-Edited Living Specifications"),
-        encoding="utf-8",
-    )
-
-    res_fail = runner.invoke(app, ["plugin", "uninstall", "cursor", "--project-dir", str(ws)])
-    assert res_fail.exit_code == 1, res_fail.output
-    assert "✗" in res_fail.output
-    assert "Success! Plugin cleanup complete." not in res_fail.output
-
-    # 2. Idempotent uninstall of an already-absent target (success=True, removed=False) still exits 0
-    empty_ws = tmp_path / "empty_plugin_ws"
-    empty_ws.mkdir()
-    res_noop = runner.invoke(app, ["plugin", "uninstall", "cursor", "--project-dir", str(empty_ws)])
-    assert res_noop.exit_code == 0, res_noop.output
-    assert "Success!" in res_noop.output
-
-    # 3. Partial multi-target failure (one ok, one failed with Rich brackets in message) exits 1 safely
-    import eidos.cli.plugin_commands as plugin_cmd_mod
-
-    monkeypatch.setattr(
-        plugin_cmd_mod,
-        "uninstall_plugin",
-        lambda **_kw: [
-            types.SimpleNamespace(target="cursor", destination=ws, success=True, removed=True, message="Removed ok"),
-            types.SimpleNamespace(
-                target="codex",
-                destination=ws,
-                success=False,
-                removed=False,
-                message="Failed on [/bad] block",
-            ),
-        ],
-    )
-    res_partial = runner.invoke(app, ["plugin", "uninstall", "cursor", "codex", "--project-dir", str(ws)])
-    assert res_partial.exit_code == 1, res_partial.output
-    assert "✗" in res_partial.output
-    assert "Failed on [/bad] block" in res_partial.output
-    assert "Success! Plugin cleanup complete." not in res_partial.output
 
 
 # ---------------------------------------------------------------------------

@@ -108,7 +108,7 @@ jobs:
 
       - name: Set up uv
         if: needs.plan.outputs.run_validate_python == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-suffix: "validate-py315"
@@ -163,9 +163,11 @@ jobs:
         if: needs.plan.outputs.run_validate_python == 'true'
         run: uv run --python 3.15 eidos validate eidos --fail-on-warnings
 
-      - name: Validate Agent Plugin conformance
+      - name: Validate Agent Skill conformance & parity
         if: needs.plan.outputs.run_validate_python == 'true'
-        run: uv run --python 3.15 eidos plugin validate
+        run: >-
+          uv run --python 3.15 pytest -n 0 --no-cov tests/test_plugin.py
+          -k "test_bundled_plugin_package_is_valid or test_bundled_skill_size_ceilings or test_bundled_skill_cli_parity or test_skills_and_installed_plugin_parity"
 
       - name: Verify Spec-to-Code Synchronization & Invariant Traceability
         if: needs.plan.outputs.run_validate_python == 'true'
@@ -205,7 +207,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-suffix: "test-py${{ matrix.python-version }}"
@@ -323,7 +325,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-suffix: "wheel-e2e-py313"
@@ -370,7 +372,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-suffix: "portal-e2e-py313"
@@ -418,7 +420,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           cache-suffix: "docs-py315"

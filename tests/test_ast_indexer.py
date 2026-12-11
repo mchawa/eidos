@@ -1992,7 +1992,7 @@ def test_all_ast_languages_and_corner_cases(tmp_path: Path) -> None:
         f"function testBlockFixture() {{\n  /* eidos:fixture */\n  // {inv_p}SYNTH-FIX-001\n}}\n",
     )
     assert fix_fns == {}
-    assert fix_file_toks == [f"{inv_p}SYNTH-FIX-001"]
+    assert fix_file_toks == []
 
 
 def test_ast_diff_normalizes_cli_help_kwargs_only():

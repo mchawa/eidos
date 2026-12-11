@@ -131,11 +131,7 @@ def _is_inside_plugin_or_assets(path: Path, repo_root: Path | None = None) -> bo
                 return True
             if part == "plugins" and idx > 0 and parts[idx - 1] in (".agents", ".claude", ".cursor"):
                 return True
-            if (
-                part == "assets"
-                and idx + 1 < len(parts)
-                and parts[idx + 1] in ("plugin_reference", "schemas", "templates")
-            ):
+            if part == "assets" and idx + 1 < len(parts) and parts[idx + 1] in ("onboarding", "schemas", "templates"):
                 return True
         return False
 
@@ -145,7 +141,7 @@ def _is_inside_plugin_or_assets(path: Path, repo_root: Path | None = None) -> bo
             return True
         if part == "plugins" and idx > 0 and parts[idx - 1] in (".agents", ".claude", ".cursor"):
             return True
-        if part == "assets" and idx + 1 < len(parts) and parts[idx + 1] in ("plugin_reference", "schemas", "templates"):
+        if part == "assets" and idx + 1 < len(parts) and parts[idx + 1] in ("onboarding", "schemas", "templates"):
             return True
     return False
 
