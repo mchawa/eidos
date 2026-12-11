@@ -15,6 +15,7 @@ from eidos.core.workspace.project_paths import normalize_repo_rel_path
 from eidos.core.workspace.safe_fs import (
     atomic_write_bytes,
     safe_mkdir,
+    safe_rmtree,
     safe_unlink,
     safe_write_bytes,
     safe_write_text,
@@ -57,6 +58,7 @@ _RAW_ATTR_MUTATORS: frozenset[str] = frozenset(
         "makedirs",
         "unlink",
         "remove",
+        "rmtree",
         "touch",
         "copy",
         "copy2",
@@ -66,7 +68,7 @@ _RAW_ATTR_MUTATORS: frozenset[str] = frozenset(
     }
 )
 _RAW_OS_SHUTIL_BARE: frozenset[str] = frozenset(
-    {"mkdir", "makedirs", "unlink", "remove", "copy", "copy2", "copyfile", "copytree", "move"}
+    {"mkdir", "makedirs", "unlink", "remove", "rmtree", "copy", "copy2", "copyfile", "copytree", "move"}
 )
 
 
@@ -132,7 +134,14 @@ def test_inv_safe_fs_atomic_write_guardrail() -> None:
             assert not node.module.startswith("eidos.vcs"), f"Forbidden eidos.vcs import in safe_fs.py: {node.module}"
 
     # Verify exact facade identity re-exports on eidos.core.workspace.project.
-    for name in ("atomic_write_bytes", "safe_mkdir", "safe_write_bytes", "safe_write_text", "safe_unlink"):
+    for name in (
+        "atomic_write_bytes",
+        "safe_mkdir",
+        "safe_rmtree",
+        "safe_write_bytes",
+        "safe_write_text",
+        "safe_unlink",
+    ):
         assert getattr(workspace_project, name) is getattr(workspace_safe_fs, name)
     assert workspace_project.normalize_repo_rel_path is workspace_project_paths.normalize_repo_rel_path
 
@@ -476,3 +485,213 @@ def test_normalize_repo_rel_path_stage2_regressions(tmp_path: Path, monkeypatch:
                 root=repo,
                 require_contained=True,
             )
+
+
+def test_safe_rmtree_containment_symlinks_junctions_and_readonly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify safe_rmtree containment, nested symlink/junction non-traversal, read-only cleanup, and error_cls semantics."""
+    import stat
+
+    root = tmp_path / "ws"
+    root.mkdir()
+
+    # 1. Normal nested tree removal
+    tree = root / "pkg" / "nested"
+    (tree / "sub" / "leaf").mkdir(parents=True)
+    (tree / "a.txt").write_text("a", encoding="utf-8")
+    (tree / "sub" / "leaf" / "b.txt").write_text("b", encoding="utf-8")
+    assert safe_rmtree(tree, root=root) is True
+    assert not tree.exists()
+    assert (root / "pkg").is_dir()
+
+    # 2. missing_ok=True vs missing_ok=False
+    assert safe_rmtree(root / "does_not_exist", root=root, missing_ok=True) is False
+    with pytest.raises(FileNotFoundError):
+        safe_rmtree(root / "does_not_exist", root=root, missing_ok=False)
+
+    # 3. Reject invalid leaves, root self-delete, escaping paths, and non-directories
+    for invalid in (Path(""), Path("."), root / "sub" / ".."):
+        with pytest.raises(ValueError, match="invalid directory path"):
+            safe_rmtree(invalid, root=root)
+    with pytest.raises(ValueError, match="containment root"):
+        safe_rmtree(root, root=root)
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    outside_secret = outside_dir / "keep.txt"
+    outside_secret.write_text("precious", encoding="utf-8")
+    with pytest.raises(ValueError, match="escapes"):
+        safe_rmtree(outside_dir, root=root)
+    assert outside_secret.read_text(encoding="utf-8") == "precious"
+
+    regular_file = root / "not_a_dir.txt"
+    regular_file.write_text("file", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="not a directory"):
+        safe_rmtree(regular_file, root=root, error_cls=FileExistsError)
+    assert regular_file.is_file()
+
+    # 4. Read-only files and read-only directories inside root are cleaned up cleanly
+    ro_tree = root / "ro_tree"
+    ro_sub = ro_tree / "locked_sub"
+    ro_sub.mkdir(parents=True)
+    ro_file = ro_sub / "readonly.txt"
+    ro_file.write_text("locked", encoding="utf-8")
+    os.chmod(ro_file, stat.S_IRUSR)
+    if os.name != "nt":
+        os.chmod(ro_sub, stat.S_IRUSR | stat.S_IXUSR)
+        os.chmod(ro_tree, stat.S_IRUSR | stat.S_IXUSR)
+    assert safe_rmtree(ro_tree, root=root) is True
+    assert not ro_tree.exists()
+
+    # 5. Symlink target, symlink ancestor, and nested symlink non-traversal
+    if os.name != "nt":
+        sym_target = root / "sym_target"
+        sym_target.symlink_to(outside_dir)
+        with pytest.raises(FileExistsError, match="symlink"):
+            safe_rmtree(sym_target, root=root, error_cls=FileExistsError)
+        with pytest.raises(ValueError, match="symlink"):
+            safe_rmtree(sym_target / "inner", root=root)
+        assert outside_secret.read_text(encoding="utf-8") == "precious"
+
+        # Nested symlink inside a real directory is unlinked WITHOUT recursing into outside_dir!
+        parent_tree = root / "real_parent"
+        (parent_tree / "inner").mkdir(parents=True)
+        (parent_tree / "inner" / "link_out").symlink_to(outside_dir)
+        (parent_tree / "inner" / "link_file").symlink_to(outside_secret)
+        (parent_tree / "inner" / "dangling").symlink_to(tmp_path / "nowhere")
+        assert safe_rmtree(parent_tree, root=root) is True
+        assert not parent_tree.exists()
+        assert outside_dir.is_dir()
+        assert outside_secret.read_text(encoding="utf-8") == "precious"
+
+    # 6. Simulated Windows NTFS directory junction handling (both target rejection and nested non-traversal)
+    junc_parent = root / "junc_parent"
+    junc_sub = junc_parent / "fake_junc"
+    junc_sub.mkdir(parents=True)
+    (junc_sub / "should_not_be_deleted.txt").write_text("target", encoding="utf-8")
+
+    # 6a. Target or ancestor junction rejected
+    monkeypatch.setattr(os.path, "isjunction", lambda p: Path(p) == junc_sub, raising=False)
+    with pytest.raises(ValueError, match="junction"):
+        safe_rmtree(junc_sub, root=root)
+    with pytest.raises(ValueError, match="junction"):
+        safe_rmtree(junc_sub / "child", root=root)
+    monkeypatch.undo()
+
+    # 6b. Nested junction entry removed via os.rmdir without descending into it (simulates Windows NTFS junction)
+    nested_junc_dir = root / "nested_junc_root"
+    empty_junc = nested_junc_dir / "junc_leaf"
+    empty_junc.mkdir(parents=True)
+    rmdir_calls: list[Path] = []
+    real_rmdir = os.rmdir
+
+    def spy_rmdir(p: Path | str) -> None:
+        rmdir_calls.append(Path(p))
+        real_rmdir(p)
+
+    monkeypatch.setattr(
+        workspace_safe_fs,
+        "_is_junction_entry",
+        lambda entry: Path(entry.path) == empty_junc,
+    )
+    monkeypatch.setattr(os, "rmdir", spy_rmdir)
+    assert safe_rmtree(nested_junc_dir, root=root) is True
+    monkeypatch.undo()
+    assert not nested_junc_dir.exists()
+    assert empty_junc in rmdir_calls
+
+    # 6c. Python 3.11 IO_REPARSE_TAG_MOUNT_POINT fallback path on _is_junction_path / _is_junction_entry
+    fake_tag = 0xA0000003
+    monkeypatch.setattr(os.path, "isjunction", None, raising=False)
+    monkeypatch.setattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", fake_tag, raising=False)
+
+    class _FakeStat:
+        st_reparse_tag = fake_tag
+
+    class _FakeEntry:
+        path = str(junc_sub)
+
+        def stat(self, *, follow_symlinks: bool = False) -> _FakeStat:
+            assert follow_symlinks is False
+            return _FakeStat()
+
+    monkeypatch.setattr(os, "lstat", lambda _p: _FakeStat())
+    assert workspace_safe_fs._is_junction_path(junc_sub) is True
+    assert workspace_safe_fs._is_junction_entry(_FakeEntry()) is True  # type: ignore[arg-type]
+    monkeypatch.undo()
+
+    # 7. Cover remaining safe_rmtree PermissionError / TOCTOU / junction-entry retry paths
+    class _FakeJuncEntry:
+        def is_junction(self) -> bool:
+            return True
+
+    assert workspace_safe_fs._is_junction_entry(_FakeJuncEntry()) is True  # type: ignore[arg-type]
+    workspace_safe_fs._make_writable_contained(root / "nonexistent_perm")
+    if os.name != "nt":
+        # Non-traversable 0o000 directory triggers scandir PermissionError retry
+        no_perm_dir = root / "no_perm_dir"
+        no_perm_dir.mkdir()
+        (no_perm_dir / "inner.txt").write_text("hi", encoding="utf-8")
+        sym_in_ro = no_perm_dir / "sym_inside"
+        sym_in_ro.symlink_to(outside_secret)
+        os.chmod(no_perm_dir, 0o000)
+        try:
+            assert safe_rmtree(no_perm_dir, root=root) is True
+        finally:
+            if no_perm_dir.exists():
+                os.chmod(no_perm_dir, 0o700)
+        assert not no_perm_dir.exists()
+        assert outside_secret.read_text(encoding="utf-8") == "precious"
+
+        # _make_writable_contained skips symlinks without following them
+        sym_ro = root / "sym_ro_skip"
+        sym_ro.symlink_to(outside_secret)
+        workspace_safe_fs._make_writable_contained(sym_ro)
+        sym_ro.unlink()
+
+        # Direct _remove_contained_tree TOCTOU guards: vanished, symlink, non-dir
+        workspace_safe_fs._remove_contained_tree(root / "vanished", res_root=root.resolve(), error_cls=ValueError)
+        with pytest.raises(ValueError, match="not a directory"):
+            workspace_safe_fs._remove_contained_tree(regular_file, res_root=root.resolve(), error_cls=ValueError)
+        sym_toctou = root / "sym_toctou"
+        sym_toctou.symlink_to(outside_dir)
+        with pytest.raises(ValueError, match="symlink or junction"):
+            workspace_safe_fs._remove_contained_tree(sym_toctou, res_root=root.resolve(), error_cls=ValueError)
+        sym_toctou.unlink()
+
+        # Simulated PermissionError on nested symlink unlink and nested junction rmdir
+        perm_tree = root / "perm_retry_tree"
+        perm_tree.mkdir()
+        link_retry = perm_tree / "link_retry"
+        link_retry.symlink_to(outside_dir)
+        junc_retry = perm_tree / "junc_retry"
+        junc_retry.mkdir()
+
+        unlink_attempts: dict[Path, int] = {}
+        real_unlink = os.unlink
+
+        def flaky_unlink(p: Path | str) -> None:
+            pp = Path(p)
+            unlink_attempts[pp] = unlink_attempts.get(pp, 0) + 1
+            if pp == link_retry and unlink_attempts[pp] == 1:
+                raise PermissionError("simulated symlink unlink EACCES")
+            real_unlink(p)
+
+        rmdir_attempts: dict[Path, int] = {}
+        real_rmdir2 = os.rmdir
+
+        def flaky_rmdir(p: Path | str) -> None:
+            pp = Path(p)
+            rmdir_attempts[pp] = rmdir_attempts.get(pp, 0) + 1
+            if pp == junc_retry and rmdir_attempts[pp] == 1:
+                raise PermissionError("simulated junction rmdir EACCES")
+            real_rmdir2(p)
+
+        monkeypatch.setattr(os, "unlink", flaky_unlink)
+        monkeypatch.setattr(os, "rmdir", flaky_rmdir)
+        monkeypatch.setattr(workspace_safe_fs, "_is_junction_entry", lambda e: Path(e.path) == junc_retry)
+        assert safe_rmtree(perm_tree, root=root) is True
+        monkeypatch.undo()
+        assert not perm_tree.exists()
+        assert unlink_attempts.get(link_retry, 0) >= 2
+        assert rmdir_attempts.get(junc_retry, 0) >= 2

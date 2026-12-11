@@ -10,11 +10,9 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import orjson
-from ast_grep_py import SgRoot
 
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast.preprocess import _parse_python_ast
-from eidos.core.index.ast.visibility import _is_rust_test_or_private_mod_item
 from eidos.core.index.ast_diff import (
     AST_DIFF_EXTS,
     _extract_python_dunder_all_from_source,
@@ -24,6 +22,12 @@ from eidos.core.index.ast_diff import (
 from eidos.core.spec.contracts.schema import strip_fenced_code_blocks
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
 from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
+from eidos.core.spec.surface_ast import (
+    _extract_python_ast_base_name,
+    extract_polyglot_base_classes,
+    extract_polyglot_reexport_names,
+    extract_polyglot_reexport_names_by_scope,
+)
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _glob_with_py312_recursive_star,
@@ -32,7 +36,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "10"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "11"
 
 
 def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
@@ -402,437 +406,22 @@ class PublicSurfaceValidator:
 
     @staticmethod
     def _extract_ast_base_name(base_node: ast.AST) -> str | None:
-        if isinstance(base_node, ast.Name):
-            return base_node.id
-        if isinstance(base_node, ast.Attribute):
-            return base_node.attr
-        if isinstance(base_node, ast.Subscript):
-            return PublicSurfaceValidator._extract_ast_base_name(base_node.value)
-        return None
-
-    @staticmethod
-    def _strip_balanced_angle_and_paren_args(text: str) -> str:
-        """Strip balanced <...>, (...), and [...] type/call argument clauses from inheritance specs."""
-        out: list[str] = []
-        angle_depth = 0
-        paren_depth = 0
-        bracket_depth = 0
-        for ch in text:
-            if ch == "<":
-                angle_depth += 1
-            elif ch == ">" and angle_depth > 0:
-                angle_depth -= 1
-            elif ch == "(":
-                paren_depth += 1
-            elif ch == ")" and paren_depth > 0:
-                paren_depth -= 1
-            elif ch == "[":
-                bracket_depth += 1
-            elif ch == "]" and bracket_depth > 0:
-                bracket_depth -= 1
-            elif angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
-                out.append(ch)
-        return "".join(out)
+        return _extract_python_ast_base_name(base_node)
 
     @classmethod
     def _extract_polyglot_base_classes(cls, source: str, suffix: str) -> dict[str, set[str]]:
-        """Extract class/interface base type names across ':', 'extends', 'implements', and '<' syntax."""
-        bases_by_class: dict[str, set[str]] = {}
-        lang_map = {
-            ".ts": "typescript",
-            ".tsx": "tsx",
-            ".mts": "typescript",
-            ".cts": "typescript",
-            ".js": "javascript",
-            ".jsx": "jsx",
-            ".mjs": "javascript",
-            ".cjs": "javascript",
-            ".rs": "rust",
-            ".java": "java",
-            ".kt": "kotlin",
-            ".kts": "kotlin",
-            ".cs": "csharp",
-            ".cpp": "cpp",
-            ".c": "c",
-            ".h": "cpp",
-            ".hpp": "cpp",
-            ".swift": "swift",
-            ".php": "php",
-            ".rb": "ruby",
-        }
-        sg_lang = lang_map.get(suffix)
-        if sg_lang and any(tok in source for tok in (":", "extends", "implements", "<")):
-            cls_kinds = (
-                "class_declaration",
-                "abstract_class_declaration",
-                "interface_declaration",
-                "struct_declaration",
-                "record_declaration",
-                "class_specifier",
-                "struct_specifier",
-                "protocol_declaration",
-                "trait_item",
-                "class",
-            )
-            base_clause_kinds = frozenset(
-                {
-                    "base_list",
-                    "superclass",
-                    "super_interfaces",
-                    "extends_interfaces",
-                    "class_heritage",
-                    "extends_clause",
-                    "implements_clause",
-                    "extends_type_clause",
-                    "delegation_specifier",
-                    "base_class_clause",
-                    "inheritance_specifier",
-                    "base_clause",
-                    "class_interface_clause",
-                    "trait_bounds",
-                }
-            )
-            with contextlib.suppress(RuntimeError, ValueError):
-                root = SgRoot(source, sg_lang).root()
-                php_file_namespaces: list[tuple[tuple[int, int], str]] = []
-                php_use_aliases_by_scope: dict[tuple[str, int, int], dict[str, str]] = {}
-
-                def _php_clean_name(n: Any) -> str:
-                    if n is None:
-                        return ""
-                    kids = list(n.children())
-                    if not kids:
-                        return "" if n.kind() == "comment" else n.text().strip()
-                    return "".join(_php_clean_name(k) for k in kids if k.kind() != "comment").strip()
-
-                def _php_node_ns_and_scope(node: Any) -> tuple[str, tuple[str, int, int]]:
-                    anc = node.parent()
-                    while anc is not None:
-                        if anc.kind() == "namespace_definition":
-                            ns_n = anc.field("name")
-                            ns_txt = _php_clean_name(ns_n).strip("\\") if ns_n is not None else ""
-                            st = anc.range().start
-                            return ns_txt, ("braced", st.line, st.column)
-                        anc = anc.parent()
-                    c_pos = (node.range().start.line, node.range().start.column)
-                    active_ns, active_pos = "", (-1, -1)
-                    for ns_pos, ns_txt in php_file_namespaces:
-                        if ns_pos <= c_pos:
-                            active_ns, active_pos = ns_txt, ns_pos
-                        else:
-                            break
-                    return active_ns, ("file", active_pos[0], active_pos[1])
-
-                if sg_lang == "php":
-                    for top_ch in root.children():
-                        if top_ch.kind() == "namespace_definition" and top_ch.field("body") is None:
-                            ns_n = top_ch.field("name")
-                            ns_txt = _php_clean_name(ns_n).strip("\\") if ns_n is not None else ""
-                            st = top_ch.range().start
-                            php_file_namespaces.append(((st.line, st.column), ns_txt))
-                    for udecl in root.find_all(kind="namespace_use_declaration"):
-                        decl_children = [c for c in udecl.children() if c.kind() != "comment"]
-                        if any(
-                            c.kind() in ("function", "const") or c.text().strip().lower() in ("function", "const")
-                            for c in decl_children
-                        ):
-                            continue
-                        _u_ns, u_scope = _php_node_ns_and_scope(udecl)
-                        scope_map = php_use_aliases_by_scope.setdefault(u_scope, {})
-                        grp_prefix_node = next((c for c in decl_children if c.kind() == "namespace_name"), None)
-                        grp_prefix = _php_clean_name(grp_prefix_node).strip("\\") if grp_prefix_node is not None else ""
-                        for uclause in udecl.find_all(kind="namespace_use_clause"):
-                            u_children = [c for c in uclause.children() if c.kind() != "comment"]
-                            if not u_children:
-                                continue
-                            first_tok = u_children[0].text().strip().lower()
-                            if u_children[0].kind() in ("function", "const") or first_tok in ("function", "const"):
-                                continue
-                            tgt_txt = _php_clean_name(u_children[0]).lstrip("\\")
-                            if not tgt_txt:
-                                continue
-                            fqn_u = f"{grp_prefix}\\{tgt_txt}" if grp_prefix else tgt_txt
-                            alias_u = fqn_u.rsplit("\\", 1)[-1]
-                            for idx_u, uch in enumerate(u_children):
-                                if uch.kind() == "as" and idx_u + 1 < len(u_children):
-                                    alias_u = _php_clean_name(u_children[idx_u + 1])
-                                    break
-                            if alias_u:
-                                scope_map[alias_u] = fqn_u
-                for ck in cls_kinds:
-                    with contextlib.suppress(RuntimeError, ValueError):
-                        for cnode in root.find_all(kind=ck):
-                            name_node = cnode.field("name")
-                            if name_node is None:
-                                name_node = next(
-                                    (
-                                        ch
-                                        for ch in cnode.children()
-                                        if ch.kind()
-                                        in ("type_identifier", "simple_identifier", "identifier", "constant")
-                                    ),
-                                    None,
-                                )
-                            cname = name_node.text().strip() if name_node is not None else ""
-                            if not cname:
-                                continue
-                            php_ns = ""
-                            php_scope_aliases: dict[str, str] = {}
-                            if sg_lang == "php":
-                                php_ns, php_scope = _php_node_ns_and_scope(cnode)
-                                php_scope_aliases = php_use_aliases_by_scope.get(php_scope, {})
-                            fqn_cname = f"{php_ns}\\{cname}" if (sg_lang == "php" and php_ns) else cname
-                            for ch in cnode.children():
-                                if ch.kind() not in base_clause_kinds:
-                                    continue
-                                raw_clause = ch.text()
-                                if sg_lang == "php":
-                                    raw_clause = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*|#[^\n]*", " ", raw_clause)
-                                if ch.kind() == "superclass" or raw_clause.lstrip().startswith("<"):
-                                    raw_clause = raw_clause.lstrip().lstrip("<").strip()
-                                cleaned = cls._strip_balanced_angle_and_paren_args(raw_clause)
-                                for item in re.split(r"[,+&]|\b(?:extends|implements)\b", cleaned):
-                                    stripped_item = re.sub(
-                                        r"^(?::|<|\b(?:extends|implements|public|protected|private|internal|virtual|dyn)\b|\s)+",
-                                        "",
-                                        item.strip(),
-                                    )
-                                    if not stripped_item or stripped_item.startswith(("'", "?")):
-                                        continue
-                                    m_b = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", stripped_item)
-                                    if m_b:
-                                        base_leaf = m_b.group(1)
-                                        if sg_lang == "php":
-                                            raw_php_b = re.sub(r"[^A-Za-z0-9_\\]", "", stripped_item)
-                                            if raw_php_b.startswith("\\"):
-                                                resolved_php_b = raw_php_b.lstrip("\\")
-                                            elif raw_php_b.lower().startswith("namespace\\"):
-                                                rel_ns_tail = raw_php_b.split("\\", 1)[1]
-                                                resolved_php_b = f"{php_ns}\\{rel_ns_tail}" if php_ns else rel_ns_tail
-                                            elif "\\" not in raw_php_b and raw_php_b in php_scope_aliases:
-                                                resolved_php_b = php_scope_aliases[raw_php_b]
-                                            elif "\\" in raw_php_b:
-                                                head_b, rest_b = raw_php_b.split("\\", 1)
-                                                if head_b in php_scope_aliases:
-                                                    resolved_php_b = f"{php_scope_aliases[head_b]}\\{rest_b}"
-                                                else:
-                                                    resolved_php_b = f"{php_ns}\\{raw_php_b}" if php_ns else raw_php_b
-                                            elif php_ns:
-                                                resolved_php_b = f"{php_ns}\\{raw_php_b}"
-                                            else:
-                                                resolved_php_b = raw_php_b
-                                            if resolved_php_b:
-                                                bases_by_class.setdefault(fqn_cname, set()).add(resolved_php_b)
-                                                if fqn_cname != cname:
-                                                    bases_by_class.setdefault(cname, set()).add(resolved_php_b)
-                                        else:
-                                            bases_by_class.setdefault(cname, set()).add(base_leaf)
-                if bases_by_class:
-                    return bases_by_class
-
-        for ext_m in re.finditer(
-            r"\b(?:class|interface)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>]*>)?\s+extends\s+([A-Za-z_][A-Za-z0-9_.]*)",
-            source,
-        ):
-            bases_by_class.setdefault(ext_m.group(1), set()).add(ext_m.group(2).rsplit(".", 1)[-1])
-        return bases_by_class
+        """Extract class/interface base type names via ``SgRoot`` AST traversal in ``surface_ast.py``."""
+        return extract_polyglot_base_classes(source, suffix)
 
     @classmethod
     def _extract_polyglot_reexport_names(cls, source: str, suffix: str) -> set[str]:
-        """Extract container-public re-exported symbol names from TS/JS ``export { ... }`` / CJS barrels and Rust ``pub use``."""
-        pub_reexports, _cmp_reexports = cls._extract_polyglot_reexport_names_by_scope(source, suffix)
-        return pub_reexports
+        """Extract container-public re-exported symbol names from TS/JS barrels and Rust ``pub use``."""
+        return extract_polyglot_reexport_names(source, suffix)
 
     @staticmethod
     def _extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[set[str], set[str]]:
         """Extract ``(container_public, component_public)`` re-exported symbol names from TS/JS and Rust source."""
-        reexports: set[str] = set()
-        if suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"):
-            if "export" not in source:
-                return reexports, set(reexports)
-            sg_lang = (
-                "tsx"
-                if suffix in (".tsx", ".jsx")
-                else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
-            )
-            with contextlib.suppress(RuntimeError, ValueError):
-                root = SgRoot(source, sg_lang).root()
-                for exp in root.find_all(kind="export_statement"):
-                    for ch in exp.children():
-                        ck = ch.kind()
-                        if ck == "export_clause":
-                            for spec in ch.find_all(kind="export_specifier"):
-                                target = spec.field("alias") or spec.field("name")
-                                if target is not None and target.kind() in (
-                                    "identifier",
-                                    "type_identifier",
-                                    "property_identifier",
-                                ):
-                                    ename = target.text().strip()
-                                    if ename and ename != "default":
-                                        reexports.add(ename)
-                        elif ck == "namespace_export":
-                            for id_node in ch.children():
-                                if id_node.kind() in ("identifier", "type_identifier"):
-                                    ename = id_node.text().strip()
-                                    if ename:
-                                        reexports.add(ename)
-                        elif ck in ("identifier", "type_identifier"):
-                            ename = ch.text().strip()
-                            if ename and ename != "default":
-                                reexports.add(ename)
-                if "exports" in source:
-                    for stmt in root.children():
-                        if stmt.kind() != "expression_statement":
-                            continue
-                        assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
-                        if assign is None:
-                            continue
-                        left = assign.field("left")
-                        right = assign.field("right")
-                        if left is None or right is None or left.kind() != "member_expression":
-                            continue
-                        left_text = left.text().strip()
-                        if left_text == "module.exports":
-                            rhs = right
-                            while rhs is not None and rhs.kind() == "parenthesized_expression":
-                                inner = [c for c in rhs.children() if c.kind() not in ("(", ")")]
-                                rhs = inner[0] if inner else None
-                            if rhs is None:
-                                continue
-                            if rhs.kind() == "identifier":
-                                rname = rhs.text().strip()
-                                if rname:
-                                    reexports.add(rname)
-                            elif rhs.kind() == "object":
-                                for prop in rhs.children():
-                                    pk = prop.kind()
-                                    if pk == "shorthand_property_identifier":
-                                        rname = prop.text().strip()
-                                        if rname:
-                                            reexports.add(rname)
-                                    elif pk == "pair":
-                                        key = prop.field("key")
-                                        if key is not None and key.kind() in ("property_identifier", "identifier"):
-                                            rname = key.text().strip()
-                                            if rname:
-                                                reexports.add(rname)
-                        else:
-                            obj = left.field("object")
-                            prop = left.field("property")
-                            if (
-                                obj is not None
-                                and prop is not None
-                                and obj.text().strip() in ("exports", "module.exports")
-                                and prop.kind() == "property_identifier"
-                            ):
-                                rname = prop.text().strip()
-                                if rname:
-                                    reexports.add(rname)
-            return reexports, set(reexports)
-
-        if suffix == ".rs":
-            pub_reexports: set[str] = set()
-            cmp_reexports: set[str] = set()
-            if "use" not in source:
-                return pub_reexports, cmp_reexports
-            skip_rust = frozenset({"", "_", "*", "self", "super", "crate"})
-
-            def _collect_rust_use_node(node: Any, out: set[str], parent_leaf: str = "") -> None:
-                nk = node.kind()
-                if nk == "identifier":
-                    rname = node.text().strip()
-                    if rname not in skip_rust:
-                        out.add(rname)
-                elif nk == "scoped_identifier":
-                    n_node = node.field("name")
-                    if n_node is not None:
-                        rname = n_node.text().strip()
-                        if rname not in skip_rust:
-                            out.add(rname)
-                elif nk == "use_as_clause":
-                    a_node = node.field("alias")
-                    if a_node is not None:
-                        rname = a_node.text().strip()
-                        if rname not in skip_rust:
-                            out.add(rname)
-                elif nk == "scoped_use_list":
-                    path_node = node.field("path")
-                    next_leaf = ""
-                    if path_node is not None:
-                        if path_node.kind() == "scoped_identifier":
-                            path_name_node = path_node.field("name")
-                            next_leaf = path_name_node.text().strip() if path_name_node is not None else ""
-                        elif path_node.kind() == "identifier":
-                            next_leaf = path_node.text().strip()
-                    list_node = node.field("list")
-                    if list_node is not None:
-                        _collect_rust_use_node(list_node, out, next_leaf)
-                elif nk == "use_list":
-                    for ch in node.children():
-                        if ch.kind() == "self":
-                            if parent_leaf not in skip_rust:
-                                out.add(parent_leaf)
-                        elif ch.kind() in (
-                            "identifier",
-                            "scoped_identifier",
-                            "use_as_clause",
-                            "scoped_use_list",
-                            "use_list",
-                        ):
-                            _collect_rust_use_node(ch, out, parent_leaf)
-
-            def _normalize_rust_vis(vnode: Any) -> str:
-                cleaned = re.sub(r"/\*.*?\*/", "", vnode.text(), flags=re.DOTALL)
-                cleaned = re.sub(r"\s+", " ", cleaned).strip()
-                return re.sub(r"\s*\(\s*", "(", re.sub(r"\s*\)\s*", ")", cleaned))
-
-            with contextlib.suppress(RuntimeError, ValueError):
-                rs_root = SgRoot(source, "rust").root()
-                for udecl in rs_root.find_all(kind="use_declaration"):
-                    if _is_rust_test_or_private_mod_item(udecl):
-                        continue
-                    vis_node = next((ch for ch in udecl.children() if ch.kind() == "visibility_modifier"), None)
-                    if vis_node is None:
-                        continue
-                    vis_compact = _normalize_rust_vis(vis_node)
-                    if vis_compact in ("pub(self)", "pub(in self)"):
-                        continue
-                    is_container_pub = vis_compact == "pub"
-                    skip_enclosed = False
-                    anc = udecl.parent()
-                    while anc is not None:
-                        ak = anc.kind()
-                        if ak in ("function_item", "closure_expression", "block"):
-                            skip_enclosed = True
-                            break
-                        if ak == "mod_item":
-                            mod_vis = next((ch for ch in anc.children() if ch.kind() == "visibility_modifier"), None)
-                            if mod_vis is None:
-                                skip_enclosed = True
-                                break
-                            mod_vis_compact = _normalize_rust_vis(mod_vis)
-                            if mod_vis_compact in ("pub(self)", "pub(in self)"):
-                                skip_enclosed = True
-                                break
-                            if mod_vis_compact != "pub":
-                                is_container_pub = False
-                        anc = anc.parent()
-                    if skip_enclosed:
-                        continue
-                    arg = udecl.field("argument")
-                    if arg is None:
-                        continue
-                    collected: set[str] = set()
-                    _collect_rust_use_node(arg, collected)
-                    if is_container_pub:
-                        pub_reexports.update(collected)
-                        cmp_reexports.update(collected)
-                    else:
-                        cmp_reexports.update(collected)
-            return pub_reexports, cmp_reexports
-
-        return reexports, set(reexports)
+        return extract_polyglot_reexport_names_by_scope(source, suffix)
 
     @classmethod
     def _extract_cached_public_surface_symbols(

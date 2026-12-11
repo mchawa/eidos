@@ -6,7 +6,6 @@ import contextlib
 import enum
 import hashlib
 import re
-import shutil
 import tempfile
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
@@ -15,7 +14,7 @@ from pathlib import Path
 from eidos.core.spec.parser import split_yaml_inline_comment
 from eidos.core.workspace.assets import get_plugin_reference_dir
 from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, check_not_symlink
-from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_bytes
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_rmtree, safe_unlink, safe_write_bytes
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
@@ -301,7 +300,7 @@ def _install_linked_or_copied_skill(
                 and canonical_skill_dir.is_dir()
             ):
                 with contextlib.suppress(OSError):
-                    shutil.rmtree(canonical_skill_dir)
+                    safe_rmtree(canonical_skill_dir, root=root, missing_ok=True, error_cls=ValueError)
                 _prune_empty_dirs_list(root, (".agents/skills", ".agents"))
             return created, dest_skill_dir
         canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=force, skipped_out=skipped_out)
@@ -321,7 +320,7 @@ def _install_linked_or_copied_skill(
             return created, lock_dir
         if use_canonical_link:
             canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=True, skipped_out=skipped_out)
-            shutil.rmtree(dest_skill_dir)
+            safe_rmtree(dest_skill_dir, root=root, missing_ok=True, error_cls=FileExistsError)
             try:
                 dest_skill_dir.symlink_to(_CANONICAL_SKILL_REL_TARGET, target_is_directory=True)
                 return [dest_skill_dir, *canonical_created], canonical_skill_dir
@@ -1218,8 +1217,8 @@ class TargetAdapter:
                         dest_res is not None and dest_res.is_relative_to(root_res) and dest_res != root_res
                     ):
                         with contextlib.suppress(OSError):
-                            shutil.rmtree(dest_skill_dir)
-                            was_removed = True
+                            if safe_rmtree(dest_skill_dir, root=root, missing_ok=True, error_cls=ValueError):
+                                was_removed = True
             _prune_empty_dirs_list(root, self.prune_dirs)
 
         is_canonical_target = (not self.use_canonical_link) and (self.skills_subdir == ".agents/skills")
@@ -1234,8 +1233,8 @@ class TargetAdapter:
             and canonical_skill_dir.is_dir()
         ):
             with contextlib.suppress(OSError):
-                shutil.rmtree(canonical_skill_dir)
-                was_removed = True
+                if safe_rmtree(canonical_skill_dir, root=root, missing_ok=True, error_cls=ValueError):
+                    was_removed = True
         if can_clean_canonical and not _canonical_agents_skill_still_referenced(root, remaining_targets):
             _prune_empty_dirs_list(root, (".agents/skills", ".agents"))
 
