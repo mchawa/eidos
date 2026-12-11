@@ -246,6 +246,7 @@ def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
         if root is not None
         else None
     )
+    leading_decorators: list[str] = []
     if (
         target is None or target.kind() == "ERROR" or (eff_lang == "csharp" and target.kind() == "global_statement")
     ) and eff_lang in ("csharp", "typescript", "tsx", "javascript", "jsx", "java", "kotlin", "swift"):
@@ -258,11 +259,20 @@ def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
                 if cls_n is not None
                 else None
             )
-            member = (
-                next((c for c in cls_body.children() if c.is_named() and "comment" not in c.kind()), None)
-                if cls_body is not None
-                else None
-            )
+            member = None
+            if cls_body is not None:
+                for c in cls_body.children():
+                    if not c.is_named() or "comment" in c.kind():
+                        continue
+                    if c.kind() in ("decorator", "attribute_item", "inner_attribute_item"):
+                        dec_clean = _compact_header_whitespace(
+                            _strip_comments_in_slice(c.text(), eff_lang, root_node=c)
+                        )
+                        if dec_clean:
+                            leading_decorators.append(dec_clean)
+                        continue
+                    member = c
+                    break
             if member is not None:
                 target = member
 
@@ -270,7 +280,10 @@ def _extract_header_signature(node_text: str, *, lang: str = "") -> str:
         if is_ts_type_alias:
             clean = _strip_comments_in_slice(target.text(), eff_lang, root_node=target)
             return _compact_header_whitespace(clean)
-        return _extract_node_header_signature(target, lang=eff_lang)
+        hdr = _extract_node_header_signature(target, lang=eff_lang)
+        if leading_decorators:
+            return _compact_header_whitespace(" ".join([*leading_decorators, hdr]))
+        return hdr
 
     # Syntax-incomplete snippet fallback (e.g., partial headers already sliced before body)
     head_slice = node_text[:4096] if len(node_text) > 4096 else node_text

@@ -145,14 +145,33 @@ def _is_canonical_skill_symlink(skill_dir: Path, root: Path) -> bool:
     return _is_canonical_skill_symlink_path(skill_dir, root, EIDOS_SKILL_NAME)
 
 
-def _has_local_skill_modifications(installed_skill_dir: Path, bundled_skill_dir: Path) -> bool:
-    """Return True if any existing file in `installed_skill_dir` differs from `bundled_skill_dir`."""
-    if not installed_skill_dir.is_dir() or not bundled_skill_dir.is_dir():
+def _has_nested_skill_symlink(installed_skill_dir: Path, bundled_skill_dir: Path) -> bool:
+    """Return True if ``installed_skill_dir`` or any bundled target path under it traverses a symlink."""
+    if not installed_skill_dir.exists() and not installed_skill_dir.is_symlink():
+        return False
+    if installed_skill_dir.is_symlink() or not installed_skill_dir.is_dir():
+        return True
+    if not bundled_skill_dir.is_dir():
         return False
     for bundled_file in sorted(bundled_skill_dir.rglob("*")):
         if not bundled_file.is_file() or bundled_file.name.startswith("."):
             continue
         rel = bundled_file.relative_to(bundled_skill_dir)
+        if _has_symlink_segment(installed_skill_dir, rel):
+            return True
+    return False
+
+
+def _has_local_skill_modifications(installed_skill_dir: Path, bundled_skill_dir: Path) -> bool:
+    """Return True if any existing file in `installed_skill_dir` differs from `bundled_skill_dir`."""
+    if installed_skill_dir.is_symlink() or not installed_skill_dir.is_dir() or not bundled_skill_dir.is_dir():
+        return False
+    for bundled_file in sorted(bundled_skill_dir.rglob("*")):
+        if not bundled_file.is_file() or bundled_file.name.startswith("."):
+            continue
+        rel = bundled_file.relative_to(bundled_skill_dir)
+        if _has_symlink_segment(installed_skill_dir, rel):
+            continue
         dest_file = installed_skill_dir / rel
         if (
             dest_file.is_file()
@@ -165,9 +184,10 @@ def _has_local_skill_modifications(installed_skill_dir: Path, bundled_skill_dir:
 
 def _canonical_matches_bundle(canonical_skill_dir: Path, bundled_skill_dir: Path, bundled_version: str) -> bool:
     """Return True if `canonical_skill_dir` matches every file and version in `bundled_skill_dir`."""
-    if not canonical_skill_dir.is_dir() or not bundled_skill_dir.is_dir():
+    if canonical_skill_dir.is_symlink() or not canonical_skill_dir.is_dir() or not bundled_skill_dir.is_dir():
         return False
-    if read_installed_skill_version(canonical_skill_dir / "SKILL.md") != bundled_version:
+    skill_md = canonical_skill_dir / "SKILL.md"
+    if skill_md.is_symlink() or read_installed_skill_version(skill_md) != bundled_version:
         return False
     for bundled_file in sorted(bundled_skill_dir.rglob("*")):
         if not bundled_file.is_file() or bundled_file.name.startswith("."):
@@ -175,7 +195,8 @@ def _canonical_matches_bundle(canonical_skill_dir: Path, bundled_skill_dir: Path
         rel = bundled_file.relative_to(bundled_skill_dir)
         dest_file = canonical_skill_dir / rel
         if (
-            not dest_file.is_file()
+            _has_symlink_segment(canonical_skill_dir, rel)
+            or not dest_file.is_file()
             or dest_file.is_symlink()
             or _compute_sha256(dest_file) != _compute_sha256(bundled_file)
         ):
@@ -278,7 +299,14 @@ def _install_linked_or_copied_skill(
     if dest_skill_dir.exists():
         if not force:
             created = _copy_skills_flat(source_dir, target_skills_dir, force=False, skipped_out=skipped_out)
-            lock_dir = canonical_skill_dir if (canonical_skill_dir / "SKILL.md").is_file() else dest_skill_dir
+            canonical_skill_md = canonical_skill_dir / "SKILL.md"
+            use_canonical_lock = (
+                use_canonical_link
+                and canonical_skill_md.is_file()
+                and not canonical_skill_md.is_symlink()
+                and not _has_symlink_segment(canonical_skill_dir, Path("SKILL.md"))
+            )
+            lock_dir = canonical_skill_dir if use_canonical_lock else dest_skill_dir
             return created, lock_dir
         if use_canonical_link:
             canonical_created = _copy_skills_flat(source_dir, canonical_skills_dir, force=True, skipped_out=skipped_out)
@@ -326,15 +354,149 @@ def _unquote_yaml_scalar(val: str) -> str:
     return cleaned
 
 
-def _parse_aider_read_section(lines: list[str]) -> tuple[int, str, str, list[tuple[int, str, str]]] | None:
-    """Locate the top-level ``read:`` entry and any block-sequence items in ``.aider.conf.yml``."""
+def _split_yaml_flow_items(inner: str) -> list[str]:
+    """Split items inside a YAML flow sequence ``[...]`` respecting single/double quotes and nested brackets."""
+    items: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    depth = 0
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if quote is not None:
+            buf.append(ch)
+            if quote == "'" and ch == "'" and i + 1 < n and inner[i + 1] == "'":
+                buf.append("'")
+                i += 2
+                continue
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                buf.append(inner[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif ch == "[":
+            depth += 1
+            buf.append(ch)
+        elif ch == "]" and depth > 0:
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            tok = "".join(buf).strip()
+            if tok:
+                items.append(tok)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail_tok = "".join(buf).strip()
+    if tail_tok:
+        items.append(tail_tok)
+    return items
+
+
+def _scan_yaml_flow_sequence(
+    lines: list[str],
+    flow_start: int,
+    col_start: int,
+) -> tuple[int, list[str], list[str], str] | None:
+    """Scan a single- or multi-line YAML flow sequence starting at ``lines[flow_start][col_start] == '['``."""
+    inner_chunks: list[str] = []
+    interior_comments: list[str] = []
+    depth = 0
+    quote: str | None = None
+    for cur in range(flow_start, len(lines)):
+        raw_line = lines[cur].rstrip("\r\n")
+        seg = raw_line[col_start:] if cur == flow_start else raw_line
+        if cur > flow_start and quote is None and seg.strip().startswith("#"):
+            interior_comments.append(seg)
+            continue
+        i = 0
+        n = len(seg)
+        while i < n:
+            ch = seg[i]
+            if quote is not None:
+                inner_chunks.append(ch)
+                if quote == "'" and ch == "'" and i + 1 < n and seg[i + 1] == "'":
+                    inner_chunks.append("'")
+                    i += 2
+                    continue
+                if quote == '"' and ch == "\\" and i + 1 < n:
+                    inner_chunks.append(seg[i + 1])
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch == "#" and (i == 0 or seg[i - 1] in (" ", "\t")):
+                break
+            if ch in ("'", '"'):
+                quote = ch
+                inner_chunks.append(ch)
+            elif ch == "[":
+                if depth > 0:
+                    inner_chunks.append(ch)
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    after = seg[i + 1 :]
+                    after_stripped = after.strip()
+                    if after_stripped and not after_stripped.startswith("#"):
+                        return None
+                    return cur, _split_yaml_flow_items("".join(inner_chunks)), interior_comments, after
+                inner_chunks.append(ch)
+            else:
+                inner_chunks.append(ch)
+            i += 1
+        if depth > 0:
+            inner_chunks.append(" ")
+    return None
+
+
+@dataclass(frozen=True)
+class _AiderFlowSeq:
+    start_idx: int
+    end_idx: int
+    indent: str
+    tokens: list[str]
+    interior_comments: list[str]
+    trailing_comment: str
+
+
+def _parse_aider_read_section(
+    lines: list[str],
+) -> tuple[int, str, str, list[tuple[int, str, str]], _AiderFlowSeq | None] | None:
+    """Locate the top-level ``read:`` entry (scalar, block sequence, or single/multi-line flow sequence)."""
     for idx, line in enumerate(lines):
-        m_read = _TOP_READ_KEY_RE.match(line.rstrip("\r\n"))
+        raw_line = line.rstrip("\r\n")
+        m_read = _TOP_READ_KEY_RE.match(raw_line)
         if not m_read:
             continue
-        val_str, inline_comment = _split_yaml_value_and_comment(m_read.group("rest"))
+        rest = m_read.group("rest")
+        val_str, inline_comment = _split_yaml_value_and_comment(rest)
+        if val_str.startswith("["):
+            col_start = len(raw_line) - len(rest) + rest.find("[")
+            scanned = _scan_yaml_flow_sequence(lines, idx, col_start)
+            if scanned is not None:
+                end_idx, tokens, interior_comments, trailing = scanned
+                return (
+                    idx,
+                    val_str,
+                    inline_comment,
+                    [],
+                    _AiderFlowSeq(idx, end_idx, "", tokens, interior_comments, trailing),
+                )
+            return idx, val_str, inline_comment, [], None
         if val_str and val_str not in ("null", "~"):
-            return idx, val_str, inline_comment, []
+            return idx, val_str, inline_comment, [], None
         item_positions: list[tuple[int, str, str]] = []
         scan_idx = idx + 1
         while scan_idx < len(lines):
@@ -343,6 +505,19 @@ def _parse_aider_read_section(lines: list[str]) -> tuple[int, str, str, list[tup
             if not s_trim or s_trim.startswith("#"):
                 scan_idx += 1
                 continue
+            if not item_positions and s_line.startswith((" ", "\t")) and s_trim.startswith("["):
+                indent = s_line[: len(s_line) - len(s_line.lstrip(" \t"))]
+                scanned = _scan_yaml_flow_sequence(lines, scan_idx, len(indent))
+                if scanned is not None:
+                    end_idx, tokens, interior_comments, trailing = scanned
+                    return (
+                        idx,
+                        val_str,
+                        inline_comment,
+                        [],
+                        _AiderFlowSeq(scan_idx, end_idx, indent, tokens, interior_comments, trailing),
+                    )
+                break
             m_item = _LIST_ITEM_RE.match(s_line)
             if m_item:
                 item_val, _ = _split_yaml_value_and_comment(m_item.group("item"))
@@ -352,37 +527,63 @@ def _parse_aider_read_section(lines: list[str]) -> tuple[int, str, str, list[tup
             if _TOP_KEY_LINE_RE.match(s_line) or not s_line.startswith((" ", "\t")):
                 break
             scan_idx += 1
-        return idx, val_str, inline_comment, item_positions
+        return idx, val_str, inline_comment, item_positions, None
     return None
+
+
+def _render_aider_flow_replacement(
+    idx: int,
+    flow: _AiderFlowSeq,
+    tokens: list[str],
+    nl: str,
+) -> tuple[int, int, list[str]]:
+    """Render replacement lines ``(slice_start, slice_end_excl, new_lines)`` for an Aider flow sequence."""
+    if flow.start_idx == idx and flow.end_idx == idx:
+        return idx, idx + 1, [f"read: [{', '.join(tokens)}]{flow.trailing_comment}{nl}"]
+    if flow.start_idx > idx and flow.end_idx == flow.start_idx:
+        return flow.start_idx, flow.end_idx + 1, [f"{flow.indent}[{', '.join(tokens)}]{flow.trailing_comment}{nl}"]
+    item_indent = f"{flow.indent}  " if flow.start_idx > idx else "  "
+    open_line = f"{flow.indent}[{nl}" if flow.start_idx > idx else f"read: [{nl}"
+    out = [open_line]
+    for comment_line in flow.interior_comments:
+        out.append(f"{comment_line}{nl}")
+    for pos, tok in enumerate(tokens):
+        comma = "," if pos < len(tokens) - 1 else ""
+        out.append(f"{item_indent}{tok}{comma}{nl}")
+    close_indent = flow.indent if flow.start_idx > idx else "  "
+    out.append(f"{close_indent}]{flow.trailing_comment}{nl}")
+    return flow.start_idx, flow.end_idx + 1, out
 
 
 def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_MD_FILENAME) -> Path:
     """Ensure `conventions_path` is listed under `read:` in `.aider.conf.yml` while preserving all YAML `#` comments."""
     _check_not_symlink(file_path)
     text = file_path.read_text(encoding="utf-8") if file_path.exists() else ""
-    nl = "\r\n" if "\r\n" in text else "\n"
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    body = text[1:] if bom else text
+    nl = "\r\n" if "\r\n" in body else "\n"
 
-    if not text.strip():
+    if not body.strip():
         atomic_write_bytes(
             file_path,
-            f"read:{nl}  - {conventions_path}{nl}".encode(),
+            f"{bom}read:{nl}  - {conventions_path}{nl}".encode(),
             root=file_path.parent,
             error_cls=FileExistsError,
         )
         return file_path
 
-    lines = text.splitlines(keepends=True)
+    lines = body.splitlines(keepends=True)
     parsed = _parse_aider_read_section(lines)
     if parsed is not None:
-        idx, val_str, inline_comment, item_positions = parsed
-        if val_str.startswith("[") and val_str.endswith("]"):
-            raw_tokens = [tok.strip() for tok in val_str[1:-1].split(",") if tok.strip()]
-            if conventions_path in [_unquote_yaml_scalar(tok) for tok in raw_tokens]:
+        idx, val_str, inline_comment, item_positions, flow = parsed
+        if flow is not None:
+            if conventions_path in [_unquote_yaml_scalar(tok) for tok in flow.tokens]:
                 return file_path
-            lines[idx] = f"read: [{', '.join([*raw_tokens, conventions_path])}]{inline_comment}{nl}"
+            s_start, s_end, repl = _render_aider_flow_replacement(idx, flow, [*flow.tokens, conventions_path], nl)
+            lines[s_start:s_end] = repl
             atomic_write_bytes(
                 file_path,
-                "".join(lines).encode("utf-8"),
+                (bom + "".join(lines)).encode("utf-8"),
                 root=file_path.parent,
                 error_cls=FileExistsError,
             )
@@ -398,7 +599,7 @@ def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
             ]
             atomic_write_bytes(
                 file_path,
-                "".join(lines).encode("utf-8"),
+                (bom + "".join(lines)).encode("utf-8"),
                 root=file_path.parent,
                 error_cls=FileExistsError,
             )
@@ -416,16 +617,16 @@ def _update_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
             lines.insert(idx + 1, f"  - {conventions_path}{nl}")
         atomic_write_bytes(
             file_path,
-            "".join(lines).encode("utf-8"),
+            (bom + "".join(lines)).encode("utf-8"),
             root=file_path.parent,
             error_cls=FileExistsError,
         )
         return file_path
 
-    prefix = text if text.endswith(("\n", "\r\n")) else text + nl
+    prefix = body if body.endswith(("\n", "\r\n")) else body + nl
     atomic_write_bytes(
         file_path,
-        f"{prefix}read:{nl}  - {conventions_path}{nl}".encode(),
+        f"{bom}{prefix}read:{nl}  - {conventions_path}{nl}".encode(),
         root=file_path.parent,
         error_cls=FileExistsError,
     )
@@ -442,24 +643,36 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
     except OSError:
         return False
 
-    nl = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    body = text[1:] if bom else text
+    nl = "\r\n" if "\r\n" in body else "\n"
+    lines = body.splitlines(keepends=True)
     parsed = _parse_aider_read_section(lines)
     if parsed is None:
         return False
 
-    idx, val_str, inline_comment, item_positions = parsed
-    if val_str.startswith("[") and val_str.endswith("]"):
-        raw_tokens = [tok.strip() for tok in val_str[1:-1].split(",") if tok.strip()]
-        kept_tokens = [tok for tok in raw_tokens if _unquote_yaml_scalar(tok) != conventions_path]
-        if len(kept_tokens) == len(raw_tokens):
+    idx, val_str, inline_comment, item_positions, flow = parsed
+    if flow is not None:
+        kept_tokens = [tok for tok in flow.tokens if _unquote_yaml_scalar(tok) != conventions_path]
+        if len(kept_tokens) == len(flow.tokens):
             return False
         if kept_tokens:
-            lines[idx] = f"read: [{', '.join(kept_tokens)}]{inline_comment}{nl}"
-        elif inline_comment.strip():
-            lines[idx] = f"{inline_comment.lstrip()}{nl}"
+            s_start, s_end, repl = _render_aider_flow_replacement(idx, flow, kept_tokens, nl)
+            lines[s_start:s_end] = repl
         else:
-            del lines[idx]
+            preserved_comments: list[str] = []
+            if flow.start_idx > idx and inline_comment.strip():
+                preserved_comments.append(f"{inline_comment.lstrip()}{nl}")
+            for between_line in lines[idx + 1 : flow.start_idx]:
+                if between_line.strip().startswith("#"):
+                    preserved_comments.append(
+                        between_line if between_line.endswith(("\n", "\r\n")) else between_line + nl
+                    )
+            for c_line in flow.interior_comments:
+                preserved_comments.append(f"{c_line}{nl}")
+            if flow.trailing_comment.strip():
+                preserved_comments.append(f"{flow.trailing_comment.lstrip()}{nl}")
+            lines[idx : flow.end_idx + 1] = preserved_comments
     elif val_str and val_str not in ("null", "~"):
         if _unquote_yaml_scalar(val_str) != conventions_path:
             return False
@@ -484,7 +697,9 @@ def _remove_project_aider_conf(file_path: Path, conventions_path: str = AGENTS_M
     if not new_text.strip():
         file_path.unlink()
     else:
-        atomic_write_bytes(file_path, new_text.encode("utf-8"), root=file_path.parent, error_cls=FileExistsError)
+        atomic_write_bytes(
+            file_path, (bom + new_text).encode("utf-8"), root=file_path.parent, error_cls=FileExistsError
+        )
     return True
 
 
@@ -523,9 +738,10 @@ def _read_agents_md_state(root: Path) -> tuple[dict[str, str], bool]:
         block = read_managed_block(agents_md, AGENTS_MD_BLOCK)
     except (ValueError, OSError, UnicodeDecodeError):
         return {}, False
-    if block is None or block.sha is None or block.sha != content_hash(block.inner):
+    if block is None:
         return {}, False
-    return dict(block.targets), True
+    authoritative = block.sha is not None and block.sha == content_hash(block.inner)
+    return dict(block.targets), authoritative
 
 
 def _read_agents_md_targets(root: Path) -> dict[str, str]:
@@ -761,7 +977,7 @@ def project_claude_import_block(root: Path, force: bool = False) -> BlockResult 
             existing_block = read_managed_block(claude_md, CLAUDE_IMPORT_BLOCK)
         except ValueError as exc:
             return BlockResult(BlockStatus.MALFORMED, claude_md, detail=str(exc))
-        if existing_block is None and _CLAUDE_AGENTS_IMPORT_RE.search(_mask_fenced_code_blocks(text)):
+        if existing_block is None and _CLAUDE_AGENTS_IMPORT_RE.search(_mask_fenced_code_blocks(text.lstrip("\ufeff"))):
             return None
     try:
         return upsert_managed_block(claude_md, CLAUDE_IMPORT_BLOCK, "@AGENTS.md\n", force=force, root=root)
@@ -846,9 +1062,6 @@ class TargetAdapter:
         if self.skills_subdir is not None:
             _check_not_symlink(root / self.skills_subdir, root=root)
 
-        if self.post_install_hook is not None:
-            created.extend(self.post_install_hook(root, source_dir, force))
-
         lock_skill_dir: Path | None = None
         if self.skills_subdir is not None:
             target_skills_path = root / self.skills_subdir
@@ -869,6 +1082,9 @@ class TargetAdapter:
         if lock_skill_dir is not None and (lock_skill_dir / "SKILL.md").is_file():
             lock_path = upsert_skills_lock_entry(root, lock_skill_dir)
             created.append(lock_path)
+
+        if self.post_install_hook is not None:
+            created.extend(self.post_install_hook(root, source_dir, force))
 
         message = self.install_message
         if skipped:
@@ -1261,6 +1477,8 @@ def _maybe_run_external_skills_install(
 
     canonical_skill_dir = root / ".agents" / "skills" / EIDOS_SKILL_NAME
     bundled_skill_dir = source_dir / "skills" / EIDOS_SKILL_NAME
+    if _has_nested_skill_symlink(canonical_skill_dir, bundled_skill_dir):
+        return False
     if not force and _has_local_skill_modifications(canonical_skill_dir, bundled_skill_dir):
         return False
 
@@ -1276,6 +1494,8 @@ def _maybe_run_external_skills_install(
                 if adapter.skills_subdir != ".agents/skills":
                     dest_skill_dir = t_skills_dir / EIDOS_SKILL_NAME
                     if dest_skill_dir.is_symlink() and not _is_canonical_skill_symlink(dest_skill_dir, root):
+                        return False
+                    if not dest_skill_dir.is_symlink() and _has_nested_skill_symlink(dest_skill_dir, bundled_skill_dir):
                         return False
                     if (
                         not force

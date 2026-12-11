@@ -1398,8 +1398,8 @@ def test_f18_asciidoc_table_continuation_preserves_auth_attributes_skips_directi
 
 def test_finding_02_rust_cfg_test_and_private_mod_pub_use_excluded_from_public_surface(tmp_path: Path) -> None:
     """Finding 2: #[cfg(test)] and private/pub(self) mod `pub use` re-exports do not leak into == Public Surface."""
-    assert PUBLIC_SURFACE_EXTRACTOR_VERSION == "7"
-    assert PublicSurfaceValidator._PUBLIC_SURFACE_EXTRACTOR_VERSION == "7"
+    assert int(PUBLIC_SURFACE_EXTRACTOR_VERSION) >= 7
+    assert PublicSurfaceValidator._PUBLIC_SURFACE_EXTRACTOR_VERSION == PUBLIC_SURFACE_EXTRACTOR_VERSION
 
     rs_file = _write(
         tmp_path / "src" / "lib.rs",

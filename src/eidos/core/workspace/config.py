@@ -1500,35 +1500,26 @@ def load_repo_config(
 
 def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     """Scaffold a commented, schema-validated starter <eidos_dir>/eidos.yaml file."""
-    import contextlib
-    import errno
     import secrets
-    import tempfile
 
     raw_dir = Path(eidos_dir)
     if raw_dir.is_symlink():
         raise FileExistsError(
             f"Specifications directory '{raw_dir}' is a symbolic link; refusing to write configuration through symlink."
         )
-    stop_ancestors = {
-        Path(tempfile.gettempdir()),
-        Path(tempfile.gettempdir()).resolve(),
-        Path.cwd(),
-        Path.cwd().resolve(),
-        Path.home(),
-    }
-    for anc in raw_dir.parents:
-        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
-            break
-        if anc.is_symlink():
-            raise FileExistsError(
-                f"Parent directory '{anc}' of '{raw_dir}' is a symbolic link; "
-                "refusing to write configuration through symlink."
-            )
-        if anc in stop_ancestors or (anc / ".git").exists():
-            break
+    sym_parent = _find_symlink_parent_for_config(raw_dir / CONFIG_FILENAME)
+    if sym_parent is not None:
+        raise FileExistsError(
+            f"Parent directory '{sym_parent}' of '{raw_dir}' is a symbolic link; "
+            "refusing to write configuration through symlink."
+        )
 
-    target_dir = raw_dir.resolve()
+    target_dir = _safe_resolve_path(raw_dir)
+    if target_dir is None:
+        raise FileExistsError(
+            f"Specifications directory '{raw_dir}' traverses a symbolic link loop; "
+            "refusing to write configuration through symlink."
+        )
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Specifications directory '{target_dir}' does not exist. Run 'eidos init' first.")
     target_file = target_dir / CONFIG_FILENAME

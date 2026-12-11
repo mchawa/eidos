@@ -32,7 +32,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "7"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "8"
 
 
 def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
@@ -494,6 +494,32 @@ class PublicSurfaceValidator:
             )
             with contextlib.suppress(RuntimeError, ValueError):
                 root = SgRoot(source, sg_lang).root()
+                php_file_namespaces: list[tuple[int, str]] = []
+                php_use_aliases: dict[str, str] = {}
+                if sg_lang == "php":
+                    for top_ch in root.children():
+                        if top_ch.kind() == "namespace_definition" and top_ch.field("body") is None:
+                            ns_n = top_ch.field("name")
+                            ns_txt = ns_n.text().strip().strip("\\") if ns_n is not None else ""
+                            php_file_namespaces.append((top_ch.range().start.line, ns_txt))
+                    for udecl in root.find_all(kind="namespace_use_declaration"):
+                        grp_prefix_node = next((c for c in udecl.children() if c.kind() == "namespace_name"), None)
+                        grp_prefix = grp_prefix_node.text().strip().strip("\\") if grp_prefix_node is not None else ""
+                        for uclause in udecl.find_all(kind="namespace_use_clause"):
+                            u_children = list(uclause.children())
+                            if not u_children:
+                                continue
+                            tgt_txt = u_children[0].text().strip().lstrip("\\")
+                            if not tgt_txt:
+                                continue
+                            fqn_u = f"{grp_prefix}\\{tgt_txt}" if grp_prefix else tgt_txt
+                            alias_u = fqn_u.rsplit("\\", 1)[-1]
+                            for idx_u, uch in enumerate(u_children):
+                                if uch.kind() == "as" and idx_u + 1 < len(u_children):
+                                    alias_u = u_children[idx_u + 1].text().strip()
+                                    break
+                            if alias_u:
+                                php_use_aliases[alias_u] = fqn_u
                 for ck in cls_kinds:
                     with contextlib.suppress(RuntimeError, ValueError):
                         for cnode in root.find_all(kind=ck):
@@ -511,6 +537,23 @@ class PublicSurfaceValidator:
                             cname = name_node.text().strip() if name_node is not None else ""
                             if not cname:
                                 continue
+                            php_ns = ""
+                            if sg_lang == "php":
+                                anc = cnode.parent()
+                                while anc is not None:
+                                    if anc.kind() == "namespace_definition":
+                                        ns_n = anc.field("name")
+                                        php_ns = ns_n.text().strip().strip("\\") if ns_n is not None else ""
+                                        break
+                                    anc = anc.parent()
+                                if not php_ns and php_file_namespaces:
+                                    c_line = cnode.range().start.line
+                                    for ns_line, ns_txt in php_file_namespaces:
+                                        if ns_line <= c_line:
+                                            php_ns = ns_txt
+                                        else:
+                                            break
+                            fqn_cname = f"{php_ns}\\{cname}" if (sg_lang == "php" and php_ns) else cname
                             for ch in cnode.children():
                                 if ch.kind() not in base_clause_kinds:
                                     continue
@@ -528,7 +571,26 @@ class PublicSurfaceValidator:
                                         continue
                                     m_b = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", stripped_item)
                                     if m_b:
-                                        bases_by_class.setdefault(cname, set()).add(m_b.group(1))
+                                        base_leaf = m_b.group(1)
+                                        bases_by_class.setdefault(cname, set()).add(base_leaf)
+                                        if sg_lang == "php":
+                                            raw_php_b = re.sub(r"[^A-Za-z0-9_\\]", "", stripped_item)
+                                            if raw_php_b.startswith("\\"):
+                                                resolved_php_b = raw_php_b.lstrip("\\")
+                                            elif "\\" not in raw_php_b and raw_php_b in php_use_aliases:
+                                                resolved_php_b = php_use_aliases[raw_php_b]
+                                            elif "\\" in raw_php_b:
+                                                head_b, rest_b = raw_php_b.split("\\", 1)
+                                                if head_b in php_use_aliases:
+                                                    resolved_php_b = f"{php_use_aliases[head_b]}\\{rest_b}"
+                                                else:
+                                                    resolved_php_b = f"{php_ns}\\{raw_php_b}" if php_ns else raw_php_b
+                                            elif php_ns:
+                                                resolved_php_b = f"{php_ns}\\{raw_php_b}"
+                                            else:
+                                                resolved_php_b = raw_php_b
+                                            if resolved_php_b:
+                                                bases_by_class.setdefault(fqn_cname, set()).add(resolved_php_b)
                 if bases_by_class:
                     return bases_by_class
 
@@ -786,16 +848,31 @@ class PublicSurfaceValidator:
         ) -> None:
             if sym_obj.name:
                 syms_out.add(sym_obj.name)
+                if "\\" in sym_obj.name:
+                    leaf_name = sym_obj.name.rsplit("\\", 1)[-1].strip()
+                    if leaf_name:
+                        syms_out.add(leaf_name)
             if sym_obj.kind in ("class", "struct", "interface", "trait", "enum") and sym_obj.name:
                 clss_out.add(sym_obj.name)
                 cls_meths_out.setdefault(sym_obj.name, set())
+                if "\\" in sym_obj.name:
+                    leaf_cls = sym_obj.name.rsplit("\\", 1)[-1].strip()
+                    if leaf_cls:
+                        clss_out.add(leaf_cls)
+                        cls_meths_out.setdefault(leaf_cls, set())
             if sym_obj.parent_symbol and sym_obj.name:
-                p_leaf = sym_obj.parent_symbol.split("<", 1)[0].split("[", 1)[0].split("::")[-1].split(".")[-1].strip()
-                if p_leaf:
-                    syms_out.add(f"{p_leaf}.{sym_obj.name}")
+                p_raw = sym_obj.parent_symbol.split("<", 1)[0].split("[", 1)[0].split("::")[-1].split(".")[-1].strip()
+                if p_raw:
+                    syms_out.add(f"{p_raw}.{sym_obj.name}")
                     meths_out.add(f".{sym_obj.name}")
-                    clss_out.add(p_leaf)
-                    cls_meths_out.setdefault(p_leaf, set()).add(sym_obj.name)
+                    clss_out.add(p_raw)
+                    cls_meths_out.setdefault(p_raw, set()).add(sym_obj.name)
+                    if "\\" in p_raw:
+                        p_leaf = p_raw.rsplit("\\", 1)[-1].strip()
+                        if p_leaf:
+                            syms_out.add(f"{p_leaf}.{sym_obj.name}")
+                            clss_out.add(p_leaf)
+                            cls_meths_out.setdefault(p_leaf, set()).add(sym_obj.name)
 
         extracted_syms = indexer.extract_symbols(resolved_file, content=source)
         interface_names = {s.name for s in extracted_syms if s.kind == "interface" and s.name}
@@ -1032,8 +1109,15 @@ class PublicSurfaceValidator:
         return "".join(out)
 
     @staticmethod
-    def _iter_public_surface_code_files(directory: Path) -> list[Path]:
-        """Walk ``directory`` returning AST source files while pruning build/cache/venv outputs."""
+    def _iter_public_surface_code_files(
+        directory: Path,
+        allowed_roots: tuple[Path, ...] | None = None,
+    ) -> list[Path]:
+        """Walk ``directory`` returning AST source files while pruning build/cache/venv outputs and escaping symlinks."""
+        roots = allowed_roots
+        if roots is None:
+            res_dir = _safe_resolve_or_none(directory)
+            roots = (res_dir,) if res_dir is not None else ()
         found: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(str(directory)):
             dirnames[:] = sorted(
@@ -1041,12 +1125,21 @@ class PublicSurfaceValidator:
                 for d in dirnames
                 if d not in STANDARD_EXCLUDED_DIRS
                 and not d.startswith(".")
+                and not (Path(dirpath) / d).is_symlink()
                 and not is_dotnet_bin_dir(Path(dirpath) / d)
             )
             for fn in sorted(filenames):
                 fp = Path(dirpath) / fn
-                if fp.suffix.lower() in AST_DIFF_EXTS:
-                    found.append(fp)
+                if fp.suffix.lower() not in AST_DIFF_EXTS:
+                    continue
+                if roots:
+                    if not _is_within_allowed_roots(fp, roots):
+                        continue
+                elif fp.is_symlink():
+                    continue
+                if fp.is_symlink() and not fp.is_file():
+                    continue
+                found.append(fp)
         return found
 
     @staticmethod
@@ -1254,8 +1347,8 @@ class PublicSurfaceValidator:
     @classmethod
     def _accumulate_file_symbols(cls, code_file: Path, repo_symbol_acc: dict[str, Any]) -> None:
         """Add component-scoped AST symbols for ``code_file`` into ``repo_symbol_acc`` if not yet recorded."""
-        resolved = code_file.resolve()
-        if resolved in repo_symbol_acc["parsed_files"]:
+        resolved = _safe_resolve_or_none(code_file)
+        if resolved is None or resolved in repo_symbol_acc["parsed_files"]:
             return
         repo_symbol_acc["parsed_files"].add(resolved)
         f_syms, f_clss, f_meths, f_cls_meths, f_cls_bases = cls._extract_cached_public_surface_symbols(
@@ -1275,30 +1368,44 @@ class PublicSurfaceValidator:
         p = raw_sp.strip()
         if p.endswith((".md", ".toml", ".yaml", ".yml", ".json")):
             return []
+        resolved_repo = _safe_resolve_or_none(repo_root)
+        resolved_root = _safe_resolve_or_none(root_dir)
+        roots_list: list[Path] = []
+        if resolved_repo is not None:
+            roots_list.append(resolved_repo)
+        if resolved_root is not None and (resolved_repo is None or not resolved_root.is_relative_to(resolved_repo)):
+            roots_list.append(resolved_root)
+        allowed_roots = tuple(roots_list)
+        if not allowed_roots:
+            return []
         found: list[Path] = []
         for m_path in resolve_all_source_paths(repo_root, root_dir, p):
+            if not _is_within_allowed_roots(m_path, allowed_roots):
+                continue
             if m_path.is_file() and m_path.suffix.lower() in AST_DIFF_EXTS:
                 found.append(m_path)
             elif m_path.is_dir():
-                found.extend(self._iter_public_surface_code_files(m_path))
+                found.extend(self._iter_public_surface_code_files(m_path, allowed_roots=allowed_roots))
         return list(dict.fromkeys(found))
 
     @staticmethod
     def _has_intra_component_import_link(files_a: list[Path], files_b: list[Path], repo_root: Path) -> bool:
         """Return True if any file in ``files_a`` and ``files_b`` are linked via imports or shared C#/Java/Go package."""
         indexer = get_ast_indexer()
-        resolved_root = repo_root.resolve()
+        resolved_root = _safe_resolve_or_none(repo_root)
 
         def _build_keys(files: list[Path]) -> tuple[set[str], set[str], set[Path]]:
             keys: set[str] = set()
             namespaces: set[str] = set()
             go_dirs: set[Path] = set()
             for f in files:
-                rf = f.resolve()
+                rf = _safe_resolve_or_none(f)
+                if rf is None:
+                    continue
                 stem = rf.stem
                 if stem and stem != "__init__":
                     keys.add(stem)
-                if rf.is_relative_to(resolved_root):
+                if resolved_root is not None and rf.is_relative_to(resolved_root):
                     rel_no_ext = rf.relative_to(resolved_root).with_suffix("").as_posix()
                     parts = [pt for pt in rel_no_ext.split("/") if pt and pt != "__init__"]
                     for idx in range(len(parts)):
@@ -1513,6 +1620,19 @@ class PublicSurfaceValidator:
                 if php_match and (is_php_only or "\\" in s or php_match.group(1).lstrip("\\") in php_symbols):
                     ident = php_match.group(1).lstrip("\\")
                     hits = php_symbols.get(ident, set())
+                    if not hits and "::" in ident:
+                        cls_ident, mem_ident = ident.rsplit("::", 1)
+                        cls_hits = php_symbols.get(cls_ident, set())
+                        if len(cls_hits) == 1:
+                            hit_cf, hit_line, canonical_cls = next(iter(cls_hits))
+                            mem_candidates = {mem_ident, mem_ident.lstrip("$")}
+                            inherited_meths = resolved_methods_by_class.get(canonical_cls, set())
+                            if not inherited_meths and "\\" in canonical_cls:
+                                inherited_meths = resolved_methods_by_class.get(
+                                    canonical_cls.rsplit("\\", 1)[-1], set()
+                                )
+                            if mem_candidates & inherited_meths:
+                                hits = {(hit_cf, hit_line, f"{canonical_cls}::{mem_ident}")}
                     if len(hits) != 1:
                         if ident not in seen_missing:
                             seen_missing.add(ident)
@@ -1527,8 +1647,6 @@ class PublicSurfaceValidator:
                             if hit_cf in ef:
                                 matched_entries.add(raw_sp)
                     continue
-                if is_php_only:
-                    continue
             ms = re.match(
                 r"^([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)\s*(?:\(|:(?!:)|=|$)",
                 s,
@@ -1537,6 +1655,13 @@ class PublicSurfaceValidator:
                 continue
             ident = ms.group(1)
             if ident in seen_missing:
+                continue
+            if is_php_only and "." in ident and len(php_symbols.get(ident.replace(".", "::"), set())) > 1:
+                seen_missing.add(ident)
+                report.broken_references.append(
+                    f"Public surface drift in {doc.file_path.name}: PHP symbol '{ident}' is missing or ambiguous; "
+                    "use its namespace-qualified declaration"
+                )
                 continue
             exists = ident in defined_symbols
             if not exists and "::" in ident:
@@ -1599,19 +1724,19 @@ class PublicSurfaceValidator:
             seen_doc_files: set[Path] = set()
             for raw_sp in doc.model.source_paths():
                 for cf in self._resolve_entry_code_files(raw_sp, repo_root, root_dir):
-                    res = cf.resolve()
-                    if res not in seen_doc_files:
+                    res = _safe_resolve_or_none(cf)
+                    if res is not None and res not in seen_doc_files:
                         seen_doc_files.add(res)
                         file_owners.setdefault(res, []).append(doc)
 
         pair_overlaps: dict[tuple[str, str], tuple[SpecDocument, SpecDocument, list[str]]] = {}
-        resolved_repo = repo_root.resolve()
+        resolved_repo = _safe_resolve_or_none(repo_root)
         for cf, owners in sorted(file_owners.items()):
             if len(owners) < 2:
                 continue
-            try:
+            if resolved_repo is not None and cf.is_relative_to(resolved_repo):
                 rel_p = cf.relative_to(resolved_repo).as_posix()
-            except ValueError:
+            else:
                 rel_p = cf.as_posix()
             sorted_owners = sorted(owners, key=lambda d: (d.doc_id, d.file_path.name))
             for idx_a in range(len(sorted_owners)):
@@ -1762,7 +1887,8 @@ class PublicSurfaceValidator:
                 break
             for raw_sp in doc.model.source_paths():
                 for cf in self._resolve_entry_code_files(raw_sp, repo_root, root_dir):
-                    if cf.resolve() in repo_symbol_acc["parsed_files"]:
+                    res_cf = _safe_resolve_or_none(cf)
+                    if res_cf is None or res_cf in repo_symbol_acc["parsed_files"]:
                         continue
                     self._accumulate_file_symbols(cf, repo_symbol_acc)
                     pending = [

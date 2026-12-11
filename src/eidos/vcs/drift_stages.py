@@ -794,11 +794,12 @@ def _verify_newly_applied_deltas(
         for m_idx, vm in enumerate(ver_rep.mutations):
             raw_t = str(decl_muts[m_idx].get("target") or vm.target) if m_idx < len(decl_muts) else str(vm.target)
             canon_t = _canon_delta_target(raw_t, df_rel_val, extra_canon).upper()
+            mut_at_head = bool(verified_at_head or getattr(vm, "verified", False))
             if canon_t:
-                verified_superseding_targets.setdefault(canon_t, []).append((commit_sha, verified_at_head))
+                verified_superseding_targets.setdefault(canon_t, []).append((commit_sha, mut_at_head))
                 owner_up = child_to_owner.get(canon_t) or (extra_child_owner or {}).get(canon_t, "")
                 if owner_up:
-                    verified_superseding_targets.setdefault(owner_up, []).append((commit_sha, verified_at_head))
+                    verified_superseding_targets.setdefault(owner_up, []).append((commit_sha, mut_at_head))
 
     def _target_superseded(
         raw_t: str,
@@ -811,9 +812,16 @@ def _verify_newly_applied_deltas(
             return False
         canon_t = _canon_delta_target(raw_t, df_rel_val, extra_canon).upper()
         owner_up = child_to_owner.get(canon_t) or (extra_child_owner or {}).get(canon_t, "")
-        for key in (canon_t, owner_up):
-            if not key:
-                continue
+        candidate_keys = [k for k in (canon_t, owner_up) if k]
+        if extra_canon and candidate_keys:
+            wanted_ids = set(candidate_keys)
+            for alias_k, mapped_id in extra_canon.items():
+                if str(mapped_id).upper() in wanted_ids:
+                    alias_up = alias_k.upper()
+                    if alias_up not in wanted_ids:
+                        candidate_keys.append(alias_up)
+                        wanted_ids.add(alias_up)
+        for key in candidate_keys:
             for v_sha, v_at_head in verified_superseding_targets.get(key, ()):
                 if not v_sha or v_sha == apply_sha:
                     continue
@@ -844,17 +852,21 @@ def _verify_newly_applied_deltas(
                 and apply_commits[idx_av][0] != head_sha
             ):
                 apply_sha, path_at_sha, _apply_idx = apply_commits[idx_av]
+                rel_at_apply = path_at_sha
+                if ctx.git_sub_prefix and rel_at_apply.startswith(f"{ctx.git_sub_prefix}/"):
+                    rel_at_apply = rel_at_apply[len(ctx.git_sub_prefix) + 1 :]
+                eff_df_rel = rel_at_apply or df_rel
                 superseded_indices = {
                     m_idx
                     for m_idx, fm_item, _reason in unres
-                    if _target_superseded(str(fm_item.target), df_rel, apply_sha)
+                    if _target_superseded(str(fm_item.target), eff_df_rel, apply_sha)
                 }
                 unres, snap_canon, snap_child = _verify_delta_at_apply_commit(
                     ctx,
                     apply_sha=apply_sha,
                     path_at_sha=path_at_sha,
                     delta_id_str=delta_id_str,
-                    df_rel=df_rel,
+                    df_rel=eff_df_rel,
                     range_base=range_base,
                     unres=unres,
                     decl_muts=decl_muts,
@@ -868,7 +880,7 @@ def _verify_newly_applied_deltas(
                     _record_verified_targets(
                         ver_rep,
                         decl_muts,
-                        df_rel,
+                        eff_df_rel,
                         apply_sha,
                         verified_at_head=False,
                         extra_canon=snap_canon,

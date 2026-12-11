@@ -476,36 +476,53 @@ def _extract_ast_node_modifiers(ast_node: Any, suffix: str) -> set[str]:
     return mods
 
 
-def _unwrap_probe_decl(root: Any, *, wrapped_in_class: bool) -> Any | None:
-    """Return the direct target declaration node from a synthetic signature probe AST without descending into params/members."""
-    top = next(
-        (c for c in root.children() if c.is_named() and "comment" not in c.kind() and c.kind() != "php_tag"),
+_PROBE_SKIP_KINDS: frozenset[str] = frozenset(
+    {"php_tag", "attribute_item", "inner_attribute_item", "decorator", "template_parameter_list", "string_literal"}
+)
+_PROBE_WRAPPER_KINDS: frozenset[str] = frozenset(
+    {
+        "global_statement",
+        "export_statement",
+        "ambient_declaration",
+        "template_declaration",
+        "linkage_specification",
+        "declaration_list",
+    }
+)
+
+
+def _first_probe_decl_child(node: Any) -> Any | None:
+    return next(
+        (
+            c
+            for c in node.children()
+            if c.is_named() and "comment" not in c.kind() and c.kind() not in _PROBE_SKIP_KINDS
+        ),
         None,
     )
-    if top is None:
+
+
+def _unwrap_probe_decl(root: Any, *, wrapped_in_class: bool) -> Any | None:
+    """Return the direct target declaration node from a synthetic signature probe AST without descending into params/members."""
+    cur = _first_probe_decl_child(root)
+    if cur is None:
         return None
     if wrapped_in_class:
-        body = top.field("body") or next(
-            (c for c in top.children() if c.kind() in ("declaration_list", "class_body")),
+        body = cur.field("body") or next(
+            (c for c in cur.children() if c.kind() in ("declaration_list", "class_body")),
             None,
         )
         if body is None:
             return None
-        return next((c for c in body.children() if c.is_named() and "comment" not in c.kind()), None)
-    if top.kind() == "global_statement":
-        inner = next((c for c in top.children() if c.is_named() and "comment" not in c.kind()), None)
-        return inner if inner is not None else top
-    if top.kind() == "export_statement":
-        inner = next((c for c in top.children() if c.is_named() and "comment" not in c.kind()), None)
-        if inner is not None and inner.kind() == "ambient_declaration":
-            amb = next((c for c in inner.children() if c.is_named() and "comment" not in c.kind()), None)
-            if amb is not None:
-                return amb
-        return inner if inner is not None else top
-    if top.kind() == "ambient_declaration":
-        inner = next((c for c in top.children() if c.is_named() and "comment" not in c.kind()), None)
-        return inner if inner is not None else top
-    return top
+        cur = _first_probe_decl_child(body)
+        if cur is None:
+            return None
+    while cur.kind() in _PROBE_WRAPPER_KINDS:
+        inner = _first_probe_decl_child(cur)
+        if inner is None:
+            break
+        cur = inner
+    return cur
 
 
 def _extract_signature_modifiers_ast(sig: str, suffix: str) -> set[str]:

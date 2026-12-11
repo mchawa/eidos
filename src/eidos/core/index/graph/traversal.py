@@ -256,13 +256,19 @@ def resolve_blast_radius_targets(
                 ent_rows = [r for r in ent_rows if r["is_exact"]]
             return list(dict.fromkeys(str(r["id"]) for r in ent_rows if r["id"]))
 
-    matches = resolve_symbol_or_path_in_db(conn, raw_q if is_abs_unmapped else (clean_path or raw_q))
+    matches = resolve_symbol_or_path_in_db(
+        conn,
+        raw_q if is_abs_unmapped else (clean_path or raw_q),
+        include_internal_flags=True,
+    )
     if not matches:
         return []
     clean_alt = _alternate_qualified_symbol(clean_path)
     has_exact_symbol = any(
         m.get("kind") in _NON_PATH_SYMBOL_KINDS
-        and _is_exact_or_php_suffix_symbol_match(str(m.get("symbol") or ""), clean_path, clean_alt)
+        and _is_exact_or_php_suffix_symbol_match(
+            str(m.get("symbol") or ""), clean_path, clean_alt, is_php=bool(m.get("_is_php"))
+        )
         for m in matches
     )
     if has_exact_symbol:
@@ -270,7 +276,9 @@ def resolve_blast_radius_targets(
             m
             for m in matches
             if m.get("kind") not in _NON_PATH_SYMBOL_KINDS
-            or _is_exact_or_php_suffix_symbol_match(str(m.get("symbol") or ""), clean_path, clean_alt)
+            or _is_exact_or_php_suffix_symbol_match(
+                str(m.get("symbol") or ""), clean_path, clean_alt, is_php=bool(m.get("_is_php"))
+            )
         ]
     has_component = any(m.get("type") == "tech/component" for m in matches)
     if has_component:
@@ -296,6 +304,16 @@ _WALK_CERTAINTY_RANK: dict[str, int] = {
 }
 
 
+def _code_symbols_has_file_path(conn: sqlite3.Connection) -> bool:
+    """Return True when ``code_symbols`` has a ``file_path`` column (False on minimal/legacy schemas)."""
+    try:
+        return any(
+            str(r[1]).lower() == "file_path" for r in conn.execute("PRAGMA table_info(code_symbols);").fetchall()
+        )
+    except sqlite3.Error:
+        return False
+
+
 def _extract_symbol_query_targets(
     conn: sqlite3.Connection,
     raw_queries: Sequence[str],
@@ -308,6 +326,13 @@ def _extract_symbol_query_targets(
     bare_symbols: set[str] = set()
     qualified_specs: list[tuple[str, str, str]] = []
     seen_qual: set[tuple[str, str, str]] = set()
+    has_fp = _code_symbols_has_file_path(conn)
+    php_parent_sql = (
+        "(instr(parent_symbol, '\\') > 0 OR lower(file_path) LIKE '%.php')"
+        if has_fp
+        else "instr(parent_symbol, '\\') > 0"
+    )
+    php_sym_sql = "(instr(symbol, '\\') > 0 OR lower(file_path) LIKE '%.php')" if has_fp else "instr(symbol, '\\') > 0"
     for raw in raw_queries:
         raw_q = (raw or "").strip()
         if not raw_q:
@@ -391,7 +416,7 @@ def _extract_symbol_query_targets(
             if not parent or not leaf:
                 continue
             row = conn.execute(
-                """
+                f"""
                 SELECT 1 FROM code_symbols
                 WHERE is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
@@ -400,7 +425,7 @@ def _extract_symbol_query_targets(
                           (
                               parent_symbol = ?
                               OR (
-                                  instr(parent_symbol, '\\') > 0
+                                  {php_parent_sql}
                                   AND (
                                       parent_symbol = ? COLLATE NOCASE
                                       OR substr(parent_symbol, -(length(?) + 1)) = ? COLLATE NOCASE
@@ -409,12 +434,12 @@ def _extract_symbol_query_targets(
                           )
                           AND (
                               symbol = ?
-                              OR (instr(parent_symbol, '\\') > 0 AND symbol = ? COLLATE NOCASE)
+                              OR ({php_parent_sql} AND symbol = ? COLLATE NOCASE)
                           )
                       )
                       OR symbol = ?
                       OR (
-                          instr(symbol, '\\') > 0
+                          {php_sym_sql}
                           AND (
                               symbol = ? COLLATE NOCASE
                               OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
@@ -432,14 +457,14 @@ def _extract_symbol_query_targets(
                     qualified_specs.append(spec)
         else:
             row = conn.execute(
-                """
+                f"""
                 SELECT 1 FROM code_symbols
                 WHERE is_test = 0
                   AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
                   AND (
                       symbol = ?
                       OR (
-                          instr(symbol, '\\') > 0
+                          {php_sym_sql}
                           AND (
                               symbol = ? COLLATE NOCASE
                               OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
@@ -525,11 +550,20 @@ def _project_symbol_reference_callers(
                 f_str = str(p_file)
                 parent_ref_files.setdefault(p_str, set()).add(f_str)
                 parent_ref_files_ci.setdefault(p_str.lower(), set()).add(f_str)
+        has_fp = _code_symbols_has_file_path(conn)
+        php_parent_sql = (
+            "(instr(parent_symbol, '\\') > 0 OR lower(file_path) LIKE '%.php')"
+            if has_fp
+            else "instr(parent_symbol, '\\') > 0"
+        )
+        php_sym_sql = (
+            "(instr(symbol, '\\') > 0 OR lower(file_path) LIKE '%.php')" if has_fp else "instr(symbol, '\\') > 0"
+        )
         for full_q, parent, leaf in qualified_specs:
             q_seeds = {
                 str(r[0])
                 for r in conn.execute(
-                    """
+                    f"""
                     SELECT DISTINCT entity_id FROM code_symbols
                     WHERE is_test = 0
                       AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
@@ -538,7 +572,7 @@ def _project_symbol_reference_callers(
                               (
                                   parent_symbol = ?
                                   OR (
-                                      instr(parent_symbol, '\\') > 0
+                                      {php_parent_sql}
                                       AND (
                                           parent_symbol = ? COLLATE NOCASE
                                           OR substr(parent_symbol, -(length(?) + 1)) = ? COLLATE NOCASE
@@ -547,12 +581,12 @@ def _project_symbol_reference_callers(
                               )
                               AND (
                                   symbol = ?
-                                  OR (instr(parent_symbol, '\\') > 0 AND symbol = ? COLLATE NOCASE)
+                                  OR ({php_parent_sql} AND symbol = ? COLLATE NOCASE)
                               )
                           )
                           OR symbol = ?
                           OR (
-                              instr(symbol, '\\') > 0
+                              {php_sym_sql}
                               AND (
                                   symbol = ? COLLATE NOCASE
                                   OR substr(symbol, -(length(?) + 1)) = ? COLLATE NOCASE
@@ -879,7 +913,12 @@ _FILE_QUERY_EXTS = frozenset(
 )
 
 
-def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[dict[str, Any]]:
+def resolve_symbol_or_path_in_db(
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    include_internal_flags: bool = False,
+) -> list[dict[str, Any]]:
     """Find entity IDs matching source path or symbol."""
     cursor = conn.cursor()
 
@@ -919,13 +958,13 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
                 SELECT symbol, entity_id, kind, 0 FROM symbol_mappings
                 UNION
                 SELECT symbol, entity_id, kind,
-                       CASE WHEN file_path LIKE '%.php' OR instr(symbol, '\\') > 0 THEN 1 ELSE 0 END
+                       CASE WHEN lower(file_path) LIKE '%.php' OR instr(symbol, '\\') > 0 THEN 1 ELSE 0 END
                 FROM code_symbols WHERE kind NOT IN ('import', 'namespace') AND is_test = 0
                 UNION
                 SELECT parent_symbol || CASE WHEN {_DOUBLE_COLON_QUAL_SQL} THEN '::' ELSE '.' END || symbol,
                        entity_id,
-                       CASE WHEN file_path LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END,
-                       CASE WHEN file_path LIKE '%.php' OR instr(parent_symbol, '\\') > 0 THEN 1 ELSE 0 END
+                       CASE WHEN lower(file_path) LIKE '%.php' OR kind IN ('constant', 'property', 'enum_case') THEN kind ELSE 'method' END,
+                       CASE WHEN lower(file_path) LIKE '%.php' OR instr(parent_symbol, '\\') > 0 THEN 1 ELSE 0 END
                 FROM code_symbols
                 WHERE kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request') AND is_test = 0 AND parent_symbol != ''
             )
@@ -1140,7 +1179,8 @@ def resolve_symbol_or_path_in_db(conn: sqlite3.Connection, query: str) -> list[d
     for item in ordered_candidates:
         if item["entity_id"] not in seen_entities:
             seen_entities.add(item["entity_id"])
-            item.pop("_is_php", None)
+            if not include_internal_flags:
+                item.pop("_is_php", None)
             item.pop("_is_active", None)
             raw_json = item.pop("_data_json", None)
             item["data"] = parse_json_dict(raw_json)

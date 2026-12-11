@@ -133,7 +133,10 @@ def _try_scan_bracket_ident(text: str, idx: int) -> tuple[str, int] | None:
     """Scan a single-line T-SQL ``[ident]`` (supporting ``]]`` escapes); return ``None`` for empty/quoted/nested/multiline."""
     n = len(text)
     j = idx + 1
-    if j < n and text[j] in ("'", '"'):
+    k = j
+    while k < n and text[k] in (" ", "\t"):
+        k += 1
+    if k < n and text[k] in ("'", '"'):
         return None
     buf: list[str] = []
     while j < n:
@@ -702,6 +705,7 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
     paren_depth = 0
     stmt_start = True
     in_privilege_stmt = False
+    priv_saw_clause = False
     n = len(tokens)
     i = 0
 
@@ -720,13 +724,34 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
         if paren_depth == 0 and _is_punct(tok, ";"):
             stmt_start = True
             in_privilege_stmt = False
+            priv_saw_clause = False
+            i += 1
+            continue
+        if (
+            paren_depth == 0
+            and tok.kind == "ident"
+            and tok.text.upper() == "GO"
+            and (i == 0 or tokens[i - 1].line != tok.line)
+            and (i + 1 == n or tokens[i + 1].line != tok.line)
+        ):
+            stmt_start = True
+            in_privilege_stmt = False
+            priv_saw_clause = False
             i += 1
             continue
         if paren_depth == 0 and stmt_start and tok.kind == "ident" and tok.text.upper() in ("GRANT", "REVOKE", "DENY"):
             in_privilege_stmt = True
+            priv_saw_clause = False
             stmt_start = False
             i += 1
             continue
+        if paren_depth == 0 and in_privilege_stmt and tok.kind == "ident":
+            up = tok.text.upper()
+            if up in ("ON", "TO", "FROM"):
+                priv_saw_clause = True
+            elif up == "CREATE" and priv_saw_clause and i > 0 and tokens[i - 1].line != tok.line:
+                in_privilege_stmt = False
+                priv_saw_clause = False
         if paren_depth == 0 and not in_privilege_stmt and tok.kind == "ident" and tok.text.upper() == "CREATE":
             stmt_start = False
             j = i + 1

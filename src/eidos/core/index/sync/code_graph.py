@@ -153,9 +153,10 @@ class _CodeOwnershipResolver:
                     seg_ext = posixpath.splitext(last_seg)[1].lower()
                     if cid and (has_bracket or not seg_ext or seg_ext not in _KNOWN_FILE_EXTS):
                         comp_patterns.append((norm, cid))
-                    comp_sources.setdefault(norm, cid)
-                    declared_tier.setdefault(norm, set()).add(cid)
-                    self._declared_by.setdefault(norm, set()).add(cid)
+                    if seg_ext:
+                        comp_sources.setdefault(norm, cid)
+                        declared_tier.setdefault(norm, set()).add(cid)
+                        self._declared_by.setdefault(norm, set()).add(cid)
 
         raw_owned: list[tuple[str, str, Any]] = [
             (r["symbol"], r["entity_id"], r["status"])
@@ -486,15 +487,23 @@ def _find_import_line(content: str | None, imp: str) -> int:
     if not content or not imp:
         return 1
     clean = imp.lstrip(".")
-    leaf = clean.rsplit("/", 1)[-1].rsplit(".", 1)[-1].rsplit("::", 1)[-1].rstrip("*")
+    base_name = clean.rsplit("/", 1)[-1]
+    stem, ext = posixpath.splitext(base_name)
+    if ext.lower() in _KNOWN_FILE_EXTS and stem:
+        leaf = stem
+    else:
+        leaf = base_name.rsplit(".", 1)[-1].rsplit("::", 1)[-1].rstrip("*")
     for idx, line in enumerate(content.splitlines(), start=1):
         s = line.strip()
-        if not s or s.startswith(("#", "//", "/*", "*")):
+        if not s or s.startswith(("//", "/*", "*")) or (s.startswith("#") and not s[1:].lstrip().startswith("include")):
             continue
         if (clean and clean in s) or (
             leaf
             and leaf in s
-            and any(kw in s for kw in ("import", "from", "using", "use ", "mod ", "require", "#include"))
+            and (
+                any(kw in s for kw in ("import", "from", "using", "use ", "mod ", "require", "#include"))
+                or (s.startswith("#") and s[1:].lstrip().startswith("include"))
+            )
         ):
             return idx
     return 1
@@ -1124,13 +1133,16 @@ def _resolve_php_import_files(
         if len(mapped) == 1:
             targets.update(mapped)
 
-    # 3. Composer PSR-4 / PSR-0 deterministic longest-prefix resolution
+    # 3. Composer PSR-4 / PSR-0 deterministic longest-prefix resolution (with fallback to shorter prefixes)
     matched = [m for m in mappings if clean_ref.startswith(m[0])]
     if matched:
-        longest = len(matched[0][0])
+        psr_targets: set[str] = set()
+        active_len = len(matched[0][0])
         for prefix, base_path, standard, mdir in matched:
-            if len(prefix) != longest:
-                break
+            if len(prefix) != active_len:
+                if psr_targets:
+                    break
+                active_len = len(prefix)
             tail = clean_ref[len(prefix) :] if standard == "psr-4" else clean_ref
             if not tail:
                 continue
@@ -1151,7 +1163,8 @@ def _resolve_php_import_files(
                 nested_roots,
             )
             if cand_rel and (declarations is None or not candidates or cand_rel in candidates):
-                targets.add(cand_rel)
+                psr_targets.add(cand_rel)
+        targets.update(psr_targets)
 
     # 4. Fallback: unambiguous local indexed declaration when no Composer mapping resolved it
     if not targets and declarations is not None and len(candidates) == 1:
@@ -1245,10 +1258,11 @@ def resolve_import_target_file(
             if level - 1 <= len(parts):
                 base = "/".join(parts[: len(parts) - (level - 1)])
                 cand = f"{base}/{rem}".strip("/") if rem else base
-                if f"{cand}.py" in norm_known:
+                if cand and f"{cand}.py" in norm_known:
                     return f"{cand}.py"
-                if f"{cand}/__init__.py" in norm_known:
-                    return f"{cand}/__init__.py"
+                init_cand = f"{cand}/__init__.py" if cand else "__init__.py"
+                if init_cand in norm_known:
+                    return init_cand
             return None
         hit = module_to_file.get(imp)
         if hit is not None or not fallback_parent or "." not in imp:
@@ -1262,7 +1276,14 @@ def resolve_import_target_file(
             norm_imp[:-3] if norm_imp.endswith(".js") else (norm_imp[:-4] if norm_imp.endswith(".jsx") else norm_imp)
         )
         return module_to_file.get(base_imp)
-    hit = module_to_file.get(imp)
+    norm_imp = _normalize_rel_path(imp)
+    if norm_imp in norm_known:
+        return norm_imp
+    if norm_src.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx")):
+        same_dir_imp = _normalize_rel_path(posixpath.normpath(posixpath.join(posixpath.dirname(norm_src), norm_imp)))
+        if same_dir_imp in norm_known:
+            return same_dir_imp
+    hit = module_to_file.get(imp) or module_to_file.get(norm_imp)
     if hit is not None or not fallback_parent or "/" not in imp:
         return hit
     return module_to_file.get(imp.rsplit("/", 1)[0])
@@ -1578,7 +1599,10 @@ def _derive_ast_import_edges(
     ):
         if fp:
             known_files.add(_normalize_rel_path(fp))
-    known_files.update(resolver.declared_files())
+    eff_check_root = repo_root or resolve_repo_root_from_conn(conn)
+    for df in resolver.declared_files():
+        if "[" not in df or (eff_check_root is not None and (eff_check_root / df).is_file()):
+            known_files.add(df)
 
     poly_ctx = build_polyglot_import_context(
         conn,

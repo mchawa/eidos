@@ -838,6 +838,19 @@ def _evaluate_declarative_postcondition(
                     if diagnostics is not None:
                         diagnostics.append(f"frontmatter.{k} missing '{exp_v}' in {actual}")
                     return False
+            elif isinstance(actual, str) and isinstance(exp_v, list) and exp_v:
+                missing_items = [
+                    item
+                    for item in exp_v
+                    if not (
+                        isinstance(item, str)
+                        and ((item in actual or actual == item) if is_prose else actual.strip() == item.strip())
+                    )
+                ]
+                if missing_items:
+                    if diagnostics is not None:
+                        diagnostics.append(f"frontmatter.{k} missing expected list items {missing_items} in {actual!r}")
+                    return False
             elif actual != exp_v:
                 if diagnostics is not None:
                     diagnostics.append(f"frontmatter.{k} expected {exp_v!r}, got {actual!r}")
@@ -887,7 +900,7 @@ def _extract_decision_ids(raw_decisions: Any) -> set[str]:
 
 
 def _extract_expected_decision_ids(mutation: dict[str, Any]) -> set[str]:
-    """Extract expected DEC-* IDs declared under mutation.expect.frontmatter.decisions.id."""
+    """Extract expected DEC-* IDs declared under mutation.expect.frontmatter (including custom)."""
     expect = mutation.get("expect")
     if not isinstance(expect, dict):
         return set()
@@ -895,15 +908,19 @@ def _extract_expected_decision_ids(mutation: dict[str, Any]) -> set[str]:
     if not isinstance(exp_fm, dict):
         return set()
     ids: set[str] = set()
-    raw_dec_ids = exp_fm.get("decisions.id")
-    if isinstance(raw_dec_ids, str) and raw_dec_ids.strip():
-        ids.add(raw_dec_ids.strip())
-    elif isinstance(raw_dec_ids, list):
-        for item in raw_dec_ids:
-            if isinstance(item, str) and item.strip():
-                ids.add(item.strip())
-    raw_decs = exp_fm.get("decisions")
-    ids.update(_extract_decision_ids(raw_decs))
+    mappings: list[dict[str, Any]] = [exp_fm]
+    custom_fm = exp_fm.get("custom")
+    if isinstance(custom_fm, dict):
+        mappings.append(custom_fm)
+    for mapping in mappings:
+        raw_dec_ids = mapping.get("decisions.id")
+        if isinstance(raw_dec_ids, str) and raw_dec_ids.strip():
+            ids.add(raw_dec_ids.strip())
+        elif isinstance(raw_dec_ids, list):
+            for item in raw_dec_ids:
+                if isinstance(item, str) and item.strip():
+                    ids.add(item.strip())
+        ids.update(_extract_decision_ids(mapping.get("decisions")))
     return ids
 
 

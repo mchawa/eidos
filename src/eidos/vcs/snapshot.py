@@ -627,48 +627,47 @@ def _find_delta_apply_commit(
                 if isinstance(h_fm, dict) and h_fm.get("id"):
                     expected_id = str(h_fm["id"]).strip().upper()
 
-    def _parse_log_entries(stdout_text: str) -> list[tuple[str, str]]:
+    def _parse_log_entries(stdout_text: str) -> tuple[list[tuple[str, str]], list[str]]:
         parsed: list[tuple[str, str]] = []
+        extra_paths: list[str] = []
         cur_sha = ""
         for line in stdout_text.splitlines():
             s = line.strip()
             if not s:
                 continue
             if s.startswith("COMMIT:"):
-                cur_sha = s[len("COMMIT:") :].strip()
+                cur_sha = s[7:].strip()
             elif cur_sha and cur_sha in commit_order:
-                parsed.append((cur_sha, s))
-        return parsed
+                parts = [p.strip() for p in s.split("\t") if p.strip()]
+                if len(parts) >= 3 and parts[0][:1] in ("R", "C"):
+                    parsed.append((cur_sha, parts[2]))
+                    extra_paths.extend((parts[1], parts[2]))
+                else:
+                    p_hit = parts[-1] if len(parts) >= 2 else s
+                    parsed.append((cur_sha, p_hit))
+                    extra_paths.append(p_hit)
+        return parsed, extra_paths
 
     entries_by_key: dict[tuple[str, str], None] = {}
     candidate_paths: list[str] = [git_rel_path]
-    # 1. `--follow` discovers rename paths (e.g., archive/); `--full-history -m` walks full DAG & merge edits.
-    for extra_flags, paths in ((["--follow"], [git_rel_path]), (["--full-history", "-m"], candidate_paths)):
+    # 1. `--follow -m --name-status` discovers rename source paths even across merges; `--full-history -m` walks full DAG.
+    log_base = ["git", "-c", "core.quotePath=false", "log"]
+    log_tail = ["--format=COMMIT:%H", "--end-of-options", f"{base_ref}..{head_sha}", "--"]
+    for extra_flags, paths in (
+        (["--follow", "-m", "--name-status"], [git_rel_path]),
+        (["--full-history", "-m", "--name-status"], candidate_paths),
+    ):
         with contextlib.suppress(OSError):
             res = subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "core.quotePath=false",
-                    "log",
-                    *extra_flags,
-                    "--name-only",
-                    "--format=COMMIT:%H",
-                    "--end-of-options",
-                    f"{base_ref}..{head_sha}",
-                    "--",
-                    *paths,
-                ],
-                cwd=git_root,
-                capture_output=True,
-                text=True,
-                check=False,
+                [*log_base, *extra_flags, *log_tail, *paths], cwd=git_root, capture_output=True, text=True, check=False
             )
             if res.returncode == 0:
-                for sha, path_at_sha in _parse_log_entries(res.stdout):
+                parsed_rows, discovered = _parse_log_entries(res.stdout)
+                for sha, path_at_sha in parsed_rows:
                     entries_by_key[(sha, path_at_sha)] = None
-                    if path_at_sha not in candidate_paths:
-                        candidate_paths.append(path_at_sha)
+                for disc_p in discovered:
+                    if disc_p not in candidate_paths:
+                        candidate_paths.append(disc_p)
 
     entries = sorted(entries_by_key.keys(), key=lambda item: commit_order[item[0]])
     for sha, path_at_sha in entries:
@@ -759,9 +758,11 @@ def _canonicalize_delta_target(
     if extra_canon and t_up in extra_canon:
         return extra_canon[t_up]
     raw_posix = t.replace("\\", "/")
-    if raw_posix.startswith(("./", "../")) or "/../" in raw_posix or "/./" in raw_posix:
+    if raw_posix.startswith(("./", "../")):
         base_dir = posixpath.dirname(delta_rel.replace("\\", "/")) if delta_rel else f"{pref_low_v}/deltas"
         norm_t = normalize_rel_path(posixpath.normpath(posixpath.join(base_dir, raw_posix))).lower()
+    elif "/../" in raw_posix or "/./" in raw_posix or raw_posix.endswith(("/..", "/.")):
+        norm_t = normalize_rel_path(posixpath.normpath(raw_posix)).lower()
     else:
         norm_t = normalize_rel_path(raw_posix).lower()
     for cand in (
@@ -808,6 +809,10 @@ def _verify_delta_at_apply_commit(
         return unres, None, None
     snap_root_ac = Path(snap_obj.name)
     snap_eidos_ac = snap_root_ac / ctx.eidos_rel_prefix
+    rel_in_repo = path_at_sha
+    if ctx.git_sub_prefix and rel_in_repo.startswith(f"{ctx.git_sub_prefix}/"):
+        rel_in_repo = rel_in_repo[len(ctx.git_sub_prefix) + 1 :]
+    eff_delta_rel = rel_in_repo or df_rel
     snap_canon: dict[str, str] | None = None
     snap_child: dict[str, str] | None = None
     if len(superseded_indices) < len(unres):
@@ -818,14 +823,11 @@ def _verify_delta_at_apply_commit(
         snap_canon, snap_child = snap_alias_cache[apply_sha]
         for m_idx, fm_item, _reason in unres:
             if m_idx not in superseded_indices and target_superseded_fn(
-                str(fm_item.target), df_rel, apply_sha, snap_canon, snap_child
+                str(fm_item.target), eff_delta_rel, apply_sha, snap_canon, snap_child
             ):
                 superseded_indices.add(m_idx)
     if not superseded_indices:
         return unres, snap_canon, snap_child
-    rel_in_repo = path_at_sha
-    if ctx.git_sub_prefix and rel_in_repo.startswith(f"{ctx.git_sub_prefix}/"):
-        rel_in_repo = rel_in_repo[len(ctx.git_sub_prefix) + 1 :]
     snap_delta_path = snap_root_ac / rel_in_repo
     lookup_ac = str(snap_delta_path) if snap_delta_path.is_file() else delta_id_str
     _ok_ac, _msg_ac, rep_ac = verify_fn(
