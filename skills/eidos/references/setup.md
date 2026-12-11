@@ -49,6 +49,7 @@ eidos init --title "My System" --no-agents-md
 ```
 
 * **Monorepos with multiple `eidos/` directories**: Run `eidos init packages/api --title "API Service"` per sub-project; `eidos init` automatically projects and refreshes the single root `AGENTS.md` block at the enclosing Git root with all discovered sub-projects (and bridges root `CLAUDE.md` with `@AGENTS.md` when `CLAUDE.md` or `.claude/` exists).
+* **Restoring `AGENTS.md`**: If the managed root `AGENTS.md` block is missing or wiped, run `eidos init --force` to restore it without touching user content outside Eidos's markers.
 * **CI workflows**: Do not scaffold or modify CI pipeline files unless the user explicitly asks (see `eidos init --help`).
 
 ---
@@ -104,12 +105,12 @@ eidos index semantic status --json
 
 ## 6. Verify Setup & Next Step
 
-Run the health check suite until `eidos doctor --json` reports `"healthy": true` (including bidirectional CLI-to-skill version skew checks):
+Rebuild the index and run `eidos doctor --json` (which validates living specs, `AGENTS.md`, and bidirectional CLI/skill skew in one pass) until it reports `"healthy": true`; run `eidos drift --uncommitted --json` when checking edits. Note skill-skew exit semantics: `outdated`, `cli_too_old`, and `invalid` block (`exit 1`), while `up_to_date`, `newer`, and `not_installed` are non-blocking (`exit 0`).
 
 ```bash
-eidos doctor --json
 eidos index sync --force
-eidos validate eidos --json
+eidos doctor --json
+# When verifying uncommitted spec/code edits:
 eidos drift --uncommitted --json
 ```
 

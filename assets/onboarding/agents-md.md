@@ -1,12 +1,12 @@
 ## Eidos Living Specifications
 
-This repository is governed by Eidos living specifications in `eidos/` (or `<subproject>/eidos/` in monorepos): C4 architecture, domains, capabilities, personas, policies, design systems/clients, and test-bound invariants.
+This repo is governed by Eidos living specs in `eidos/` (or `<subproject>/eidos/` in monorepos): C4 architecture, domains, capabilities, personas, policies, design systems, and test-bound invariants.
 
-- **Monorepos with multiple `eidos/` directories**: always scope commands to the target sub-project via `-p <subproject>/eidos` (or run inside `<subproject>`); never rely on root queries for sub-project code.{{subprojects_note}}
-- Living specs are the single source of truth. Never write ADRs: record decisions in the owning spec's `decisions:` block and change architecture through SpecDeltas (`eidos/deltas/`).
-- Before editing a file, run `eidos context -f <file> --json` for its owning component, domain (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), policies (`POL-*`), design (`DS-*`, `CLT-*`), invariants (`INV-*`), decisions (`DEC-*`), and contracts (`CTR-*`)—co-evolve every affected layer (trust its output without re-reading `.adoc` files).
-- Prefer `eidos index find-symbol`, `eidos index find-references`, `eidos index search`, `eidos index blast-radius`, and `eidos index affected-tests` over raw grep; pass returned `location.file` and `line_start`..`line_end` to `read_file`.
+- **Monorepos with multiple `eidos/` directories**: scope commands via `-p <subproject>/eidos` (or run inside `<subproject>`); never rely on root queries for sub-project code.{{subprojects_note}}
+- Living specs are the single source of truth. Never write ADRs: record decisions in the owning spec's `decisions:` block and change architecture via SpecDeltas (`eidos/deltas/`).
+- Once per task or subsystem, batch `eidos context -f a,b --json` (or `-c <ID>`) for owning components, `DOM-*`, `CAP-*`, `PER-*`, `POL-*`, `DS-*`/`CLT-*`, `INV-*`, `DEC-*`, and `CTR-*`; co-evolve affected layers (trust summaries for unchanged specs; read `.adoc` files directly when editing specs or needing full `DEC-*`/`INV-*` text).
+- Use `eidos index` where grep is weak: cold-start orientation (`repo-map`), overloaded symbols/callers (`find-symbol`, `find-references` -> `read_file` line ranges), cross-layer impact (`blast-radius`), spec search (`index search`), and fast inner-loop tests in large suites (`affected-tests`). Use `rg` / `git grep` freely for literal strings, paths, flags, configs, docs, AsciiDoc prose, and uncommitted edits.
 - Bind every invariant to a test (`test_binding: path::func`) mentioning its `INV-*` ID.
-- Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (probing false positives, sibling callers, and edge cases; fix every finding), and save/update shared team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for any user correction or non-obvious gotcha/bug root cause (note `MEM-*` in your reply; never personal prefs).
+- Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (fix every finding), and save/update team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for corrections or non-obvious gotchas/root causes (note `MEM-*`; never personal prefs).
 
-Load the `eidos` skill (with on-demand `references/` guides for setup, specs, SpecDeltas/reviews, ops/portal, and team memory) for detailed workflows.
+Load the `eidos` skill (`references/` guides for setup, specs, SpecDeltas/reviews, ops/portal, and memory) for detailed workflows.
