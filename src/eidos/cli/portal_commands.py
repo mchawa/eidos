@@ -14,10 +14,10 @@ from eidos.cli._shared import (
     load_cli_repo_config_with_sources,
     reject_symlinked_cli_eidos_dir,
     resolve_cli_eidos_dir,
-    resolve_cli_repo_root,
     resolve_param_from_config,
 )
-from eidos.core.workspace.project import _has_symlink_loop, _safe_resolve_or_none
+from eidos.core.spec.references import _find_enclosing_git_root
+from eidos.core.workspace.project import _SPEC_SUBDIRS, _has_symlink_loop, _safe_resolve_or_none
 from eidos.portal.builder import build_static_portal
 from eidos.portal.generator import _resolve_portal_roots
 from eidos.portal.server import run_portal_server
@@ -34,32 +34,74 @@ def _validate_portal_target(target: Path) -> None:
         fail_cli(f"Specifications path '{target}' is not a directory.")
 
 
+def _is_portal_spec_root(cand: Path) -> bool:
+    """Return True when ``cand`` is a true Eidos spec root (matching ``resolve_spec_and_repo_roots``)."""
+    if cand.name == ".spec":
+        return True
+    if cand.name == "eidos":
+        return has_eidos_markers(cand)
+    if (cand / "system.adoc").is_file() and cand.parent.name != "systems":
+        return True
+    arch = cand / "architecture"
+    if arch.is_dir() and (
+        any((arch / sub).is_dir() for sub in ("containers", "components", "contracts"))
+        or any(arch.glob("*.adoc"))
+        or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS - {"architecture"})
+    ):
+        return True
+    return bool(cand.name in ("specs", "spec") and any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS))
+
+
 def _resolve_safe_portal_roots(target: Path) -> tuple[Path, Path, Path, Path]:
     """Validate ``target`` and any discovered ancestor ``eidos/`` directory before dereferencing portal roots."""
     _validate_portal_target(target)
     anchored = target if target.is_absolute() else (Path.cwd() / target)
     anchored_res = _safe_resolve_or_none(anchored)
-    discovered_eidos: Path | None = anchored if has_eidos_markers(anchored) else None
-    if discovered_eidos is None:
-        raw_repo = resolve_cli_repo_root(anchored)
-        raw_repo_res = _safe_resolve_or_none(raw_repo)
-        stop_repo_res = raw_repo_res if raw_repo_res != anchored_res else None
-        for cand_parent in (anchored, *anchored.parents):
-            if cand_parent != anchored and has_eidos_markers(cand_parent):
-                reject_symlinked_cli_eidos_dir(cand_parent)
-                discovered_eidos = cand_parent
+    enclosing_git = _find_enclosing_git_root(anchored)
+
+    if not _is_portal_spec_root(anchored):
+        for depth, cand_parent in enumerate((anchored, *anchored.parents)):
+            if depth > 8:
                 break
-            cand_eidos = cand_parent / "eidos"
-            if cand_eidos.is_symlink() or _has_symlink_loop(cand_eidos):
-                reject_symlinked_cli_eidos_dir(cand_eidos)
-            if has_eidos_markers(cand_eidos):
-                discovered_eidos = cand_eidos
+            if cand_parent != anchored:
+                rel_first = anchored.relative_to(cand_parent).parts[0]
+                if rel_first in _SPEC_SUBDIRS and _is_portal_spec_root(cand_parent):
+                    reject_symlinked_cli_eidos_dir(cand_parent)
+                    break
+                if (
+                    "eidos" not in anchored.name.lower()
+                    and "spec" not in anchored.name.lower()
+                    and rel_first not in _SPEC_SUBDIRS
+                    and (
+                        enclosing_git is not None
+                        or (cand_parent / ".git").exists()
+                        or rel_first in ("src", "lib", "app", "tests", "test", "pkg", "cmd", "internal")
+                    )
+                ):
+                    cand_eidos = cand_parent / "eidos"
+                    if cand_eidos.is_symlink() or _has_symlink_loop(cand_eidos):
+                        reject_symlinked_cli_eidos_dir(cand_eidos)
+                    if has_eidos_markers(cand_eidos):
+                        break
+            if (cand_parent / ".git").exists() or (enclosing_git is not None and cand_parent == enclosing_git):
                 break
-            cand_res = _safe_resolve_or_none(cand_parent)
-            if (stop_repo_res is not None and cand_res == stop_repo_res) or (cand_parent / ".git").exists():
-                break
+
     spec_root, repo_root = _resolve_portal_roots(target)
-    raw_spec, config_repo_root, _, _ = _resolve_cli_config_roots(discovered_eidos or target)
+
+    # Align unresolved raw_spec with the exact spec_root selected by _resolve_portal_roots.
+    raw_spec_cand: Path | None = None
+    if anchored_res == spec_root:
+        raw_spec_cand = anchored
+    else:
+        for anc in anchored.parents:
+            for cand_root in (anc, anc / "eidos"):
+                if _safe_resolve_or_none(cand_root) == spec_root:
+                    reject_symlinked_cli_eidos_dir(cand_root)
+                    raw_spec_cand = cand_root
+                    break
+            if raw_spec_cand is not None or (anc / ".git").exists():
+                break
+    raw_spec, config_repo_root, _, _ = _resolve_cli_config_roots(raw_spec_cand or spec_root)
     return spec_root, repo_root, raw_spec, config_repo_root
 
 
@@ -128,7 +170,7 @@ def build_site_cmd(
 ):
     """Export the Eidos Living Web Portal as a self-contained static web site."""
     target = resolve_cli_eidos_dir(target_path)
-    spec_root, repo_root, raw_spec, config_repo_root = _resolve_safe_portal_roots(target)
+    _spec_root, repo_root, raw_spec, config_repo_root = _resolve_safe_portal_roots(target)
     repo_cfg, _cfg_path, cfg_sources = load_cli_repo_config_with_sources(raw_spec, repo_root=config_repo_root)
     default_out = (
         (repo_root / repo_cfg.portal.build.out_dir) if cfg_sources.get("portal.build.out_dir") == "file" else out_dir
@@ -137,7 +179,7 @@ def build_site_cmd(
     eff_single_file = bool(resolve_param_from_config("single_file", single_file, repo_cfg.portal.build.single_file))
 
     try:
-        generated_dir = build_static_portal(eidos_dir=spec_root, output_dir=eff_out_dir, single_file=eff_single_file)
+        generated_dir = build_static_portal(eidos_dir=raw_spec, output_dir=eff_out_dir, single_file=eff_single_file)
     except (ValueError, OSError) as exc:
         fail_cli(str(exc))
     console.print(

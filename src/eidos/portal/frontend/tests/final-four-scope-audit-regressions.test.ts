@@ -16,6 +16,7 @@ import {
   looksLikeRawEntityId,
 } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
+import { SPEC_NAV_EVENT } from "@/lib/specNav";
 import type { PortalData } from "@/types";
 
 let mountedContainer: HTMLDivElement | null = null;
@@ -484,16 +485,27 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     });
     expect(copyBtn.textContent).toBe(initialLabel);
 
-    // D-8: Clipboard rejection must be caught without unhandled rejection and timer still resets cleanly
+    // D-8: Clipboard rejection must NOT falsely show "Copied" and must not cause unhandled rejection
     writeText.mockRejectedValueOnce(new Error("Clipboard blocked"));
     await React.act(async () => {
       copyBtn.click();
       await Promise.resolve();
-    });
-    await React.act(async () => {
-      vi.advanceTimersByTime(2000);
+      await Promise.resolve();
     });
     expect(copyBtn.textContent).toBe(initialLabel);
+    expect(copyBtn.classList.contains("is-copied")).toBe(false);
+
+    // D-8 (RD-6): Missing navigator.clipboard must NOT falsely show "Copied"
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    await React.act(async () => {
+      copyBtn.click();
+      await Promise.resolve();
+    });
+    expect(copyBtn.textContent).toBe(initialLabel);
+    expect(copyBtn.classList.contains("is-copied")).toBe(false);
 
     // D-9: Clicking `#spec-overview` inside docTwo must scroll docTwo's heading, NOT docOne's
     const headingOne = docOne.querySelector<HTMLElement>("#spec-overview")!;
@@ -738,5 +750,186 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     await rerenderElement(React.createElement(ExplorationsView, { data: dataV2 }));
     expect(document.body.textContent).toContain("Updated Exploration Title");
     expect(document.body.textContent).toContain("Live-reloaded exploration body.");
+  });
+
+  test("RD-1: App recovers from initial /api/data HTTP 500 even when SSE emits initial status frame first", async () => {
+    vi.useFakeTimers();
+    const portalData = buildGenericPortalData();
+    let dataCallCount = 0;
+
+    class MockEventSource {
+      private listeners: Record<string, Array<(ev: MessageEvent) => void>> = {};
+      constructor(_url: string) {
+        queueMicrotask(() => {
+          const payload = JSON.stringify({
+            version: { count: 4, max_mtime_ns: 1000, total_size: 400 },
+          });
+          (this.listeners["status"] || []).forEach((fn) => fn(new MessageEvent("status", { data: payload })));
+        });
+      }
+      addEventListener(type: string, cb: (ev: MessageEvent) => void) {
+        this.listeners[type] = this.listeners[type] || [];
+        this.listeners[type].push(cb);
+      }
+      close() {}
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/data")) {
+        dataCallCount += 1;
+        if (dataCallCount === 1) {
+          // Delay rejection slightly so SSE status frame arrives first (Race A)
+          await Promise.resolve();
+          await Promise.resolve();
+          return new Response(JSON.stringify({ error: "boot error" }), { status: 500 });
+        }
+        return new Response(JSON.stringify(portalData), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("EventSource", MockEventSource);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const container = await mountElement(React.createElement(App));
+    await React.act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dataCallCount).toBe(1);
+    expect(container.textContent).not.toContain("Acme Ledger Suite");
+
+    // Retry timer must recover /api/data without requiring any workspace file change
+    await React.act(async () => {
+      await vi.advanceTimersByTimeAsync(2200);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dataCallCount).toBe(2);
+    expect(container.textContent).toContain("Acme Ledger Suite");
+  });
+
+  test("RD-2, RD-3 & RD-4: sanitizeMermaidCode closes Gantt/callback/entity/split bypasses while preserving spaced edges", () => {
+    const js = "jav" + "ascript";
+    // RD-2: Gantt href + call, callback-without-call, control chars & entity-obfuscated schemes
+    const gantt = `gantt\n  title Release\n  a1 :a1, 2024-01-01, 1d\n  click a1 href "https://example.com" call evilCallback()`;
+    expect(sanitizeMermaidCode(gantt)).not.toContain("evilCallback");
+
+    const noCallKw = `graph TD\n  A[Start]\n  click A evilCallback\n  click A evilCallback2 "tip"`;
+    const cleanedNoCall = sanitizeMermaidCode(noCallKw);
+    expect(cleanedNoCall).not.toContain("evilCallback");
+    expect(cleanedNoCall).not.toContain("evilCallback2");
+
+    const obfuscated = [
+      "graph TD",
+      "  A[Start]",
+      `  click A "${"jav"}\t${"ascript"}:alert(1)"`,
+      `  click A "${"java"}#115;${"cr" + "ipt"}:alert(1)"`,
+      `  click A "${js}#58;alert(1)"`,
+      `  click A "${"java"}&#x73;${"cr" + "ipt"}:alert(1)"`,
+      `  click A "${js}&colon;alert(1)"`,
+    ].join("\n");
+    expect(sanitizeMermaidCode(obfuscated)).not.toContain("alert(1)");
+
+    // Safe click link with tooltip mentioning "Call" stays intact
+    const safeClick = 'graph TD\n  A[Start]\n  click A "https://example.com" "Call support"';
+    expect(sanitizeMermaidCode(safeClick)).toContain('click A "https://example.com" "Call support"');
+
+    // RD-3: `&a;` node ID must NOT suppress semicolon statement splitting
+    const entitySplit = `graph TD\n  A[Start] --> B&a; click A "${js}:alert(1)"`;
+    const cleanedSplit = sanitizeMermaidCode(entitySplit);
+    expect(cleanedSplit).toContain("A[Start] --> B&a");
+    expect(cleanedSplit).not.toContain("alert(1)");
+
+    // RD-4: Benign spaced sequenceDiagram and erDiagram edges involving `click` survive
+    const spacedSeq = "sequenceDiagram\n  participant click\n  participant call\n  click ->> call: ping\n  click ->> API: data: response";
+    const cleanedSeq = sanitizeMermaidCode(spacedSeq);
+    expect(cleanedSeq).toContain("click ->> call: ping");
+    expect(cleanedSeq).toContain("click ->> API: data: response");
+
+    const spacedEr = "erDiagram\n  click ||--o{ call : triggers";
+    expect(sanitizeMermaidCode(spacedEr)).toContain("click ||--o{ call : triggers");
+  });
+
+  test("RD-5: ArchitectureView closes container inspector cleanly if container is removed on live reload", async () => {
+    const dataV1 = buildGenericPortalData();
+    const container = await mountElement(React.createElement(ArchitectureView, { data: dataV1 }));
+
+    const detailsBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Details" && b.getAttribute("title")?.includes("Billing Service"),
+    );
+    expect(detailsBtn).toBeDefined();
+    await React.act(async () => {
+      detailsBtn!.click();
+    });
+    expect(document.querySelector("#c4InspectorDrawer")).not.toBeNull();
+
+    // Remove CNT-BILLING on live reload -> drawer must close (no empty zombie modal)
+    const dataV2 = buildGenericPortalData({ components: [] });
+    await rerenderElement(React.createElement(ArchitectureView, { data: dataV2 }));
+    expect(document.querySelector("#c4InspectorDrawer")).toBeNull();
+  });
+
+  test("RD-7: App routes lowercase inline entity xrefs (inv-*/dec-*) via SPEC_NAV_EVENT", async () => {
+    window.__EIDOS_DATA__ = buildGenericPortalData();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await mountElement(React.createElement(App));
+
+    await React.act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(SPEC_NAV_EVENT, {
+          detail: { target: "dec-demo-1" },
+        }),
+      );
+    });
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("dec-demo-1"));
+    expect(window.location.hash.toUpperCase()).toContain("DEC-DEMO-1");
+  });
+
+  test("RD-8: DeltasView and ExplorationsView do not re-open closed sheets on live reload or hijack after delete", async () => {
+    // DeltasView: close sheet opened by initialDeltaId, then live reload must NOT re-open it
+    const dataV1 = buildGenericPortalData();
+    await mountElement(React.createElement(DeltasView, { data: dataV1, initialDeltaId: "dlt-2026-001" }));
+    expect(document.body.textContent).toContain("Initial delta body.");
+
+    const closeBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label")?.toLowerCase().includes("close") || b.textContent?.trim() === "Close",
+    );
+    expect(closeBtn).toBeDefined();
+    await React.act(async () => {
+      closeBtn!.click();
+    });
+    expect(document.body.textContent).not.toContain("Initial delta body.");
+
+    const dataV2 = buildGenericPortalData({
+      deltas: { ...dataV1.deltas, planned: [{ ...dataV1.deltas.planned[0] }] },
+    });
+    await rerenderElement(React.createElement(DeltasView, { data: dataV2, initialDeltaId: "dlt-2026-001" }));
+    expect(document.body.textContent).not.toContain("Initial delta body.");
+
+    // ExplorationsView: open sheet, remove item on live reload, restore item -> must NOT pop back open
+    await rerenderElement(React.createElement(ExplorationsView, { data: dataV1, initialSelectedId: "exp-2026-001" }));
+    expect(document.body.textContent).toContain("Initial exploration body.");
+
+    await rerenderElement(
+      React.createElement(ExplorationsView, {
+        data: buildGenericPortalData({ explorations: [] }),
+        initialSelectedId: "exp-2026-001",
+      }),
+    );
+    expect(document.body.textContent).not.toContain("Initial exploration body.");
+
+    await rerenderElement(
+      React.createElement(ExplorationsView, {
+        data: buildGenericPortalData(),
+        initialSelectedId: "exp-2026-001",
+      }),
+    );
+    expect(document.body.textContent).not.toContain("Initial exploration body.");
   });
 });

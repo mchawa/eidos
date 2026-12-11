@@ -83,13 +83,32 @@ def _resolve_design_entity_ref(
     )
     # Prefer the existing parent spec's actual directory slug when it already exists on disk
     if parent_bucket and eidos_dir is not None:
-        search_root = eidos_dir / "design" / parent_bucket
-        if search_root.is_dir():
+        design_dir = eidos_dir / "design"
+        search_root = design_dir / parent_bucket
+        eidos_resolved = _safe_resolve_or_none(eidos_dir)
+        search_root_res = (
+            _safe_resolve_or_none(search_root)
+            if (
+                eidos_resolved is not None
+                and not design_dir.is_symlink()
+                and not search_root.is_symlink()
+                and search_root.is_dir()
+            )
+            else None
+        )
+        if (
+            eidos_resolved is not None
+            and search_root_res is not None
+            and search_root_res.is_relative_to(eidos_resolved)
+        ):
             from eidos.core.spec.parser import parse_spec_file
 
             folder_fallback: tuple[str, str] | None = None
             for cand_file in sorted(search_root.glob(f"*/{default_filename}")):
                 if not cand_file.is_file() or cand_file.is_symlink() or cand_file.parent.is_symlink():
+                    continue
+                cand_res = _safe_resolve_or_none(cand_file)
+                if cand_res is None or not cand_res.is_relative_to(eidos_resolved):
                     continue
                 try:
                     parsed_doc = parse_spec_file(cand_file)
@@ -204,6 +223,7 @@ def build_design_spec(
         dest_dir_res = validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
         if dest_dir_res == eidos_resolved:
             raise ValueError(f"Destination directory '{dest_dir}' escapes '{eidos_dir}'.")
+        validate_contained_path(dest_file, root=dest_dir, error_cls=ValueError)
 
         # Ensure baseline W3C tokens.json exists in dest_dir only when write_tokens is enabled and dest_file does not exist
         if write_tokens and not dest_file.exists():

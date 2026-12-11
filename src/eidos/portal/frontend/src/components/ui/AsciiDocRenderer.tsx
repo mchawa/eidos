@@ -81,29 +81,37 @@ function copyCodeFrom(button: HTMLElement) {
     .split("\n")
     .map((line) => line.trimEnd())
     .join("\n");
+  const markCopied = () => {
+    if (!button.dataset.copyLabel) {
+      button.dataset.copyLabel = button.textContent?.trim() || "Copy";
+    }
+    const existingTimer = copyResetTimers.get(button);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+    }
+    button.textContent = "Copied";
+    button.classList.add("is-copied");
+    const timer = setTimeout(() => {
+      button.textContent = button.dataset.copyLabel || "Copy";
+      button.classList.remove("is-copied");
+      copyResetTimers.delete(button);
+    }, 2000);
+    copyResetTimers.set(button, timer);
+  };
   try {
     const writeResult = navigator.clipboard?.writeText(text);
-    if (writeResult && typeof writeResult.catch === "function") {
-      writeResult.catch(() => undefined);
+    if (!writeResult || typeof writeResult.then !== "function") {
+      return;
     }
+    writeResult.then(
+      () => {
+        markCopied();
+      },
+      () => undefined
+    );
   } catch {
     // Ignore clipboard write denial in restricted or non-HTTPS contexts
   }
-  if (!button.dataset.copyLabel) {
-    button.dataset.copyLabel = button.textContent?.trim() || "Copy";
-  }
-  const existingTimer = copyResetTimers.get(button);
-  if (existingTimer !== undefined) {
-    clearTimeout(existingTimer);
-  }
-  button.textContent = "Copied";
-  button.classList.add("is-copied");
-  const timer = setTimeout(() => {
-    button.textContent = button.dataset.copyLabel || "Copy";
-    button.classList.remove("is-copied");
-    copyResetTimers.delete(button);
-  }, 2000);
-  copyResetTimers.set(button, timer);
 }
 
 export function AsciiDocRenderer({

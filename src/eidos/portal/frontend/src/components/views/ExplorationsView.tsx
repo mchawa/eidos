@@ -90,17 +90,32 @@ export function ExplorationsView({
     setSelectedExpId(exp ? exp.id : null);
   }, []);
 
+  const lastConsumedKeyRef = React.useRef<string>("");
+
   React.useEffect(() => {
-    if (initialSelectedId && rawExplorations.length > 0) {
-      const targetUpper = initialSelectedId.toUpperCase();
-      const match =
-        rawExplorations.find((e) => e.id === initialSelectedId) ??
-        rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper);
-      if (match) {
-        setSelectedExpId(match.id);
-      }
+    if (!initialSelectedId) {
+      lastConsumedKeyRef.current = "";
+      return;
+    }
+    if (rawExplorations.length === 0) return;
+    const reqKey = `${initialSelectedId.toUpperCase()}@${initialSelectedNonce ?? 0}`;
+    if (lastConsumedKeyRef.current === reqKey) return;
+    const targetUpper = initialSelectedId.toUpperCase();
+    const match =
+      rawExplorations.find((e) => e.id === initialSelectedId) ??
+      rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper);
+    if (match) {
+      lastConsumedKeyRef.current = reqKey;
+      setSelectedExpId(match.id);
     }
   }, [initialSelectedId, initialSelectedNonce, rawExplorations]);
+
+  React.useEffect(() => {
+    if (selectedExpId && !selectedExp) {
+      setSelectedExpId(null);
+      onClearSelected?.();
+    }
+  }, [selectedExpId, selectedExp, onClearSelected]);
 
   // Filtered explorations
   const filteredExplorations = React.useMemo(() => {

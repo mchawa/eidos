@@ -174,27 +174,43 @@ export function DeltasView({
     requestSpecNavigation(entityId, sourcePath ? { sourcePath } : undefined);
   };
 
+  const lastConsumedKeyRef = React.useRef<string>("");
+
   React.useEffect(() => {
-    if (initialDeltaId && data.deltas) {
-      const targetUpper = initialDeltaId.toUpperCase();
-      let ciMatch: SpecDelta | null = null;
-      for (const list of Object.values(data.deltas)) {
-        if (Array.isArray(list)) {
-          const exact = list.find((d) => d.id === initialDeltaId);
-          if (exact) {
-            setSelectedDeltaId(exact.id);
-            return;
-          }
-          if (!ciMatch) {
-            ciMatch = list.find((d) => Boolean(d.id) && d.id.toUpperCase() === targetUpper) || null;
-          }
+    if (!initialDeltaId) {
+      lastConsumedKeyRef.current = "";
+      return;
+    }
+    if (!data.deltas) return;
+    const reqKey = `${initialDeltaId.toUpperCase()}@${initialDeltaNonce ?? 0}`;
+    if (lastConsumedKeyRef.current === reqKey) return;
+    const targetUpper = initialDeltaId.toUpperCase();
+    let ciMatch: SpecDelta | null = null;
+    for (const list of Object.values(data.deltas)) {
+      if (Array.isArray(list)) {
+        const exact = list.find((d) => d.id === initialDeltaId);
+        if (exact) {
+          lastConsumedKeyRef.current = reqKey;
+          setSelectedDeltaId(exact.id);
+          return;
+        }
+        if (!ciMatch) {
+          ciMatch = list.find((d) => Boolean(d.id) && d.id.toUpperCase() === targetUpper) || null;
         }
       }
-      if (ciMatch) {
-        setSelectedDeltaId(ciMatch.id);
-      }
+    }
+    if (ciMatch) {
+      lastConsumedKeyRef.current = reqKey;
+      setSelectedDeltaId(ciMatch.id);
     }
   }, [initialDeltaId, initialDeltaNonce, data.deltas]);
+
+  React.useEffect(() => {
+    if (selectedDeltaId && !selectedDelta) {
+      setSelectedDeltaId(null);
+      onClearSelectedDelta?.();
+    }
+  }, [selectedDeltaId, selectedDelta, onClearSelectedDelta]);
 
   const columns: ColumnConfig[] = React.useMemo(() => {
     const cols = [...STANDARD_COLUMNS];

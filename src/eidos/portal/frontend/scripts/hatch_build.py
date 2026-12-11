@@ -37,7 +37,7 @@ class PortalAssetsBuildHook(BuildHookInterface):
         bundle_gz = assets_dir / "bundle.html.gz"
         favicon_svg = assets_dir / "favicon.svg"
 
-        def _sync_assets() -> None:
+        def _sync_assets(favicon_src: Path) -> None:
             subprocess.run(
                 [
                     sys.executable,
@@ -45,7 +45,7 @@ class PortalAssetsBuildHook(BuildHookInterface):
                     "--dist",
                     str(dist_index),
                     "--favicon",
-                    str(src_favicon),
+                    str(favicon_src),
                     "--assets-dir",
                     str(assets_dir),
                 ],
@@ -53,8 +53,10 @@ class PortalAssetsBuildHook(BuildHookInterface):
                 check=True,
             )
 
+        effective_favicon = src_favicon if src_favicon.is_file() else (favicon_svg if favicon_svg.is_file() else None)
         should_sync_from_dist = (
             dist_index.is_file()
+            and effective_favicon is not None
             and build_script.is_file()
             and (
                 not bundle_gz.is_file()
@@ -62,8 +64,8 @@ class PortalAssetsBuildHook(BuildHookInterface):
                 or dist_index.stat().st_mtime >= bundle_gz.stat().st_mtime
             )
         )
-        if should_sync_from_dist:
-            _sync_assets()
+        if should_sync_from_dist and effective_favicon is not None:
+            _sync_assets(effective_favicon)
         elif not bundle_gz.is_file() or not favicon_svg.is_file():
             pnpm_bin = shutil.which("pnpm")
             if pnpm_bin:
@@ -72,8 +74,11 @@ class PortalAssetsBuildHook(BuildHookInterface):
                     cwd=str(frontend_dir),
                     check=True,
                 )
-                if dist_index.is_file() and build_script.is_file():
-                    _sync_assets()
+                post_favicon = (
+                    src_favicon if src_favicon.is_file() else (favicon_svg if favicon_svg.is_file() else None)
+                )
+                if dist_index.is_file() and post_favicon is not None and build_script.is_file():
+                    _sync_assets(post_favicon)
 
         if not bundle_gz.is_file() or not favicon_svg.is_file():
             raise RuntimeError(

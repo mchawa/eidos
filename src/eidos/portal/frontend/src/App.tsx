@@ -356,31 +356,52 @@ export function App() {
   React.useEffect(() => {
     if (!data && !isStaticBundle) {
       let cancelled = false;
+      let retryTimer: number | undefined;
       initialLoadFailedRef.current = false;
-      fetch("/api/data")
-        .then((res) => {
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
+
+      const scheduleRetry = () => {
+        if (cancelled || dataRef.current || retryTimer !== undefined) return;
+        retryTimer = window.setTimeout(() => {
+          retryTimer = undefined;
+          if (!cancelled && !dataRef.current) {
+            attemptLoad();
           }
-          return res.json();
-        })
-        .then((payload: PortalData | null) => {
-          if (cancelled) return;
-          if (payload && typeof payload === "object" && payload.overview) {
-            initialLoadFailedRef.current = false;
-            setData(hydratePortalData(payload));
-          } else {
-            initialLoadFailedRef.current = true;
-          }
-        })
-        .catch((err) => {
-          if (!cancelled) {
-            initialLoadFailedRef.current = true;
-          }
-          console.warn("Could not load /api/data:", err);
-        });
+        }, 2000);
+      };
+
+      const attemptLoad = () => {
+        fetch("/api/data")
+          .then((res) => {
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+            return res.json();
+          })
+          .then((payload: PortalData | null) => {
+            if (cancelled) return;
+            if (payload && typeof payload === "object" && payload.overview) {
+              initialLoadFailedRef.current = false;
+              setData(hydratePortalData(payload));
+            } else {
+              initialLoadFailedRef.current = true;
+              scheduleRetry();
+            }
+          })
+          .catch((err) => {
+            if (!cancelled) {
+              initialLoadFailedRef.current = true;
+              scheduleRetry();
+            }
+            console.warn("Could not load /api/data:", err);
+          });
+      };
+
+      attemptLoad();
       return () => {
         cancelled = true;
+        if (retryTimer !== undefined) {
+          window.clearTimeout(retryTimer);
+        }
       };
     }
   }, [data, isStaticBundle]);
@@ -581,8 +602,9 @@ export function App() {
       }
       // Also support direct canonical entity IDs (POL-*, CAP-*, INV-*, CMP-*, DEC-*, MEM-*, DS-*, FLOW-*, etc.)
       const trimmed = (target || "").trim();
-      if (looksLikeRawEntityId(trimmed)) {
-        routeToEntity(trimmed, preferredTab);
+      const upper = trimmed.toUpperCase();
+      if (looksLikeRawEntityId(upper)) {
+        routeToEntity(upper, preferredTab);
         return;
       }
       console.warn(`Eidos portal: cross-reference '${target}' does not match any loaded specification.`);

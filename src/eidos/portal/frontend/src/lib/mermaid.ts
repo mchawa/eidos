@@ -49,6 +49,8 @@ function splitMermaidStatements(line: string): string[] {
   const parts: string[] = [];
   let cur = "";
   let inQuote = false;
+  let bracketDepth = 0;
+  let inPipe = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (inQuote) {
@@ -61,9 +63,18 @@ function splitMermaidStatements(line: string): string[] {
     if (ch === '"') {
       inQuote = true;
       cur += ch;
+    } else if (ch === "[" || ch === "(" || ch === "{") {
+      bracketDepth += 1;
+      cur += ch;
+    } else if (ch === "]" || ch === ")" || ch === "}") {
+      if (bracketDepth > 0) bracketDepth -= 1;
+      cur += ch;
+    } else if (ch === "|") {
+      inPipe = !inPipe;
+      cur += ch;
     } else if (ch === ";") {
-      // Do not split on HTML/Mermaid entity terminators like `&amp;` or `#59;`
-      if (/(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
+      // Only preserve HTML/Mermaid entity terminators inside label/pipe contexts; outside labels, `;` always splits.
+      if ((bracketDepth > 0 || inPipe) && /(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
         cur += ch;
       } else {
         parts.push(cur);
@@ -77,12 +88,56 @@ function splitMermaidStatements(line: string): string[] {
   return parts;
 }
 
+function decodeMermaidEntitiesAndStripControls(raw: string): string {
+  const decoded = raw
+    .replace(/&#x([0-9a-fA-F]+);?/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&?#([0-9]+);?/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&colon;?/gi, ":")
+    .replace(/&(?:tab|newline);?/gi, "");
+  return decoded.replace(/[\u0000-\u0020\u007F]+/g, "");
+}
+
+function isUnsafeMermaidClickStatement(stmt: string): boolean {
+  const match = stmt.match(/^\s*click\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)\s+([\s\S]+)$/i);
+  if (!match) {
+    return false;
+  }
+  const nodeId = match[1];
+  const rest = match[2].trim();
+  // Exclude valid diagram edges where a node/participant/entity happens to be named `click`
+  if (
+    nodeId.includes("--") ||
+    /^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)/.test(rest)
+  ) {
+    return false;
+  }
+  // 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
+  const unquotedRest = rest.replace(/"[^"]*"|'[^']*'/g, " ");
+  if (/\bcall\b/i.test(unquotedRest)) {
+    return true;
+  }
+  // 2. Strip control-char / entity-obfuscated dangerous URL schemes
+  const normalizedRest = decodeMermaidEntitiesAndStripControls(rest);
+  if (/(?:javascript|data|vbscript):/i.test(normalizedRest)) {
+    return true;
+  }
+  // 3. Strip callback-without-`call` directives (`click A callbackName ["tooltip"]`)
+  if (!/^(?:href\b|["'])/i.test(rest)) {
+    return true;
+  }
+  return false;
+}
+
 export function sanitizeMermaidCode(rawCode: string): string {
   // Normalize CR / CRLF line endings first so bare `\r` cannot bypass frontmatter, directive, or click checks.
   // Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter (without requiring symmetric fence
   // indentation), closed/unclosed `%%{...` directives, and unsafe click statements to a fixed point.
-  const unsafeClickStmtRe =
-    /^\s*click\s+\S+\s+(?:call\b|.*(?:javascript|data|vbscript)\s*:)/i;
   let cleaned = (rawCode || "").replace(/\r\n?/g, "\n");
   while (true) {
     const withoutDirectives = cleaned
@@ -92,7 +147,7 @@ export function sanitizeMermaidCode(rawCode: string): string {
     const cleanedLines: string[] = [];
     for (const line of withoutDirectives.split("\n")) {
       const stmts = splitMermaidStatements(line);
-      const kept = stmts.filter((stmt) => !unsafeClickStmtRe.test(stmt));
+      const kept = stmts.filter((stmt) => !isUnsafeMermaidClickStatement(stmt));
       if (kept.length === stmts.length) {
         cleanedLines.push(line);
         continue;

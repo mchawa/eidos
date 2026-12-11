@@ -104,9 +104,7 @@ export function ArchitectureView({
   const [highlightedNodeId, setHighlightedNodeId] = React.useState<string>("");
   const [highlightDirection, setHighlightDirection] = React.useState<HighlightDirection>("all");
   const [focusClickMode, setFocusClickMode] = React.useState<boolean>(false);
-  const [connectionSummary, setConnectionSummary] = React.useState<C4ConnectionHighlightResult | null>(
-    null
-  );
+  const [connectionSummary, setConnectionSummary] = React.useState<C4ConnectionHighlightResult | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState<boolean>(false);
   const [inspectedComponentId, setInspectedComponentId] = React.useState<string | null>(null);
   const [focusedSubComponentId, setFocusedSubComponentId] = React.useState<string | null>(null);
@@ -114,31 +112,32 @@ export function ArchitectureView({
   const [inspectedContractId, setInspectedContractId] = React.useState<string | null>(null);
 
   const inspectedComponent = React.useMemo<SpecComponent | null>(
-    () =>
-      inspectedComponentId
-        ? (data.components || []).find((c) => c.id === inspectedComponentId) || null
-        : null,
+    () => (inspectedComponentId ? (data.components || []).find((c) => c.id === inspectedComponentId) || null : null),
     [data.components, inspectedComponentId]
   );
   const inspectedContract = React.useMemo<SpecContract | null>(
-    () =>
-      inspectedContractId
-        ? (data.contracts || []).find((ct) => ct.id === inspectedContractId) || null
-        : null,
+    () => (inspectedContractId ? (data.contracts || []).find((ct) => ct.id === inspectedContractId) || null : null),
     [data.contracts, inspectedContractId]
   );
   const setInspectedContract = React.useCallback((ctr: SpecContract | null) => {
     setInspectedContractId(ctr ? ctr.id : null);
   }, []);
+
+  React.useEffect(() => {
+    if (inspectedComponentId && !inspectedComponent) {
+      setInspectorOpen(false);
+      setInspectedComponentId(null);
+      setFocusedSubComponentId(null);
+      onClearSelectedComponent?.();
+    }
+    if (inspectedContractId && !inspectedContract) setInspectedContractId(null);
+  }, [inspectedComponentId, inspectedComponent, inspectedContractId, inspectedContract, onClearSelectedComponent]);
   const [blastTargetId, setBlastTargetId] = React.useState<string>("");
   const [heatmapEnabled, setHeatmapEnabled] = React.useState<boolean>(false);
   const [diagramError, setDiagramError] = React.useState<string | null>(null);
   const pendingHighlightNodeRef = React.useRef<string | null>(null);
 
-  const governanceHotspots = React.useMemo(
-    () => data.governance_health?.hotspots || [],
-    [data.governance_health]
-  );
+  const governanceHotspots = React.useMemo(() => data.governance_health?.hotspots || [], [data.governance_health]);
   const shadowBoundaryViolations = React.useMemo(
     () => data.governance_health?.shadow_boundary_violations || [],
     [data.governance_health]
@@ -146,16 +145,11 @@ export function ArchitectureView({
 
   const selectHighlightNode = React.useCallback((nodeId: string) => {
     setHighlightedNodeId(nodeId);
-    if (nodeId) {
-      setBlastTargetId("");
-    }
+    if (nodeId) setBlastTargetId("");
   }, []);
-
   const selectBlastTarget = React.useCallback((targetId: string) => {
     setBlastTargetId(targetId);
-    if (targetId) {
-      setHighlightedNodeId("");
-    }
+    if (targetId) setHighlightedNodeId("");
   }, []);
 
   const selectedContainerTitle = React.useMemo(() => {
@@ -718,7 +712,7 @@ export function ArchitectureView({
       <ArchitectureInspectorDrawer
         data={data}
         labelIndex={labelIndex}
-        inspectorOpen={inspectorOpen}
+        inspectorOpen={inspectorOpen && Boolean(inspectedComponent)}
         inspectedComponent={inspectedComponent}
         focusedSubComponentId={focusedSubComponentId}
         expandedSubSpecIds={expandedSubSpecIds}

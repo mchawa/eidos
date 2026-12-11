@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from eidos.core.spec.parser import dump_spec_document
+from eidos.core.spec.references import _find_enclosing_git_root
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
 from eidos.core.workspace.project import (
@@ -83,6 +84,10 @@ def _ensure_eidos_gitignore(eidos_dir: Path) -> None:
     """Ensure eidos/.gitignore is present and ignores local SQLite cache so host projects remain unpolluted."""
     if eidos_dir.is_symlink() or _has_symlink_loop(eidos_dir):
         raise ValueError(f"Specifications directory '{eidos_dir}' is a symlink; refusing to write '.gitignore'.")
+    anchored_eidos = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    enclosing_git = _find_enclosing_git_root(anchored_eidos)
+    if enclosing_git is not None and enclosing_git != anchored_eidos:
+        validate_contained_path(anchored_eidos, root=enclosing_git, error_cls=ValueError)
     gitignore_path = eidos_dir / ".gitignore"
     validate_contained_path(gitignore_path, root=eidos_dir, error_cls=ValueError)
     with contextlib.suppress(OSError):
@@ -136,6 +141,12 @@ def init_repository(
         raise ValueError(f"Repository root '{repo_root}' is a symbolic link or symlink loop.")
     if repo_root.exists() and not repo_root.is_dir():
         raise ValueError(f"Repository root '{repo_root}' exists and is not a directory.")
+    anchored_repo = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
+    anchored_eidos = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    enclosing_git = _find_enclosing_git_root(anchored_repo)
+    if enclosing_git is not None and enclosing_git != anchored_repo:
+        validate_contained_path(anchored_repo, root=enclosing_git, error_cls=ValueError)
+        validate_contained_path(anchored_eidos, root=enclosing_git, error_cls=ValueError)
     validate_contained_path(eidos_dir, root=repo_root, error_cls=ValueError)
     if eidos_dir.exists() and not eidos_dir.is_dir():
         raise ValueError(f"Specifications path '{eidos_dir}' exists and is not a directory.")

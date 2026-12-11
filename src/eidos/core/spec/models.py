@@ -521,9 +521,9 @@ class ArchitectureImportBoundariesModel(_SpecBaseModel):
         tr = raw.get("tier_rules")
         if isinstance(tr, dict):
             raw["tier_rules"] = {
-                str(k).strip(): v
-                for k, v in tr.items()
-                if str(k).strip() and isinstance(v, (dict, ImportBoundaryRuleModel))
+                sk: v
+                for k, v in _stringify_dict_keys(tr).items()
+                if (sk := k.strip()) and isinstance(v, (dict, ImportBoundaryRuleModel))
             }
         else:
             raw["tier_rules"] = {}

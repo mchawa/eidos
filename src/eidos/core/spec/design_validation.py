@@ -56,7 +56,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
 
         if parent_ref and isinstance(doc.doc_id, str) and doc.doc_id:
             parent_id = parent_ref
-            if parent_ref.endswith(".adoc"):
+            if parent_ref.lower().endswith(".adoc"):
                 parent_norm = parent_ref.replace("\\", "/")
                 for base in (doc.file_path.parent, spec_root, root_dir, repo_root):
                     cand = _safe_resolve_or_none(base / parent_norm)
@@ -221,7 +221,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
             ref = str(raw_ref or "").strip()
             if not ref:
                 continue
-            if ref.endswith(".adoc"):
+            if ref.lower().endswith(".adoc"):
                 ref_norm = ref.replace("\\", "/")
                 for base in (clt_doc.file_path.parent, spec_root, root_dir, repo_root):
                     cand = base / ref_norm

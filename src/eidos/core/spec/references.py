@@ -112,6 +112,26 @@ def schema_error_key(doc_path: Path, root_dir: Path | None = None, repo_root: Pa
         return str(doc_path)
 
 
+def _find_enclosing_git_root(path: Path) -> Path | None:
+    """Return the nearest enclosing ``.git`` ancestor of ``path`` within ambient/root-mount stop bounds."""
+    ambient_stops: set[Path] = set()
+    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
+        ambient_stops.add(base)
+        ambient_stops.add(Path(os.path.normpath(str(base))))
+        res_base = _safe_resolve_or_none(base)
+        if res_base is not None:
+            ambient_stops.add(res_base)
+    for anc in path.parents:
+        if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
+            break
+        with contextlib.suppress(OSError):
+            if (anc / ".git").exists():
+                return anc
+        if anc in ambient_stops:
+            break
+    return None
+
+
 def resolve_raw_config_roots(
     root_dir: Path,
     spec_root: Path,
@@ -146,25 +166,6 @@ def resolve_raw_config_roots(
                 if _safe_resolve_or_none(anc) == spec_root:
                     raw_spec_root = anc
                     break
-
-    ambient_stops: set[Path] = set()
-    for base in (Path(tempfile.gettempdir()), Path.cwd(), Path.home()):
-        ambient_stops.add(base)
-        ambient_stops.add(Path(os.path.normpath(str(base))))
-        res_base = _safe_resolve_or_none(base)
-        if res_base is not None:
-            ambient_stops.add(res_base)
-
-    def _find_enclosing_git_root(path: Path) -> Path | None:
-        for anc in path.parents:
-            if anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc"):
-                break
-            with contextlib.suppress(OSError):
-                if (anc / ".git").exists():
-                    return anc
-            if anc in ambient_stops:
-                break
-        return None
 
     # Derive cand_repo from raw_spec_root first so valid symlinked mount parents above non-git repos
     # and valid symlinked git repo roots keep their repo_root boundary instead of walking above it.
@@ -270,7 +271,7 @@ def resolve_contained_adoc_ref(
         or (len(raw_norm) >= 2 and raw_norm[0].isalpha() and raw_norm[1] == ":")
     )
     if is_abs_or_anchored:
-        cand = Path(val)
+        cand = Path(raw_norm)
         if not cand.is_absolute():
             return None, True
         resolved_cand = _safe_resolve_or_none(cand)
@@ -468,7 +469,7 @@ def check_eidos_ref(
     val = raw_val.strip()
     if not val:
         return
-    if val.endswith(".adoc"):
+    if val.lower().endswith(".adoc"):
         if root_dir is not None:
             resolved_cand, escaped_repo = resolve_contained_adoc_ref(val, doc.file_path, root_dir)
             if escaped_repo:
@@ -963,7 +964,7 @@ def check_dict_references(
     elif isinstance(val, list):
         for item in val:
             check_dict_references(item, source_file, root_dir, report, doc_type=eff_doc_type)
-    elif isinstance(val, str) and val.endswith(".adoc") and not any(ch.isspace() for ch in val):
+    elif isinstance(val, str) and val.lower().endswith(".adoc") and not any(ch.isspace() for ch in val):
         resolved_cand, escaped_repo = resolve_contained_adoc_ref(val, source_file, root_dir)
         if escaped_repo:
             msg = f"Broken reference in {source_file.name}: '{val}' resolves outside repository root"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +22,9 @@ from eidos.core.index.context.globs import _expand_single_context_file_pattern
 from eidos.core.index.graph.graph_index import ArchitecturalIndex
 from eidos.core.lifecycle.design_engine import _resolve_design_entity_ref, build_design_spec
 from eidos.core.lifecycle.initializer import _ensure_eidos_gitignore, init_repository
-from eidos.core.spec.models import DeltaMutationModel, FrontmatterModel
+from eidos.core.spec.models import ArchitectureImportBoundariesModel, DeltaMutationModel, FrontmatterModel
 from eidos.core.spec.parser import parse_spec_file
+from eidos.core.spec.references import resolve_contained_adoc_ref
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import resolve_workspace_context
 from eidos.portal.builder import build_static_portal
@@ -328,6 +330,36 @@ class TestScopeASpecCoreRegressions:
             f"Expected clean report, got schema={report.schema_errors} broken={report.broken_references}"
         )
 
+        # Cyclic `extends` using backslashes must be detected as circular inheritance
+        cyc_repo = tmp_path / "cyc_repo"
+        (cyc_repo / ".git").mkdir(parents=True)
+        cyc_eidos = _scaffold_minimal_repo(cyc_repo)
+        for slug, ds_id, target_rel in (
+            ("alpha", "DS-ALPHA", "..\\beta\\system.adoc"),
+            ("beta", "DS-BETA", "..\\alpha\\system.adoc"),
+        ):
+            ds_dir = cyc_eidos / "design" / "systems" / slug
+            ds_dir.mkdir(parents=True)
+            (ds_dir / "tokens.json").write_text(
+                orjson.dumps({"color": {"c": {"$value": "#111", "$type": "color"}}}).decode("utf-8"),
+                encoding="utf-8",
+            )
+            _write_spec(
+                ds_dir / "system.adoc",
+                {
+                    "type": "design/system",
+                    "id": ds_id,
+                    "title": ds_id,
+                    "status": "active",
+                    "extends": target_rel,
+                    "tokens": {"spec_format": "w3c_design_tokens", "manifest": "tokens.json"},
+                },
+            )
+        cyc_report = SpecValidator().validate_directory(cyc_eidos)
+        assert any("Circular design system inheritance" in msg for msg in cyc_report.broken_references), (
+            cyc_report.broken_references
+        )
+
     def test_a5_subdirectory_validation_with_workspace_does_not_prune_other_cache_rows(self, tmp_path: Path) -> None:
         from eidos.core.index.graph.storage import load_spec_validation_cache
 
@@ -363,6 +395,7 @@ class TestScopeASpecCoreRegressions:
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
         eidos_dir = _scaffold_minimal_repo(repo)
+        # All three fixtures are schema-valid except for directory placement, asserting exact placement violations
         _write_spec(
             eidos_dir / "domains" / "misplaced_component.ADOC",
             {
@@ -370,6 +403,7 @@ class TestScopeASpecCoreRegressions:
                 "id": "CMP-BAD-LOC",
                 "title": "Misplaced Component",
                 "status": "active",
+                "container": "CNT-DEMO",
             },
         )
         _write_spec(
@@ -389,8 +423,9 @@ class TestScopeASpecCoreRegressions:
                 "id": "MEM-BAD-LOC",
                 "title": "Misplaced Memory",
                 "status": "active",
-                "category": "gotcha",
-                "scope": {"paths": ["src/"]},
+                "category": "pitfall",
+                "summary": "A misplaced team memory.",
+                "verified_at": "2026-01-01",
             },
         )
 
@@ -398,9 +433,12 @@ class TestScopeASpecCoreRegressions:
         comp_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_component.ADOC")
         scr_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_screen.ADOC")
         mem_doc = parse_spec_file(eidos_dir / "domains" / "misplaced_memory.ADOC")
-        for doc in (comp_doc, scr_doc, mem_doc):
-            validator.validate_document(doc, root_dir=eidos_dir)
-            assert not doc.is_valid, f"Expected placement violation for uppercase .ADOC {doc.file_path.name}"
+        validator.validate_document(comp_doc, root_dir=eidos_dir)
+        validator.validate_document(scr_doc, root_dir=eidos_dir)
+        validator.validate_document(mem_doc, root_dir=eidos_dir)
+        assert any("architecture/components/" in e for e in comp_doc.errors), comp_doc.errors
+        assert any("design/clients/<client>/screens/" in e for e in scr_doc.errors), scr_doc.errors
+        assert any("eidos/memory/" in e for e in mem_doc.errors), mem_doc.errors
 
     def test_a7_non_string_yaml_keys_preserved_without_collapsing_frontmatter_model(self, tmp_path: Path) -> None:
         doc_path = tmp_path / "non_str_keys.adoc"
@@ -980,3 +1018,443 @@ class TestScopeCCLIPortalBuildRegressions:
         assert calls2[0][1] == str(fe2)
         assert calls2[1][0][0] == sys.executable
         assert "--assets-dir" in calls2[1][0] and str(assets2) in calls2[1][0]
+
+
+# =============================================================================
+# Adversarial Diff Review Follow-Up Regressions (Commit 41553b3 Findings)
+# =============================================================================
+
+
+class TestReview41553b3FollowUpRegressions:
+    """Regressions for all backend findings uncovered during adversarial review of commit 41553b3."""
+
+    def test_ra1_ra2_ra3_ra4_validator_containment_edge_cases(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # RA-1: Relative path and explicit workspace on a valid symlinked git repo root must PASS
+        real_repo = tmp_path / "real_repo"
+        (real_repo / ".git").mkdir(parents=True)
+        _scaffold_minimal_repo(real_repo)
+        sym_repo = tmp_path / "sym_repo"
+        _make_symlink(sym_repo, real_repo, target_is_directory=True)
+
+        monkeypatch.chdir(tmp_path)
+        rel_report = SpecValidator().validate_directory(Path("sym_repo"))
+        assert rel_report.is_clean, rel_report.schema_errors
+        assert len(rel_report.documents) == 1
+
+        ws_sym = resolve_workspace_context(start_dir=sym_repo)
+        ws_report = SpecValidator().validate_directory(sym_repo, workspace=ws_sym)
+        assert ws_report.is_clean, ws_report.schema_errors
+        assert len(ws_report.documents) == 1
+
+        # RA-2: Non-git symlinked subdirectory and nested symlink ancestor inside eidos/ fail closed
+        external = tmp_path / "ext_nongit"
+        _write_spec(
+            external / "sub" / "leaked.adoc",
+            {
+                "type": "product/domain",
+                "id": "DOM-LEAK",
+                "title": "Leaked",
+                "status": "active",
+                "classification": "core",
+            },
+        )
+        ng_repo = tmp_path / "ng_repo"
+        ng_eidos = _scaffold_minimal_repo(ng_repo)
+        sym_domains = ng_eidos / "sym_domains"
+        _make_symlink(sym_domains, external / "sub", target_is_directory=True)
+        rep_sub = SpecValidator().validate_directory(sym_domains)
+        assert not rep_sub.is_clean
+        assert rep_sub.documents == []
+        assert not (external / "sub" / ".cache").exists()
+
+        sym_nest = ng_eidos / "sym_nest"
+        _make_symlink(sym_nest, external, target_is_directory=True)
+        rep_nest = SpecValidator().validate_directory(sym_nest / "sub")
+        assert not rep_nest.is_clean
+        assert rep_nest.documents == []
+
+        # RA-3: Symlinked eidos/ with unrelated EIDOS_* env error STILL records symlink containment error
+        env_repo = tmp_path / "env_repo"
+        (env_repo / ".git").mkdir(parents=True)
+        _make_symlink(env_repo / "eidos", external, target_is_directory=True)
+        monkeypatch.setenv("EIDOS_DRIFT_STRICT", "bogus_value")
+        rep_env = SpecValidator().validate_directory(env_repo / "eidos")
+        assert not rep_env.is_clean
+        assert rep_env.documents == []
+        all_msgs = [m for errs in rep_env.schema_errors.values() for m in errs]
+        assert any("symbolic link" in m.lower() for m in all_msgs), all_msgs
+        monkeypatch.delenv("EIDOS_DRIFT_STRICT", raising=False)
+
+        # RA-4: Symlink loop on subdirectory with workspace reports blocked subdir key and loop message
+        loop_repo = tmp_path / "loop_repo"
+        (loop_repo / ".git").mkdir(parents=True)
+        loop_eidos = _scaffold_minimal_repo(loop_repo)
+        loop_a = loop_eidos / "loop_a"
+        loop_b = loop_eidos / "loop_b"
+        _make_symlink(loop_a, loop_b, target_is_directory=True)
+        _make_symlink(loop_b, loop_a, target_is_directory=True)
+        ws_loop = resolve_workspace_context(eidos_dir=loop_eidos)
+        rep_loop = SpecValidator().validate_directory(loop_a, workspace=ws_loop)
+        assert not rep_loop.is_clean
+        assert "eidos/loop_a" in rep_loop.schema_errors
+        assert any("loop" in m.lower() for m in rep_loop.schema_errors["eidos/loop_a"])
+
+    def test_ra5_ra6_ra7_uppercase_adoc_refs_abs_backslash_and_tier_rules_keys(self, tmp_path: Path) -> None:
+        # RA-5: Uppercase .ADOC references in design/flow must NOT bypass validation or containment
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        eidos_dir = _scaffold_minimal_repo(repo)
+        _write_spec(
+            eidos_dir / "design" / "flows" / "test.adoc",
+            {
+                "type": "design/flow",
+                "id": "FLOW-TEST",
+                "title": "Test Flow",
+                "status": "active",
+                "steps": [
+                    {
+                        "step": 1,
+                        "title": "Step 1",
+                        "screen": "../../../../outside.ADOC",
+                        "client": "eidos/design/clients/web/missing client.ADOC",
+                    }
+                ],
+            },
+        )
+        rep = SpecValidator().validate_directory(eidos_dir)
+        assert not rep.is_clean
+        assert any("outside.ADOC" in br and "outside repository root" in br.lower() for br in rep.broken_references)
+        assert any("missing client.ADOC" in br for br in rep.broken_references)
+
+        # RA-6: Absolute path containing backslash traversal returns escaped_repo=True on POSIX
+        if os.name != "nt":
+            abs_bs = f"{repo.resolve().as_posix()}/eidos/domains\\..\\..\\..\\outside.adoc"
+            resolved_c, escaped = resolve_contained_adoc_ref(abs_bs, eidos_dir / "system.adoc", eidos_dir)
+            assert resolved_c is None
+            assert escaped is True
+
+        # RA-7: ArchitectureImportBoundariesModel.tier_rules preserves string keys and drops None
+        ib_model = ArchitectureImportBoundariesModel.model_validate(
+            {
+                "tier_rules": {
+                    "1": {"allow": ["kept"]},
+                    1: {"allow": ["overwritten"]},
+                    None: {"allow": ["ghost"]},
+                }
+            }
+        )
+        assert list(ib_model.tier_rules.keys()) == ["1"]
+        assert ib_model.tier_rules["1"].allow == ["kept"]
+        assert "None" not in ib_model.tier_rules
+
+    def test_rb1_rb2_rb6_context_globs_win_abs_unc_and_loop_prefix(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_root = tmp_path / "ws"
+        (real_root / "src").mkdir(parents=True)
+        (real_root / "src" / "alpha.py").write_text("x = 1\n", encoding="utf-8")
+        resolved_root = real_root.resolve()
+
+        # RB-1: On POSIX, Windows drive-letter paths return [] even when cwd is inside resolved_root
+        if os.name != "nt":
+            monkeypatch.chdir(real_root / "src")
+            assert _expand_single_context_file_pattern(resolved_root, None, "C:/evil/secret.py") == []
+            assert _expand_single_context_file_pattern(resolved_root, None, "C:\\outside\\file.py") == []
+
+        # RB-2: UNC prefix is preserved without dropping second slash
+        unc_conn = sqlite3.connect(":memory:")
+        unc_conn.row_factory = sqlite3.Row
+        try:
+            unc_conn.execute("CREATE TABLE symbol_mappings (symbol TEXT, kind TEXT)")
+            unc_conn.execute("CREATE TABLE entities (id TEXT, type TEXT, metadata TEXT)")
+            unc_conn.execute("INSERT INTO symbol_mappings VALUES ('src/mod.py', 'file')")
+            unc_root = Path("//server/share/repo")
+            unc_res = _expand_single_context_file_pattern(
+                unc_root, unc_conn, "//server/share/repo/src/*.py", existing_only=False
+            )
+        finally:
+            unc_conn.close()
+        assert unc_res == ["src/mod.py"]
+
+        # RB-6: Symlink loop in leading static prefix fails closed (returns []) instead of collapsing `..`
+        loop_a = real_root / "loop_a"
+        loop_b = real_root / "loop_b"
+        _make_symlink(loop_a, loop_b, target_is_directory=True)
+        _make_symlink(loop_b, loop_a, target_is_directory=True)
+        assert (
+            _expand_single_context_file_pattern(
+                resolved_root, None, f"{resolved_root.as_posix()}/loop_a/../src/alpha.py", existing_only=True
+            )
+            == []
+        )
+
+    def test_rb3_rb4_rb5_rb7_context_initializer_and_design_engine_symlink_hardening(self, tmp_path: Path) -> None:
+        # RB-3: get_context_slice rejects external and in-repo symlinked eidos_dir before loading config/creating cache
+        outside = tmp_path / "outside_ctx"
+        _write_spec(
+            outside / "system.adoc",
+            {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
+        )
+        (outside / "eidos.yaml").write_text("version: 1\ncontext:\n  default_tier: anchor\n", encoding="utf-8")
+        repo = tmp_path / "ctx_repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "src").mkdir()
+        (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _make_symlink(repo / "eidos", outside, target_is_directory=True)
+        with pytest.raises(ValueError, match=r"symbolic link|symlink"):
+            get_context_slice(files=["src/app.py"], eidos_dir=repo / "eidos", repo_root=None)
+        assert not (outside / ".cache").exists()
+
+        # RB-4: In-repo symlinked ancestor fails BEFORE writing skeleton outside repo
+        init_outside = tmp_path / "init_outside"
+        init_outside.mkdir()
+        init_repo = tmp_path / "init_repo"
+        (init_repo / ".git").mkdir(parents=True)
+        _make_symlink(init_repo / "services", init_outside, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlink"):
+            init_repository(init_repo / "services" / "api", title="API")
+        assert not (init_outside / "api").exists()
+        with pytest.raises(ValueError, match="symlink"):
+            _ensure_eidos_gitignore(init_repo / "services" / "eidos")
+        assert not (init_outside / "eidos").exists()
+
+        # RB-5: Dangling symlink system.adoc fails BEFORE writing tokens.json
+        ds_repo = tmp_path / "ds_repo"
+        ds_eidos = _scaffold_minimal_repo(ds_repo)
+        alpha_dir = ds_eidos / "design" / "systems" / "alpha"
+        alpha_dir.mkdir(parents=True)
+        _make_symlink(alpha_dir / "system.adoc", tmp_path / "nonexistent_outside.adoc")
+        with pytest.raises(ValueError, match="symlink"):
+            build_design_spec(
+                "design-system",
+                eidos_dir=ds_eidos,
+                doc_id="DS-ALPHA",
+                slug="ds-alpha",
+                title="Alpha",
+                heading="Alpha",
+                write_tokens=True,
+            )
+        assert not (alpha_dir / "tokens.json").exists()
+
+        # RB-7: _resolve_design_entity_ref ID/slug scan refuses symlinked design/systems/ outside eidos_dir
+        ext_sys = tmp_path / "ext_sys"
+        _write_spec(
+            ext_sys / "evil" / "system.adoc",
+            {"type": "design/system", "id": "DS-LEAKED", "title": "Leaked", "status": "active"},
+        )
+        ds_repo2 = tmp_path / "ds_repo2"
+        ds_eidos2 = _scaffold_minimal_repo(ds_repo2)
+        (ds_eidos2 / "design" / "clients").mkdir(parents=True)
+        _make_symlink(ds_eidos2 / "design" / "systems", ext_sys, target_is_directory=True)
+        _dest_dir, _dest_file, fm, _body = build_design_spec(
+            "client",
+            eidos_dir=ds_eidos2,
+            doc_id="CLT-WEB",
+            slug="clt-web",
+            title="Web",
+            heading="Web",
+            design_system="evil",
+        )
+        assert fm["design_system"] == "DS-EVIL"
+        assert fm["design_system"] != "DS-LEAKED"
+
+        # Real contained design/systems/<slug>/system.adoc still resolves cleanly
+        _write_spec(
+            ds_eidos / "design" / "systems" / "brand" / "system.adoc",
+            {"type": "design/system", "id": "DS-BRAND-MAIN", "title": "Brand", "status": "active"},
+        )
+        _dd, _df, fm_ok, _b = build_design_spec(
+            "client",
+            eidos_dir=ds_eidos,
+            doc_id="CLT-APP",
+            slug="clt-app",
+            title="App",
+            heading="App",
+            design_system="brand",
+        )
+        assert fm_ok["design_system"] == "DS-BRAND-MAIN"
+
+    def test_rc1_rc2_rc3_portal_commands_alignment_and_mount_parity(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # RC-1: `repo/docs/guide.adoc` with symlinked `repo/eidos -> outside` must fail closed
+        outside_eidos = tmp_path / "rc1_outside"
+        _write_spec(
+            outside_eidos / "system.adoc",
+            {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
+        )
+        rc1_repo = tmp_path / "rc1_repo"
+        (rc1_repo / ".git").mkdir(parents=True)
+        (rc1_repo / "docs").mkdir()
+        (rc1_repo / "docs" / "guide.adoc").write_text("= Guide\n", encoding="utf-8")
+        _make_symlink(rc1_repo / "eidos", outside_eidos, target_is_directory=True)
+        rc1_out = tmp_path / "rc1_out"
+        res_rc1 = _RUNNER.invoke(app, ["portal", "build", "-p", str(rc1_repo / "docs"), "-o", str(rc1_out)])
+        assert res_rc1.exit_code != 0
+        assert not rc1_out.exists()
+
+        # RC-2a: Populated subdir inside eidos/ loads eidos/eidos.yaml (portal.serve.port)
+        rc2_repo = tmp_path / "rc2_repo"
+        (rc2_repo / ".git").mkdir(parents=True)
+        rc2_eidos = _scaffold_minimal_repo(rc2_repo)
+        _write_spec(
+            rc2_eidos / "domains" / "billing.adoc",
+            {
+                "type": "product/domain",
+                "id": "DOM-BILL",
+                "title": "Billing",
+                "status": "active",
+                "classification": "core",
+            },
+        )
+        (rc2_eidos / "eidos.yaml").write_text("version: 1\nportal:\n  serve:\n    port: 4321\n", encoding="utf-8")
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr("eidos.cli.portal_commands.run_portal_server", lambda **kw: captured.update(kw))
+        res_rc2a = _RUNNER.invoke(app, ["portal", "serve", "-p", str(rc2_eidos / "domains")])
+        assert res_rc2a.exit_code == 0, res_rc2a.output
+        assert captured["port"] == 4321
+
+        # RC-2a2: Sibling docs/ subdir inside a repo with valid eidos/ aligns raw_spec to repo/eidos
+        (rc2_repo / "docs").mkdir()
+        (rc2_repo / "docs" / "guide.adoc").write_text("= Guide\n", encoding="utf-8")
+        captured.clear()
+        res_rc2_docs = _RUNNER.invoke(app, ["portal", "serve", "-p", str(rc2_repo / "docs")])
+        assert res_rc2_docs.exit_code == 0, res_rc2_docs.output
+        assert captured["port"] == 4321
+        assert captured["eidos_dir"] == rc2_eidos.resolve()
+
+        # Custom spec dir with system.adoc or architecture/containers/ is recognized as a spec root
+        custom_spec_root = tmp_path / "custom_specs"
+        (custom_spec_root / "architecture" / "containers").mkdir(parents=True)
+        res_custom = _RUNNER.invoke(
+            app, ["portal", "build", "-p", str(custom_spec_root), "-o", str(tmp_path / "custom_out"), "--single-file"]
+        )
+        assert res_custom.exit_code == 0, res_custom.output
+
+        # RC-2b: Explicit .spec/ in repo that also has eidos/ uses .spec/eidos.yaml (not eidos/eidos.yaml)
+        dot_spec = rc2_repo / ".spec"
+        dot_spec.mkdir()
+        (dot_spec / "eidos.yaml").write_text("version: 1\nportal:\n  serve:\n    port: 4444\n", encoding="utf-8")
+        captured.clear()
+        res_rc2b = _RUNNER.invoke(app, ["portal", "serve", "-p", str(dot_spec)])
+        assert res_rc2b.exit_code == 0, res_rc2b.output
+        assert captured["port"] == 4444
+        assert captured["eidos_dir"] == dot_spec.resolve()
+
+        # RC-2c: Non-git standalone empty dir under unrelated ancestor eidos/ symlink is NOT falsely rejected
+        ws_parent = tmp_path / "ws_parent"
+        ws_parent.mkdir()
+        _make_symlink(ws_parent / "eidos", outside_eidos, target_is_directory=True)
+        standalone = ws_parent / "sandbox" / "empty_target"
+        standalone.mkdir(parents=True)
+        rc2c_out = tmp_path / "rc2c_out"
+        res_rc2c = _RUNNER.invoke(app, ["portal", "build", "-p", str(standalone), "-o", str(rc2c_out), "--single-file"])
+        assert res_rc2c.exit_code == 0, res_rc2c.output
+
+        # RC-3: Both -p and -o under a benign symlinked mount parent succeed
+        real_mount = tmp_path / "rc3_real_mount"
+        proj = real_mount / "proj"
+        _scaffold_minimal_repo(proj)
+        link_mount = tmp_path / "rc3_link_mount"
+        _make_symlink(link_mount, real_mount, target_is_directory=True)
+        res_rc3 = _RUNNER.invoke(
+            app,
+            [
+                "portal",
+                "build",
+                "-p",
+                str(link_mount / "proj" / "eidos"),
+                "-o",
+                str(link_mount / "proj" / "site"),
+                "--single-file",
+            ],
+        )
+        assert res_rc3.exit_code == 0, res_rc3.output
+        assert (real_mount / "proj" / "site" / "index.html").is_file()
+
+    def test_rc4_rc5_rc6_rc7_builder_and_hatch_hardening(self, tmp_path: Path) -> None:
+        # RC-4: `..` output path escaping repo does NOT falsely disable ambient mount exemptions
+        repo = tmp_path / "rc4_repo"
+        (repo / ".git").mkdir(parents=True)
+        eidos_dir = _scaffold_minimal_repo(repo)
+        built_dotdot = build_static_portal(eidos_dir, repo / ".." / "rc4_sibling_site", single_file=True)
+        assert (built_dotdot / "index.html").is_file()
+
+        # RC-5: build_static_portal rejects symlinked eidos_dir and symlink loops before creating out_dir
+        outside = tmp_path / "rc5_outside"
+        _write_spec(
+            outside / "system.adoc",
+            {"type": "product/system", "id": "SYS-OUT", "title": "Out", "status": "active"},
+        )
+        sym_eidos = tmp_path / "rc5_sym_eidos"
+        _make_symlink(sym_eidos, outside, target_is_directory=True)
+        out_rc5 = tmp_path / "rc5_out"
+        with pytest.raises(ValueError, match="symbolic link"):
+            build_static_portal(sym_eidos, out_rc5)
+        assert not out_rc5.exists()
+
+        loop_a = tmp_path / "rc5_loop_a"
+        loop_b = tmp_path / "rc5_loop_b"
+        _make_symlink(loop_a, loop_b, target_is_directory=True)
+        _make_symlink(loop_b, loop_a, target_is_directory=True)
+        with pytest.raises(ValueError, match="symbolic link"):
+            build_static_portal(loop_a, out_rc5)
+        assert not out_rc5.exists()
+
+        # RC-5b: In-repo symlinked ancestor of eidos_dir also fails closed before creating out_dir
+        rc5_git = tmp_path / "rc5_git"
+        (rc5_git / ".git").mkdir(parents=True)
+        _make_symlink(rc5_git / "linked_sub", outside, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlink"):
+            build_static_portal(rc5_git / "linked_sub" / "eidos", out_rc5)
+        assert not out_rc5.exists()
+
+        # RC-6: File-vs-dir collisions and pre-existing symlink inside specs/ leave ZERO partial writes
+        out_file_assets = tmp_path / "rc6_file_assets"
+        out_file_assets.mkdir()
+        (out_file_assets / "assets").write_text("file", encoding="utf-8")
+        with pytest.raises(ValueError, match="not a directory"):
+            build_static_portal(eidos_dir, out_file_assets, single_file=False)
+        assert not (out_file_assets / "data.json").exists()
+
+        out_dir_index = tmp_path / "rc6_dir_index"
+        (out_dir_index / "index.html").mkdir(parents=True)
+        with pytest.raises(ValueError, match="is a directory"):
+            build_static_portal(eidos_dir, out_dir_index, single_file=True)
+        assert not (out_dir_index / "data.json").exists()
+
+        out_sym_spec = tmp_path / "rc6_sym_spec"
+        (out_sym_spec / "specs").mkdir(parents=True)
+        ext_target = tmp_path / "rc6_ext.json"
+        ext_target.write_text("KEEP", encoding="utf-8")
+        _make_symlink(out_sym_spec / "specs" / "SYS-DEMO.json", ext_target)
+        with pytest.raises(ValueError, match="symlink"):
+            build_static_portal(eidos_dir, out_sym_spec, single_file=False)
+        assert ext_target.read_text(encoding="utf-8") == "KEEP"
+        assert not (out_sym_spec / "data.json").exists()
+        assert not (out_sym_spec / "assets").exists()
+
+        # RC-7: hatch_build raises descriptive RuntimeError when favicon is missing everywhere instead of CalledProcessError
+        hook_path = (
+            Path(__file__).resolve().parents[1] / "src" / "eidos" / "portal" / "frontend" / "scripts" / "hatch_build.py"
+        )
+        spec = importlib.util.spec_from_file_location("test_hatch_build_rc7", hook_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        root_nofav = tmp_path / "root_nofav"
+        fe_nf = root_nofav / "src" / "eidos" / "portal" / "frontend"
+        (fe_nf / "dist").mkdir(parents=True)
+        (fe_nf / "scripts").mkdir(parents=True)
+        (fe_nf / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+        (fe_nf / "scripts" / "build_assets.py").write_text("# stub\n", encoding="utf-8")
+        hook_nf = mod.PortalAssetsBuildHook()
+        hook_nf.root = str(root_nofav)
+        with (
+            patch.object(mod.shutil, "which", return_value=None),
+            pytest.raises(RuntimeError, match="Portal bundle assets missing"),
+        ):
+            hook_nf.initialize("1.0.0", {})

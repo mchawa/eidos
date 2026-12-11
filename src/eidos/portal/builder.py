@@ -1,13 +1,20 @@
 """Static site documentation generator exporting the Living Web Portal to a standalone folder."""
 
 import hashlib
+import os
 import re
 from pathlib import Path
 from typing import Any
 
 import orjson
 
-from eidos.core.workspace.project import _has_symlink_loop, atomic_write_bytes, validate_contained_path
+from eidos.core.spec.references import _find_enclosing_git_root
+from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    _safe_resolve_or_none,
+    atomic_write_bytes,
+    validate_contained_path,
+)
 from eidos.portal.assets import get_portal_favicon_svg, get_portal_html_template
 from eidos.portal.generator import get_portal_data
 
@@ -15,7 +22,25 @@ from eidos.portal.generator import get_portal_data
 def _safe_write_portal_bytes(target: Path, content: bytes, *, root: Path) -> None:
     """Validate that ``target`` does not traverse or land on a symlink, then write atomically."""
     validate_contained_path(target, root=root, error_cls=ValueError)
+    if target.exists() and target.is_dir():
+        raise ValueError(f"Output file path '{target}' exists and is a directory.")
     atomic_write_bytes(target, content, root=root, error_cls=ValueError)
+
+
+def _queue_or_write_portal_bytes(
+    target: Path,
+    content: bytes,
+    *,
+    root: Path,
+    pending_writes: list[tuple[Path, bytes, Path]] | None,
+) -> None:
+    validate_contained_path(target, root=root, error_cls=ValueError)
+    if target.exists() and target.is_dir():
+        raise ValueError(f"Output file path '{target}' exists and is a directory.")
+    if pending_writes is not None:
+        pending_writes.append((target, content, root))
+    else:
+        atomic_write_bytes(target, content, root=root, error_cls=ValueError)
 
 
 _SLIM_FRONTMATTER_DROP_KEYS: frozenset[str] = frozenset(
@@ -119,10 +144,18 @@ def _spec_chunk_filename(spec_id: str, used_lower: set[str]) -> str:
     return candidate
 
 
-def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) -> str:
+def _extract_bundle_assets_to_local_files(
+    template_html: str,
+    assets_dir: Path,
+    *,
+    pending_writes: list[tuple[Path, bytes, Path]] | None = None,
+) -> str:
     """Extract inline module JS and CSS from PORTAL_HTML_TEMPLATE into local hashed ./assets/* files."""
     validate_contained_path(assets_dir, root=assets_dir.parent, error_cls=ValueError)
-    assets_dir.mkdir(parents=True, exist_ok=True)
+    if assets_dir.exists() and not assets_dir.is_dir():
+        raise ValueError(f"Output directory path '{assets_dir}' exists and is not a directory.")
+    if pending_writes is None:
+        assets_dir.mkdir(parents=True, exist_ok=True)
     shell_html = template_html
 
     # 1. Extract <script type="module" ...>...</script> FIRST (before <style> regex, because JS contains '<style>' strings)
@@ -131,7 +164,7 @@ def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) 
         js_bytes = js_body.encode("utf-8")
         js_hash = hashlib.sha256(js_bytes).hexdigest()[:12]
         js_name = f"portal-{js_hash}.js"
-        _safe_write_portal_bytes(assets_dir / js_name, js_bytes, root=assets_dir)
+        _queue_or_write_portal_bytes(assets_dir / js_name, js_bytes, root=assets_dir, pending_writes=pending_writes)
         return f'<script type="module" src="./assets/{js_name}"></script>'
 
     shell_html = re.sub(
@@ -159,7 +192,9 @@ def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) 
         combined_css = "\n".join(css_chunks).encode("utf-8")
         css_hash = hashlib.sha256(combined_css).hexdigest()[:12]
         css_name = f"portal-{css_hash}.css"
-        _safe_write_portal_bytes(assets_dir / css_name, combined_css, root=assets_dir)
+        _queue_or_write_portal_bytes(
+            assets_dir / css_name, combined_css, root=assets_dir, pending_writes=pending_writes
+        )
         link_tag = f'<link rel="stylesheet" href="./assets/{css_name}">'
         shell_html = shell_html.replace("<!--__EIDOS_EXTRACTED_STYLE__-->", link_tag, 1)
         shell_html = shell_html.replace("<!--__EIDOS_EXTRACTED_STYLE__-->", "")
@@ -168,10 +203,18 @@ def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) 
     return shell_html
 
 
-def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> dict[str, Any]:
+def _build_chunked_bootstrap_payload(
+    data: dict[str, Any],
+    specs_dir: Path,
+    *,
+    pending_writes: list[tuple[Path, bytes, Path]] | None = None,
+) -> dict[str, Any]:
     """Write per-spec JSON body chunks under specs/ and return a compact bootstrap payload for index.html."""
     validate_contained_path(specs_dir, root=specs_dir.parent, error_cls=ValueError)
-    specs_dir.mkdir(parents=True, exist_ok=True)
+    if specs_dir.exists() and not specs_dir.is_dir():
+        raise ValueError(f"Output directory path '{specs_dir}' exists and is not a directory.")
+    if pending_writes is None:
+        specs_dir.mkdir(parents=True, exist_ok=True)
     bootstrap = dict(data)
     used_names: set[str] = set()
     slim_specs: list[dict[str, Any]] = []
@@ -198,10 +241,11 @@ def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> d
                 "body": raw_body,
                 "frontmatter": full_fm,
             }
-            _safe_write_portal_bytes(
+            _queue_or_write_portal_bytes(
                 specs_dir / chunk_name,
                 orjson.dumps(chunk_payload, default=str, option=orjson.OPT_NON_STR_KEYS),
                 root=specs_dir,
+                pending_writes=pending_writes,
             )
             spec_copy["body_chunk"] = chunk_rel
             spec_copy["frontmatter"] = slim_fm
@@ -243,13 +287,26 @@ def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> d
 
 def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool = False) -> Path:
     """Export the Eidos Living Web Portal as a local static site (chunked by default, or --single-file)."""
+    if eidos_dir.is_symlink() or _has_symlink_loop(eidos_dir):
+        raise ValueError(
+            f"Specifications directory '{eidos_dir}' is a symbolic link or symlink loop; refusing to build."
+        )
+    anchored_eidos = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
+    enclosing_git = _find_enclosing_git_root(anchored_eidos)
+    if enclosing_git is not None and enclosing_git != anchored_eidos:
+        validate_contained_path(anchored_eidos, root=enclosing_git, error_cls=ValueError)
+    eidos_path = _safe_resolve_or_none(anchored_eidos)
+    if eidos_path is None:
+        raise ValueError(f"Specifications directory '{eidos_dir}' cannot be resolved safely (possible symlink loop).")
+
     if output_dir.is_symlink() or _has_symlink_loop(output_dir):
         raise ValueError(f"Output directory '{output_dir}' is a symbolic link or symlink loop; refusing to build.")
     if output_dir.exists() and not output_dir.is_dir():
         raise ValueError(f"Output path '{output_dir}' exists and is not a directory.")
     anchored_out = output_dir if output_dir.is_absolute() else (Path.cwd() / output_dir)
-    anchored_repo = (eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)).parent
-    stop_bound = anchored_repo if anchored_out.is_relative_to(anchored_repo) else None
+    norm_out = Path(os.path.normpath(str(anchored_out)))
+    norm_repo = Path(os.path.normpath(str(anchored_eidos.parent)))
+    stop_bound = norm_repo if (norm_out != norm_repo and norm_out.is_relative_to(norm_repo)) else None
     out_path = validate_contained_path(
         anchored_out,
         root=None,
@@ -260,27 +317,30 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
     data_file = out_path / "data.json"
     index_file = out_path / "index.html"
     favicon_file = out_path / "favicon.svg"
-    validate_contained_path(data_file, root=out_path, error_cls=ValueError)
-    validate_contained_path(index_file, root=out_path, error_cls=ValueError)
-    validate_contained_path(favicon_file, root=out_path, error_cls=ValueError)
+    for f_path in (data_file, index_file, favicon_file):
+        validate_contained_path(f_path, root=out_path, error_cls=ValueError)
+        if f_path.exists() and f_path.is_dir():
+            raise ValueError(f"Output file path '{f_path}' exists and is a directory.")
     if not single_file:
-        validate_contained_path(out_path / "assets", root=out_path, error_cls=ValueError)
-        validate_contained_path(out_path / "specs", root=out_path, error_cls=ValueError)
-    eidos_path = eidos_dir.resolve()
-    out_path.mkdir(parents=True, exist_ok=True)
+        for d_path in (out_path / "assets", out_path / "specs"):
+            validate_contained_path(d_path, root=out_path, error_cls=ValueError)
+            if d_path.exists() and not d_path.is_dir():
+                raise ValueError(f"Output directory path '{d_path}' exists and is not a directory.")
 
-    # 1. Generate full portal data payload and deduplicate spec bodies
+    # 1. Generate full portal data payload and deduplicate spec bodies in memory
     raw_data = get_portal_data(eidos_path)
     data = _deduplicate_portal_payload(raw_data)
 
-    # 2. Write complete standalone data.json for programmatic consumers
-    _safe_write_portal_bytes(
+    # 2. Prepare and pre-validate every target file before mutating disk so failures leave zero partial writes
+    pending_writes: list[tuple[Path, bytes, Path]] = []
+    _queue_or_write_portal_bytes(
         data_file,
         orjson.dumps(data, default=str, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS),
         root=out_path,
+        pending_writes=pending_writes,
     )
 
-    # 3. Emit either single-file archive or chunked local static site (zero remote URLs)
+    # 3. Prepare either single-file archive or chunked local static site (zero remote URLs)
     template_html = get_portal_html_template()
     if single_file:
         safe_json = _serialize_script_json(data)
@@ -288,12 +348,13 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
         static_html = template_html.replace("</head>", injected_data_script, 1)
     else:
         assets_dir = out_path / "assets"
-        shell_html = _extract_bundle_assets_to_local_files(template_html, assets_dir)
-        bootstrap_data = _build_chunked_bootstrap_payload(data, out_path / "specs")
+        specs_dir = out_path / "specs"
+        shell_html = _extract_bundle_assets_to_local_files(template_html, assets_dir, pending_writes=pending_writes)
+        bootstrap_data = _build_chunked_bootstrap_payload(data, specs_dir, pending_writes=pending_writes)
         data_js = f"window.__EIDOS_DATA__ = {_serialize_script_json(bootstrap_data)};\n".encode()
         data_hash = hashlib.sha256(data_js).hexdigest()[:12]
         data_js_name = f"portal-data-{data_hash}.js"
-        _safe_write_portal_bytes(assets_dir / data_js_name, data_js, root=assets_dir)
+        _queue_or_write_portal_bytes(assets_dir / data_js_name, data_js, root=assets_dir, pending_writes=pending_writes)
 
         inline_index: dict[str, Any] = {
             "overview": bootstrap_data.get("overview", {}),
@@ -322,9 +383,17 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
         )
         static_html = shell_html.replace("</head>", injected_data_script, 1)
 
-    _safe_write_portal_bytes(index_file, static_html.encode("utf-8"), root=out_path)
+    _queue_or_write_portal_bytes(index_file, static_html.encode("utf-8"), root=out_path, pending_writes=pending_writes)
+    _queue_or_write_portal_bytes(
+        favicon_file, get_portal_favicon_svg().encode("utf-8"), root=out_path, pending_writes=pending_writes
+    )
 
-    # 4. Write favicon.svg for offline static site asset resolution
-    _safe_write_portal_bytes(favicon_file, get_portal_favicon_svg().encode("utf-8"), root=out_path)
+    # 4. Commit validated directories and files atomically
+    out_path.mkdir(parents=True, exist_ok=True)
+    if not single_file:
+        (out_path / "assets").mkdir(parents=True, exist_ok=True)
+        (out_path / "specs").mkdir(parents=True, exist_ok=True)
+    for target_file, payload_bytes, target_root in pending_writes:
+        _safe_write_portal_bytes(target_file, payload_bytes, root=target_root)
 
     return out_path

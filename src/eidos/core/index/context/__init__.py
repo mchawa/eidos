@@ -140,10 +140,16 @@ def get_context_slice(
 ) -> ArchitecturalContextSlice:
     """Extract an architectural subgraph context slice tailored for an AI agent's current task."""
     from eidos.core.index.graph.graph_index import get_architectural_index
+    from eidos.core.workspace.project import resolve_workspace_context
 
-    index = get_architectural_index(eidos_dir=eidos_dir, repo_root=repo_root)
-    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=index.root)
+    ws = resolve_workspace_context(eidos_dir=eidos_dir, repo_root=repo_root)
+    if ws.is_symlink_or_escape:
+        raise ValueError(
+            ws.containment_error or f"Specifications directory '{ws.raw_eidos_dir}' traverses a symbolic link."
+        )
+    repo_cfg = ws.repo_config
     effective_tier = tier if tier is not None else repo_cfg.context.default_tier
+    index = get_architectural_index(eidos_dir=ws.resolved_eidos_dir, repo_root=ws.resolved_repo_root)
     return index.get_tiered_context_slice(
         files=files,
         component=component,

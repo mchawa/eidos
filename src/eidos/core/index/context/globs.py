@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any
 
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _has_symlink_loop,
     _safe_is_file,
     _safe_rel_parts,
     _safe_resolve_or_none,
@@ -110,9 +112,12 @@ def _expand_single_context_file_pattern(
     root_prefix = f"{root_posix}/"
     raw_pat = pattern.strip().replace("\\", "/")
     is_win_abs = len(raw_pat) >= 3 and raw_pat[0].isalpha() and raw_pat[1] == ":" and raw_pat[2] == "/"
+    is_unc = raw_pat.startswith("//")
     if raw_pat.startswith("/") or is_win_abs:
+        if is_win_abs and os.name != "nt":
+            return []
         # Reject `<glob>/..` traversal before collapsing `..` segments.
-        raw_body = raw_pat[2:] if is_win_abs else raw_pat
+        raw_body = raw_pat[2:] if (is_win_abs or is_unc) else raw_pat
         check_segs: list[str] = []
         for seg in raw_body.split("/"):
             if not seg or seg == ".":
@@ -125,16 +130,20 @@ def _expand_single_context_file_pattern(
                 check_segs.append(seg)
         # Resolve leading static (non-glob, non-'..') prefix so symlinked ancestors (e.g. macOS /tmp) match resolved_root.
         raw_parts = [s for s in raw_body.split("/") if s]
-        prefix_anchor = f"{raw_pat[:2]}/" if is_win_abs else "/"
+        prefix_anchor = f"{raw_pat[:2]}/" if is_win_abs else ("//" if is_unc else "/")
         first_special = next((i for i, s in enumerate(raw_parts) if s == ".." or _has_glob_magic(s)), len(raw_parts))
-        if first_special > 0:
+        if first_special > 0 and not (is_unc and os.name != "nt"):
             static_path = Path(prefix_anchor + "/".join(raw_parts[:first_special]))
-            res_static = _safe_resolve_or_none(static_path)
-            if res_static is not None:
-                res_static_str = res_static.as_posix().rstrip("/")
-                tail = "/".join(raw_parts[first_special:])
-                raw_pat = f"{res_static_str}/{tail}" if tail else res_static_str
-                is_win_abs = len(raw_pat) >= 3 and raw_pat[0].isalpha() and raw_pat[1] == ":" and raw_pat[2] == "/"
+            if static_path.is_absolute():
+                if _has_symlink_loop(static_path):
+                    return []
+                res_static = _safe_resolve_or_none(static_path)
+                if res_static is not None:
+                    res_static_str = res_static.as_posix().rstrip("/")
+                    tail = "/".join(raw_parts[first_special:])
+                    raw_pat = f"{res_static_str}/{tail}" if tail else res_static_str
+                    is_win_abs = len(raw_pat) >= 3 and raw_pat[0].isalpha() and raw_pat[1] == ":" and raw_pat[2] == "/"
+                    is_unc = raw_pat.startswith("//")
         if is_win_abs:
             drive = raw_pat[:2]
             norm_abs = f"{drive}{posixpath.normpath(raw_pat[2:])}"
@@ -144,7 +153,7 @@ def _expand_single_context_file_pattern(
                 return []
         else:
             norm_abs = posixpath.normpath(raw_pat)
-            if norm_abs.startswith(root_prefix):
+            if (is_unc and norm_abs.lower().startswith(root_prefix.lower())) or norm_abs.startswith(root_prefix):
                 pat = norm_abs[len(root_prefix) :]
             else:
                 return []
