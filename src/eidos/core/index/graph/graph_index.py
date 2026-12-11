@@ -257,6 +257,7 @@ class ArchitecturalIndex:
         with self._conns_lock:
             self._closed = True
             self._generation += 1
+            self._last_synced_check = 0.0
             conns_to_close = list(self._conns)
             self._conns.clear()
         self._local.__dict__.clear()
@@ -289,8 +290,17 @@ class ArchitecturalIndex:
     def _ensure_synced(self, *, bypass_debounce: bool = False) -> None:
         """Lazily ensure the index is synchronized (<2ms check when clean, 50ms in-process debounce)."""
         now = time.monotonic()
-        if not bypass_debounce and self._last_synced_check > 0.0 and (now - self._last_synced_check) < 0.05:
-            return
+        if (
+            not bypass_debounce
+            and not self._closed
+            and self._last_synced_check > 0.0
+            and (now - self._last_synced_check) < 0.05
+        ):
+            entry = getattr(self._local, "_entry", None)
+            if entry is not None and entry[0] == self._generation:
+                recorded_id = entry[2] if len(entry) >= 3 else None
+                if recorded_id is None or self._db_file_identity() == recorded_id:
+                    return
         pre_dv_row = self._get_connection().execute("PRAGMA data_version;").fetchone()
         pre_dv = int(pre_dv_row[0]) if pre_dv_row else 0
         dirty_state = self.is_dirty()

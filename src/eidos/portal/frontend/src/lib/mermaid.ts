@@ -53,11 +53,6 @@ function splitMermaidStatements(line: string): string[] {
     const ch = line[i];
     if (inQuote) {
       cur += ch;
-      if (ch === "\\" && i + 1 < line.length) {
-        cur += line[i + 1];
-        i += 1;
-        continue;
-      }
       if (ch === '"') {
         inQuote = false;
       }
@@ -86,7 +81,8 @@ export function sanitizeMermaidCode(rawCode: string): string {
   // Normalize CR / CRLF line endings first so bare `\r` cannot bypass frontmatter, directive, or click checks.
   // Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter (without requiring symmetric fence
   // indentation), closed/unclosed `%%{...` directives, and unsafe click statements to a fixed point.
-  const unsafeClickStmtRe = /^\s*click\b.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)/i;
+  const unsafeClickStmtRe =
+    /^\s*click\s+\S+\s+(?:call\b|.*(?:javascript|data|vbscript)\s*:)/i;
   let cleaned = (rawCode || "").replace(/\r\n?/g, "\n");
   while (true) {
     const withoutDirectives = cleaned

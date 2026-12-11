@@ -1,6 +1,6 @@
 import * as React from "react";
 import { renderMermaidSvg, sanitizeMermaidCode } from "@/lib/mermaid";
-import { getSvgNaturalDimensions, useDiagramPanZoom } from "@/lib/mermaidStage";
+import { applySvgNaturalSizing, useDiagramPanZoom } from "@/lib/mermaidStage";
 import { requestSpecNavigation } from "@/lib/specNav";
 import {
   applyC4ConnectionHighlight,
@@ -66,6 +66,16 @@ export function ArchitectureView({
   const [selectedContainerId, setSelectedContainerId] = React.useState<string>(
     data.components[0]?.id || ""
   );
+  React.useEffect(() => {
+    const list = data.components || [];
+    if (list.length === 0) {
+      if (selectedContainerId) setSelectedContainerId("");
+      return;
+    }
+    if (!selectedContainerId || !list.some((c) => c.id === selectedContainerId)) {
+      setSelectedContainerId(list[0].id);
+    }
+  }, [data.components, selectedContainerId]);
   const [isExpanded, setIsExpanded] = React.useState<boolean>(false);
   const [isFullPage, setIsFullPage] = React.useState<boolean>(false);
   const minZoomBound = isFullPage ? 0.25 : 0.35;
@@ -98,10 +108,28 @@ export function ArchitectureView({
     null
   );
   const [inspectorOpen, setInspectorOpen] = React.useState<boolean>(false);
-  const [inspectedComponent, setInspectedComponent] = React.useState<SpecComponent | null>(null);
+  const [inspectedComponentId, setInspectedComponentId] = React.useState<string | null>(null);
   const [focusedSubComponentId, setFocusedSubComponentId] = React.useState<string | null>(null);
   const [expandedSubSpecIds, setExpandedSubSpecIds] = React.useState<Record<string, boolean>>({});
-  const [inspectedContract, setInspectedContract] = React.useState<SpecContract | null>(null);
+  const [inspectedContractId, setInspectedContractId] = React.useState<string | null>(null);
+
+  const inspectedComponent = React.useMemo<SpecComponent | null>(
+    () =>
+      inspectedComponentId
+        ? (data.components || []).find((c) => c.id === inspectedComponentId) || null
+        : null,
+    [data.components, inspectedComponentId]
+  );
+  const inspectedContract = React.useMemo<SpecContract | null>(
+    () =>
+      inspectedContractId
+        ? (data.contracts || []).find((ct) => ct.id === inspectedContractId) || null
+        : null,
+    [data.contracts, inspectedContractId]
+  );
+  const setInspectedContract = React.useCallback((ctr: SpecContract | null) => {
+    setInspectedContractId(ctr ? ctr.id : null);
+  }, []);
   const [blastTargetId, setBlastTargetId] = React.useState<string>("");
   const [heatmapEnabled, setHeatmapEnabled] = React.useState<boolean>(false);
   const [diagramError, setDiagramError] = React.useState<string | null>(null);
@@ -140,7 +168,7 @@ export function ArchitectureView({
   const openC4Inspector = React.useCallback((comp: SpecComponent, subCompId?: string | null) => {
     setFocusedSubComponentId(subCompId || null);
     setExpandedSubSpecIds({});
-    setInspectedComponent(comp);
+    setInspectedComponentId(comp.id);
     setInspectorOpen(true);
   }, []);
 
@@ -316,7 +344,7 @@ export function ArchitectureView({
       const svgEl = diagramRef.current.querySelector("svg");
       if (!svgEl) return;
 
-      const { width: svgWidth, height: svgHeight } = getSvgNaturalDimensions(svgEl);
+      const { width: svgWidth, height: svgHeight } = applySvgNaturalSizing(svgEl, diagramRef.current);
       const nextZoom = computeFullPageZoom(
         { width: svgWidth, height: svgHeight },
         {

@@ -217,6 +217,22 @@ export interface PortalSelectionState {
   nonce: number;
 }
 
+function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore SecurityError / QuotaExceededError in sandboxed iframes or storage-restricted browsers
+  }
+}
+
 export function App() {
   const isStaticBundle = Boolean(window.__EIDOS_DATA__);
   const [data, setData] = React.useState<PortalData | null>(() => {
@@ -239,15 +255,16 @@ export function App() {
     };
   }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
-    return localStorage.getItem("eidos_sidebar_collapsed") === "true";
+    return safeGetStorage("eidos_sidebar_collapsed") === "true";
   });
   const [darkMode, setDarkMode] = React.useState<boolean>(() => {
-    const saved = localStorage.getItem("eidos_theme");
+    const saved = safeGetStorage("eidos_theme");
     return saved ? saved === "dark" : true;
   });
   const [commandOpen, setCommandOpen] = React.useState<boolean>(false);
   const [liveSyncActive, setLiveSyncActive] = React.useState<boolean>(!isStaticBundle);
   const [driftStatus, setDriftStatus] = React.useState<SpecDriftStatus | null>(null);
+  const initialLoadFailedRef = React.useRef<boolean>(false);
 
   const selectEntityOnTab = React.useCallback(
     (tab: TabKey, entityId?: string | null, options?: { syncHash?: boolean }) => {
@@ -327,21 +344,44 @@ export function App() {
     if (darkMode) {
       document.documentElement.classList.add("dark");
       document.documentElement.classList.remove("light");
-      localStorage.setItem("eidos_theme", "dark");
+      safeSetStorage("eidos_theme", "dark");
     } else {
       document.documentElement.classList.remove("dark");
       document.documentElement.classList.add("light");
-      localStorage.setItem("eidos_theme", "light");
+      safeSetStorage("eidos_theme", "light");
     }
   }, [darkMode]);
 
   // Load data from /api/data if not pre-injected in window.__EIDOS_DATA__
   React.useEffect(() => {
     if (!data && !isStaticBundle) {
+      let cancelled = false;
+      initialLoadFailedRef.current = false;
       fetch("/api/data")
-        .then((res) => res.json())
-        .then((payload: PortalData) => setData(hydratePortalData(payload)))
-        .catch((err) => console.warn("Could not load /api/data:", err));
+        .then((res) => {
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          return res.json();
+        })
+        .then((payload: PortalData | null) => {
+          if (cancelled) return;
+          if (payload && typeof payload === "object" && payload.overview) {
+            initialLoadFailedRef.current = false;
+            setData(hydratePortalData(payload));
+          } else {
+            initialLoadFailedRef.current = true;
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            initialLoadFailedRef.current = true;
+          }
+          console.warn("Could not load /api/data:", err);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
   }, [data, isStaticBundle]);
 
@@ -389,12 +429,13 @@ export function App() {
     const applyVersionPayload = (ver: any) => {
       if (!ver || cancelled) return;
       const sig = `${ver.count}:${ver.max_mtime_ns}:${ver.total_size}`;
-      if (!lastSig) {
+      const needsInitialRecovery = !dataRef.current && initialLoadFailedRef.current;
+      if (!lastSig && !needsInitialRecovery) {
         lastSig = sig;
         setLiveSyncActive(true);
         return;
       }
-      if (lastSig !== sig) {
+      if (lastSig !== sig || needsInitialRecovery) {
         if (inflightSig === sig) {
           return;
         }
@@ -414,8 +455,9 @@ export function App() {
             return r.json();
           })
           .then((payload: PortalData | null) => {
-            if (!cancelled && mySeq === reloadSeq && payload) {
+            if (!cancelled && mySeq === reloadSeq && payload && typeof payload === "object" && payload.overview) {
               lastSig = sig;
+              initialLoadFailedRef.current = false;
               setData(hydratePortalData(payload));
               setLiveSyncActive(true);
             }
@@ -552,7 +594,7 @@ export function App() {
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
-      localStorage.setItem("eidos_sidebar_collapsed", String(next));
+      safeSetStorage("eidos_sidebar_collapsed", String(next));
       return next;
     });
   };
@@ -642,15 +684,12 @@ export function App() {
       });
     });
 
-    // Deltas (including rejected)
-    const deltasList = [
-      ...(data.deltas?.proposed || []),
-      ...(data.deltas?.in_review || []),
-      ...(data.deltas?.approved || []),
-      ...(data.deltas?.applied || []),
-      ...(data.deltas?.rejected || []),
-    ];
+    // Deltas (including rejected, archived, and any custom status buckets)
+    const deltasList = Object.values(data.deltas || {}).flatMap((bucket) =>
+      Array.isArray(bucket) ? bucket : []
+    );
     deltasList.forEach((d) => {
+      if (!d?.id || seenIds.has(d.id)) return;
       seenIds.add(d.id);
       items.push({
         id: d.id,

@@ -11,7 +11,7 @@ from typing import Any
 import orjson
 
 from eidos.core.workspace.assets import render_spec_template
-from eidos.core.workspace.project import _safe_resolve_or_none
+from eidos.core.workspace.project import _safe_resolve_or_none, atomic_write_bytes, validate_contained_path
 
 _logger = logging.getLogger(__name__)
 
@@ -37,7 +37,9 @@ def _resolve_design_entity_ref(
         ]
         parsed_id = ""
         matched_file: Path | None = None
-        eidos_resolved = eidos_dir.resolve()
+        eidos_resolved = _safe_resolve_or_none(eidos_dir)
+        if eidos_resolved is None:
+            raise ValueError(f"Specifications directory '{eidos_dir}' cannot be resolved (possible symlink loop).")
         for cf in candidate_files:
             if not cf.is_symlink() and not cf.parent.is_symlink() and cf.exists() and cf.is_file():
                 try:
@@ -185,7 +187,9 @@ def build_design_spec(
 ) -> tuple[Path, Path, dict[str, Any], str]:
     """Build (dest_dir, dest_file, frontmatter, body) for a minimal design-layer specification blueprint."""
     _validate_design_doc_id(doc_id)
-    eidos_resolved = eidos_dir.resolve()
+    eidos_resolved = _safe_resolve_or_none(eidos_dir)
+    if eidos_resolved is None:
+        raise ValueError(f"Specifications directory '{eidos_dir}' cannot be resolved (possible symlink loop).")
     dest_dir: Path
     dest_file: Path
     fm: dict[str, Any]
@@ -197,18 +201,22 @@ def build_design_spec(
             raise ValueError(f"Invalid design-system slug derived from '{doc_id}'.")
         dest_dir = eidos_dir / "design" / "systems" / clean_sys
         dest_file = dest_dir / "system.adoc"
-        if not dest_dir.resolve().is_relative_to(eidos_resolved) or dest_dir.resolve() == eidos_resolved:
+        dest_dir_res = validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
+        if dest_dir_res == eidos_resolved:
             raise ValueError(f"Destination directory '{dest_dir}' escapes '{eidos_dir}'.")
 
         # Ensure baseline W3C tokens.json exists in dest_dir only when write_tokens is enabled and dest_file does not exist
         if write_tokens and not dest_file.exists():
-            dest_dir.mkdir(parents=True, exist_ok=True)
             tokens_file = dest_dir / "tokens.json"
+            validate_contained_path(tokens_file, root=eidos_dir, error_cls=ValueError)
+            dest_dir.mkdir(parents=True, exist_ok=True)
             if not tokens_file.is_symlink() and not tokens_file.exists():
                 base_tokens = _default_tokens_payload(heading)
-                tokens_file.write_text(
-                    orjson.dumps(base_tokens, option=orjson.OPT_INDENT_2).decode("utf-8"),
-                    encoding="utf-8",
+                atomic_write_bytes(
+                    tokens_file,
+                    orjson.dumps(base_tokens, option=orjson.OPT_INDENT_2),
+                    root=eidos_dir,
+                    error_cls=ValueError,
                 )
 
         fm = {
@@ -292,9 +300,9 @@ def build_design_spec(
     else:
         raise ValueError(f"Unsupported design specification key '{canonical_key}'")
 
-    if not dest_dir.resolve().is_relative_to(eidos_resolved) or dest_dir.resolve() == eidos_resolved:
+    dest_dir_res = validate_contained_path(dest_dir, root=eidos_dir, error_cls=ValueError)
+    if dest_dir_res == eidos_resolved:
         raise ValueError(f"Destination directory '{dest_dir}' escapes '{eidos_dir}'.")
-    if not dest_file.resolve().is_relative_to(dest_dir.resolve()):
-        raise ValueError(f"Destination file '{dest_file}' escapes '{dest_dir}'.")
+    validate_contained_path(dest_file, root=dest_dir, error_cls=ValueError)
 
     return dest_dir, dest_file, fm, body

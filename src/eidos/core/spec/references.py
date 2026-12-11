@@ -283,7 +283,7 @@ def resolve_contained_adoc_ref(
     escaped_existing = False
     all_escaped = True
     for base in bases:
-        cand = base / val
+        cand = base / raw_norm
         is_link = False
         with contextlib.suppress(OSError):
             is_link = cand.is_symlink()
@@ -475,6 +475,26 @@ def check_eidos_ref(
                 msg = f"Broken reference in {doc.file_path.name}: '{val}' resolves outside repository root"
                 if msg not in report.broken_references:
                     report.broken_references.append(msg)
+                return
+            if resolved_cand is None:
+                is_delta_exempt = False
+                if doc.doc_type == "delta/mutation":
+                    fm = doc.frontmatter or {}
+                    delta_status = str(fm.get("status") or "").strip().lower()
+                    if delta_status in ("applied", "rejected"):
+                        is_delta_exempt = True
+                    else:
+                        for mut in fm.get("mutations") or []:
+                            if not isinstance(mut, dict):
+                                continue
+                            op = str(mut.get("operation") or "").strip().lower()
+                            if op in ("add", "remove") and str(mut.get("target") or "").strip() == val:
+                                is_delta_exempt = True
+                                break
+                if not is_delta_exempt:
+                    msg = f"Broken reference in {doc.file_path.name}: cannot locate '{val}'"
+                    if msg not in report.broken_references:
+                        report.broken_references.append(msg)
                 return
             target_types = tuple(str(t) for t in (ref_meta.get("target_types") or ()))
             if target_types and resolved_cand is not None:
@@ -835,7 +855,7 @@ def validate_architectural_invariants(
                     f"Boundary Protocol Contracts (CTR-*) must be owned by a Container (CNT-*)."
                 )
     elif dtype == "tech/component":
-        if doc.file_path.suffix == ".adoc":
+        if doc.file_path.suffix.lower() == ".adoc":
             spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, doc.file_path)
             res_doc = doc.file_path.resolve()
             try:
@@ -862,7 +882,7 @@ def validate_architectural_invariants(
                 f"INV-INTERFACE-BOUNDARY-GOVERNANCE violation: Component '{doc.doc_id}' cannot declare boundary protocol contracts. "
                 f"Boundary contracts (CTR-*) must be declared on a Container (CNT-*)."
             )
-    elif dtype == "design/screen" and doc.file_path.suffix == ".adoc":
+    elif dtype == "design/screen" and doc.file_path.suffix.lower() == ".adoc":
         spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
         res_doc = doc.file_path.resolve()
         try:
@@ -886,7 +906,7 @@ def validate_architectural_invariants(
                 f"INV-DESIGN-SCREEN-CLIENT-OWNERSHIP violation: Screen manifest '{doc.doc_id}' must reside "
                 f"under 'eidos/design/clients/<client>/screens/<screen>.adoc'."
             )
-    elif dtype == "agent/memory" and doc.file_path.suffix == ".adoc" and root_dir is not None:
+    elif dtype == "agent/memory" and doc.file_path.suffix.lower() == ".adoc" and root_dir is not None:
         spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
         res_doc = doc.file_path.resolve()
         res_spec_root = spec_root.resolve()

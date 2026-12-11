@@ -304,10 +304,29 @@ def _filter_typed_list(val: Any, allowed_types: type | tuple[type, ...]) -> list
     return [item for item in val if isinstance(item, allowed_types)]
 
 
+def _stringify_dict_keys(data: dict[Any, Any]) -> dict[str, Any]:
+    """Coerce non-string YAML mapping keys (int/bool/None) to str without overwriting existing str keys."""
+    out: dict[str, Any] = {}
+    for k, v in data.items():
+        if isinstance(k, str):
+            out[k] = v
+        else:
+            sk = "" if k is None else str(k)
+            out.setdefault(sk, v)
+    return out
+
+
 class _SpecBaseModel(BaseModel):
     """Base Pydantic model for Eidos specification domain models."""
 
     model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_mapping_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(not isinstance(k, str) for k in data):
+            return _stringify_dict_keys(data)
+        return data
 
 
 class RejectedAlternativeModel(_SpecBaseModel):
@@ -442,7 +461,7 @@ class DeltaMutationModel(_SpecBaseModel):
             if opt_k in raw:
                 raw[opt_k] = _coerce_opt_str(raw.get(opt_k))
         exp = raw.get("expect")
-        raw["expect"] = dict(exp) if isinstance(exp, dict) else {}
+        raw["expect"] = _stringify_dict_keys(exp) if isinstance(exp, dict) else {}
         return raw
 
 

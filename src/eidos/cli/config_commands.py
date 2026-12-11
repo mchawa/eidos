@@ -12,6 +12,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from eidos.cli._shared import (
+    _resolve_cli_config_roots,
     console,
     echo_json,
     fail_cli,
@@ -115,10 +116,10 @@ def config_show_cmd(
 ) -> None:
     """Display the active config file, effective resolved settings, and per-key source attribution."""
     eidos_dir = resolve_cli_eidos_dir(path)
-    repo_root = _resolve_repo_root_for_eidos(eidos_dir)
+    raw_eidos, config_repo_root, _, _ = _resolve_cli_config_roots(eidos_dir)
     cfg, cfg_path, sources = load_cli_repo_config_with_sources(
-        eidos_dir=eidos_dir,
-        repo_root=repo_root,
+        eidos_dir=raw_eidos,
+        repo_root=config_repo_root,
         json_output=json_output,
     )
 

@@ -7,8 +7,16 @@ from typing import Any
 
 import orjson
 
+from eidos.core.workspace.project import _has_symlink_loop, atomic_write_bytes, validate_contained_path
 from eidos.portal.assets import get_portal_favicon_svg, get_portal_html_template
 from eidos.portal.generator import get_portal_data
+
+
+def _safe_write_portal_bytes(target: Path, content: bytes, *, root: Path) -> None:
+    """Validate that ``target`` does not traverse or land on a symlink, then write atomically."""
+    validate_contained_path(target, root=root, error_cls=ValueError)
+    atomic_write_bytes(target, content, root=root, error_cls=ValueError)
+
 
 _SLIM_FRONTMATTER_DROP_KEYS: frozenset[str] = frozenset(
     {"mutations", "decisions", "invariants", "technical", "c4_context"}
@@ -113,6 +121,7 @@ def _spec_chunk_filename(spec_id: str, used_lower: set[str]) -> str:
 
 def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) -> str:
     """Extract inline module JS and CSS from PORTAL_HTML_TEMPLATE into local hashed ./assets/* files."""
+    validate_contained_path(assets_dir, root=assets_dir.parent, error_cls=ValueError)
     assets_dir.mkdir(parents=True, exist_ok=True)
     shell_html = template_html
 
@@ -122,7 +131,7 @@ def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) 
         js_bytes = js_body.encode("utf-8")
         js_hash = hashlib.sha256(js_bytes).hexdigest()[:12]
         js_name = f"portal-{js_hash}.js"
-        (assets_dir / js_name).write_bytes(js_bytes)
+        _safe_write_portal_bytes(assets_dir / js_name, js_bytes, root=assets_dir)
         return f'<script type="module" src="./assets/{js_name}"></script>'
 
     shell_html = re.sub(
@@ -150,7 +159,7 @@ def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) 
         combined_css = "\n".join(css_chunks).encode("utf-8")
         css_hash = hashlib.sha256(combined_css).hexdigest()[:12]
         css_name = f"portal-{css_hash}.css"
-        (assets_dir / css_name).write_bytes(combined_css)
+        _safe_write_portal_bytes(assets_dir / css_name, combined_css, root=assets_dir)
         link_tag = f'<link rel="stylesheet" href="./assets/{css_name}">'
         shell_html = shell_html.replace("<!--__EIDOS_EXTRACTED_STYLE__-->", link_tag, 1)
         shell_html = shell_html.replace("<!--__EIDOS_EXTRACTED_STYLE__-->", "")
@@ -161,6 +170,7 @@ def _extract_bundle_assets_to_local_files(template_html: str, assets_dir: Path) 
 
 def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> dict[str, Any]:
     """Write per-spec JSON body chunks under specs/ and return a compact bootstrap payload for index.html."""
+    validate_contained_path(specs_dir, root=specs_dir.parent, error_cls=ValueError)
     specs_dir.mkdir(parents=True, exist_ok=True)
     bootstrap = dict(data)
     used_names: set[str] = set()
@@ -188,8 +198,10 @@ def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> d
                 "body": raw_body,
                 "frontmatter": full_fm,
             }
-            (specs_dir / chunk_name).write_bytes(
-                orjson.dumps(chunk_payload, default=str, option=orjson.OPT_NON_STR_KEYS)
+            _safe_write_portal_bytes(
+                specs_dir / chunk_name,
+                orjson.dumps(chunk_payload, default=str, option=orjson.OPT_NON_STR_KEYS),
+                root=specs_dir,
             )
             spec_copy["body_chunk"] = chunk_rel
             spec_copy["frontmatter"] = slim_fm
@@ -231,8 +243,30 @@ def _build_chunked_bootstrap_payload(data: dict[str, Any], specs_dir: Path) -> d
 
 def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool = False) -> Path:
     """Export the Eidos Living Web Portal as a local static site (chunked by default, or --single-file)."""
+    if output_dir.is_symlink() or _has_symlink_loop(output_dir):
+        raise ValueError(f"Output directory '{output_dir}' is a symbolic link or symlink loop; refusing to build.")
+    if output_dir.exists() and not output_dir.is_dir():
+        raise ValueError(f"Output path '{output_dir}' exists and is not a directory.")
+    anchored_out = output_dir if output_dir.is_absolute() else (Path.cwd() / output_dir)
+    anchored_repo = (eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)).parent
+    stop_bound = anchored_repo if anchored_out.is_relative_to(anchored_repo) else None
+    out_path = validate_contained_path(
+        anchored_out,
+        root=None,
+        stop_at=stop_bound,
+        require_contained=False,
+        error_cls=ValueError,
+    )
+    data_file = out_path / "data.json"
+    index_file = out_path / "index.html"
+    favicon_file = out_path / "favicon.svg"
+    validate_contained_path(data_file, root=out_path, error_cls=ValueError)
+    validate_contained_path(index_file, root=out_path, error_cls=ValueError)
+    validate_contained_path(favicon_file, root=out_path, error_cls=ValueError)
+    if not single_file:
+        validate_contained_path(out_path / "assets", root=out_path, error_cls=ValueError)
+        validate_contained_path(out_path / "specs", root=out_path, error_cls=ValueError)
     eidos_path = eidos_dir.resolve()
-    out_path = output_dir.resolve()
     out_path.mkdir(parents=True, exist_ok=True)
 
     # 1. Generate full portal data payload and deduplicate spec bodies
@@ -240,8 +274,11 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
     data = _deduplicate_portal_payload(raw_data)
 
     # 2. Write complete standalone data.json for programmatic consumers
-    data_file = out_path / "data.json"
-    data_file.write_bytes(orjson.dumps(data, default=str, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS))
+    _safe_write_portal_bytes(
+        data_file,
+        orjson.dumps(data, default=str, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS),
+        root=out_path,
+    )
 
     # 3. Emit either single-file archive or chunked local static site (zero remote URLs)
     template_html = get_portal_html_template()
@@ -256,7 +293,7 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
         data_js = f"window.__EIDOS_DATA__ = {_serialize_script_json(bootstrap_data)};\n".encode()
         data_hash = hashlib.sha256(data_js).hexdigest()[:12]
         data_js_name = f"portal-data-{data_hash}.js"
-        (assets_dir / data_js_name).write_bytes(data_js)
+        _safe_write_portal_bytes(assets_dir / data_js_name, data_js, root=assets_dir)
 
         inline_index: dict[str, Any] = {
             "overview": bootstrap_data.get("overview", {}),
@@ -285,11 +322,9 @@ def build_static_portal(eidos_dir: Path, output_dir: Path, *, single_file: bool 
         )
         static_html = shell_html.replace("</head>", injected_data_script, 1)
 
-    index_file = out_path / "index.html"
-    index_file.write_text(static_html, encoding="utf-8")
+    _safe_write_portal_bytes(index_file, static_html.encode("utf-8"), root=out_path)
 
     # 4. Write favicon.svg for offline static site asset resolution
-    favicon_file = out_path / "favicon.svg"
-    favicon_file.write_text(get_portal_favicon_svg(), encoding="utf-8")
+    _safe_write_portal_bytes(favicon_file, get_portal_favicon_svg().encode("utf-8"), root=out_path)
 
     return out_path

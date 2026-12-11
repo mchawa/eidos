@@ -141,12 +141,9 @@ def get_context_slice(
     """Extract an architectural subgraph context slice tailored for an AI agent's current task."""
     from eidos.core.index.graph.graph_index import get_architectural_index
 
-    root = (repo_root or Path.cwd()).resolve()
-    target_eidos = (eidos_dir or (root / "eidos")).resolve()
-
-    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=target_eidos, repo_root=root)
+    index = get_architectural_index(eidos_dir=eidos_dir, repo_root=repo_root)
+    repo_cfg, _ = load_repo_config_with_errors(eidos_dir=index.eidos_dir, repo_root=index.root)
     effective_tier = tier if tier is not None else repo_cfg.context.default_tier
-    index = get_architectural_index(eidos_dir=target_eidos, repo_root=root)
     return index.get_tiered_context_slice(
         files=files,
         component=component,

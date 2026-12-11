@@ -70,11 +70,25 @@ export function ExplorationsView({
   onClearSelected,
 }: ExplorationsViewProps) {
   const labelIndex = useEntityLabels();
-  const [selectedExp, setSelectedExp] = React.useState<SpecExploration | null>(null);
+  const [selectedExpId, setSelectedExpId] = React.useState<string | null>(null);
   const [filterText, setFilterText] = React.useState<string>("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
 
   const rawExplorations = data.explorations || [];
+
+  const selectedExp = React.useMemo<SpecExploration | null>(() => {
+    if (!selectedExpId) return null;
+    const targetUpper = selectedExpId.toUpperCase();
+    return (
+      rawExplorations.find((e) => e.id === selectedExpId) ??
+      rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper) ??
+      null
+    );
+  }, [selectedExpId, rawExplorations]);
+
+  const setSelectedExp = React.useCallback((exp: SpecExploration | null) => {
+    setSelectedExpId(exp ? exp.id : null);
+  }, []);
 
   React.useEffect(() => {
     if (initialSelectedId && rawExplorations.length > 0) {
@@ -83,7 +97,7 @@ export function ExplorationsView({
         rawExplorations.find((e) => e.id === initialSelectedId) ??
         rawExplorations.find((e) => Boolean(e.id) && e.id.toUpperCase() === targetUpper);
       if (match) {
-        setSelectedExp(match);
+        setSelectedExpId(match.id);
       }
     }
   }, [initialSelectedId, initialSelectedNonce, rawExplorations]);

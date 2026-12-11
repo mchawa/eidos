@@ -57,8 +57,9 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
         if parent_ref and isinstance(doc.doc_id, str) and doc.doc_id:
             parent_id = parent_ref
             if parent_ref.endswith(".adoc"):
+                parent_norm = parent_ref.replace("\\", "/")
                 for base in (doc.file_path.parent, spec_root, root_dir, repo_root):
-                    cand = _safe_resolve_or_none(base / parent_ref)
+                    cand = _safe_resolve_or_none(base / parent_norm)
                     if cand is not None and cand in ds_docs_by_path:
                         parent_id = ds_docs_by_path[cand]
                         break
@@ -95,7 +96,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
         manifest_path: Path | None = None
         escaped_repo = False
         for base in (doc.file_path.parent, spec_root, root_dir, repo_root):
-            cand = base / manifest_rel
+            cand = base / raw_norm
             if cand.exists() or cand.is_symlink():
                 resolved_cand = _safe_resolve_or_none(cand)
                 if resolved_cand is None:
@@ -221,8 +222,9 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
             if not ref:
                 continue
             if ref.endswith(".adoc"):
+                ref_norm = ref.replace("\\", "/")
                 for base in (clt_doc.file_path.parent, spec_root, root_dir, repo_root):
-                    cand = base / ref
+                    cand = base / ref_norm
                     if cand.is_file():
                         claimed_screen_paths.add(cand.resolve())
                         break

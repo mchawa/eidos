@@ -8,6 +8,7 @@ from rich.table import Table
 
 from eidos.cli._shared import PANEL_SETUP, console, fail_cli, get_global_cli_path
 from eidos.core.lifecycle.initializer import _is_explicit_eidos_spec_dir, init_repository
+from eidos.core.workspace.project import _safe_resolve_or_none
 
 
 def init_cmd(
@@ -34,22 +35,25 @@ def init_cmd(
     ),
 ):
     """Initialize a repository with an empty Eidos living specification skeleton."""
-    project_dir = target_path if target_path is not None else (get_global_cli_path() or Path("."))
-    if _is_explicit_eidos_spec_dir(project_dir):
-        project_dir = project_dir.parent if str(project_dir.parent) != "" else Path(".")
+    raw_target = target_path if target_path is not None else (get_global_cli_path() or Path("."))
+    is_explicit_eidos = _is_explicit_eidos_spec_dir(raw_target)
+    project_dir = (
+        (raw_target.parent if str(raw_target.parent) != "" else Path(".")) if is_explicit_eidos else raw_target
+    )
+    display_target = _safe_resolve_or_none(project_dir) or project_dir
     console.print(
-        f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {escape(str(project_dir.resolve()))}\n",
+        f"[bold cyan]Initializing empty Eidos skeleton in:[/bold cyan] {escape(str(display_target))}\n",
         soft_wrap=True,
     )
 
     try:
         success, msg, created_files = init_repository(
-            project_dir=project_dir,
+            project_dir=raw_target,
             title=title,
             force=force,
             ci=ci,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         fail_cli(str(exc), label="✗ Initialization Failed")
 
     if not success:

@@ -231,16 +231,15 @@ class SpecValidator:
         *,
         repo_config: EidosConfig | None,
         workspace: WorkspaceContext | None,
-    ) -> tuple[Path, Path, Path, DriftChecksConfig]:
+    ) -> tuple[Path, Path, Path, DriftChecksConfig, bool]:
         """Resolve spec/repo roots, validate optional eidos.yaml config, and enforce symlink containment."""
+        resolved_root = _safe_resolve_or_none(root_dir) or root_dir
         if workspace is not None:
-            resolved_root = workspace.resolved_eidos_dir
             spec_root = workspace.resolved_eidos_dir
             resolved_repo_root = workspace.resolved_repo_root
             raw_spec_root = workspace.raw_eidos_dir
             raw_repo_root = workspace.raw_repo_root
         else:
-            resolved_root = _safe_resolve_or_none(root_dir) or root_dir
             spec_root, resolved_repo_root = resolve_spec_and_repo_roots(root_dir)
             raw_spec_root, raw_repo_root = self._resolve_raw_config_roots(root_dir, spec_root, resolved_repo_root)
 
@@ -271,41 +270,49 @@ class SpecValidator:
             for err_msg in config_errors:
                 if err_msg not in cfg_bucket:
                     cfg_bucket.append(err_msg)
-        else:
-            # Fail closed on symlinked/looping specifications directories even under zero-config (no eidos.yaml),
-            # while still allowing valid symlinked mount parents above repo_root and symlinked git repo roots.
-            spec_sym_parent = find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=raw_repo_root)
-            if spec_sym_parent is None and raw_spec_root != raw_repo_root:
+
+        # Fail closed on symlinked/looping specifications directories even under zero-config (no eidos.yaml),
+        # while still allowing valid symlinked mount parents above repo_root, symlinked git repo roots,
+        # and continuing spec validation when only eidos/eidos.yaml inside a real eidos/ dir is a symlink.
+        spec_sym_parent = find_symlink_ancestor(raw_spec_root / CONFIG_FILENAME, repo_root=raw_repo_root)
+        if spec_sym_parent is None and raw_spec_root != raw_repo_root:
+            with contextlib.suppress(OSError):
+                if raw_spec_root.is_symlink() or _has_symlink_loop(raw_spec_root):
+                    spec_sym_parent = raw_spec_root
+        if spec_sym_parent is None and root_dir != raw_spec_root and root_dir != raw_repo_root:
+            spec_sym_parent = find_symlink_ancestor(root_dir / CONFIG_FILENAME, repo_root=raw_repo_root)
+            if spec_sym_parent is None:
                 with contextlib.suppress(OSError):
-                    if raw_spec_root.is_symlink() or _has_symlink_loop(raw_spec_root):
-                        spec_sym_parent = raw_spec_root
-            if spec_sym_parent is not None or (workspace is not None and workspace.is_symlink_or_escape):
-                try:
-                    spec_err_key = (
-                        Path(os.path.normpath(str(raw_spec_root)))
-                        .relative_to(Path(os.path.normpath(str(raw_repo_root))))
-                        .as_posix()
-                    )
-                except ValueError:
-                    spec_err_key = self._schema_error_key(raw_spec_root, root_dir=root_dir, repo_root=raw_repo_root)
-                if not spec_err_key or spec_err_key == ".":
-                    spec_err_key = raw_spec_root.name or "eidos"
-                spec_err_msg = (
-                    workspace.containment_error
-                    if (workspace is not None and workspace.containment_error)
+                    if root_dir.is_symlink() or _has_symlink_loop(root_dir):
+                        spec_sym_parent = root_dir
+        dir_blocked = bool(spec_sym_parent is not None or (workspace is not None and workspace.is_symlink_or_escape))
+        if dir_blocked and not config_errors:
+            try:
+                spec_err_key = (
+                    Path(os.path.normpath(str(raw_spec_root)))
+                    .relative_to(Path(os.path.normpath(str(raw_repo_root))))
+                    .as_posix()
+                )
+            except ValueError:
+                spec_err_key = self._schema_error_key(raw_spec_root, root_dir=root_dir, repo_root=raw_repo_root)
+            if not spec_err_key or spec_err_key == ".":
+                spec_err_key = raw_spec_root.name or "eidos"
+            spec_err_msg = (
+                workspace.containment_error
+                if (workspace is not None and workspace.containment_error)
+                else (
+                    f"Specifications directory '{raw_spec_root}' traverses a symbolic link loop."
+                    if _has_symlink_loop(raw_spec_root)
                     else (
-                        f"Specifications directory '{raw_spec_root}' traverses a symbolic link loop."
-                        if _has_symlink_loop(raw_spec_root)
-                        else (
-                            f"Specifications directory '{raw_spec_root}' traverses symbolic link '{spec_sym_parent}'; "
-                            "specifications must reside inside a real directory inside the repository."
-                        )
+                        f"Specifications directory '{raw_spec_root}' traverses symbolic link '{spec_sym_parent}'; "
+                        "specifications must reside inside a real directory inside the repository."
                     )
                 )
-                spec_bucket = report.schema_errors.setdefault(spec_err_key, [])
-                if spec_err_msg not in spec_bucket:
-                    spec_bucket.append(spec_err_msg)
-        return resolved_root, spec_root, resolved_repo_root, cfg.drift.checks
+            )
+            spec_bucket = report.schema_errors.setdefault(spec_err_key, [])
+            if spec_err_msg not in spec_bucket:
+                spec_bucket.append(spec_err_msg)
+        return resolved_root, spec_root, resolved_repo_root, cfg.drift.checks, dir_blocked
 
     def _load_and_validate_directory_docs(
         self,
@@ -564,19 +571,23 @@ class SpecValidator:
     ) -> ValidationReport:
         """Scan a directory for .adoc files, parse, and validate each against its schema."""
         report = ValidationReport()
-        adoc_files = sorted(root_dir.rglob("*.adoc"))
 
         effective_schema_hash = (
             self.schema_hash if self.schema_hash != self._schema_hash else self._compute_schema_hash()
         )
         self.schema_hash = effective_schema_hash
 
-        resolved_root, spec_root, resolved_repo_root, checks = self._validate_directory_config_and_containment(
-            root_dir,
-            report,
-            repo_config=repo_config,
-            workspace=workspace,
+        resolved_root, spec_root, resolved_repo_root, checks, dir_blocked = (
+            self._validate_directory_config_and_containment(
+                root_dir,
+                report,
+                repo_config=repo_config,
+                workspace=workspace,
+            )
         )
+        if dir_blocked:
+            return report
+        adoc_files = sorted(root_dir.rglob("*.adoc"))
         fast_pathed_applied_deltas = self._load_and_validate_directory_docs(
             root_dir,
             adoc_files,

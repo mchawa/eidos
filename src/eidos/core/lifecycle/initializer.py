@@ -8,6 +8,11 @@ from pathlib import Path
 from eidos.core.spec.parser import dump_spec_document
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
+from eidos.core.workspace.project import (
+    _has_symlink_loop,
+    atomic_write_bytes,
+    validate_contained_path,
+)
 
 _PROJECT_ROOT_MARKERS = (".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod", "src")
 
@@ -76,20 +81,25 @@ def _is_explicit_eidos_spec_dir(path: Path, eidos_dir_name: str = "eidos") -> bo
 
 def _ensure_eidos_gitignore(eidos_dir: Path) -> None:
     """Ensure eidos/.gitignore is present and ignores local SQLite cache so host projects remain unpolluted."""
+    if eidos_dir.is_symlink() or _has_symlink_loop(eidos_dir):
+        raise ValueError(f"Specifications directory '{eidos_dir}' is a symlink; refusing to write '.gitignore'.")
+    gitignore_path = eidos_dir / ".gitignore"
+    validate_contained_path(gitignore_path, root=eidos_dir, error_cls=ValueError)
     with contextlib.suppress(OSError):
         eidos_dir.mkdir(parents=True, exist_ok=True)
-    gitignore_path = eidos_dir / ".gitignore"
     default_content = "# Eidos local index cache\n.cache/\n\n# OS artifacts\n.DS_Store\nThumbs.db\n"
     if not gitignore_path.exists():
         with contextlib.suppress(OSError):
-            gitignore_path.write_text(default_content, encoding="utf-8")
+            atomic_write_bytes(gitignore_path, default_content.encode("utf-8"), root=eidos_dir, error_cls=ValueError)
     else:
         with contextlib.suppress(OSError):
             content = gitignore_path.read_text(encoding="utf-8")
             if ".cache" not in content:
-                gitignore_path.write_text(
-                    f"{content.rstrip()}\n\n# Eidos local index cache\n.cache/\n",
-                    encoding="utf-8",
+                atomic_write_bytes(
+                    gitignore_path,
+                    f"{content.rstrip()}\n\n# Eidos local index cache\n.cache/\n".encode(),
+                    root=eidos_dir,
+                    error_cls=ValueError,
                 )
 
 
@@ -105,10 +115,31 @@ def init_repository(
     if ci_provider is not None and ci_provider not in _CI_WORKFLOW_TEMPLATES:
         supported = ", ".join(sorted(_CI_WORKFLOW_TEMPLATES))
         raise ValueError(f"Unsupported --ci provider '{ci}'. Supported providers: {supported}.")
+    if (
+        not eidos_dir_name
+        or eidos_dir_name in (".", "..")
+        or "/" in eidos_dir_name
+        or "\\" in eidos_dir_name
+        or "\x00" in eidos_dir_name
+    ):
+        raise ValueError(f"Invalid specifications directory name '{eidos_dir_name}'.")
+
+    if project_dir.is_symlink() or _has_symlink_loop(project_dir):
+        raise ValueError(f"Target project path '{project_dir}' is a symbolic link or symlink loop.")
+    if project_dir.exists() and not project_dir.is_dir():
+        raise ValueError(f"Target project path '{project_dir}' exists and is not a directory.")
 
     is_explicit_eidos = _is_explicit_eidos_spec_dir(project_dir, eidos_dir_name)
     eidos_dir = project_dir if is_explicit_eidos else project_dir / eidos_dir_name
     repo_root = eidos_dir.parent if is_explicit_eidos else project_dir
+    if repo_root.is_symlink() or _has_symlink_loop(repo_root):
+        raise ValueError(f"Repository root '{repo_root}' is a symbolic link or symlink loop.")
+    if repo_root.exists() and not repo_root.is_dir():
+        raise ValueError(f"Repository root '{repo_root}' exists and is not a directory.")
+    validate_contained_path(eidos_dir, root=repo_root, error_cls=ValueError)
+    if eidos_dir.exists() and not eidos_dir.is_dir():
+        raise ValueError(f"Specifications path '{eidos_dir}' exists and is not a directory.")
+
     created_files: list[Path] = []
 
     non_cache_entries = (
@@ -142,22 +173,39 @@ def init_repository(
         eidos_dir / "design" / "flows",
         eidos_dir / "design" / "systems" / "core" / "components",
     ]
+
+    # Pre-validate all target directories and files before mutating disk so symlink/escape errors leave zero partial writes.
+    sys_file = eidos_dir / "system.adoc"
+    validate_contained_path(sys_file, root=eidos_dir, error_cls=ValueError)
+    validate_contained_path(eidos_dir / ".gitignore", root=eidos_dir, error_cls=ValueError)
+    for d in skeleton_dirs:
+        validate_contained_path(d, root=eidos_dir, error_cls=ValueError)
+        validate_contained_path(d / ".gitkeep", root=eidos_dir, error_cls=ValueError)
+    ci_file: Path | None = None
+    ci_template_text = ""
+    if ci_provider is not None:
+        rel_ci_path, ci_template_text = _CI_WORKFLOW_TEMPLATES[ci_provider]
+        ci_file = repo_root / rel_ci_path
+        validate_contained_path(ci_file, root=repo_root, error_cls=ValueError)
+
     for d in skeleton_dirs:
         d.mkdir(parents=True, exist_ok=True)
         gitkeep = d / ".gitkeep"
         if not gitkeep.exists():
-            gitkeep.touch()
+            atomic_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
         if gitkeep not in created_files:
             created_files.append(gitkeep)
 
     # Ensure any additional empty leaf directories under eidos_dir are tracked by .gitkeep
     for current_dir, dirnames, filenames in os.walk(eidos_dir):
         p = Path(current_dir)
+        dirnames[:] = [dn for dn in dirnames if not (p / dn).is_symlink()]
         if ".cache" in p.parts:
             continue
         if not dirnames and not filenames:
             gitkeep = p / ".gitkeep"
-            gitkeep.touch()
+            validate_contained_path(gitkeep, root=eidos_dir, error_cls=ValueError)
+            atomic_write_bytes(gitkeep, b"", root=eidos_dir, error_cls=ValueError)
             if gitkeep not in created_files:
                 created_files.append(gitkeep)
 
@@ -169,7 +217,6 @@ def init_repository(
 
     # Root system.adoc: scaffold product/system frontmatter when title is provided,
     # otherwise create 0-byte system.adoc ready for user authoring.
-    sys_file = eidos_dir / "system.adoc"
     if title:
         clean_title = title.strip()
         raw_slug = re.sub(r"[^A-Z0-9_-]+", "-", (clean_title or "SYSTEM").upper()).strip("-") or "SYSTEM"
@@ -183,9 +230,11 @@ def init_repository(
             "archetypes": ["service"],
         }
         sys_body = render_spec_template("product/system", heading=sys_title)
-        sys_file.write_text(dump_spec_document(sys_fm, sys_body), encoding="utf-8")
+        atomic_write_bytes(
+            sys_file, dump_spec_document(sys_fm, sys_body).encode("utf-8"), root=eidos_dir, error_cls=ValueError
+        )
     elif not sys_file.exists():
-        sys_file.write_text("", encoding="utf-8")
+        atomic_write_bytes(sys_file, b"", root=eidos_dir, error_cls=ValueError)
     if sys_file not in created_files:
         created_files.append(sys_file)
 
@@ -201,12 +250,9 @@ def init_repository(
         return False, f"Scaffolded specifications failed validation: {'; '.join(errs)}", created_files
 
     # Optional turnkey CI workflow template (non-destructive unless force=True)
-    if ci_provider is not None:
-        rel_ci_path, template_text = _CI_WORKFLOW_TEMPLATES[ci_provider]
-        ci_file = repo_root / rel_ci_path
-        if not ci_file.exists() or force:
-            ci_file.parent.mkdir(parents=True, exist_ok=True)
-            ci_file.write_text(template_text, encoding="utf-8")
-            created_files.append(ci_file)
+    if ci_file is not None and (not ci_file.exists() or force):
+        ci_file.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(ci_file, ci_template_text.encode("utf-8"), root=repo_root, error_cls=ValueError)
+        created_files.append(ci_file)
 
     return True, f"Successfully initialized empty Eidos living specification skeleton at '{eidos_dir}'.", created_files

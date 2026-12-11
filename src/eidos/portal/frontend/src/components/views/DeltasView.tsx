@@ -143,11 +143,30 @@ export function DeltasView({
   onClearSelectedDelta,
 }: DeltasViewProps) {
   const labelIndex = useEntityLabels();
-  const [selectedDelta, setSelectedDelta] = React.useState<SpecDelta | null>(null);
+  const [selectedDeltaId, setSelectedDeltaId] = React.useState<string | null>(null);
   const [filterText, setFilterText] = React.useState<string>("");
   const [selectedStatusFilter, setSelectedStatusFilter] = React.useState<string>("all");
   const [viewLayout, setViewLayout] = React.useState<"kanban" | "timeline">("timeline");
   const [appliedVisibleCount, setAppliedVisibleCount] = React.useState<number>(PAGE_SIZE);
+
+  const selectedDelta = React.useMemo<SpecDelta | null>(() => {
+    if (!selectedDeltaId || !data.deltas) return null;
+    const targetUpper = selectedDeltaId.toUpperCase();
+    let ciMatch: SpecDelta | null = null;
+    for (const list of Object.values(data.deltas)) {
+      if (!Array.isArray(list)) continue;
+      const exact = list.find((d) => d.id === selectedDeltaId);
+      if (exact) return exact;
+      if (!ciMatch) {
+        ciMatch = list.find((d) => Boolean(d.id) && d.id.toUpperCase() === targetUpper) || null;
+      }
+    }
+    return ciMatch;
+  }, [selectedDeltaId, data.deltas]);
+
+  const setSelectedDelta = React.useCallback((delta: SpecDelta | null) => {
+    setSelectedDeltaId(delta ? delta.id : null);
+  }, []);
 
   const handleEntityPillClick = (entityId: string, sourcePath?: string) => {
     setSelectedDelta(null);
@@ -157,14 +176,22 @@ export function DeltasView({
 
   React.useEffect(() => {
     if (initialDeltaId && data.deltas) {
+      const targetUpper = initialDeltaId.toUpperCase();
+      let ciMatch: SpecDelta | null = null;
       for (const list of Object.values(data.deltas)) {
         if (Array.isArray(list)) {
-          const match = list.find((d) => d.id === initialDeltaId);
-          if (match) {
-            setSelectedDelta(match);
-            break;
+          const exact = list.find((d) => d.id === initialDeltaId);
+          if (exact) {
+            setSelectedDeltaId(exact.id);
+            return;
+          }
+          if (!ciMatch) {
+            ciMatch = list.find((d) => Boolean(d.id) && d.id.toUpperCase() === targetUpper) || null;
           }
         }
+      }
+      if (ciMatch) {
+        setSelectedDeltaId(ciMatch.id);
       }
     }
   }, [initialDeltaId, initialDeltaNonce, data.deltas]);

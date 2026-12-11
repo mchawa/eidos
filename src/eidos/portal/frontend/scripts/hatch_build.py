@@ -31,9 +31,27 @@ class PortalAssetsBuildHook(BuildHookInterface):
         candidate_frontend = root / "src" / "eidos" / "portal" / "frontend"
         frontend_dir = candidate_frontend if candidate_frontend.is_dir() else Path(__file__).resolve().parent.parent
         dist_index = frontend_dir / "dist" / "index.html"
+        src_favicon = frontend_dir / "public" / "favicon.svg"
         build_script = frontend_dir / "scripts" / "build_assets.py"
-        bundle_gz = root / "assets" / "portal" / "bundle.html.gz"
-        favicon_svg = root / "assets" / "portal" / "favicon.svg"
+        assets_dir = root / "assets" / "portal"
+        bundle_gz = assets_dir / "bundle.html.gz"
+        favicon_svg = assets_dir / "favicon.svg"
+
+        def _sync_assets() -> None:
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(build_script),
+                    "--dist",
+                    str(dist_index),
+                    "--favicon",
+                    str(src_favicon),
+                    "--assets-dir",
+                    str(assets_dir),
+                ],
+                cwd=str(root),
+                check=True,
+            )
 
         should_sync_from_dist = (
             dist_index.is_file()
@@ -45,17 +63,17 @@ class PortalAssetsBuildHook(BuildHookInterface):
             )
         )
         if should_sync_from_dist:
-            subprocess.run(
-                [sys.executable, str(build_script)],
-                cwd=str(root),
-                check=True,
-            )
-        elif (not bundle_gz.is_file() or not favicon_svg.is_file()) and shutil.which("pnpm"):
-            subprocess.run(
-                ["pnpm", "build:assets"],
-                cwd=str(frontend_dir),
-                check=True,
-            )
+            _sync_assets()
+        elif not bundle_gz.is_file() or not favicon_svg.is_file():
+            pnpm_bin = shutil.which("pnpm")
+            if pnpm_bin:
+                subprocess.run(
+                    [pnpm_bin, "build"],
+                    cwd=str(frontend_dir),
+                    check=True,
+                )
+                if dist_index.is_file() and build_script.is_file():
+                    _sync_assets()
 
         if not bundle_gz.is_file() or not favicon_svg.is_file():
             raise RuntimeError(

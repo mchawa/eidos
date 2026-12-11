@@ -69,6 +69,8 @@ export function useAsciiDocOutline(content: string | undefined): AsciiDocOutline
   return outline;
 }
 
+const copyResetTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
 function copyCodeFrom(button: HTMLElement) {
   const block = button.closest(".listingblock, .literalblock");
   const pre = block?.querySelector("pre");
@@ -79,14 +81,29 @@ function copyCodeFrom(button: HTMLElement) {
     .split("\n")
     .map((line) => line.trimEnd())
     .join("\n");
-  navigator.clipboard?.writeText(text);
-  const previous = button.textContent;
+  try {
+    const writeResult = navigator.clipboard?.writeText(text);
+    if (writeResult && typeof writeResult.catch === "function") {
+      writeResult.catch(() => undefined);
+    }
+  } catch {
+    // Ignore clipboard write denial in restricted or non-HTTPS contexts
+  }
+  if (!button.dataset.copyLabel) {
+    button.dataset.copyLabel = button.textContent?.trim() || "Copy";
+  }
+  const existingTimer = copyResetTimers.get(button);
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer);
+  }
   button.textContent = "Copied";
   button.classList.add("is-copied");
-  setTimeout(() => {
-    button.textContent = previous;
+  const timer = setTimeout(() => {
+    button.textContent = button.dataset.copyLabel || "Copy";
     button.classList.remove("is-copied");
+    copyResetTimers.delete(button);
   }, 2000);
+  copyResetTimers.set(button, timer);
 }
 
 export function AsciiDocRenderer({
@@ -231,7 +248,13 @@ export function AsciiDocRenderer({
 
     const href = anchor.getAttribute("href") || "";
     if (href.startsWith("#") && href.length > 1) {
-      const el = document.getElementById(safeDecodeURIComponent(href.slice(1)));
+      const targetId = safeDecodeURIComponent(href.slice(1));
+      const localEl = bodyRef.current
+        ? Array.from(bodyRef.current.querySelectorAll<HTMLElement>("[id]")).find(
+            (node) => node.id === targetId
+          ) || null
+        : null;
+      const el = localEl || document.getElementById(targetId);
       if (el) {
         event.preventDefault();
         el.scrollIntoView({ behavior: "smooth", block: "start" });

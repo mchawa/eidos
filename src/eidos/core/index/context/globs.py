@@ -111,6 +111,30 @@ def _expand_single_context_file_pattern(
     raw_pat = pattern.strip().replace("\\", "/")
     is_win_abs = len(raw_pat) >= 3 and raw_pat[0].isalpha() and raw_pat[1] == ":" and raw_pat[2] == "/"
     if raw_pat.startswith("/") or is_win_abs:
+        # Reject `<glob>/..` traversal before collapsing `..` segments.
+        raw_body = raw_pat[2:] if is_win_abs else raw_pat
+        check_segs: list[str] = []
+        for seg in raw_body.split("/"):
+            if not seg or seg == ".":
+                continue
+            if seg == "..":
+                if not check_segs or _has_glob_magic(check_segs[-1]):
+                    return []
+                check_segs.pop()
+            else:
+                check_segs.append(seg)
+        # Resolve leading static (non-glob, non-'..') prefix so symlinked ancestors (e.g. macOS /tmp) match resolved_root.
+        raw_parts = [s for s in raw_body.split("/") if s]
+        prefix_anchor = f"{raw_pat[:2]}/" if is_win_abs else "/"
+        first_special = next((i for i, s in enumerate(raw_parts) if s == ".." or _has_glob_magic(s)), len(raw_parts))
+        if first_special > 0:
+            static_path = Path(prefix_anchor + "/".join(raw_parts[:first_special]))
+            res_static = _safe_resolve_or_none(static_path)
+            if res_static is not None:
+                res_static_str = res_static.as_posix().rstrip("/")
+                tail = "/".join(raw_parts[first_special:])
+                raw_pat = f"{res_static_str}/{tail}" if tail else res_static_str
+                is_win_abs = len(raw_pat) >= 3 and raw_pat[0].isalpha() and raw_pat[1] == ":" and raw_pat[2] == "/"
         if is_win_abs:
             drive = raw_pat[:2]
             norm_abs = f"{drive}{posixpath.normpath(raw_pat[2:])}"
