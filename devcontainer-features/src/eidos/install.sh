@@ -1,9 +1,9 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
-VERSION="${VERSION:-"latest"}"
-SEMANTIC="${SEMANTIC:-"false"}"
-PYTHON_VERSION="${PYTHONVERSION:-"3.14"}"
+VERSION="${VERSION:-latest}"
+SEMANTIC="${SEMANTIC:-false}"
+PYTHON_VERSION="${PYTHONVERSION:-3.14}"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: Script must be run as root. Use sudo, su, or add 'USER root' to your Dockerfile before running this script." >&2
@@ -11,41 +11,40 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 install_system_packages() {
-    local pkgs=("$@")
     if command -v apt-get >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -y
-        apt-get install -y --no-install-recommends "${pkgs[@]}"
+        apt-get install -y --no-install-recommends "$@"
         rm -rf /var/lib/apt/lists/*
     elif command -v apk >/dev/null 2>&1; then
-        apk add --no-cache "${pkgs[@]}"
+        apk add --no-cache "$@"
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y "${pkgs[@]}"
+        dnf install -y "$@"
         dnf clean all
     elif command -v microdnf >/dev/null 2>&1; then
-        microdnf install -y "${pkgs[@]}"
+        microdnf install -y "$@"
         microdnf clean all
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y "${pkgs[@]}"
+        yum install -y "$@"
         yum clean all
     else
-        echo "ERROR: No supported package manager (apt-get, apk, dnf, microdnf, yum) found to install ${pkgs[*]}." >&2
+        echo "ERROR: No supported package manager (apt-get, apk, dnf, microdnf, yum) found to install $*." >&2
         exit 1
     fi
 }
 
 # 1. Ensure curl, ca-certificates, tar, and git are present
-MISSING_PKGS=()
-command -v curl >/dev/null 2>&1 || MISSING_PKGS+=("curl")
-command -v git >/dev/null 2>&1 || MISSING_PKGS+=("git")
-command -v tar >/dev/null 2>&1 || MISSING_PKGS+=("tar")
+set --
+command -v curl >/dev/null 2>&1 || set -- "$@" curl
+command -v git >/dev/null 2>&1 || set -- "$@" git
+command -v tar >/dev/null 2>&1 || set -- "$@" tar
 if [ ! -f /etc/ssl/certs/ca-certificates.crt ] && [ ! -f /etc/pki/tls/certs/ca-bundle.crt ] && [ ! -f /etc/ssl/cert.pem ]; then
-    MISSING_PKGS+=("ca-certificates")
+    set -- "$@" ca-certificates
 fi
 
-if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
-    echo "==> Installing missing system prerequisites (${MISSING_PKGS[*]})..."
-    install_system_packages "${MISSING_PKGS[@]}"
+if [ "$#" -gt 0 ]; then
+    echo "==> Installing missing system prerequisites ($*)..."
+    install_system_packages "$@"
 fi
 
 # 2. Isolate uv cache in a temporary directory that is purged on exit to keep OCI layers minimal
@@ -57,7 +56,9 @@ trap 'rm -rf "${UV_CACHE_DIR}"' EXIT
 export PATH="/usr/local/bin:$PATH"
 if ! command -v uv >/dev/null 2>&1; then
     echo "==> Installing uv to /usr/local/bin..."
-    env UV_INSTALL_DIR="/usr/local/bin" INSTALLER_NO_MODIFY_PATH=1 sh -c "$(curl -fsSL https://astral.sh/uv/install.sh)"
+    UV_INSTALLER="${UV_CACHE_DIR}/uv-install.sh"
+    curl -fsSL -o "${UV_INSTALLER}" "https://astral.sh/uv/install.sh"
+    env UV_INSTALL_DIR="/usr/local/bin" INSTALLER_NO_MODIFY_PATH=1 sh "${UV_INSTALLER}"
     chmod a+rx /usr/local/bin/uv /usr/local/bin/uvx 2>/dev/null || true
 fi
 
@@ -98,5 +99,6 @@ uv tool install --no-cache --force --python "${PYTHON_VERSION}" "${PKG}"
 
 chmod -R a+rX /usr/local/share/uv /usr/local/bin/eidos
 
-echo "✅ Eidos Dev Container Feature installed: $(/usr/local/bin/eidos --version)"
+EIDOS_VER="$(/usr/local/bin/eidos --version)"
+echo "✅ Eidos Dev Container Feature installed: ${EIDOS_VER}"
 

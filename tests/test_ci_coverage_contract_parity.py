@@ -329,6 +329,7 @@ Show info.
 === `tool db`
 * **Sub-commands**:
   - `tool db schema`
+  - `tool db schema migrate`
   - `tool db local-migration`
   - `tool db billing`
   - `tool db charge`

@@ -65,17 +65,24 @@ def _scan_module_imports(
     sym_imports: dict[str, tuple[str, str]] = {}
     for n_i in ast.walk(mod_ast):
         if isinstance(n_i, ast.ImportFrom):
+            prefix = "." * n_i.level if n_i.level > 0 else ""
             full_mod = (n_i.module or "").strip(".")
+            qualified_mod = f"{prefix}{full_mod}"
             for al in n_i.names:
                 local_name = al.asname or al.name
-                cand_submod = f"{full_mod}.{al.name}".strip(".") if full_mod else al.name
+                cand_submod = f"{qualified_mod}.{al.name}" if full_mod else f"{prefix}{al.name}"
                 mod_aliases[local_name] = cand_submod
                 if full_mod:
-                    sym_imports[local_name] = (full_mod, al.name)
+                    sym_imports[local_name] = (qualified_mod, al.name)
+                elif prefix:
+                    sym_imports[local_name] = (cand_submod, al.name)
         elif isinstance(n_i, ast.Import):
             for al in n_i.names:
-                local_name = al.asname or al.name.rsplit(".", 1)[-1]
-                mod_aliases[local_name] = al.name
+                if al.asname:
+                    mod_aliases[al.asname] = al.name
+                else:
+                    top_name = al.name.split(".", 1)[0]
+                    mod_aliases[top_name] = top_name
     return mod_aliases, sym_imports
 
 
@@ -178,7 +185,8 @@ class _PythonCliExtractor:
 
         self.sibling_module_aliases: dict[str, str] = {}
         self.imported_symbol_modules: dict[str, tuple[str, str]] = {}
-        self.sibling_trees: dict[str, ast.Module] = {}
+        self.sibling_trees: dict[tuple[Path, str], ast.Module] = {}
+        self.tree_paths: dict[int, Path] = {id(tree): cli_file.resolve()}
         self.consumed_siblings: set[Path] = set()
         self.root_app_vars: set[str] = set()
 
@@ -277,58 +285,111 @@ class _PythonCliExtractor:
             return call_node.args[0].value.strip()
         return None
 
-    def _collect_typer_vars(self, scope_node: ast.AST) -> tuple[set[str], dict[str, str]]:
+    @staticmethod
+    def _is_hidden_call(call_node: ast.AST | None) -> bool:
+        return isinstance(call_node, ast.Call) and any(
+            kw.arg == "hidden" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+            for kw in call_node.keywords
+        )
+
+    def _collect_typer_vars(self, scope_node: ast.AST) -> tuple[set[str], dict[str, str], set[str]]:
         vars_found: set[str] = set()
         ctor_names: dict[str, str] = {}
+        hidden_vars: set[str] = set()
         for n in ast.walk(scope_node):
             if isinstance(n, ast.Assign) and self._is_typer_ctor(n.value):
                 c_name = self._extract_typer_ctor_name(n.value)
+                is_hid = self._is_hidden_call(n.value)
                 for target in n.targets:
                     if isinstance(target, ast.Name):
                         vars_found.add(target.id)
                         if c_name:
                             ctor_names[target.id] = c_name
+                        if is_hid:
+                            hidden_vars.add(target.id)
             elif isinstance(n, ast.AnnAssign) and self._is_typer_ctor(n.value) and isinstance(n.target, ast.Name):
                 vars_found.add(n.target.id)
                 c_name = self._extract_typer_ctor_name(n.value)
                 if c_name:
                     ctor_names[n.target.id] = c_name
-        return vars_found, ctor_names
+                if self._is_hidden_call(n.value):
+                    hidden_vars.add(n.target.id)
+        return vars_found, ctor_names, hidden_vars
 
-    def _get_sibling_tree(self, mod_ref: str) -> ast.Module | None:
+    def _get_sibling_tree(self, mod_ref: str, *, from_tree: ast.AST | None = None) -> ast.Module | None:
         if not mod_ref:
             return None
-        if mod_ref in self.sibling_trees:
-            return self.sibling_trees[mod_ref]
-        mod_clean = mod_ref.strip(".")
+        origin_file = self.tree_paths.get(id(from_tree)) if from_tree is not None else self.cli_file.resolve()
+        origin_dir = origin_file.parent if origin_file is not None else self.cli_file.resolve().parent
+        cache_key = (origin_dir, mod_ref)
+        if cache_key in self.sibling_trees:
+            return self.sibling_trees[cache_key]
+        rel_dots = len(mod_ref) - len(mod_ref.lstrip("."))
+        mod_clean = mod_ref.lstrip(".")
         mod_parts = [p for p in mod_clean.split(".") if p]
         if not mod_parts:
             return None
+        repo_res = self.cli_repo_root.resolve()
         candidates: list[Path] = []
-        search_bases: list[Path] = [self.cli_file.parent]
-        if self.cli_file.parent.parent != self.cli_file.parent and self.cli_file.parent.parent.is_relative_to(
-            self.cli_repo_root
-        ):
-            search_bases.append(self.cli_file.parent.parent)
-        search_bases.extend((self.cli_repo_root / "src", self.cli_repo_root))
-        for i in range(len(mod_parts)):
-            rel_sub = Path(*mod_parts[i:])
-            for search_base in search_bases:
-                candidates.append(search_base / rel_sub.with_suffix(".py"))
-                candidates.append(search_base / rel_sub / "__init__.py")
+        if rel_dots > 0:
+            rel_base = origin_dir
+            for _ in range(rel_dots - 1):
+                rel_base = rel_base.parent
+            rel_sub = Path(*mod_parts)
+            candidates.append(rel_base / rel_sub.with_suffix(".py"))
+            candidates.append(rel_base / rel_sub / "__init__.py")
+        else:
+            search_bases: list[Path] = []
+            for cand_b in (origin_dir, self.cli_file.parent, self.cli_file.parent.parent, repo_res / "src", repo_res):
+                if cand_b not in search_bases and (
+                    cand_b in (repo_res, repo_res / "src") or cand_b.resolve().is_relative_to(repo_res)
+                ):
+                    search_bases.append(cand_b)
+            for i in range(len(mod_parts)):
+                rel_sub = Path(*mod_parts[i:])
+                for search_base in search_bases:
+                    candidates.append(search_base / rel_sub.with_suffix(".py"))
+                    candidates.append(search_base / rel_sub / "__init__.py")
         seen_cands: set[Path] = set()
+        cli_file_res = self.cli_file.resolve()
         for cand_py in candidates:
             if cand_py in seen_cands:
                 continue
             seen_cands.add(cand_py)
-            if cand_py.is_file() and cand_py.resolve() != self.cli_file.resolve():
-                with contextlib.suppress(OSError, SyntaxError, ValueError):
-                    parsed = _parse_python_ast(cand_py.read_text(encoding="utf-8"))
-                    self._register_typer_aliases(parsed)
-                    self.consumed_siblings.add(cand_py.resolve())
-                    self.sibling_trees[mod_ref] = parsed
-                    return parsed
+            if not cand_py.is_file():
+                continue
+            try:
+                cand_res = cand_py.resolve()
+            except OSError:
+                continue
+            if cand_res == cli_file_res or not cand_res.is_relative_to(repo_res):
+                continue
+            with contextlib.suppress(OSError, SyntaxError, ValueError):
+                parsed = _parse_python_ast(cand_res.read_text(encoding="utf-8"))
+                self._register_typer_aliases(parsed)
+                self.consumed_siblings.add(cand_res)
+                self.tree_paths[id(parsed)] = cand_res
+                self.sibling_trees[cache_key] = parsed
+                return parsed
         return None
+
+    def _resolve_reexported_typer_target(
+        self, sib_ast: ast.AST, var_name: str
+    ) -> tuple[ast.AST, str, dict[str, tuple[str, str]], dict[str, str]]:
+        cur_ast, cur_var = sib_ast, var_name
+        seen_hops: set[tuple[int, str]] = set()
+        for _ in range(4):
+            cur_mods, cur_imp = _scan_module_imports(cur_ast)
+            if (id(cur_ast), cur_var) in seen_hops or cur_var not in cur_imp:
+                return cur_ast, cur_var, cur_imp, cur_mods
+            seen_hops.add((id(cur_ast), cur_var))
+            next_mod, next_var = cur_imp[cur_var]
+            next_ast = self._get_sibling_tree(next_mod, from_tree=cur_ast)
+            if next_ast is None:
+                return cur_ast, cur_var, cur_imp, cur_mods
+            cur_ast, cur_var = next_ast, next_var
+        cur_mods, cur_imp = _scan_module_imports(cur_ast)
+        return cur_ast, cur_var, cur_imp, cur_mods
 
     def _resolve_sub_typer_name(
         self,
@@ -337,7 +398,9 @@ class _PythonCliExtractor:
         ctor_names_map: dict[str, str],
         imp_map: dict[str, tuple[str, str]],
         attr_target: tuple[str, str] | None = None,
-    ) -> str | None:
+        from_tree: ast.AST | None = None,
+    ) -> tuple[str | None, bool]:
+        is_hidden = self._is_hidden_call(call_node)
         sub_name = next(
             (
                 kw.value.value
@@ -353,21 +416,19 @@ class _PythonCliExtractor:
             and isinstance(call_node.args[1].value, str)
         ):
             sub_name = call_node.args[1].value
-        if not sub_name and attr_target is not None:
-            sib_mod_ref, orig_attr = attr_target
-            sib_ast = self._get_sibling_tree(sib_mod_ref)
-            if sib_ast is not None:
-                _, sib_ctors = self._collect_typer_vars(sib_ast)
-                sub_name = sib_ctors.get(orig_attr)
-        if not sub_name and sub_var:
+        sib_ref = attr_target or (imp_map.get(sub_var) if sub_var else None)
+        if sub_var and not sub_name:
             sub_name = ctor_names_map.get(sub_var)
-            if not sub_name and sub_var in imp_map:
-                sib_mod, orig_var = imp_map[sub_var]
-                sib_ast = self._get_sibling_tree(sib_mod)
-                if sib_ast is not None:
-                    _, sib_ctors = self._collect_typer_vars(sib_ast)
-                    sub_name = sib_ctors.get(orig_var)
-        return sub_name
+        if sib_ref is not None:
+            sib_ast = self._get_sibling_tree(sib_ref[0], from_tree=from_tree)
+            if sib_ast is not None:
+                res_ast, res_var, _, _ = self._resolve_reexported_typer_target(sib_ast, sib_ref[1])
+                _, sib_ctors, sib_hidden = self._collect_typer_vars(res_ast)
+                if res_var in sib_hidden:
+                    is_hidden = True
+                if not sub_name:
+                    sub_name = sib_ctors.get(res_var)
+        return sub_name, is_hidden
 
     def _collect_commands_from_ast(
         self,
@@ -395,7 +456,7 @@ class _PythonCliExtractor:
         visited = set(_visited) if _visited is not None else set()
         for tv in target_vars:
             visited.add((id(search_root), tv))
-        _, scope_ctor_names = self._collect_typer_vars(search_root)
+        _, scope_ctor_names, scope_hidden_vars = self._collect_typer_vars(search_root)
         fn_defs_in_scope = {
             n.name: n for n in ast.walk(search_root) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
@@ -411,67 +472,45 @@ class _PythonCliExtractor:
                 arg0 = node.args[0] if node.args else None
                 child_var = arg0.id if isinstance(arg0, ast.Name) else None
                 attr_target: tuple[str, str] | None = None
-                if isinstance(arg0, ast.Attribute) and isinstance(arg0.value, ast.Name):
-                    attr_mod_ref = mod_alias_map.get(arg0.value.id, arg0.value.id)
-                    attr_target = (attr_mod_ref, arg0.attr)
-                sub_name = self._resolve_sub_typer_name(
-                    node, child_var, scope_ctor_names, imp_map, attr_target=attr_target
+                if isinstance(arg0, ast.Attribute):
+                    attr_target = _extract_dotted_module_attr(arg0, mod_alias_map)
+                sub_name, sub_is_hidden = self._resolve_sub_typer_name(
+                    node,
+                    child_var,
+                    scope_ctor_names,
+                    imp_map,
+                    attr_target=attr_target,
+                    from_tree=search_root,
                 )
+                if sub_is_hidden or (child_var is not None and child_var in scope_hidden_vars):
+                    continue
                 child_cmds: set[str] = set()
                 grandchild_map: dict[str, set[str]] = {}
                 child_pos: dict[str, list[tuple[str, str | None, bool]]] = {}
                 grandchild_pos: dict[tuple[str, ...], list[tuple[str, str | None, bool]]] = {}
-                if child_var:
-                    if (id(search_root), child_var) not in visited:
-                        c_cmds, gc_map, c_pos, gc_pos, _ = self._collect_commands_from_ast(
-                            search_root,
-                            {child_var},
-                            search_root,
-                            imp_map,
-                            mod_alias_map,
-                            _visited=visited,
-                        )
-                        child_cmds.update(c_cmds)
-                        child_pos.update(c_pos)
-                        grandchild_pos.update(gc_pos)
-                        for gk, gv in gc_map.items():
-                            grandchild_map.setdefault(gk, set()).update(gv)
-                    if child_var in imp_map:
-                        sib_mod, orig_var = imp_map[child_var]
-                        sib_ast = self._get_sibling_tree(sib_mod)
-                        if sib_ast is not None and (id(sib_ast), orig_var) not in visited:
-                            sib_mods, sib_imp = _scan_module_imports(sib_ast)
-                            ext_cmds, ext_gc, ext_pos, ext_gc_pos, _ = self._collect_commands_from_ast(
-                                sib_ast,
-                                {orig_var},
-                                sib_ast,
-                                sib_imp,
-                                sib_mods,
-                                _visited=visited,
-                            )
-                            child_cmds.update(ext_cmds)
-                            child_pos.update(ext_pos)
-                            grandchild_pos.update(ext_gc_pos)
-                            for gk, gv in ext_gc.items():
-                                grandchild_map.setdefault(gk, set()).update(gv)
-                elif attr_target is not None:
-                    sib_mod, orig_var = attr_target
-                    sib_ast = self._get_sibling_tree(sib_mod)
-                    if sib_ast is not None and (id(sib_ast), orig_var) not in visited:
-                        sib_mods, sib_imp = _scan_module_imports(sib_ast)
-                        ext_cmds, ext_gc, ext_pos, ext_gc_pos, _ = self._collect_commands_from_ast(
-                            sib_ast,
-                            {orig_var},
-                            sib_ast,
-                            sib_imp,
-                            sib_mods,
-                            _visited=visited,
-                        )
-                        child_cmds.update(ext_cmds)
-                        child_pos.update(ext_pos)
-                        grandchild_pos.update(ext_gc_pos)
-                        for gk, gv in ext_gc.items():
-                            grandchild_map.setdefault(gk, set()).update(gv)
+                child_nested: dict[tuple[str, str], set[str]] = {}
+
+                for sub_tree, sub_var_name, sub_imp, sub_mods in [
+                    *([(search_root, child_var, imp_map, mod_alias_map)] if child_var else []),
+                    *(
+                        [self._resolve_reexported_typer_target(sib_ast, sib_ref[1])]
+                        if (sib_ref := (imp_map.get(child_var) if child_var else attr_target)) is not None
+                        and (sib_ast := self._get_sibling_tree(sib_ref[0], from_tree=search_root)) is not None
+                        else []
+                    ),
+                ]:
+                    if (id(sub_tree), sub_var_name) in visited:
+                        continue
+                    c_cmds, gc_map, c_pos, gc_pos, c_nest = self._collect_commands_from_ast(
+                        sub_tree, {sub_var_name}, sub_tree, sub_imp, sub_mods, _visited=visited
+                    )
+                    child_cmds.update(c_cmds)
+                    child_pos.update(c_pos)
+                    grandchild_pos.update(gc_pos)
+                    for gk, gv in gc_map.items():
+                        grandchild_map.setdefault(gk, set()).update(gv)
+                    for nk, nv in c_nest.items():
+                        child_nested.setdefault(nk, set()).update(nv)
                 if sub_name:
                     found.add(sub_name)
                     grp_set = sub_found.setdefault(sub_name, set())
@@ -490,6 +529,8 @@ class _PythonCliExtractor:
                     found_pos.update(child_pos)
                     for gk, gv in grandchild_map.items():
                         sub_found.setdefault(gk, set()).update(gv)
+                    for nk, nv in child_nested.items():
+                        nested_sub_found.setdefault(nk, set()).update(nv)
                     sub_found_pos.update(grandchild_pos)
             elif (
                 isinstance(node, ast.Call)
@@ -529,7 +570,12 @@ class _PythonCliExtractor:
                         found_pos[c_name] = _extract_typer_positional_args(node)
         return found, sub_found, found_pos, sub_found_pos, nested_sub_found
 
-    def _extract_typer_commands(self, typer_app_vars: set[str], root_ctor_names: dict[str, str]) -> None:
+    def _extract_typer_commands(
+        self,
+        typer_app_vars: set[str],
+        root_ctor_names: dict[str, str],
+        hidden_typer_vars: set[str] | None = None,
+    ) -> None:
         mounted_sub_apps: dict[str, str | None] = {}
         for node in ast.walk(self.tree):
             if (
@@ -543,24 +589,26 @@ class _PythonCliExtractor:
                 arg0 = node.args[0]
                 if isinstance(arg0, ast.Name):
                     sub_var = arg0.id
-                    sub_name = self._resolve_sub_typer_name(
-                        node, sub_var, root_ctor_names, self.imported_symbol_modules
+                    sub_name, _ = self._resolve_sub_typer_name(
+                        node, sub_var, root_ctor_names, self.imported_symbol_modules, from_tree=self.tree
                     )
                     mounted_sub_apps[sub_var] = sub_name
-                elif isinstance(arg0, ast.Attribute) and isinstance(arg0.value, ast.Name):
-                    mod_ref = self.sibling_module_aliases.get(arg0.value.id, arg0.value.id)
-                    sub_name = self._resolve_sub_typer_name(
-                        node,
-                        None,
-                        root_ctor_names,
-                        self.imported_symbol_modules,
-                        attr_target=(mod_ref, arg0.attr),
-                    )
-                    mounted_sub_apps[f"{arg0.value.id}.{arg0.attr}"] = sub_name
+                elif isinstance(arg0, ast.Attribute):
+                    dotted = _extract_dotted_module_attr(arg0, self.sibling_module_aliases)
+                    if dotted is not None:
+                        mod_ref, attr_name = dotted
+                        sub_name, _ = self._resolve_sub_typer_name(
+                            node,
+                            None,
+                            root_ctor_names,
+                            self.imported_symbol_modules,
+                            attr_target=(mod_ref, attr_name),
+                            from_tree=self.tree,
+                        )
+                        mounted_sub_apps[f"{mod_ref}.{attr_name}"] = sub_name
 
-        self.root_app_vars = typer_app_vars - set(mounted_sub_apps) or (
-            {"app"} if "app" in typer_app_vars else typer_app_vars
-        )
+        non_root = set(mounted_sub_apps) | (hidden_typer_vars or set())
+        self.root_app_vars = (typer_app_vars - non_root) or ({"app"} if "app" in typer_app_vars else typer_app_vars)
         (
             self.commands,
             self.subcommands_by_group,
@@ -574,13 +622,15 @@ class _PythonCliExtractor:
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "register"
-                and isinstance(node.func.value, ast.Name)
                 and node.args
                 and isinstance(node.args[0], ast.Name)
                 and node.args[0].id in self.root_app_vars
             ):
-                mod_name = self.sibling_module_aliases.get(node.func.value.id, node.func.value.id)
-                sib_tree = self._get_sibling_tree(mod_name)
+                dotted_reg = _extract_dotted_module_attr(node.func, self.sibling_module_aliases)
+                if dotted_reg is None:
+                    continue
+                mod_name = dotted_reg[0]
+                sib_tree = self._get_sibling_tree(mod_name, from_tree=self.tree)
                 if sib_tree is not None:
                     sib_mods_map, sib_imp_map = _scan_module_imports(sib_tree)
                     for sib_node in sib_tree.body:
@@ -644,7 +694,9 @@ class _PythonCliExtractor:
             if sib_tree is None:
                 continue
             sib_mods_map, sib_imp_map = _scan_module_imports(sib_tree)
-            sib_typer_vars, _ = self._collect_typer_vars(sib_tree)
+            sib_typer_vars, _, sib_hidden_vars = self._collect_typer_vars(sib_tree)
+            if lazy_attr in sib_hidden_vars:
+                continue
             sib_fn_defs = {n.name: n for n in sib_tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
             if lazy_attr in sib_typer_vars:
                 child_cmds, gc_map, child_pos, gc_pos, _ = self._collect_commands_from_ast(
@@ -825,6 +877,8 @@ class _PythonCliExtractor:
                         hidden_click_funcs.add(node.target.id)
 
         resolved_sibling_add_cmds: set[int] = set()
+        group_parent: dict[str, str] = {}
+        sibling_group_mounts: list[tuple[str, str, set[str], dict[str, set[str]]]] = []
         changed = True
         while changed:
             changed = False
@@ -847,13 +901,7 @@ class _PythonCliExtractor:
                             )
                             if grp_cmd:
                                 sub_click_groups[node.name] = grp_cmd
-                                parent_grp = dec_target.value.id
-                                if parent_grp in sub_click_groups:
-                                    self.subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(
-                                        grp_cmd
-                                    )
-                                else:
-                                    self.commands.add(grp_cmd)
+                                group_parent[node.name] = dec_target.value.id
                                 changed = True
                             else:
                                 hidden_click_funcs.add(node.name)
@@ -879,10 +927,8 @@ class _PythonCliExtractor:
                         )
                         root_click_groups.discard(target_var)
                         sub_click_groups[target_var] = grp_cmd
-                        if parent_grp in sub_click_groups:
-                            self.subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(grp_cmd)
-                        else:
-                            self.commands.add(grp_cmd)
+                        group_parent[target_var] = parent_grp
+                        resolved_sibling_add_cmds.add(id(node))
                         changed = True
                     elif not (
                         isinstance(first_arg, ast.Name)
@@ -904,10 +950,32 @@ class _PythonCliExtractor:
                             if grp_cmd:
                                 if isinstance(first_arg, ast.Name) and first_arg.id not in sub_click_groups:
                                     sub_click_groups[first_arg.id] = grp_cmd
+                                    group_parent[first_arg.id] = parent_grp
                                     changed = True
-                                self._mount_click_group_subcommands(
-                                    sub_click_groups, parent_grp, grp_cmd, direct_subs, nested_subs
-                                )
+                                sibling_group_mounts.append((parent_grp, grp_cmd, direct_subs, nested_subs))
+
+        def _record_under_parent(parent_var: str, cmd_lbl: str) -> None:
+            if parent_var not in sub_click_groups:
+                self.commands.add(cmd_lbl)
+                return
+            chain: list[str] = []
+            cur_v = parent_var
+            seen_v: set[str] = set()
+            while cur_v in sub_click_groups and cur_v not in seen_v:
+                seen_v.add(cur_v)
+                chain.append(sub_click_groups[cur_v])
+                cur_v = group_parent.get(cur_v, "")
+            chain.reverse()
+            top_grp = chain[0]
+            self.subcommands_by_group.setdefault(top_grp, set()).add(cmd_lbl)
+            if len(chain) >= 2:
+                self.nested_subcommands_by_group.setdefault((top_grp, chain[1]), set()).add(cmd_lbl)
+
+        for child_var, grp_cmd in sub_click_groups.items():
+            if child_var in group_parent:
+                _record_under_parent(group_parent[child_var], grp_cmd)
+        for parent_grp, grp_cmd, direct_subs, nested_subs in sibling_group_mounts:
+            self._mount_click_group_subcommands(sub_click_groups, parent_grp, grp_cmd, direct_subs, nested_subs)
 
         all_click_groups = root_click_groups | set(sub_click_groups)
 
@@ -939,13 +1007,7 @@ class _PythonCliExtractor:
                             standalone_click_funcs[node.name] = cmd_name
                             if is_group_cmd:
                                 decorated_group_cmds.add(node.name)
-                                parent_grp = dec_target.value.id  # type: ignore[union-attr]
-                                if parent_grp in sub_click_groups:
-                                    self.subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(
-                                        cmd_name
-                                    )
-                                else:
-                                    self.commands.add(cmd_name)
+                                _record_under_parent(dec_target.value.id, cmd_name)  # type: ignore[union-attr]
                         else:
                             hidden_click_funcs.add(node.name)
 
@@ -1013,15 +1075,10 @@ class _PythonCliExtractor:
                         if target_var in root_click_groups:
                             root_click_groups.discard(target_var)
                             sub_click_groups[target_var] = resolved_name
-                        if parent_grp in sub_click_groups:
-                            self.subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(resolved_name)
-                        else:
-                            self.commands.add(resolved_name)
+                            group_parent[target_var] = parent_grp
+                        _record_under_parent(parent_grp, resolved_name)
                 elif explicit_name:
-                    if parent_grp in sub_click_groups:
-                        self.subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(explicit_name)
-                    else:
-                        self.commands.add(explicit_name)
+                    _record_under_parent(parent_grp, explicit_name)
 
         for fn_name, cmd_name in standalone_click_funcs.items():
             if (
@@ -1040,11 +1097,15 @@ class _PythonCliExtractor:
             self.click_group_classes,
         )
         for lazy_cmd, lazy_mod, lazy_attr in click_lazy_entries:
-            sib_tree = self._get_sibling_tree(lazy_mod)
+            sib_tree = self._get_sibling_tree(lazy_mod, from_tree=self.tree)
             if sib_tree is None:
                 continue
             is_valid_click, direct_subs, nested_subs = _extract_click_sibling_model(
-                sib_tree, lazy_attr, _extract_command_name_from_call
+                sib_tree,
+                lazy_attr,
+                _extract_command_name_from_call,
+                get_sibling_tree_fn=self._get_sibling_tree,
+                scan_imports_fn=_scan_module_imports,
             )
             if not is_valid_click:
                 continue
@@ -1056,31 +1117,30 @@ class _PythonCliExtractor:
 
     def _extract_argparse_commands(self) -> None:
         for node in ast.walk(self.tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "add_parser"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-            ):
-                self.commands.add(node.args[0].value)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_parser":
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    self.commands.add(node.args[0].value)
+                else:
+                    for kw in node.keywords:
+                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            self.commands.add(kw.value.value)
+                            break
 
     def extract(self, body: str) -> _PythonCliModel:
         """Run Typer -> Click -> argparse extraction and return the normalized CLI model tuple."""
         self._register_typer_aliases(self.tree)
         self._scan_click_aliases()
-        typer_app_vars, root_ctor_names = (
+        typer_app_vars, root_ctor_names, hidden_typer_vars = (
             self._collect_typer_vars(self.tree)
             if (self.typer_module_aliases or self.typer_class_aliases)
-            else (set(), {})
+            else (set(), {}, set())
         )
         if not typer_app_vars and not any(tok in body for tok in ("===", "|===", "`")):
             return set(), {}, {}, {}, {}, set(), set()
 
         self.sibling_module_aliases, self.imported_symbol_modules = _scan_module_imports(self.tree)
         if typer_app_vars:
-            self._extract_typer_commands(typer_app_vars, root_ctor_names)
+            self._extract_typer_commands(typer_app_vars, root_ctor_names, hidden_typer_vars)
         if not self.commands and (
             self.click_module_aliases
             or self.click_group_decorators

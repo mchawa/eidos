@@ -352,13 +352,8 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
         elif sg_lang == "php":
             fn_nodes = node.find_all(kind="function_definition") + node.find_all(kind="method_declaration")
 
-        for fn in fn_nodes:
-            fname = _extract_sg_node_name(fn, sg_lang)
-            if not fname:
-                continue
-            rng = fn.range()
-            dec_start, dec_list = extract_decorator_info(fn, sg_lang)
-            if any(
+        def _is_skipped_dec_list(decs: list[str]) -> bool:
+            return any(
                 re.match(
                     r"^(?:@(?:(?:[\w.]+\.)?(?:pytest\.mark\.skip|unittest\.skip|Disabled|Ignore))(?:\s*\(|$)|#\[\s*ignore\b)",
                     d,
@@ -376,8 +371,32 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
                         or _has_csharp_xunit_skip_attr(d)
                     )
                 )
-                for d in dec_list
-            ):
+                for d in decs
+            )
+
+        def _has_skipped_enclosing_class(fn_node: Any) -> bool:
+            anc = fn_node.parent()
+            while anc is not None:
+                if anc.kind() in (
+                    "class_definition",
+                    "class_declaration",
+                    "struct_declaration",
+                    "record_declaration",
+                    "class",
+                ):
+                    _, cls_decs = extract_decorator_info(anc, sg_lang)
+                    if _is_skipped_dec_list(cls_decs):
+                        return True
+                anc = anc.parent()
+            return False
+
+        for fn in fn_nodes:
+            fname = _extract_sg_node_name(fn, sg_lang)
+            if not fname:
+                continue
+            rng = fn.range()
+            dec_start, dec_list = extract_decorator_info(fn, sg_lang)
+            if _is_skipped_dec_list(dec_list) or _has_skipped_enclosing_class(fn):
                 continue
             start_line = dec_start
             parent = fn.parent()
@@ -539,6 +558,8 @@ def _has_function_level_fixture(
             and (
                 comment_free.endswith(":")
                 or comment_free.endswith("{")
+                or comment_free.endswith("=>")
+                or (comment_free.endswith("=") and not comment_free.endswith(("==", "!=", "<=", ">=")))
                 or (is_def_decl and not is_py_file and "->" not in comment_free and not comment_free.endswith("\\"))
                 or _RUBY_DO_BLOCK_OPEN_RE.search(comment_free) is not None
             )
@@ -736,14 +757,11 @@ def _classify_ts_call_node(call_node: Any) -> tuple[str, Any, Any | None, str | 
             kind = "disabled"
         elif all(s in _TS_SUITE_MODS for s in drem):
             kind = "suite"
-    elif head == "describe":
+    elif head in ("describe", "context", "suite"):
         if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
             kind = "disabled"
         elif all(s in _TS_SUITE_MODS for s in rem):
             kind = "suite"
-    elif head in ("context", "suite"):
-        if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
-            kind = "disabled"
     elif head in ("test", "it", "fit", "ftest"):
         if any(s in _TS_SKIP_MODS for s in rem) and all(s in _TS_ALL_MODS for s in rem):
             kind = "disabled"
@@ -891,6 +909,42 @@ def scan_and_strip_ts_calls(content: str) -> tuple[str, set[str], set[str]]:
     return "".join(chunks), active_titles, all_titles
 
 
+def _fixture_slice_blank_target(exc_slice: str, *, is_rust: bool) -> str:
+    """Return the function-scoped portion of a fixture slice to blank from file-level tokens."""
+    lines = exc_slice.splitlines()
+    if not lines:
+        return ""
+    start_idx = 0
+    in_block = False
+    while start_idx < len(lines):
+        s = lines[start_idx].strip()
+        if in_block:
+            if "*/" in s:
+                in_block = False
+            start_idx += 1
+            continue
+        if not s:
+            start_idx += 1
+            continue
+        if s.startswith("/*"):
+            if "*/" in s[2:]:
+                if s.split("*/", 1)[1].strip():
+                    break
+            else:
+                in_block = True
+            start_idx += 1
+            continue
+        if s.startswith("//") or (s.startswith("#") and not (is_rust and s.startswith("#["))):
+            start_idx += 1
+            continue
+        break
+    for i in range(start_idx):
+        if "eidos:fixture" in lines[i]:
+            start_idx = i
+            break
+    return "\n".join(lines[start_idx:])
+
+
 def extract_test_file_cache_payload(
     rel_path: str,
     content: str,
@@ -914,6 +968,7 @@ def extract_test_file_cache_payload(
     else:
         stripped_ts = cleaned_content
         rejected_titles = set()
+    excluded_slices: list[str] = []
     functions: dict[str, list[str]] = {}
     for fname, fslice in raw_funcs.items():
         if fname in rejected_titles:
@@ -921,6 +976,7 @@ def extract_test_file_cache_payload(
         if not has_fixture:
             fn_tokens = list(dict.fromkeys(INV_OR_POL_TOKEN_RE.findall(fslice)))
         elif _has_function_level_fixture(fslice, INVARIANT_PATTERN, rel_path=rel_path):
+            excluded_slices.append(fslice)
             fn_tokens = list(
                 dict.fromkeys(
                     tok
@@ -946,6 +1002,67 @@ def extract_test_file_cache_payload(
         file_tokens_list = list(dict.fromkeys(tok for tokens in functions.values() for tok in tokens))
     else:
         token_source = stripped_ts if is_ts_js else cleaned_content
+        # Exclude skipped non-TS test functions/classes and function-level fixture slices from file_tokens_list.
+        if not is_ts_js:
+            sg_lang = AST_LANGUAGE_MAP.get(ext)
+            if sg_lang and sg_lang != "php":
+                try:
+                    ts_lines = token_source.splitlines()
+                    ts_root = SgRoot(token_source, sg_lang).root()
+                    skip_kinds = (
+                        "function_definition",
+                        "function_declaration",
+                        "function_item",
+                        "method_declaration",
+                        "method",
+                        "singleton_method",
+                        "class_definition",
+                        "class_declaration",
+                        "struct_declaration",
+                        "record_declaration",
+                        "class",
+                    )
+                    blank_line_idxs: set[int] = set()
+                    for sk in skip_kinds:
+                        try:
+                            sk_nodes = ts_root.find_all(kind=sk)
+                        except RuntimeError:
+                            continue
+                        for nd in sk_nodes:
+                            dec_start, dec_list = extract_decorator_info(nd, sg_lang)
+                            if any(
+                                re.match(
+                                    r"^(?:@(?:(?:[\w.]+\.)?(?:pytest\.mark\.skip|unittest\.skip|Disabled|Ignore))(?:\s*\(|$)|#\[\s*ignore\b)",
+                                    d,
+                                )
+                                or (
+                                    sg_lang == "csharp"
+                                    and (
+                                        bool(
+                                            re.search(
+                                                r"(?:^|\[|,)\s*(?:method\s*:\s*)?(?:[\w.]+\.)?Ignore(?:Attribute)?\b",
+                                                d,
+                                                re.IGNORECASE,
+                                            )
+                                        )
+                                        or _has_csharp_xunit_skip_attr(d)
+                                    )
+                                )
+                                for d in dec_list
+                            ):
+                                s_idx = max(0, min(dec_start - 1, nd.range().start.line))
+                                e_idx = min(len(ts_lines) - 1, nd.range().end.line)
+                                blank_line_idxs.update(range(s_idx, e_idx + 1))
+                    if blank_line_idxs:
+                        token_source = "\n".join(
+                            "" if idx_l in blank_line_idxs else ln for idx_l, ln in enumerate(ts_lines)
+                        )
+                except (RuntimeError, ValueError):
+                    pass
+        for exc_slice in excluded_slices:
+            blank_target = _fixture_slice_blank_target(exc_slice, is_rust=(ext == ".rs"))
+            if blank_target and blank_target in token_source:
+                token_source = token_source.replace(blank_target, "\n" * blank_target.count("\n"), 1)
         if not has_fixture:
             file_tokens_list = list(dict.fromkeys(INV_OR_POL_TOKEN_RE.findall(token_source)))
         else:
@@ -957,7 +1074,7 @@ def extract_test_file_cache_payload(
                     for tok in INV_OR_POL_TOKEN_RE.findall(line)
                 )
             )
-        if is_ts_js and functions:
+        if functions:
             for fn_toks in functions.values():
                 for tok in fn_toks:
                     if tok not in file_tokens_list:

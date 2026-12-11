@@ -33,8 +33,19 @@ def _collect_lazy_cli_group_context(
                 if base_name in known_group_bases:
                     lazy_classes.append(node)
                     break
-        elif isinstance(node, ast.Call) and any(kw.arg == "cls" for kw in node.keywords):
-            fn = node.func
+
+    lazy_class_names = {c.name for c in lazy_classes} | click_group_classes
+    for node in ast.walk(mod_ast):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        has_cls_kw = any(kw.arg == "cls" for kw in node.keywords)
+        is_direct_lazy_ctor = (isinstance(fn, ast.Name) and fn.id in lazy_class_names) or (
+            isinstance(fn, ast.Attribute) and fn.attr in lazy_class_names
+        )
+        if is_direct_lazy_ctor:
+            lazy_calls.append(node)
+        elif has_cls_kw:
             is_typer_or_click_call = (
                 isinstance(fn, ast.Name) and (fn.id in typer_class_aliases or fn.id in click_group_decorators)
             ) or (
@@ -77,9 +88,8 @@ def _extract_lazy_cli_registry_entries(
         for child in ast.walk(cls_node):
             if isinstance(child, ast.Name):
                 referenced_names.add(child.id)
-        for c_stmt in cls_node.body:
-            if isinstance(c_stmt, (ast.Assign, ast.AnnAssign)) and isinstance(c_stmt.value, ast.Dict):
-                dict_nodes.append(c_stmt.value)
+            elif isinstance(child, (ast.Assign, ast.AnnAssign)) and isinstance(child.value, ast.Dict):
+                dict_nodes.append(child.value)
 
     for call_node in lazy_calls:
         for kw in call_node.keywords:
@@ -337,10 +347,18 @@ def _extract_click_sibling_details(
     if scan_imports_fn is not None:
         sib_mods, sib_imps = scan_imports_fn(sib_ast)
 
+    def _fetch_sib_tree(mod_ref: str) -> ast.Module | None:
+        if get_sibling_tree_fn is None:
+            return None
+        try:
+            return get_sibling_tree_fn(mod_ref, from_tree=sib_ast)
+        except TypeError:
+            return get_sibling_tree_fn(mod_ref)
+
     if not target_is_click:
         if get_sibling_tree_fn is not None and target_attr in sib_imps:
             re_mod, re_attr = sib_imps[target_attr]
-            re_ast = get_sibling_tree_fn(re_mod)
+            re_ast = _fetch_sib_tree(re_mod)
             if re_ast is not None:
                 return _extract_click_sibling_details(
                     re_ast,
@@ -418,7 +436,7 @@ def _extract_click_sibling_details(
                         sib_target = _extract_dotted_module_attr(arg0, sib_mods)
                     if sib_target is not None:
                         c_mod, c_attr = sib_target
-                        c_ast = get_sibling_tree_fn(c_mod)
+                        c_ast = _fetch_sib_tree(c_mod)
                         if c_ast is not None:
                             c_valid, c_is_grp, c_decl, c_hidden, c_direct, c_nested = _extract_click_sibling_details(
                                 c_ast,
@@ -467,10 +485,17 @@ def _extract_click_sibling_model(
     sib_ast: ast.Module,
     target_attr: str,
     extract_cmd_name_fn: Any,
+    *,
+    get_sibling_tree_fn: Any | None = None,
+    scan_imports_fn: Any | None = None,
 ) -> tuple[bool, set[str], dict[str, set[str]]]:
     """Verify ``target_attr`` is a Click command/group in ``sib_ast`` and collect its subcommands/nested groups."""
     is_valid, _is_grp, _decl, is_hidden, direct_subs, nested_subs = _extract_click_sibling_details(
-        sib_ast, target_attr, extract_cmd_name_fn
+        sib_ast,
+        target_attr,
+        extract_cmd_name_fn,
+        get_sibling_tree_fn=get_sibling_tree_fn,
+        scan_imports_fn=scan_imports_fn,
     )
     if not is_valid or is_hidden:
         return False, set(), {}

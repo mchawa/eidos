@@ -683,8 +683,10 @@ def _collect_portal_decisions(
     all_decisions: list[dict[str, Any]] = []
     seen_dec_ids: set[str] = set()
 
-    def _append_decisions(dec_list: list[Any], source_entity: str, source_type: str) -> None:
-        for dec in dec_list or []:
+    def _append_decisions(dec_list: Any, source_entity: str, source_type: str) -> None:
+        if not isinstance(dec_list, list):
+            return
+        for dec in dec_list:
             if not isinstance(dec, dict):
                 continue
             did = dec.get("id")
@@ -748,7 +750,9 @@ def _build_portal_deltas_and_explorations(
     for d in raw_deltas:
         fm = d["frontmatter"]
         status = str(fm.get("status", "proposed")).lower()
-        raw_muts = fm.get("mutations", []) or []
+        raw_muts = fm.get("mutations", [])
+        if not isinstance(raw_muts, list):
+            raw_muts = []
         muts = [normalize_delta_mutation(m) if isinstance(m, dict) else m for m in raw_muts]
         d_path_norm = str(d.get("path", "")).replace("\\", "/")
         derived_affects, derived_blast_radius = arch_idx.compute_delta_impact(mutations=muts, sync=False)
@@ -1197,10 +1201,10 @@ def _extract_design_systems(
         fm = ds["frontmatter"]
         sys_id = ds["id"]
         ds_rel_path = ds.get("path", "")
-        ds_file_path = (repo_root_resolved / ds_rel_path) if ds_rel_path else Path()
+        ds_file_path: Path | None = (repo_root_resolved / ds_rel_path) if ds_rel_path else None
         sys_dir = (
             ds_file_path.parent
-            if ds_file_path.exists()
+            if (ds_file_path is not None and ds_file_path.exists())
             else (eidos_path / "design" / "systems" / sys_id.lower().replace("ds-", ""))
         )
         tok_cfg = fm.get("tokens") if isinstance(fm.get("tokens"), dict) else {}
@@ -1249,12 +1253,20 @@ def _extract_design_systems(
             except (orjson.JSONDecodeError, ValueError, OSError):
                 tokens_data = {}
 
+        raw_extends = fm.get("extends")
+        resolved_extends = (
+            _res(raw_extends, source_file_path=ds_rel_path or None)
+            if isinstance(raw_extends, str) and raw_extends.strip()
+            else raw_extends
+        )
+        raw_brand = fm.get("brand_name")
+        brand_name = raw_brand.strip() if isinstance(raw_brand, str) and raw_brand.strip() else ds["title"]
         sys_entry: dict[str, Any] = {
             "id": sys_id,
             "title": ds["title"],
             "client": "core",
-            "brand_name": ds["title"],
-            "extends": fm.get("extends"),
+            "brand_name": brand_name,
+            "extends": resolved_extends,
             "tokens": tokens_data,
         }
         if tokens_warning:
@@ -1399,7 +1411,8 @@ def _extract_design_systems(
     for scr in specs_by_type.get("design/screen", []):
         fm = scr["frontmatter"]
         scr_id = scr["id"]
-        states = fm.get("states", [])
+        raw_states = fm.get("states", [])
+        states = raw_states if isinstance(raw_states, list) else []
         mermaid_state = _generate_screen_state_mermaid(scr_id, states, [])
         owning_client = scr_to_client.get(scr_id, "N/A")
         screens.append(

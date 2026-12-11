@@ -139,6 +139,8 @@ def _query_merge_base(repo: Path, base_ref: str, head_ref: str = "HEAD") -> str 
             cwd=repo,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if check.returncode == 0:
@@ -434,6 +436,8 @@ def get_git_diff_files(
                 cwd=repo,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if diff_res.returncode == 0:
@@ -444,6 +448,8 @@ def get_git_diff_files(
                 cwd=repo,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if staged_res.returncode == 0:
@@ -454,6 +460,8 @@ def get_git_diff_files(
                 cwd=repo,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if status_res.returncode == 0:
@@ -512,7 +520,15 @@ def get_git_diff_files(
                 "--",
             ]
 
-        res = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=False)
+        res = subprocess.run(
+            cmd,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         if res.returncode == 0:
             lines = _split_git_name_only_output(res.stdout)
             return _scope_git_paths_to_subproject(lines, repo, git_root, nested_prefixes)

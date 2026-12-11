@@ -139,9 +139,9 @@ def _cs_authorize_args_from_pairs(pairs: list[tuple[str | None, Any]]) -> tuple[
         if k is None:
             if lit.strip():
                 policies.append(lit.strip())
-        elif k == "Policy" and lit.strip():
+        elif k.lower() == "policy" and lit.strip():
             policies.append(lit.strip())
-        elif k == "Roles":
+        elif k.lower() == "roles":
             roles.extend(r.strip() for r in lit.split(",") if r.strip())
     return policies, roles
 
@@ -164,7 +164,7 @@ def _parse_cs_authorize_args(args_str: str) -> tuple[list[str], list[str]]:
 def _cs_template_arg_from_pairs(pairs: list[tuple[str | None, Any]]) -> str:
     """Extract the route template string literal from parsed ``[Route(...)]`` / ``[Http*(...)]`` AST argument pairs."""
     for k, val_node in pairs:
-        if k is None or k == "Template":
+        if k is None or k.lower() == "template":
             lit, _ = _unquote_str_token(val_node.text())
             if lit is not None:
                 return lit
@@ -566,40 +566,59 @@ def _extract_aspnet_core_endpoints(
     map_groups: dict[str, tuple[str, str, tuple[str, ...]]] = {}
     invocations = sorted(sg_root.find_all(kind="invocation_expression"), key=lambda n: n.range().start.index)
 
+    def _cs_route_arg(node: Any) -> str | None:
+        raw_p, is_t = _unquote_str_token(node.text())
+        if raw_p is not None:
+            return _expand_template_text(raw_p, cs_consts) if is_t else raw_p
+        return cs_consts.get(node.text().strip())
+
+    def _cs_resolve_group_state(recv: Any) -> tuple[str, str, tuple[str, ...]]:
+        if recv.kind() == "invocation_expression":
+            inner_obj, inner_m, inner_args = _cs_invocation_member_and_args(recv)
+            if inner_obj is not None:
+                base_pref, base_mode, base_pols = _cs_resolve_group_state(inner_obj)
+                if inner_m == "MapGroup" and inner_args:
+                    seg = _cs_route_arg(inner_args[0])
+                    if seg is not None:
+                        base_pref = _join_http_paths(base_pref, seg)
+                elif inner_m == "RequireAuthorization":
+                    pols = [lit.strip() for a in inner_args if (lit := _unquote_str_token(a.text())[0]) and lit.strip()]
+                    base_mode, base_pols, _ = _merge_effective_auth((base_mode, base_pols, ()), False, True, pols, ())
+                elif inner_m == "AllowAnonymous":
+                    base_mode, base_pols, _ = _merge_effective_auth((base_mode, base_pols, ()), True, False, [], ())
+                return base_pref, base_mode, base_pols
+        return map_groups.get(recv.text().strip(), ("", "unannotated", ()))
+
+    def _cs_has_outer_map_group(node: Any) -> bool:
+        anc = node.parent()
+        while anc is not None and anc.kind() in ("member_access_expression", "invocation_expression"):
+            if anc.kind() == "invocation_expression" and _cs_invocation_member_and_args(anc)[1] == "MapGroup":
+                return True
+            anc = anc.parent()
+        return False
+
     for inv in invocations:
         obj_node, mname, arg_vals = _cs_invocation_member_and_args(inv)
-        if obj_node is None or mname != "MapGroup" or not arg_vals:
+        if obj_node is None or mname != "MapGroup" or not arg_vals or _cs_has_outer_map_group(inv):
             continue
         var_name = _cs_assigned_var_for_fluent_root(inv)
-        if not var_name:
+        raw_pref = _cs_route_arg(arg_vals[0]) if var_name else None
+        if not var_name or raw_pref is None:
             continue
-        raw_pref, pref_is_t = _unquote_str_token(arg_vals[0].text())
-        if raw_pref is None:
-            continue
-        if pref_is_t:
-            raw_pref = _expand_template_text(raw_pref, cs_consts)
-        parent_var = obj_node.text().strip()
-        p_pref, p_mode, p_pols = map_groups.get(parent_var, ("", "unannotated", ()))
-        full_pref = _join_http_paths(p_pref, raw_pref)
+        p_pref, p_mode, p_pols = _cs_resolve_group_state(obj_node)
         chain_mode, chain_pols = _extract_cs_fluent_chain_auth_from_node(inv)
         g_mode, g_pols, _ = _merge_effective_auth(
             (p_mode, p_pols, ()), chain_mode == "allow_anonymous", chain_mode == "authorize", chain_pols, ()
         )
-        map_groups[var_name] = (full_pref, g_mode, g_pols)
+        map_groups[var_name] = (_join_http_paths(p_pref, raw_pref), g_mode, g_pols)
 
     for inv in invocations:
         obj_node, mname, arg_vals = _cs_invocation_member_and_args(inv)
-        if obj_node is None or not arg_vals:
+        m_verb = _CS_MAP_VERB_RE.match(mname) if (obj_node is not None and arg_vals) else None
+        expanded_p = _cs_route_arg(arg_vals[0]) if m_verb is not None else None
+        if m_verb is None or expanded_p is None or obj_node is None:
             continue
-        m_verb = _CS_MAP_VERB_RE.match(mname)
-        if m_verb is None:
-            continue
-        raw_p, p_is_t = _unquote_str_token(arg_vals[0].text())
-        if raw_p is None:
-            continue
-        expanded_p = _expand_template_text(raw_p, cs_consts) if p_is_t else raw_p
-        obj_name = obj_node.text().strip()
-        g_pref, g_mode, g_pols = map_groups.get(obj_name, ("", "unannotated", ()))
+        g_pref, g_mode, g_pols = _cs_resolve_group_state(obj_node)
         norm_p = _join_http_paths(g_pref, expanded_p)
         if not norm_p:
             continue
@@ -609,14 +628,13 @@ def _extract_aspnet_core_endpoints(
         )
         rng = inv.range()
         ep_line_start = rng.start.line + 1
-        ep_line_end = rng.end.line + 1
         _add_ep(
             HttpEndpointMeta(
                 method=m_verb.group(1).upper(),
                 path=norm_p,
-                raw_signature=raw_p,
+                raw_signature=expanded_p,
                 line_start=ep_line_start,
-                line_end=max(ep_line_start, ep_line_end),
+                line_end=max(ep_line_start, rng.end.line + 1),
                 parent_symbol=_cs_enclosing_class_name(inv) or _enclosing_parent_at_line(struct_syms, ep_line_start),
                 auth_mode=eff_mode,
                 auth_policies=eff_pols,
@@ -839,6 +857,8 @@ def _ts_class_method_decorator_groups(cls_node: Any) -> list[tuple[Any, list[Any
         if not child.is_named():
             continue
         k = child.kind()
+        if k == "comment":
+            continue
         if k == "decorator":
             pending.append(child)
         elif k in ("method_definition", "abstract_method_signature"):
@@ -910,7 +930,7 @@ def _enrich_nestjs_endpoint_auth(
     root: Any | None = None,
 ) -> list[HttpEndpointMeta]:
     """Populate NestJS ``@UseGuards``/``@Roles``/``@Public`` auth metadata on TS/JS controller endpoints via ``SgRoot``."""
-    if "@Controller" not in content:
+    if "Controller" not in content or "@" not in content:
         return metas
     sg_root = root if root is not None else _parse_sg_root(content, suffix)
     if sg_root is None:
@@ -1069,20 +1089,19 @@ def _enrich_fastapi_endpoint_auth(
 
     # 1. Router/App constructor dependencies
     router_deps: dict[str, list[str]] = {}
+    constructed_routers: set[str] = set()
     for assign in sg_root.find_all(kind="assignment"):
-        left = assign.field("left")
-        right = assign.field("right")
+        left, right = assign.field("left"), assign.field("right")
         if left is None or right is None or right.kind() != "call":
             continue
         fn = right.field("function")
         if fn is None or fn.text().rsplit(".", 1)[-1].strip() not in ("APIRouter", "FastAPI"):
             continue
+        r_key = re.sub(r"\s+", "", left.text())
+        constructed_routers.add(r_key)
         deps = _extract_fastapi_auth_deps_from_node(right.field("arguments"), require_auth_name=False)
         if deps:
-            r_key = re.sub(r"\s+", "", left.text())
             router_deps[r_key] = deps
-            if "." in r_key:
-                router_deps.setdefault(r_key.rsplit(".", 1)[-1], deps)
 
     # 2. include_router dependency propagation
     include_edges: list[tuple[str, str, list[str]]] = []
@@ -1117,16 +1136,14 @@ def _enrich_fastapi_endpoint_auth(
     for _ in range(len(include_edges) + 1):
         changed = False
         for parent_obj, rname, edge_deps in include_edges:
-            parent_deps = router_deps.get(parent_obj) or router_deps.get(parent_obj.rsplit(".", 1)[-1], [])
-            deps = list(dict.fromkeys([*parent_deps, *edge_deps]))
+            deps = list(dict.fromkeys([*router_deps.get(parent_obj, []), *edge_deps]))
             if not deps:
                 continue
-            for key in (rname, rname.rsplit(".", 1)[-1]) if "." in rname else (rname,):
-                prev = router_deps.get(key, [])
-                merged = list(dict.fromkeys([*prev, *deps]))
-                if merged != prev:
-                    router_deps[key] = merged
-                    changed = True
+            prev = router_deps.get(rname, [])
+            merged = list(dict.fromkeys([*prev, *deps]))
+            if merged != prev:
+                router_deps[rname] = merged
+                changed = True
         if not changed:
             break
 
@@ -1142,37 +1159,34 @@ def _enrich_fastapi_endpoint_auth(
     # Graceful syntax-error recovery for WIP/incomplete handlers (e.g. missing trailing ':' after return annotation)
     for err in sg_root.find_all(kind="ERROR"):
         decs = [c for c in err.children() if c.kind() == "decorator"]
-        if not decs:
-            continue
-        params_n = next((c for c in err.children() if c.kind() == "parameters"), None)
-        for d in decs:
-            ln = d.range().start.line + 1
-            if ln not in endpoint_ast_info:
-                endpoint_ast_info[ln] = (_py_route_decorator_receiver(d), decs, params_n)
+        if decs:
+            params_n = next((c for c in err.children() if c.kind() == "parameters"), None)
+            for d in decs:
+                endpoint_ast_info.setdefault(
+                    d.range().start.line + 1, (_py_route_decorator_receiver(d), decs, params_n)
+                )
 
     # Standalone add_api_route / add_route calls
     for call in sg_root.find_all(kind="call"):
         fn = call.field("function")
-        if fn is None or fn.kind() != "attribute":
-            continue
-        attr_n = fn.field("attribute")
+        attr_n = fn.field("attribute") if fn is not None and fn.kind() == "attribute" else None
         if attr_n is not None and attr_n.text().strip() in ("add_api_route", "add_route"):
-            ln = call.range().start.line + 1
-            if ln not in endpoint_ast_info:
-                endpoint_ast_info[ln] = (_py_route_decorator_receiver(call), [call], None)
+            endpoint_ast_info.setdefault(
+                call.range().start.line + 1, (_py_route_decorator_receiver(call), [call], None)
+            )
 
+    include_targets = {r for _, r, _ in include_edges if r not in constructed_routers and not r.startswith("self.")}
     out: list[HttpEndpointMeta] = []
     for ep in metas:
         obj_name, dec_nodes, params_n = endpoint_ast_info.get(ep.line_start, ("", [], None))
-        r_deps = list(router_deps.get(obj_name) or router_deps.get(obj_name.rsplit(".", 1)[-1], [])) if obj_name else []
-        dec_deps: list[str] = []
-        for dn in dec_nodes:
-            dec_deps.extend(_extract_fastapi_auth_deps_from_node(dn, require_auth_name=False))
+        r_deps = list(router_deps.get(obj_name, [])) if obj_name else []
+        if not r_deps and obj_name and "." not in obj_name:
+            cands = [k for k in include_targets if k.endswith(f".{obj_name}")]
+            if len(cands) == 1:
+                r_deps = list(router_deps.get(cands[0], []))
+        dec_deps = [d for dn in dec_nodes for d in _extract_fastapi_auth_deps_from_node(dn, require_auth_name=False)]
         sig_deps = _extract_fastapi_auth_deps_from_node(params_n, require_auth_name=True)
         all_deps = list(dict.fromkeys([*r_deps, *dec_deps, *sig_deps]))
-        out.append(
-            replace(
-                ep, auth_mode="authorize" if all_deps else "unannotated", auth_policies=tuple(all_deps), auth_roles=()
-            )
-        )
+        mode = "authorize" if all_deps else "unannotated"
+        out.append(replace(ep, auth_mode=mode, auth_policies=tuple(all_deps), auth_roles=()))
     return out

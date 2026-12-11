@@ -6,6 +6,7 @@ import ast
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ast_grep_py import SgRoot
 
@@ -263,27 +264,67 @@ def boundary_symbol_map(
             py_root = SgRoot(content, "python").root()
             py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=py_root)
             if fname_lower == "__init__.py":
-                for stmt in py_root.children():
-                    if stmt.kind() == "import_from_statement":
-                        past_import_kw = False
-                        for ch in stmt.children():
-                            if ch.kind() == "import":
-                                past_import_kw = True
-                            elif past_import_kw:
+                py_wrap_kinds = frozenset(
+                    {
+                        "try_statement",
+                        "except_clause",
+                        "else_clause",
+                        "finally_clause",
+                        "if_statement",
+                        "elif_clause",
+                        "block",
+                    }
+                )
+
+                def _walk_py_init_exports(parent_n: Any) -> None:
+                    for stmt in parent_n.children():
+                        sk = stmt.kind()
+                        if sk in py_wrap_kinds:
+                            _walk_py_init_exports(stmt)
+                            continue
+                        if sk == "import_from_statement":
+                            past_import_kw = False
+                            for ch in stmt.children():
+                                if ch.kind() == "import":
+                                    past_import_kw = True
+                                elif past_import_kw:
+                                    bound_name = ""
+                                    if ch.kind() == "dotted_name":
+                                        bound_name = ch.text().strip()
+                                    elif ch.kind() == "aliased_import":
+                                        alias_node = ch.field("alias") or ch.field("name")
+                                        if alias_node is not None:
+                                            bound_name = alias_node.text().strip()
+                                    if (
+                                        bound_name
+                                        and bound_name != "*"
+                                        and (
+                                            not bound_name.startswith("_")
+                                            or (py_dunder_all is not None and bound_name in py_dunder_all)
+                                        )
+                                        and (py_dunder_all is None or bound_name in py_dunder_all)
+                                    ):
+                                        reexported[("export", "", bound_name)] = f"reexport {bound_name}"
+                        elif sk == "import_statement":
+                            for ch in stmt.children():
                                 bound_name = ""
-                                if ch.kind() == "dotted_name":
-                                    bound_name = ch.text().strip()
-                                elif ch.kind() == "aliased_import":
+                                if ch.kind() == "aliased_import":
                                     alias_node = ch.field("alias") or ch.field("name")
                                     if alias_node is not None:
                                         bound_name = alias_node.text().strip()
+                                elif ch.kind() == "dotted_name" and py_dunder_all is not None:
+                                    bound_name = ch.text().strip().split(".", 1)[0]
                                 if (
                                     bound_name
-                                    and bound_name != "*"
-                                    and not bound_name.startswith("_")
+                                    and (
+                                        not bound_name.startswith("_")
+                                        or (py_dunder_all is not None and bound_name in py_dunder_all)
+                                    )
                                     and (py_dunder_all is None or bound_name in py_dunder_all)
                                 ):
                                     reexported[("export", "", bound_name)] = f"reexport {bound_name}"
+
+                _walk_py_init_exports(py_root)
         except (RuntimeError, ValueError):
             py_dunder_all = None
     elif fname_lower in (
@@ -334,6 +375,10 @@ def boundary_symbol_map(
                     rname = arg.text().strip()
                     if rname and rname != "self":
                         reexported[("export", "", rname)] = f"pub use {rname}"
+                elif arg.kind() == "use_wildcard":
+                    wtxt = re.sub(r"\s+", "", arg.text())
+                    if wtxt:
+                        reexported[("export", "", wtxt)] = f"pub use {wtxt}"
                 elif arg.kind() == "scoped_identifier":
                     name_node = arg.field("name")
                     if name_node is not None:
@@ -348,10 +393,20 @@ def boundary_symbol_map(
                             reexported[("export", "", rname)] = f"pub use {rname}"
                 else:
                     for ul in arg.find_all(kind="use_list"):
+                        ul_parent = ul.parent()
+                        ul_path_node = ul_parent.field("path") if ul_parent is not None else None
+                        ul_self_name = (
+                            ul_path_node.text().strip().rsplit("::", 1)[-1]
+                            if ul_path_node is not None and ul_path_node.text().strip()
+                            else ""
+                        )
                         for item in ul.children():
-                            if item.kind() == "identifier":
+                            if item.kind() == "self" or (item.kind() == "identifier" and item.text().strip() == "self"):
+                                if ul_self_name and ul_self_name not in ("self", "super", "crate"):
+                                    reexported[("export", "", ul_self_name)] = f"pub use {ul_self_name}"
+                            elif item.kind() == "identifier":
                                 rname = item.text().strip()
-                                if rname and rname != "self":
+                                if rname:
                                     reexported[("export", "", rname)] = f"pub use {rname}"
                             elif item.kind() == "use_as_clause":
                                 alias_node = item.field("alias")
@@ -365,6 +420,35 @@ def boundary_symbol_map(
                                     rname = name_node.text().strip()
                                     if rname and rname != "self":
                                         reexported[("export", "", rname)] = f"pub use {rname}"
+                            elif item.kind() == "use_wildcard":
+                                wtxt = re.sub(r"\s+", "", item.text())
+                                if wtxt:
+                                    reexported[("export", "", wtxt)] = f"pub use {wtxt}"
+            for mdecl in rs_root.find_all(kind="mod_item"):
+                if mdecl.field("body") is not None or _is_rust_test_or_private_mod_item(mdecl):
+                    continue
+                if not any(
+                    ch.kind() == "visibility_modifier" and _is_rust_plain_pub_visibility_node(ch)
+                    for ch in mdecl.children()
+                ):
+                    continue
+                anc_m = mdecl.parent()
+                restricted_m = False
+                while anc_m is not None:
+                    if anc_m.kind() == "mod_item" and not any(
+                        ch.kind() == "visibility_modifier" and _is_rust_plain_pub_visibility_node(ch)
+                        for ch in anc_m.children()
+                    ):
+                        restricted_m = True
+                        break
+                    anc_m = anc_m.parent()
+                if restricted_m:
+                    continue
+                m_name_node = mdecl.field("name")
+                if m_name_node is not None:
+                    mname = m_name_node.text().strip()
+                    if mname:
+                        reexported[("export", "", mname)] = f"pub mod {mname}"
         except (RuntimeError, ValueError):
             pass
 
@@ -374,7 +458,7 @@ def boundary_symbol_map(
         collapse_same_params=suffix in (".c", ".cpp", ".h", ".hpp"),
     )
     for k, v in reexported.items():
-        if not any(existing_k[2].split("(", 1)[0] == k[2] for existing_k in out):
+        if not any(existing_k[1] == "" and existing_k[2].split("(", 1)[0] == k[2] for existing_k in out):
             out[k] = v
     return out
 
@@ -480,16 +564,13 @@ def _normalize_constant_signature_for_diff(sig: str) -> str:
     if not cleaned:
         return cleaned
     is_php_define = bool(re.match(r"^\\?define\s*\(", cleaned, re.IGNORECASE))
-    if is_php_define:
-        m_named = _PHP_DEFINE_NAMED_CONST_RE.search(cleaned)
-        if m_named:
-            return f"define({m_named.group(1)})"
     depth = 0
     angle_depth = 0
     in_q: str | None = None
     esc = False
     n = len(cleaned)
     i = 0
+    first_comma_sig: str | None = None
     while i < n:
         ch = cleaned[i]
         if in_q is not None:
@@ -505,6 +586,10 @@ def _normalize_constant_signature_for_diff(sig: str) -> str:
             end_cmt = cleaned.find("*/", i + 2)
             i = (end_cmt + 2) if end_cmt != -1 else n
             continue
+        if is_php_define and depth == 1 and cleaned.startswith("constant_name", i):
+            m_named = _PHP_DEFINE_NAMED_CONST_RE.match(cleaned, i)
+            if m_named and (i == 0 or not (cleaned[i - 1].isalnum() or cleaned[i - 1] == "_")):
+                return f"define({m_named.group(1)})"
         if ch in ("'", '"', "`"):
             if ch == "'" and _RUST_LIFETIME_AT_START_RE.match(cleaned[i:]):
                 i += 1
@@ -532,22 +617,22 @@ def _normalize_constant_signature_for_diff(sig: str) -> str:
                 angle_depth -= 1
             i += 1
             continue
-        if is_php_define and depth == 1 and ch == ",":
-            return cleaned[:i].strip() + ")"
+        if is_php_define and depth == 1 and ch == "," and first_comma_sig is None:
+            first_comma_sig = cleaned[:i].strip() + ")"
         if depth == 0 and angle_depth == 0 and ch == "=":
             prev_ch = cleaned[i - 1] if i > 0 else ""
             next_ch = cleaned[i + 1] if i + 1 < n else ""
             if prev_ch not in ("=", "!", "<", ">") and next_ch not in ("=", ">"):
                 return cleaned[:i].strip()
         i += 1
-    return cleaned
+    return first_comma_sig if first_comma_sig is not None else cleaned
 
 
 def _signature_changed(old_sig: str, new_sig: str, *, kind: str = "") -> bool:
     """Return True when two signatures differ structurally after normalizing prose-only CLI help kwargs and constant values."""
     if old_sig == new_sig:
         return False
-    if kind == "constant":
+    if kind in ("constant", "variable"):
         return _normalize_constant_signature_for_diff(old_sig) != _normalize_constant_signature_for_diff(new_sig)
     if not (_CLI_HELP_KWARG_RE.search(old_sig) or _CLI_HELP_KWARG_RE.search(new_sig)):
         return True
@@ -735,6 +820,59 @@ _SVELTE_PROP_RE = re.compile(r"\bexport\s+let\s+([A-Za-z_$][\w$]*)")
 _VUE_PROPS_START_RE = re.compile(r"\bdefineProps\b")
 
 
+def _strip_css_and_preproc_comments(content: str) -> str:
+    """Strip /* ... */ and // ... comments outside quoted CSS/SCSS/Less strings."""
+    out: list[str] = []
+    i = 0
+    n = len(content)
+    in_q: str | None = None
+    while i < n:
+        ch = content[i]
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n:
+                out.append(content[i : i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            if content[i + 1] == "*":
+                end_c = content.find("*/", i + 2)
+                i = (end_c + 2) if end_c != -1 else n
+                out.append(" ")
+                continue
+            if content[i + 1] == "/":
+                end_nl = content.find("\n", i + 2)
+                if end_nl == -1:
+                    break
+                out.append("\n")
+                i = end_nl + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_html_and_script_comments(content: str, suffix: str) -> str:
+    """Strip HTML comments and JS/TS comments outside string literals for UI contract extraction."""
+    from eidos.core.index.ast.preprocess import blank_comments_outside_strings
+
+    if suffix == ".html":
+        return re.sub(r"<!--.*?-->", " ", content, flags=re.DOTALL)
+    if suffix in (".vue", ".svelte"):
+        no_html_cmt = re.sub(r"<!--.*?-->", " ", content, flags=re.DOTALL)
+        return blank_comments_outside_strings(no_html_cmt, ".tsx")
+    return blank_comments_outside_strings(content, suffix)
+
+
 def _extract_vue_define_props(content: str) -> list[tuple[str, str]]:
     """Extract (type_arg, runtime_arg) pairs from Vue 3 defineProps<...>(...) calls with balanced delimiters."""
     results: list[tuple[str, str]] = []
@@ -758,6 +896,14 @@ def _extract_vue_define_props(content: str) -> list[tuple[str, str]]:
                         esc = True
                     elif ch == in_q:
                         in_q = None
+                elif ch == "/" and i + 1 < n and content[i + 1] == "*":
+                    end_c = content.find("*/", i + 2)
+                    i = (end_c + 2) if end_c != -1 else n
+                    continue
+                elif ch == "/" and i + 1 < n and content[i + 1] == "/":
+                    end_nl = content.find("\n", i + 2)
+                    i = (end_nl + 1) if end_nl != -1 else n
+                    continue
                 elif ch in ("'", '"', "`"):
                     in_q = ch
                 elif ch == "<":
@@ -785,6 +931,14 @@ def _extract_vue_define_props(content: str) -> list[tuple[str, str]]:
                         esc = True
                     elif ch == in_q:
                         in_q = None
+                elif ch == "/" and i + 1 < n and content[i + 1] == "*":
+                    end_c = content.find("*/", i + 2)
+                    i = (end_c + 2) if end_c != -1 else n
+                    continue
+                elif ch == "/" and i + 1 < n and content[i + 1] == "/":
+                    end_nl = content.find("\n", i + 2)
+                    i = (end_nl + 1) if end_nl != -1 else n
+                    continue
                 elif ch in ("'", '"', "`"):
                     in_q = ch
                 elif ch == "(":
@@ -799,16 +953,28 @@ def _extract_vue_define_props(content: str) -> list[tuple[str, str]]:
 
 
 def _balanced_block(content: str, open_idx: int) -> str:
-    """Return the text of a brace-balanced block starting at content[open_idx] == '{'."""
+    """Return the text of a brace-balanced block starting at content[open_idx] == '{', ignoring quoted braces."""
     depth = 0
-    for i in range(open_idx, len(content)):
+    in_q: str | None = None
+    i = open_idx
+    n = len(content)
+    while i < n:
         ch = content[i]
-        if ch == "{":
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+        elif ch in ('"', "'"):
+            in_q = ch
+        elif ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             if depth == 0:
                 return content[open_idx : i + 1]
+        i += 1
     return content[open_idx:]
 
 
@@ -818,7 +984,7 @@ def _normalize_ws(text: str) -> str:
 
 def _extract_style_tokens(content: str) -> set[str]:
     """Extract design-token declarations from a stylesheet (custom props, preprocessor vars, @theme/@keyframes/@font-face)."""
-    clean = _CSS_COMMENT_RE.sub("", content)
+    clean = _strip_css_and_preproc_comments(content)
     tokens: set[str] = set()
     for name, value in _CSS_CUSTOM_PROP_RE.findall(clean):
         tokens.add(f"prop:{name}={_normalize_ws(value)}")
@@ -833,6 +999,8 @@ def _extract_style_tokens(content: str) -> set[str]:
 
 def _extract_ui_contract(content: str, suffix: str) -> dict[str, set[str]]:
     """Extract the public UI contract surface: exported names, *Props shapes, routes, and framework props."""
+    from eidos.core.index.ast.preprocess import blank_comments_outside_strings
+
     exports: set[str] = set()
     props: set[str] = set()
     blocks = _extract_sfc_script_blocks(content) if suffix in (".vue", ".svelte") else [(content, 0)]
@@ -857,15 +1025,21 @@ def _extract_ui_contract(content: str, suffix: str) -> dict[str, set[str]]:
                         if pname and pname.endswith("Props"):
                             body_node = decl.field("body") or decl.field("value")
                             if body_node is not None:
-                                props.add(f"{pname}:{_normalize_ws(body_node.text())}")
+                                body_no_cmt = blank_comments_outside_strings(body_node.text(), ".ts")
+                                props.add(f"{pname}:{_normalize_ws(body_no_cmt)}")
 
-    routes = set(_ROUTE_RE.findall(content))
+    comment_free = _strip_html_and_script_comments(content, suffix)
+    routes = set(_ROUTE_RE.findall(comment_free))
     framework_props: set[str] = set()
     if suffix == ".svelte":
-        framework_props.update(_SVELTE_PROP_RE.findall(content))
+        for block_text, _ in blocks:
+            blk_clean = blank_comments_outside_strings(block_text, ".tsx")
+            framework_props.update(_SVELTE_PROP_RE.findall(blk_clean))
     if suffix == ".vue":
-        for type_arg, runtime_arg in _extract_vue_define_props(content):
-            framework_props.add(_normalize_ws(f"{type_arg}|{runtime_arg}"))
+        for block_text, _ in blocks:
+            blk_clean = blank_comments_outside_strings(block_text, ".tsx")
+            for type_arg, runtime_arg in _extract_vue_define_props(blk_clean):
+                framework_props.add(_normalize_ws(f"{type_arg}|{runtime_arg}"))
 
     return {"exports": exports, "props": props, "routes": routes, "framework_props": framework_props}
 
