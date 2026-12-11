@@ -252,3 +252,93 @@ def test_inv_surface_validator_sgroot_ast_extraction() -> None:
     assert PublicSurfaceValidator._extract_polyglot_base_classes(ts_src, ".ts") == extract_polyglot_base_classes(
         ts_src, ".ts"
     )
+
+    # 15. Stage 2 adversarial regressions (Findings W2-1 through W2-9):
+    # W2-1: Java @NonNull / @Nullable annotated_type supertypes
+    java_ann = (
+        "public class C extends @NonNull Base implements @NonNull I1, pkg.@Nullable I2 {}\n"
+        "public interface I extends @NonNull IBase<T>, pkg.IOther {}\n"
+        "record R(int x) implements @NonNull IRec<String> {}\n"
+        "public class D extends @A pkg.Base<T> {}\n"
+    )
+    j_ann_bases = extract_polyglot_base_classes(java_ann, ".java")
+    assert j_ann_bases["C"] == {"Base", "I1", "I2"}
+    assert j_ann_bases["I"] == {"IBase", "IOther"}
+    assert j_ann_bases["R"] == {"IRec"}
+    assert j_ann_bases["D"] == {"Base"}
+
+    # W2-2: Java enum_declaration, PHP enum_declaration, Kotlin object_declaration & companion_object
+    assert extract_polyglot_base_classes(
+        "public enum Color implements Printable, Serializable { RED; }\n", ".java"
+    ) == {"Color": {"Printable", "Serializable"}}
+    assert extract_polyglot_base_classes(
+        "<?php\nnamespace App;\nenum Suit: string implements Colorful { case H = 'h'; }\n", ".php"
+    ) == {"App\\Suit": {"App\\Colorful"}, "Suit": {"App\\Colorful"}}
+    kt_objs = extract_polyglot_base_classes(
+        "object Singleton : Base(), I1 {}\ndata object DataObj : Base()\nclass Host { companion object Factory : Base() {} }\n",
+        ".kt",
+    )
+    assert kt_objs == {"Singleton": {"Base", "I1"}, "DataObj": {"Base"}, "Factory": {"Base"}}
+    # C# enum underlying primitive type must NOT pollute bases
+    assert extract_polyglot_base_classes("public enum Status : int { Ok = 0 }\n", ".cs") == {}
+
+    # W2-3: PHP case-insensitive use alias & namespace-head resolution
+    php_ci = (
+        "<?php\nnamespace App;\nuse Lib\\Base as BaseAlias;\nuse Lib\\Sub as MySub;\nuse Lib\\Other;\n"
+        "class C1 extends basealias {}\nclass C2 extends mysub\\Target {}\nclass C3 extends other {}\n"
+    )
+    php_ci_bases = extract_polyglot_base_classes(php_ci, ".php")
+    assert php_ci_bases["App\\C1"] == {"Lib\\Base"}
+    assert php_ci_bases["App\\C2"] == {"Lib\\Sub\\Target"}
+    assert php_ci_bases["App\\C3"] == {"Lib\\Other"}
+
+    # W2-4: Comment-stripped class names & qualified/generic leaf keys (C++, Ruby, Swift)
+    cpp_qual = extract_polyglot_base_classes("class Ns::/* c */Sub : public Base {};\n", ".cpp")
+    assert cpp_qual["Ns::Sub"] == {"Base"} and cpp_qual["Sub"] == {"Base"}
+    rb_qual = extract_polyglot_base_classes("class A::\n  # comment\n  B < C::D\nend\n", ".rb")
+    assert rb_qual["A::B"] == {"D"} and rb_qual["B"] == {"D"}
+    sw_ext = extract_polyglot_base_classes("extension Box<Int>: Proto {}\nextension Outer.Inner: Proto {}\n", ".swift")
+    assert sw_ext["Box"] == {"Proto"}
+    assert sw_ext["Outer.Inner"] == {"Proto"} and sw_ext["Inner"] == {"Proto"}
+
+    # W2-5: Rust where Self: ... supertrait bounds & bounded_type (use<'a> + Foo + Bar, dyn (A + B))
+    rs_where = (
+        "pub trait Sub: Foo where Self: Bar + Baz, T: Ignored {}\n"
+        "pub trait OnlyWhere where Self: Alpha + Beta {}\n"
+        "pub trait UseLeft: use<'a> + Foo + Bar {}\n"
+        "pub trait UseMid: Foo + use<'a> + Bar {}\n"
+        "pub trait DynTuple: dyn (A + B) {}\n"
+    )
+    rs_w_bases = extract_polyglot_base_classes(rs_where, ".rs")
+    assert rs_w_bases["Sub"] == {"Foo", "Bar", "Baz"}
+    assert rs_w_bases["OnlyWhere"] == {"Alpha", "Beta"}
+    assert rs_w_bases["UseLeft"] == {"Foo", "Bar"}
+    assert rs_w_bases["UseMid"] == {"Foo", "Bar"}
+    assert rs_w_bases["DynTuple"] == {"A", "B"}
+
+    # W2-6: C++ dependent_name (Outer<T>::template Inner<int>)
+    assert extract_polyglot_base_classes(
+        "template<typename T> class C : public Outer<T>::template Inner<int> {};\n", ".cpp"
+    ) == {"C": {"Inner"}}
+
+    # W2-7: TypeScript parenthesized instantiation_expression (extends (Base<number>))
+    assert extract_polyglot_base_classes("class C extends (Base<number>) implements I1 {}\n", ".ts") == {
+        "C": {"Base", "I1"}
+    }
+
+    # W2-8 & W2-9: TS/JS export * as default filtered, ES2022 string aliases, export default (Foo), chained & member CJS
+    assert extract_polyglot_reexport_names('export * as default from "./mod";\n', ".ts") == set()
+    assert extract_polyglot_reexport_names(
+        'export { Foo as "Bar" } from "./m";\nexport * as "Ns" from "./n";\nexport default (/* c */ Baz);\n',
+        ".ts",
+    ) == {"Bar", "Ns", "Baz"}
+    assert extract_polyglot_reexport_names("exports = module.exports = { Foo, Bar: 1 };\n", ".js") == {"Foo", "Bar"}
+    assert extract_polyglot_reexport_names("module.exports = exports = { Alpha, Beta: 2 };\n", ".js") == {
+        "Alpha",
+        "Beta",
+    }
+    assert extract_polyglot_reexport_names('module.exports = require("./a").ExportedLeaf;\n', ".js") == {"ExportedLeaf"}
+    assert extract_polyglot_reexport_names("exports.ChainedA = module.exports.ChainedB = 1;\n", ".js") == {
+        "ChainedA",
+        "ChainedB",
+    }

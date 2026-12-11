@@ -42,6 +42,9 @@ _CLASS_DECL_KINDS: tuple[str, ...] = (
     "interface_declaration",
     "struct_declaration",
     "record_declaration",
+    "enum_declaration",
+    "object_declaration",
+    "companion_object",
     "class_specifier",
     "struct_specifier",
     "protocol_declaration",
@@ -84,6 +87,8 @@ _SKIP_BASE_NODE_KINDS: frozenset[str] = frozenset(
         "access_specifier",
         "virtual",
         "modifier",
+        "marker_annotation",
+        "annotation",
     }
 )
 
@@ -144,6 +149,9 @@ def _extract_type_leaf(node: Any) -> str | None:
         "generic_type",
         "generic_name",
         "template_type",
+        "dependent_name",
+        "instantiation_expression",
+        "annotated_type",
         "primary_constructor_base_type",
         "parenthesized_expression",
         "dynamic_type",
@@ -197,12 +205,23 @@ def _collect_base_clause_leaves(clause_node: Any, sg_lang: str) -> list[str]:
         return leaves
 
     if ck == "trait_bounds":
+
+        def _collect_rust_bound_leaves(bnode: Any) -> None:
+            if bnode is None or _is_comment_node(bnode):
+                return
+            bk = bnode.kind()
+            if bk in _SKIP_BASE_NODE_KINDS:
+                return
+            if bk in ("bounded_type", "tuple_type", "parenthesized_type", "dynamic_type"):
+                for inner in _non_comment_named_children(bnode):
+                    _collect_rust_bound_leaves(inner)
+                return
+            leaf = _extract_type_leaf(bnode)
+            if leaf:
+                leaves.append(leaf)
+
         for ch in _non_comment_named_children(clause_node):
-            items = _non_comment_named_children(ch) if ch.kind() in ("tuple_type", "parenthesized_type") else [ch]
-            for item in items:
-                leaf = _extract_type_leaf(item)
-                if leaf:
-                    leaves.append(leaf)
+            _collect_rust_bound_leaves(ch)
         return leaves
 
     for ch in _non_comment_named_children(clause_node):
@@ -234,12 +253,12 @@ def _resolve_php_base_name(raw_php_b: str, php_ns: str, php_scope_aliases: dict[
     if cleaned.lower().startswith("namespace\\"):
         rel_ns_tail = cleaned.split("\\", 1)[1]
         return f"{php_ns}\\{rel_ns_tail}" if php_ns else rel_ns_tail
-    if "\\" not in cleaned and cleaned in php_scope_aliases:
-        return php_scope_aliases[cleaned]
+    if "\\" not in cleaned and cleaned.lower() in php_scope_aliases:
+        return php_scope_aliases[cleaned.lower()]
     if "\\" in cleaned:
         head_b, rest_b = cleaned.split("\\", 1)
-        if head_b in php_scope_aliases:
-            return f"{php_scope_aliases[head_b]}\\{rest_b}"
+        if head_b.lower() in php_scope_aliases:
+            return f"{php_scope_aliases[head_b.lower()]}\\{rest_b}"
         return f"{php_ns}\\{cleaned}" if php_ns else cleaned
     return f"{php_ns}\\{cleaned}" if php_ns else cleaned
 
@@ -286,7 +305,7 @@ def _collect_php_scopes(
                     alias_u = _php_clean_name(u_children[idx_u + 1])
                     break
             if alias_u:
-                scope_map[alias_u] = fqn_u
+                scope_map[alias_u.lower()] = fqn_u
 
     return php_file_namespaces, php_use_aliases_by_scope
 
@@ -314,8 +333,37 @@ def _php_node_ns_and_scope(
     return active_ns, ("file", active_pos[0], active_pos[1])
 
 
+def _extract_decl_class_names(name_node: Any) -> list[str]:
+    """Return comment-free canonical class name(s), including the unqualified leaf for qualified/generic names."""
+    if name_node is None or _is_comment_node(name_node):
+        return []
+    leaf = _extract_type_leaf(name_node)
+    toks: list[str] = []
+
+    def _collect_name_toks(n: Any) -> None:
+        if _is_comment_node(n) or n.kind() in ("type_arguments", "type_argument_list", "template_argument_list"):
+            return
+        kids = list(n.children())
+        if not kids:
+            t = n.text().strip()
+            if t:
+                toks.append(t)
+            return
+        for k in kids:
+            _collect_name_toks(k)
+
+    _collect_name_toks(name_node)
+    clean_full = "".join(toks).strip()
+    names: list[str] = []
+    if clean_full:
+        names.append(clean_full)
+    if leaf and leaf not in names:
+        names.append(leaf)
+    return names
+
+
 def extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str]]:
-    """Extract class/interface/trait/protocol base type names via pure ``SgRoot`` AST traversal across 13 languages."""
+    """Extract class/interface/trait/protocol/enum/object base type names via pure ``SgRoot`` AST traversal across 13 languages."""
     bases_by_class: dict[str, set[str]] = {}
     sg_lang = _POLYGLOT_BASE_LANG_MAP.get(suffix)
     if not sg_lang or not any(tok in source for tok in (":", "extends", "implements", "<")):
@@ -338,13 +386,15 @@ def extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str
                                 ch
                                 for ch in cnode.children()
                                 if not _is_comment_node(ch)
-                                and ch.kind() in ("type_identifier", "simple_identifier", "identifier", "constant")
+                                and ch.kind()
+                                in ("type_identifier", "simple_identifier", "identifier", "constant", "user_type")
                             ),
                             None,
                         )
-                    cname = name_node.text().strip() if name_node is not None else ""
-                    if not cname:
+                    class_names = _extract_decl_class_names(name_node)
+                    if not class_names:
                         continue
+                    cname = class_names[0]
 
                     php_ns = ""
                     php_scope_aliases: dict[str, str] = {}
@@ -354,7 +404,23 @@ def extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str
                     fqn_cname = f"{php_ns}\\{cname}" if (sg_lang == "php" and php_ns) else cname
 
                     for ch in cnode.children():
-                        if _is_comment_node(ch) or ch.kind() not in _BASE_CLAUSE_KINDS:
+                        if _is_comment_node(ch):
+                            continue
+                        if sg_lang == "rust" and ck == "trait_item" and ch.kind() == "where_clause":
+                            for pred in _non_comment_named_children(ch):
+                                if pred.kind() != "where_predicate":
+                                    continue
+                                pred_kids = _non_comment_named_children(pred)
+                                left_n = pred.field("left") or (pred_kids[0] if pred_kids else None)
+                                if _extract_type_leaf(left_n) != "Self":
+                                    continue
+                                for bnd in pred_kids:
+                                    if bnd.kind() == "trait_bounds":
+                                        for base_leaf in _collect_base_clause_leaves(bnd, sg_lang):
+                                            for target_cname in class_names:
+                                                bases_by_class.setdefault(target_cname, set()).add(base_leaf)
+                            continue
+                        if ch.kind() not in _BASE_CLAUSE_KINDS:
                             continue
                         if sg_lang == "php":
                             for ref_node in _non_comment_named_children(ch):
@@ -368,7 +434,8 @@ def extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str
                                         bases_by_class.setdefault(cname, set()).add(resolved_php_b)
                         else:
                             for base_leaf in _collect_base_clause_leaves(ch, sg_lang):
-                                bases_by_class.setdefault(cname, set()).add(base_leaf)
+                                for target_cname in class_names:
+                                    bases_by_class.setdefault(target_cname, set()).add(base_leaf)
 
     return bases_by_class
 
@@ -439,6 +506,33 @@ def _collect_rust_use_node(node: Any, out: set[str], parent_leaf: str = "") -> N
                 _collect_rust_use_node(ch, out, parent_leaf)
 
 
+def _unwrap_js_parens(node: Any) -> Any:
+    """Unwrap nested JS/TS ``parenthesized_expression`` wrappers while skipping comment nodes."""
+    cur = node
+    while cur is not None and cur.kind() == "parenthesized_expression":
+        inner = [c for c in cur.children() if c.kind() not in ("(", ")") and not _is_comment_node(c)]
+        cur = inner[0] if inner else None
+    return cur
+
+
+def _extract_js_export_name(node: Any) -> str:
+    """Extract an exported symbol name from a JS/TS identifier or ES2022 string ModuleExportName node."""
+    if node is None or _is_comment_node(node):
+        return ""
+    nk = node.kind()
+    if nk in ("identifier", "type_identifier", "property_identifier"):
+        name = node.text().strip()
+        return name if name and name != "default" else ""
+    if nk == "string":
+        frag = next((c for c in node.children() if c.kind() == "string_fragment"), None)
+        raw = frag.text() if frag is not None else node.text().strip()
+        if frag is None and len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+            raw = raw[1:-1]
+        name = raw.strip()
+        return name if name and name != "default" else ""
+    return ""
+
+
 def _is_module_exports_member(member_node: Any) -> bool:
     """Return True if ``member_node`` is AST ``module.exports`` (comment- and whitespace-tolerant)."""
     if member_node is None or member_node.kind() != "member_expression":
@@ -453,6 +547,39 @@ def _is_module_exports_member(member_node: Any) -> bool:
         and prop.kind() == "property_identifier"
         and prop.text().strip() == "exports"
     )
+
+
+def _record_cjs_rhs_reexports(rhs_node: Any, out: set[str]) -> None:
+    """Extract CommonJS re-exported symbol names from a ``module.exports = <rhs>`` value."""
+    rhs = _unwrap_js_parens(rhs_node)
+    if rhs is None:
+        return
+    rk = rhs.kind()
+    if rk == "identifier":
+        rname = rhs.text().strip()
+        if rname:
+            out.add(rname)
+    elif rk == "member_expression":
+        prop = rhs.field("property")
+        if prop is not None and prop.kind() == "property_identifier":
+            rname = prop.text().strip()
+            if rname:
+                out.add(rname)
+    elif rk == "object":
+        for prop in rhs.children():
+            if _is_comment_node(prop):
+                continue
+            pk = prop.kind()
+            if pk == "shorthand_property_identifier":
+                rname = prop.text().strip()
+                if rname:
+                    out.add(rname)
+            elif pk == "pair":
+                key = prop.field("key")
+                if key is not None and key.kind() in ("property_identifier", "identifier"):
+                    rname = key.text().strip()
+                    if rname:
+                        out.add(rname)
 
 
 def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[set[str], set[str]]:
@@ -476,24 +603,20 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
                     if ck == "export_clause":
                         for spec in ch.find_all(kind="export_specifier"):
                             target = spec.field("alias") or spec.field("name")
-                            if target is not None and target.kind() in (
-                                "identifier",
-                                "type_identifier",
-                                "property_identifier",
-                            ):
-                                ename = target.text().strip()
-                                if ename and ename != "default":
-                                    reexports.add(ename)
+                            ename = _extract_js_export_name(target)
+                            if ename:
+                                reexports.add(ename)
                     elif ck == "namespace_export":
                         for id_node in ch.children():
-                            if not _is_comment_node(id_node) and id_node.kind() in ("identifier", "type_identifier"):
-                                ename = id_node.text().strip()
-                                if ename:
-                                    reexports.add(ename)
-                    elif ck in ("identifier", "type_identifier"):
-                        ename = ch.text().strip()
-                        if ename and ename != "default":
-                            reexports.add(ename)
+                            ename = _extract_js_export_name(id_node)
+                            if ename:
+                                reexports.add(ename)
+                    elif ck in ("identifier", "type_identifier", "parenthesized_expression"):
+                        unwrapped = _unwrap_js_parens(ch)
+                        if unwrapped is not None and unwrapped.kind() in ("identifier", "type_identifier"):
+                            ename = _extract_js_export_name(unwrapped)
+                            if ename:
+                                reexports.add(ename)
             if "exports" in source:
                 for stmt in root.children():
                     if stmt.kind() != "expression_statement":
@@ -501,49 +624,29 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
                     assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
                     if assign is None:
                         continue
-                    left = assign.field("left")
-                    right = assign.field("right")
-                    if left is None or right is None or left.kind() != "member_expression":
-                        continue
-                    if _is_module_exports_member(left):
-                        rhs = right
-                        while rhs is not None and rhs.kind() == "parenthesized_expression":
-                            inner = [
-                                c for c in rhs.children() if c.kind() not in ("(", ")") and not _is_comment_node(c)
-                            ]
-                            rhs = inner[0] if inner else None
-                        if rhs is None:
-                            continue
-                        if rhs.kind() == "identifier":
-                            rname = rhs.text().strip()
-                            if rname:
-                                reexports.add(rname)
-                        elif rhs.kind() == "object":
-                            for prop in rhs.children():
-                                if _is_comment_node(prop):
-                                    continue
-                                pk = prop.kind()
-                                if pk == "shorthand_property_identifier":
+                    # Unwrap chained CJS assignments (e.g. exports = module.exports = { ... }).
+                    lhs_nodes: list[Any] = []
+                    cur_assign: Any = assign
+                    final_rhs: Any = None
+                    while cur_assign is not None and cur_assign.kind() == "assignment_expression":
+                        lhs_nodes.append(cur_assign.field("left"))
+                        final_rhs = cur_assign.field("right")
+                        cur_assign = _unwrap_js_parens(final_rhs)
+                    if any(_is_module_exports_member(lhs) for lhs in lhs_nodes):
+                        _record_cjs_rhs_reexports(final_rhs, reexports)
+                    else:
+                        for left in lhs_nodes:
+                            if left is not None and left.kind() == "member_expression":
+                                obj = left.field("object")
+                                prop = left.field("property")
+                                is_exports_target = obj is not None and (
+                                    (obj.kind() == "identifier" and obj.text().strip() == "exports")
+                                    or _is_module_exports_member(obj)
+                                )
+                                if is_exports_target and prop is not None and prop.kind() == "property_identifier":
                                     rname = prop.text().strip()
                                     if rname:
                                         reexports.add(rname)
-                                elif pk == "pair":
-                                    key = prop.field("key")
-                                    if key is not None and key.kind() in ("property_identifier", "identifier"):
-                                        rname = key.text().strip()
-                                        if rname:
-                                            reexports.add(rname)
-                    else:
-                        obj = left.field("object")
-                        prop = left.field("property")
-                        is_exports_target = obj is not None and (
-                            (obj.kind() == "identifier" and obj.text().strip() == "exports")
-                            or _is_module_exports_member(obj)
-                        )
-                        if is_exports_target and prop is not None and prop.kind() == "property_identifier":
-                            rname = prop.text().strip()
-                            if rname:
-                                reexports.add(rname)
         return reexports, set(reexports)
 
     if suffix == ".rs":

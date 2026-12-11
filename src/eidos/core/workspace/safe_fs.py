@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import secrets
 import stat
@@ -261,6 +262,17 @@ def safe_unlink(
     return True
 
 
+_SUPPORTS_SAFE_FD: bool = (
+    os.name != "nt"
+    and os.open in os.supports_dir_fd
+    and os.lstat in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+    and os.rmdir in os.supports_dir_fd
+    and os.scandir in os.supports_fd
+    and hasattr(os, "O_NOFOLLOW")
+)
+
+
 def _is_junction_path(p: Path) -> bool:
     """Return True if ``p`` is a Windows NTFS directory junction / mount point reparse point."""
     is_junc_fn = getattr(os.path, "isjunction", None)
@@ -306,8 +318,98 @@ def _make_writable_contained(p: Path) -> None:
         os.chmod(p, stat.S_IMODE(st.st_mode) | add_bits)
 
 
-def _remove_contained_tree(cur_dir: Path, *, res_root: Path, error_cls: type[Exception]) -> None:
-    """Recursively remove ``cur_dir`` using ``os.scandir`` without ever descending into symlinks or junctions."""
+def _open_contained_dir_fd(
+    name: str,
+    *,
+    parent_fd: int,
+    expected_st: os.stat_result,
+    display_path: Path,
+    error_cls: type[Exception],
+) -> int:
+    """Open child directory ``name`` inside ``parent_fd`` with ``O_NOFOLLOW``, verifying ``samestat``."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+    try:
+        child_fd = os.open(name, flags, dir_fd=parent_fd)
+    except PermissionError:
+        # Directory lacks owner read/traverse bits (e.g. 0o000): re-verify lstat via dir_fd before chmod.
+        re_st = os.lstat(name, dir_fd=parent_fd)
+        if not os.path.samestat(expected_st, re_st) or stat.S_ISLNK(re_st.st_mode) or not stat.S_ISDIR(re_st.st_mode):
+            raise error_cls(f"Directory '{display_path}' changed concurrently; refusing to traverse.") from None
+        os.chmod(display_path, stat.S_IMODE(re_st.st_mode) | 0o700)
+        child_fd = os.open(name, flags, dir_fd=parent_fd)
+    except OSError as exc:
+        if getattr(exc, "errno", None) in (errno.ELOOP, errno.ENOTDIR):
+            raise error_cls(
+                f"Directory '{display_path}' is a symbolic link or non-directory; refusing to traverse."
+            ) from exc
+        raise
+
+    try:
+        f_st = os.fstat(child_fd)
+        if not os.path.samestat(expected_st, f_st) or not stat.S_ISDIR(f_st.st_mode):
+            raise error_cls(f"Directory '{display_path}' changed concurrently; refusing to traverse.")
+    except BaseException:
+        os.close(child_fd)
+        raise
+    return child_fd
+
+
+def _remove_contained_tree_fd(
+    dir_fd: int,
+    display_path: Path,
+    *,
+    root_dev: int,
+    error_cls: type[Exception],
+) -> None:
+    """TOCTOU-safe POSIX recursive directory removal using ``dir_fd`` + ``O_NOFOLLOW`` + ``samestat`` + ``fchmod``."""
+    f_st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(f_st.st_mode) or f_st.st_dev != root_dev:
+        raise error_cls(f"Path '{display_path}' is not a contained directory on the root filesystem.")
+    if (stat.S_IMODE(f_st.st_mode) & 0o700) != 0o700:
+        with contextlib.suppress(OSError):
+            os.fchmod(dir_fd, stat.S_IMODE(f_st.st_mode) | 0o700)
+
+    with os.scandir(dir_fd) as it:
+        names = [entry.name for entry in it]
+
+    for name in names:
+        child_display = display_path / name
+        try:
+            ent_st = os.lstat(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(ent_st.st_mode):
+            os.unlink(name, dir_fd=dir_fd)
+            continue
+        if stat.S_ISDIR(ent_st.st_mode):
+            if ent_st.st_dev != root_dev:
+                raise error_cls(
+                    f"Nested directory '{child_display}' crosses a filesystem mount boundary; refusing to remove."
+                )
+            child_fd = _open_contained_dir_fd(
+                name,
+                parent_fd=dir_fd,
+                expected_st=ent_st,
+                display_path=child_display,
+                error_cls=error_cls,
+            )
+            try:
+                _remove_contained_tree_fd(child_fd, child_display, root_dev=root_dev, error_cls=error_cls)
+            finally:
+                os.close(child_fd)
+            os.rmdir(name, dir_fd=dir_fd)
+            continue
+        os.unlink(name, dir_fd=dir_fd)
+
+
+def _remove_contained_tree(
+    cur_dir: Path,
+    *,
+    res_root: Path,
+    root_dev: int | None = None,
+    error_cls: type[Exception],
+) -> None:
+    """Recursively remove ``cur_dir`` using ``os.scandir`` without ever descending into symlinks, junctions, or mounts."""
     try:
         st = os.lstat(cur_dir)
     except FileNotFoundError:
@@ -316,6 +418,10 @@ def _remove_contained_tree(cur_dir: Path, *, res_root: Path, error_cls: type[Exc
         raise error_cls(f"Directory path '{cur_dir}' is a symlink or junction; refusing to traverse.")
     if not stat.S_ISDIR(st.st_mode):
         raise error_cls(f"Path '{cur_dir}' is not a directory.")
+    if root_dev is not None and st.st_dev != root_dev:
+        raise error_cls(f"Directory '{cur_dir}' crosses a filesystem mount boundary; refusing to remove.")
+    if os.name != "nt" and (stat.S_IMODE(st.st_mode) & 0o700) != 0o700:
+        _make_writable_contained(cur_dir)
 
     try:
         with os.scandir(cur_dir) as it:
@@ -349,10 +455,19 @@ def _remove_contained_tree(cur_dir: Path, *, res_root: Path, error_cls: type[Exc
             continue
 
         if entry.is_dir(follow_symlinks=False):
+            if root_dev is not None:
+                try:
+                    ent_st = os.lstat(entry_path)
+                except FileNotFoundError:
+                    continue
+                if ent_st.st_dev != root_dev:
+                    raise error_cls(
+                        f"Nested directory '{entry_path}' crosses a filesystem mount boundary; refusing to remove."
+                    )
             entry_res = _safe_resolve_or_none(entry_path)
             if entry_res is None or entry_res == res_root or not entry_res.is_relative_to(res_root):
                 raise error_cls(f"Nested directory '{entry_path}' resolves outside containment root '{res_root}'.")
-            _remove_contained_tree(entry_path, res_root=res_root, error_cls=error_cls)
+            _remove_contained_tree(entry_path, res_root=res_root, root_dev=root_dev, error_cls=error_cls)
             continue
 
         try:
@@ -373,6 +488,46 @@ def _remove_contained_tree(cur_dir: Path, *, res_root: Path, error_cls: type[Exc
         os.rmdir(cur_dir)
 
 
+def _check_no_junction_traversal(
+    uncollapsed: Path,
+    norm_target: Path,
+    norm_root: Path,
+    res_root: Path,
+    *,
+    orig_path: Path,
+    error_cls: type[Exception],
+) -> None:
+    """Reject junctions at ``root`` itself, on uncollapsed segments, or on any segment below ``root``."""
+    if _is_junction_path(norm_root):
+        raise error_cls(f"Containment root '{norm_root}' is a directory junction; refusing to remove.")
+    if _is_junction_path(norm_target):
+        raise error_cls(f"Directory path '{orig_path}' is a directory junction; refusing to remove.")
+
+    # Walk uncollapsed path segments BEFORE normpath so 'junc/../other' and mount-prefixed paths cannot hide junctions.
+    parts = uncollapsed.parts
+    if parts:
+        cur_raw = Path(parts[0])
+        entered_root = cur_raw == norm_root or _safe_resolve_or_none(cur_raw) == res_root
+        for seg in parts[1:]:
+            if seg == ".":
+                continue
+            cur_raw = cur_raw / seg
+            if entered_root:
+                if seg != ".." and _is_junction_path(cur_raw):
+                    raise error_cls(f"Directory path '{orig_path}' traverses a directory junction; refusing to remove.")
+            else:
+                if cur_raw == norm_root or _safe_resolve_or_none(cur_raw) == res_root:
+                    entered_root = True
+
+    for base_root in (norm_root, res_root):
+        if norm_target.is_relative_to(base_root) and norm_target != base_root:
+            cur_j = base_root
+            for seg in norm_target.relative_to(base_root).parts:
+                cur_j = cur_j / seg
+                if _is_junction_path(cur_j):
+                    raise error_cls(f"Directory path '{orig_path}' traverses a directory junction; refusing to remove.")
+
+
 def safe_rmtree(
     path: Path,
     *,
@@ -380,7 +535,7 @@ def safe_rmtree(
     missing_ok: bool = True,
     error_cls: type[Exception] = ValueError,
 ) -> bool:
-    """Recursively remove directory ``path`` strictly within ``root``, without following symlinks or Windows junctions."""
+    """Recursively remove directory ``path`` strictly within ``root``, without following symlinks, junctions, or mounts."""
     raw_p = Path(path)
     if raw_p.name in ("", ".", ".."):
         raise error_cls(f"Refusing to remove invalid directory path '{path}'.")
@@ -394,12 +549,14 @@ def safe_rmtree(
     uncollapsed = raw_p if raw_p.is_absolute() else (Path.cwd() / raw_p)
     norm_root = Path(os.path.normpath(str(anchored_root)))
     norm_target = Path(os.path.normpath(str(uncollapsed)))
-    if norm_target.is_relative_to(norm_root) and norm_target != norm_root:
-        cur_j = norm_root
-        for seg in norm_target.relative_to(norm_root).parts:
-            cur_j = cur_j / seg
-            if _is_junction_path(cur_j):
-                raise error_cls(f"Directory path '{path}' traverses a directory junction; refusing to remove.")
+    _check_no_junction_traversal(
+        uncollapsed,
+        norm_target,
+        norm_root,
+        res_root,
+        orig_path=raw_p,
+        error_cls=error_cls,
+    )
 
     validated = validate_contained_path(
         raw_p,
@@ -430,5 +587,41 @@ def safe_rmtree(
     if not stat.S_ISDIR(st.st_mode):
         raise error_cls(f"Path '{path}' exists and is not a directory.")
 
-    _remove_contained_tree(validated, res_root=res_root, error_cls=error_cls)
+    root_dev: int | None = None
+    with contextlib.suppress(OSError):
+        root_dev = os.lstat(res_root).st_dev
+    if root_dev is not None and st.st_dev != root_dev:
+        raise error_cls(f"Directory '{path}' crosses a filesystem mount boundary; refusing to remove.")
+
+    if _SUPPORTS_SAFE_FD and root_dev is not None:
+        parent_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        parent_st = os.lstat(validated.parent)
+        parent_fd = os.open(str(validated.parent), parent_flags)
+        try:
+            pf_st = os.fstat(parent_fd)
+            if not os.path.samestat(parent_st, pf_st) or pf_st.st_dev != root_dev:
+                raise error_cls(f"Parent directory of '{path}' changed concurrently or crosses a mount boundary.")
+            top_fd = _open_contained_dir_fd(
+                validated.name,
+                parent_fd=parent_fd,
+                expected_st=st,
+                display_path=validated,
+                error_cls=error_cls,
+            )
+            try:
+                _remove_contained_tree_fd(top_fd, validated, root_dev=root_dev, error_cls=error_cls)
+            finally:
+                os.close(top_fd)
+            try:
+                os.rmdir(validated.name, dir_fd=parent_fd)
+            except PermissionError:
+                if validated.parent == res_root or validated.parent.is_relative_to(res_root):
+                    with contextlib.suppress(OSError):
+                        os.fchmod(parent_fd, stat.S_IMODE(pf_st.st_mode) | 0o700)
+                os.rmdir(validated.name, dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+        return True
+
+    _remove_contained_tree(validated, res_root=res_root, root_dev=root_dev, error_cls=error_cls)
     return True
