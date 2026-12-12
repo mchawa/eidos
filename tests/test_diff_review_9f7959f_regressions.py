@@ -385,85 +385,35 @@ def test_surface_validator_php_namespace_isolation_dotted_fqn_and_single_line_us
 # ---------------------------------------------------------------------------
 
 
-def test_semantic_worker_fails_closed_on_lock_error_and_reaps_unconditionally(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Batch 3 P1 #1 & P2 #4: detached worker never runs unlocked on lock OSError and reaps on every OS."""
+def test_semantic_sync_lock_fails_closed_on_lock_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Batch 3 P1 #1: foreground semantic sync fails closed on OS lock OSError and never runs unlocked."""
+    from eidos.core.index.graph.storage import ensure_cache_schema
+
     ed = _init_minimal_eidos(tmp_path)
     cache_dir = ed / ".cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     db_path = cache_dir / "index.db"
-    sqlite3.connect(str(db_path)).close()
-    lock_path = cache_dir / "semantic_sync.lock"
-    log_path = cache_dir / "semantic_sync.log"
-    log_path.write_text("prior error\n", encoding="utf-8")
+    conn = sqlite3.connect(str(db_path))
+    ensure_cache_schema(conn)
 
     sync_called = False
 
     def _boom_lock(*_args: Any, **_kwargs: Any) -> bool:
         raise OSError("lock denied")
 
-    def _fake_sync(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        nonlocal sync_called
-        sync_called = True
-        return {}
+    class _FakeEngine:
+        def encode_texts(self, texts: list[str], *, is_query: bool = False) -> list[bytes]:
+            nonlocal sync_called
+            sync_called = True
+            return [b"\x00" * 16 for _ in texts]
 
     monkeypatch.setattr(semantic_sync, "_acquire_os_file_lock", _boom_lock)
-    with pytest.raises(OSError, match="lock denied"):
-        semantic_sync._run_detached_semantic_worker(
-            db_path, ed, lock_path, lock_fd=None, _exit_on_error=False, _sync_fn=_fake_sync
-        )
-    assert not sync_called
-    assert log_path.exists()
-
-    # Verify _exit_on_error=True exits non-zero without running sync
-    with pytest.raises(SystemExit) as exc_info:
-        semantic_sync._run_detached_semantic_worker(
-            db_path, ed, lock_path, lock_fd=None, _exit_on_error=True, _sync_fn=_fake_sync
-        )
-    assert exc_info.value.code == 1
-    assert not sync_called
-
-    # Happy path with lock_fd=None acquires lock, runs sync, and clears log
-    monkeypatch.undo()
-    semantic_sync._run_detached_semantic_worker(
-        db_path, ed, lock_path, lock_fd=None, _exit_on_error=False, _sync_fn=_fake_sync
-    )
-    assert sync_called
-    assert not log_path.exists()
-
-    # P2 #4: verify _reap_detached_worker_process is invoked after subprocess.Popen
-    reaped: list[Any] = []
-
-    class _FakeProc:
-        pid = 424242
-        returncode = None
-
-        def wait(self) -> int:
-            return 0
-
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
-    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
-    (model_dir / "model_q4f16.onnx").write_bytes(b"onnx")
-
-    conn = sqlite3.connect(str(db_path))
-    monkeypatch.setattr(semantic_sync, "_detect_installed_variant", lambda _d: "q4f16")
-    monkeypatch.setattr(
-        semantic_sync, "_try_acquire_semantic_worker_lock", lambda _p: os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
-    )
-    monkeypatch.setattr(semantic_sync, "_reap_detached_worker_process", lambda proc: reaped.append(proc))
-    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_kw: _FakeProc())
-    semantic_sync._spawn_detached_semantic_worker(
-        conn,
-        ed,
-        db_path,
-        _skip_staleness_check=True,
-        _preflight_checked=True,
-        _resolve_model_dir_fn=lambda _e: model_dir,
-    )
-    conn.close()
-    assert len(reaped) == 1
+    try:
+        with pytest.raises(OSError, match="lock denied"):
+            semantic_sync.sync_spec_embeddings(conn, ed, _get_engine_fn=lambda _d: _FakeEngine())
+        assert not sync_called
+    finally:
+        conn.close()
 
 
 def test_context_resolve_double_slash_dot_prefix_and_relative_symlink_escape(tmp_path: Path) -> None:

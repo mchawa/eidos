@@ -112,12 +112,17 @@ def _resolve_index_workspace(
     )
 
 
-def _run_with_semantic_progress(mode: str, *, json_output: bool, fn: Callable[[], _T]) -> _T:
-    """Execute ``fn`` inside ``_semantic_cli_progress`` when human Rich output is enabled."""
+def _run_with_semantic_progress(
+    mode: str,
+    *,
+    json_output: bool,
+    fn: Callable[[Callable[[dict[str, Any]], None] | None], _T],
+) -> _T:
+    """Execute ``fn(progress_cb)`` inside ``_semantic_cli_progress`` when human Rich output is enabled."""
     from eidos.core.index.semantic import _semantic_cli_progress
 
-    with _semantic_cli_progress(console=console, mode=mode, enabled=not json_output):
-        return fn()
+    with _semantic_cli_progress(console=console, mode=mode, enabled=not json_output) as prog:
+        return fn(prog.callback)
 
 
 def _print_semantic_sync_summary(sem_res: dict[str, Any]) -> None:
@@ -198,16 +203,6 @@ def _expand_affected_test_file_targets(
                 ):
                     changed.append(nv)
     return changed
-
-
-def _format_semantic_error_cell(eidos_dir: Path, last_err: object, log_path_raw: object) -> str:
-    """Format a Rich-escaped error summary cell with optional relative path to ``semantic_sync.log``."""
-    log_display = ""
-    if log_path_raw:
-        lp = Path(str(log_path_raw))
-        log_display = str(lp.relative_to(eidos_dir.parent)) if lp.is_relative_to(eidos_dir.parent) else str(lp)
-    log_suffix = f" [dim](see {escape(log_display)})[/dim]" if log_display else ""
-    return f"[bold red]{escape(str(last_err))}[/bold red]{log_suffix}"
 
 
 index_app = typer.Typer(
@@ -310,20 +305,22 @@ def index_status_cmd(
         fresh = int(sem_info.get("fresh_entities") or 0)
         total_emb = int(sem_info.get("total_embeddable_entities") or 0)
         stale = int(sem_info.get("stale_or_missing_entities") or 0)
+        raw_max_inline = sem_info.get("max_inline_refresh")
+        max_inline = int(raw_max_inline) if raw_max_inline is not None else 10
         variant = sem_info.get("active_variant") or ""
         if sem_state == "ready":
             var_part = f" · {escape(str(variant))}" if variant else ""
             sem_display = f"[bold green]READY[/bold green] [dim]({fresh}/{total_emb} fresh{var_part})[/dim]"
         elif sem_state == "syncing":
             sem_display = (
-                f"[bold cyan]SYNCING (Background worker active)[/bold cyan] "
+                f"[bold cyan]SYNCING (Semantic sync active)[/bold cyan] "
                 f"[dim]({fresh}/{total_emb} fresh, {stale} pending)[/dim]"
             )
         elif sem_state == "stale":
             hint = (
-                "refreshes on next semantic query"
-                if stale <= 10
-                else "background catch-up on next query or 'eidos index semantic sync'"
+                "refreshes inline on next semantic query"
+                if max_inline > 0 and stale <= max_inline
+                else "run 'eidos index semantic sync'"
             )
             sem_display = (
                 f"[bold yellow]STALE[/bold yellow] [dim]({fresh}/{total_emb} fresh, {stale} stale — {hint})[/dim]"
@@ -349,13 +346,6 @@ def index_status_cmd(
                 else f"[dim]{escape(sem_state or 'unknown')}[/dim]"
             )
         grid.add_row("Semantic Index:", sem_display)
-        if sem_info.get("last_sync_error"):
-            grid.add_row(
-                "Semantic Sync Error:",
-                _format_semantic_error_cell(
-                    eidos_dir, sem_info["last_sync_error"], sem_info.get("last_sync_error_log")
-                ),
-            )
 
     console.print(Panel(grid, title="[bold blue]Eidos Architectural Knowledge Graph Index[/bold blue]", expand=False))
 
@@ -416,7 +406,7 @@ def index_sync_cmd(
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
     idx = get_architectural_index(eidos_dir=eidos_dir)
 
-    def _sync_action() -> None:
+    def _sync_action(progress_cb: Callable[[dict[str, Any]], None] | None) -> None:
         stats = idx.sync(force=force)
 
         if not json_output:
@@ -443,7 +433,7 @@ def index_sync_cmd(
                     and sem_status.get("model_ready")
                     and int(sem_status.get("stale_or_missing_embeddings") or 0) > 0
                 ):
-                    sem_res = idx.sync_semantic(force=False)
+                    sem_res = idx.sync_semantic(force=False, progress_cb=progress_cb)
                     sem_payload = {"status": "synchronized", **sem_res}
                     if not json_output:
                         _print_semantic_sync_summary(sem_res)
@@ -915,11 +905,11 @@ def index_semantic_cmd(
             f"[bold white]{status['embedded_entities']}[/bold white] / {status['total_sliceable_entities']} "
             f"[dim]({status['fresh_embeddings']} fresh, {status['stale_or_missing_embeddings']} pending)[/dim]",
         )
-        if status.get("last_sync_error"):
-            grid.add_row(
-                "Last Sync Error:",
-                _format_semantic_error_cell(eidos_dir, status["last_sync_error"], status.get("last_sync_error_log")),
-            )
+        grid.add_row(
+            "Inline Refresh Cap:",
+            f"[bold white]{status['max_inline_refresh']}[/bold white] "
+            "[dim](context.semantic.max_inline_refresh)[/dim]",
+        )
         console.print(
             Panel(grid, title="[bold blue]Eidos Semantic Embedding Index (Harrier ONNX)[/bold blue]", expand=False)
         )
@@ -930,7 +920,7 @@ def index_semantic_cmd(
             res = _run_with_semantic_progress(
                 "setup",
                 json_output=json_output,
-                fn=lambda: idx.setup_semantic(variant=eff_model, force=force),
+                fn=lambda progress_cb: idx.setup_semantic(variant=eff_model, force=force, progress_cb=progress_cb),
             )
         except Exception as exc:
             fail_cli(str(exc), json_output=json_output)
@@ -948,7 +938,7 @@ def index_semantic_cmd(
             res = _run_with_semantic_progress(
                 "sync",
                 json_output=json_output,
-                fn=lambda: idx.sync_semantic(force=force),
+                fn=lambda progress_cb: idx.sync_semantic(force=force, progress_cb=progress_cb),
             )
         except Exception as exc:
             fail_cli(str(exc), json_output=json_output)

@@ -5229,7 +5229,7 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     monkeypatch.setattr(
         scaf_idx,
         "setup_semantic",
-        lambda variant="quantized", force=False: {
+        lambda variant="quantized", force=False, progress_cb=None: {
             "variant": variant,
             "model_dir": str(scaf_dir),
             "downloaded": ["a"],
@@ -5239,7 +5239,12 @@ def test_pol_statement_test_coverage(tmp_path, monkeypatch, validator):
     monkeypatch.setattr(
         scaf_idx,
         "sync_semantic",
-        lambda force=False: {"duration_ms": 1.2, "encoded_entities": 2, "reused_entities": 1, "pruned_orphans": 0},
+        lambda force=False, progress_cb=None: {
+            "duration_ms": 1.2,
+            "encoded_entities": 2,
+            "reused_entities": 1,
+            "pruned_orphans": 0,
+        },
     )
     monkeypatch.setattr("eidos.cli.index_commands.get_architectural_index", lambda eidos_dir=None: scaf_idx)
     assert cli_runner.invoke(app, ["index", "semantic", "setup"]).exit_code == 0

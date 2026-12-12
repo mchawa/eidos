@@ -366,7 +366,7 @@ def _run_eval_pass(
         total_search_recall += len(covered_search_comps & gt_comps) / len(gt_comps)
         total_search_rr += rr
 
-        # 2. Context slice pass (strictly read-only conn, zero memory cache writes, zero semantic worker spawn)
+        # 2. Context slice pass (strictly read-only conn, zero memory cache writes, zero inline semantic refreshes)
         ctx = build_tiered_context_slice(
             index,
             task=query,

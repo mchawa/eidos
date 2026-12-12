@@ -150,6 +150,7 @@ context:
     enabled: true
     variant: quantized               # quantized | fp32 | fp16
     # model_mirror_url: https://artifacts.internal/harrier   # HTTP(S) only; SHA-256 manifest enforced
+    max_inline_refresh: 10           # max stale/missing specs refreshed inline on semantic queries (0 disables)
   cochange:
     enabled: true
     window_commits: 500
@@ -201,6 +202,7 @@ Environment variables override `eidos/eidos.yaml` and are themselves overridden 
 | `EIDOS_SEMANTIC_ENABLED` | `context.semantic.enabled` | `boolean` |
 | `EIDOS_SEMANTIC_VARIANT` | `context.semantic.variant` | `quantized \| fp32 \| fp16` |
 | `EIDOS_SEMANTIC_MIRROR_URL` | `context.semantic.model_mirror_url` | `http(s) URL` |
+| `EIDOS_SEMANTIC_MAX_INLINE_REFRESH` | `context.semantic.max_inline_refresh` | `integer (>= 0)` |
 | `EIDOS_COCHANGE_ENABLED` | `context.cochange.enabled` | `boolean` |
 | `EIDOS_NO_UPDATE_CHECK` | `doctor.updates_check` (`false`) | `boolean` |
 | `EIDOS_FORCE_UPDATE_CHECK` | `doctor.updates_check` (`true`, when `EIDOS_NO_UPDATE_CHECK` is unset) | `boolean` |
@@ -310,7 +312,7 @@ Options:
   * `anchor`: Container/component metadata, direct contract signatures, 1-line `DEC-*` summaries, and up to 2 anchored `MEM-*` team memory summaries (`<= 300 tokens`).
   * `guardrails`: Adds structured epistemic `provenance_tags`, domain capabilities, active invariants with `test_binding`, policies, full `DEC-*` rationale, and up to 3 anchored + 2 global `MEM-*` memories with non-fresh diagnostics and clipped `guidance` (`<= 1,000 tokens`).
   * `deep`: Adds standalone C4 component details, contract schemas, downstream dependents with `provenance_tags`, and up to 5 anchored + 3 global `MEM-*` memories with extracted `guidance` and `why` sections (`<= 2,500 tokens`).
-* `--semantic / --no-semantic`: Enable or disable opt-in Harrier Hybrid RRF semantic fusion when `spec_embeddings` synchronization is complete (`semantic_sync_complete = 1`; partial/interrupted syncs deterministically fall back to FTS5 BM25) (default: `--semantic`).
+* `--semantic / --no-semantic`: Enable or disable opt-in Harrier Hybrid RRF semantic fusion when `spec_embeddings` meets data-derived coverage completeness (partial/interrupted syncs deterministically fall back to FTS5 BM25; up to `context.semantic.max_inline_refresh` stale specs refresh inline) (default: `--semantic`).
 * `--cochange / --no-cochange`: Enable or disable Stage-0 headroom-only historically co-changed file hints (`co_changed_files`, up to 3 in `guardrails` and 5 in `deep`, `0` in `anchor`; resolves default from `context.cochange.enabled` / `EIDOS_COCHANGE_ENABLED`; built-in default: `--cochange`).
 * `--json`: Output context slice as machine-readable JSON instead of Markdown.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
@@ -323,7 +325,7 @@ Manage and query the embedded SQLite architectural knowledge graph and FTS5 lexi
 The index initializes automatically on first use and lazily resynchronizes before every query via sub-5ms `mtime_ns` and `SHA-256` dirty checking, guaranteeing zero drift.
 
 #### `eidos index status`
-Display database cache size, schema version (`2.26.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, `total_references` AST call/reference count, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
+Display database cache size, schema version (`2.27.0`), clean/drift synchronization state across specs and code, check latency, entity/edge counts, `edge_counts_by_provenance` (`declared_spec`, `ast_import`, `ast_http`, `ast_symbol`, `inferred_ownership`, `git_cochange`), read-only `cochange` telemetry (`status`, `commits_ingested`, `stored_pairs`, `projected_edges`), active AST parser engine (`ast-grep`), symbol breakdown by syntax kind, `total_references` AST call/reference count, and test-to-invariant assertion counts. Supports `--json` for programmatic agent inspection.
 
 ```bash
 # Display rich visual status and AST telemetry:
@@ -371,7 +373,7 @@ eidos index search "authentication" --json
 Options:
 * `QUERY`: Search query or keywords.
 * `-l, --limit INTEGER`: Maximum number of search results to return (default: `10`).
-* `--semantic / --no-semantic`: Enable or disable opt-in Harrier Hybrid RRF semantic fusion when `spec_embeddings` synchronization is complete (`semantic_sync_complete = 1`; partial/interrupted syncs deterministically fall back to FTS5 BM25) (default: `--semantic`).
+* `--semantic / --no-semantic`: Enable or disable opt-in Harrier Hybrid RRF semantic fusion when `spec_embeddings` meets data-derived coverage completeness (partial/interrupted syncs deterministically fall back to FTS5 BM25; up to `context.semantic.max_inline_refresh` stale specs refresh inline) (default: `--semantic`).
 * `--json`: Output search results as machine-readable JSON.
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
@@ -436,7 +438,7 @@ Options:
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index find-references`
-Locate polyglot AST call, instantiation, and inheritance reference sites (`symbol_references`, `SCHEMA_VERSION` `2.26.0`) for a symbol across governed source and test files, linking each call site (`file:line_num`) to its enclosing `caller_symbol` and owning `CMP-*` / `CNT-*` entity.
+Locate polyglot AST call, instantiation, and inheritance reference sites (`symbol_references`, added in `SCHEMA_VERSION` `2.26.0`) for a symbol across governed source and test files, linking each call site (`file:line_num`) to its enclosing `caller_symbol` and owning `CMP-*` / `CNT-*` entity.
 
 ```bash
 eidos index find-references "ArchitecturalIndex"

@@ -430,17 +430,25 @@ class ArchitecturalIndex:
         self._ensure_synced()
         return get_semantic_index_status(self._get_connection(), self.eidos_dir)
 
-    def setup_semantic(self, variant: str | None = None, force: bool = False) -> dict[str, Any]:
+    def setup_semantic(
+        self,
+        variant: str | None = None,
+        force: bool = False,
+        *,
+        progress_cb: Any | None = None,
+    ) -> dict[str, Any]:
         """Provision Harrier-OSS-v1-0.6B ONNX artifacts into ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
         from eidos.core.index.semantic import setup_semantic_model
 
-        return setup_semantic_model(self.eidos_dir, variant=variant, force=force)
+        return setup_semantic_model(self.eidos_dir, variant=variant, force=force, progress_cb=progress_cb)
 
     def sync_semantic(
         self,
         force: bool = False,
         batch_size: int = 8,
         encode_fn: Any | None = None,
+        *,
+        progress_cb: Any | None = None,
     ) -> dict[str, Any]:
         """Synchronize ``spec_embeddings`` using spec-only ``content_sha256`` caching."""
         from eidos.core.index.semantic import sync_spec_embeddings
@@ -452,6 +460,7 @@ class ArchitecturalIndex:
             force=force,
             batch_size=batch_size,
             encode_fn=encode_fn,
+            progress_cb=progress_cb,
         )
 
     def get_incoming_references(self, target_id_or_path: str) -> list[dict[str, Any]]:
@@ -552,12 +561,11 @@ class ArchitecturalIndex:
             "active_variant": sem_full["active_variant"],
             "is_complete": sem_full["is_complete"],
             "sync_in_progress": sem_full["sync_in_progress"],
+            "max_inline_refresh": sem_full["max_inline_refresh"],
             "embedded_entities": sem_full["embedded_entities"],
             "total_embeddable_entities": sem_full["total_embeddable_entities"],
             "fresh_entities": sem_full["fresh_entities"],
             "stale_or_missing_entities": sem_full["stale_or_missing_entities"],
-            "last_sync_error": sem_full["last_sync_error"],
-            "last_sync_error_log": sem_full["last_sync_error_log"],
         }
 
         return {

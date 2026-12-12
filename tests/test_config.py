@@ -513,7 +513,7 @@ def test_repo_config_schema_precedence_and_subproject_isolation(
     schema_info = get_config_schema_info()
     assert schema_info["schema_version"] == 1
     assert len(schema_info["sections"]) == 7
-    assert len(schema_info["env_vars"]) == 11
+    assert len(schema_info["env_vars"]) == 12
     key_desc = {entry["key"]: entry["description"] for entry in schema_info["keys"]}
     assert "source_ownership" in key_desc["workspace.tests.exclude"]
     assert "workspace.exclude" in key_desc["workspace.tests.exclude"]
@@ -970,7 +970,7 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     assert "INV-GHOST-1" not in ng_orphans  # eidos:fixture
 
     # sync.py: repo_config_sha256 dirty detection, no indexed_files pollution, bidirectional code/source <-> code/test,
-    # strictly structural sync_index (never spawning semantic workers), and context.semantic.enabled: false suppressing query-time catch-up
+    # strictly structural sync_index, and context.semantic.max_inline_refresh / EIDOS_SEMANTIC_MAX_INLINE_REFRESH overrides
     (repo / "src" / "custom_qa_check.py").write_text("def check_custom():\n    return True\n", encoding="utf-8")
     (repo / "src" / "tests").mkdir(exist_ok=True)
     (repo / "src" / "tests" / "test_fixture_like.py").write_text(
@@ -991,38 +991,49 @@ def test_drift_and_validator_config_enforcement_and_head_snapshot_isolation(
     idx = ArchitecturalIndex(repo_root=repo, eidos_dir=eidos_dir)
     try:
         conn = idx._get_connection()
-        sem_triggered: list[bool] = []
         import eidos.core.index.semantic as sem_mod
 
         with monkeypatch.context() as mp:
-            mp.setattr(sem_mod, "_spawn_detached_semantic_worker", lambda *a, **kw: sem_triggered.append(True))
             sync_index(idx, force=True)
-            assert sem_triggered == []  # sync_index is strictly structural and never spawns semantic workers
-            # context.semantic.enabled: false suppresses query-time catch-up; positive control with enabled: true triggers it
+            # context.semantic.max_inline_refresh: 0 disables query-time inline refresh; positive value enables it
+            unit_vec = sem_mod.pack_embedding_f32([1.0] + [0.0] * (sem_mod.HARRIER_EMBEDDING_DIM - 1))
             conn.execute(
                 "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, ?, ?, ?);",
-                ("CNT-CORE", "stale", sem_mod.HARRIER_MODEL_ID, b"\x00" * (sem_mod.HARRIER_EMBEDDING_DIM * 4)),
+                ("CNT-CORE", "stale", sem_mod.HARRIER_MODEL_ID, unit_vec),
             )
-            conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
             conn.commit()
-            mp.delenv("PYTEST_CURRENT_TEST", raising=False)
-            mp.setattr(sem_mod, "_SUPPRESS_AUTO_SEMANTIC_REFRESH", 0)
-            mp.setattr(
-                sem_mod,
-                "is_semantic_runtime_available",
-                lambda: {"onnxruntime": True, "tokenizers": True, "numpy": True, "available": True},
-            )
-            sem_mod._maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
-            assert sem_triggered == []
+            refreshed_batches: list[int] = []
+
+            class _FakeEngine:
+                def encode_texts(self, texts: list[str], *, is_query: bool = False) -> list[bytes]:
+                    refreshed_batches.append(len(texts))
+                    return [unit_vec for _ in texts]
+
+            mp.setattr(sem_mod, "get_semantic_engine", lambda _d: _FakeEngine())
             saved_cfg = cfg_path.read_text(encoding="utf-8")
-            cfg_path.write_text(saved_cfg.replace("enabled: false", "enabled: true"), encoding="utf-8")
             try:
-                sem_mod._maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
-                assert sem_triggered == [True]
+                cfg_path.write_text(saved_cfg + "    max_inline_refresh: 0\n", encoding="utf-8")
+                assert sem_mod._refresh_stale_embeddings_for_query(conn, eidos_dir) == 0
+                assert refreshed_batches == []
+
+                # EIDOS_SEMANTIC_MAX_INLINE_REFRESH env var overrides eidos.yaml
+                mp.setenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", "25")
+                cfg_override, cfg_errs = load_repo_config_with_errors(eidos_dir)
+                assert cfg_errs == []
+                assert cfg_override.context.semantic.max_inline_refresh == 25
+                assert sem_mod._refresh_stale_embeddings_for_query(conn, eidos_dir) > 0
+                assert sum(refreshed_batches) > 0
+
+                # Invalid negative/non-int EIDOS_SEMANTIC_MAX_INLINE_REFRESH fails closed with validation error
+                mp.setenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", "-1")
+                _, neg_errs = load_repo_config_with_errors(eidos_dir)
+                assert any("EIDOS_SEMANTIC_MAX_INLINE_REFRESH" in e for e in neg_errs)
+                mp.setenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", "not-an-int")
+                _, bad_errs = load_repo_config_with_errors(eidos_dir)
+                assert any("EIDOS_SEMANTIC_MAX_INLINE_REFRESH" in e for e in bad_errs)
             finally:
                 cfg_path.write_text(saved_cfg, encoding="utf-8")
                 conn.execute("DELETE FROM spec_embeddings;")
-                conn.execute("DELETE FROM metadata WHERE key = 'semantic_sync_complete';")
                 conn.commit()
 
         # eidos/eidos.yaml is tracked in metadata['repo_config_sha256'], NOT in indexed_files
@@ -1201,6 +1212,28 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     assert res_sync_sem.exit_code == 0
     assert orjson.loads(res_sync_sem.stdout)["semantic_enabled"] is True
 
+    # Verify context.semantic.max_inline_refresh YAML override, EIDOS_SEMANTIC_MAX_INLINE_REFRESH env override,
+    # and fail-closed schema validation against bool / negative / float / string / null values
+    orig_sem_cfg = cfg_path.read_text(encoding="utf-8")
+    try:
+        cfg_path.write_text(
+            orig_sem_cfg.replace("variant: fp16", "variant: fp16\n    max_inline_refresh: 3"),
+            encoding="utf-8",
+        )
+        cfg_mir, mir_errs = load_repo_config_with_errors(eidos_dir)
+        assert mir_errs == [] and cfg_mir.context.semantic.max_inline_refresh == 3
+
+        with monkeypatch.context() as mp:
+            mp.setenv("EIDOS_SEMANTIC_MAX_INLINE_REFRESH", "0")
+            cfg_mir_env, mir_env_errs = load_repo_config_with_errors(eidos_dir)
+            assert mir_env_errs == [] and cfg_mir_env.context.semantic.max_inline_refresh == 0
+    finally:
+        cfg_path.write_text(orig_sem_cfg, encoding="utf-8")
+
+    for bad_mir in (True, False, -1, 1.5, "10", None):
+        bad_errs = validate_config_data({"version": 1, "context": {"semantic": {"max_inline_refresh": bad_mir}}})
+        assert bad_errs, f"Expected validation error for max_inline_refresh={bad_mir!r}"
+
     # Non-vacuous index search & index semantic setup CLI config-override verification
     import eidos.cli.index_commands as _idx_cmd_mod
 
@@ -1223,7 +1256,7 @@ def test_context_memory_hook_plugin_and_portal_config_overrides(
     monkeypatch.setattr(
         _ArchIdx,
         "setup_semantic",
-        lambda self, variant=None, force=False: (
+        lambda self, variant=None, force=False, progress_cb=None: (
             seen_setup_variants.append(variant)
             or {"variant": variant or "quantized", "model_dir": str(eidos_dir), "downloaded": [], "skipped": []}
         ),

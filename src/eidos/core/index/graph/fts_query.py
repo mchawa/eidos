@@ -318,13 +318,13 @@ def execute_fts_query(
         if use_semantic:
             try:
                 from eidos.core.index.semantic import (
-                    _maybe_trigger_semantic_catchup_for_query,
+                    _refresh_stale_embeddings_for_query,
                     is_semantic_index_complete,
                 )
 
+                if query_embedding is None and eidos_dir is not None:
+                    _refresh_stale_embeddings_for_query(conn, eidos_dir)
                 has_embeddings = is_semantic_index_complete(conn)
-                if not has_embeddings and query_embedding is None and eidos_dir is not None:
-                    _maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
             except sqlite3.OperationalError:
                 has_embeddings = False
 
@@ -404,14 +404,11 @@ def execute_fts_query(
                 DEFAULT_RRF_W_LEX,
                 DEFAULT_RRF_W_SEM,
                 DEFAULT_SEMANTIC_MIN_COSINE,
-                _refresh_stale_embeddings_for_query,
                 encode_semantic_query,
                 fuse_hybrid_rrf,
                 query_semantic_embeddings,
             )
 
-            if query_embedding is None:
-                _refresh_stale_embeddings_for_query(conn, eidos_dir)
             q_vec = query_embedding if query_embedding is not None else encode_semantic_query(text, eidos_dir)
             if q_vec is not None:
                 sem_hits = query_semantic_embeddings(

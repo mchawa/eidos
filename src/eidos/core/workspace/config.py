@@ -80,6 +80,12 @@ CONFIG_ENV_VARS: tuple[dict[str, str], ...] = (
         "description": "Override context.semantic.model_mirror_url (strictly http:// or https://).",
     },
     {
+        "env_var": "EIDOS_SEMANTIC_MAX_INLINE_REFRESH",
+        "config_key": "context.semantic.max_inline_refresh",
+        "type": "integer (>= 0)",
+        "description": "Override context.semantic.max_inline_refresh (0 disables query-time inline semantic refresh).",
+    },
+    {
         "env_var": "EIDOS_COCHANGE_ENABLED",
         "config_key": "context.cochange.enabled",
         "type": "boolean",
@@ -140,6 +146,7 @@ version: 1
 #     enabled: true
 #     variant: quantized           # quantized | fp32 | fp16
 #     model_mirror_url: null       # optional https:// or http:// mirror base URL
+#     max_inline_refresh: 10       # max stale/missing specs refreshed inline on semantic queries (0 disables)
 #   cochange:
 #     enabled: true
 #     window_commits: 500
@@ -277,12 +284,14 @@ class SemanticConfig:
     enabled: bool = True
     variant: str = "quantized"
     model_mirror_url: str | None = None
+    max_inline_refresh: int = 10
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
             "variant": self.variant,
             "model_mirror_url": self.model_mirror_url,
+            "max_inline_refresh": self.max_inline_refresh,
         }
 
 
@@ -491,6 +500,7 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "context.semantic.enabled",
     "context.semantic.variant",
     "context.semantic.model_mirror_url",
+    "context.semantic.max_inline_refresh",
     "context.cochange.enabled",
     "context.cochange.window_commits",
     "context.cochange.max_files_per_commit",
@@ -1201,6 +1211,17 @@ def _apply_env_overrides(
             merged["context"]["semantic"]["model_mirror_url"] = raw_mirror
             sources["context.semantic.model_mirror_url"] = "env"
 
+    raw_max_inline = _raw("EIDOS_SEMANTIC_MAX_INLINE_REFRESH")
+    if raw_max_inline is not None:
+        if not (raw_max_inline.isascii() and raw_max_inline.isdigit()):
+            errors.append(
+                f"Environment variable 'EIDOS_SEMANTIC_MAX_INLINE_REFRESH' has invalid value '{raw_max_inline}' "
+                "(expected a non-negative integer >= 0)."
+            )
+        else:
+            merged["context"]["semantic"]["max_inline_refresh"] = int(raw_max_inline)
+            sources["context.semantic.max_inline_refresh"] = "env"
+
     raw_cc_en = _raw("EIDOS_COCHANGE_ENABLED")
     if raw_cc_en is not None:
         parsed_b, b_err = _parse_env_bool("EIDOS_COCHANGE_ENABLED", raw_cc_en)
@@ -1292,6 +1313,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
                 model_mirror_url=(
                     str(ctx_sem["model_mirror_url"]).strip() if isinstance(ctx_sem["model_mirror_url"], str) else None
                 ),
+                max_inline_refresh=int(ctx_sem["max_inline_refresh"]),
             ),
             cochange=CochangeConfig(
                 enabled=bool(ctx_cc["enabled"]),

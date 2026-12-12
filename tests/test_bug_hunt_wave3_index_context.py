@@ -883,7 +883,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         # H15 + M16a: Insert 605 entities including CMP-FOO1BAR and CMP-FOO_BAR + 1,050 FTS rows matching 'quasar flux'
         with _immediate_write_transaction(conn):
             conn.execute(
-                "INSERT INTO entities VALUES ('CMP-FOO1BAR', 'tech/component', 'Foo1Bar', 'active', 'DOM-A', '.eidos/components/foo1.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOO1BAR', 'tech/component', 'Foo1Bar', 'active', 'DOM-A', '.eidos/components/foo1.adoc', ?);",
                 (
                     orjson.dumps(
                         {"id": "CMP-FOO1BAR", "type": "tech/component", "title": "Foo1Bar", "status": "active"}
@@ -891,7 +891,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
                 ),
             )
             conn.execute(
-                "INSERT INTO entities VALUES ('CMP-FOO_BAR', 'tech/component', 'Foo_Bar', 'active', 'DOM-A', '.eidos/components/foo_u.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOO_BAR', 'tech/component', 'Foo_Bar', 'active', 'DOM-A', '.eidos/components/foo_u.adoc', ?);",
                 (
                     orjson.dumps(
                         {"id": "CMP-FOO_BAR", "type": "tech/component", "title": "Foo_Bar", "status": "active"}
@@ -899,7 +899,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
                 ),
             )
             conn.execute(
-                "INSERT INTO entities VALUES ('CMP-FOOXBAR', 'tech/component', 'FooXBar', 'active', 'DOM-A', '.eidos/components/foox.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('CMP-FOOXBAR', 'tech/component', 'FooXBar', 'active', 'DOM-A', '.eidos/components/foox.adoc', ?);",
                 (
                     orjson.dumps(
                         {"id": "CMP-FOOXBAR", "type": "tech/component", "title": "FooXBar", "status": "active"}
@@ -935,7 +935,10 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
                     )
                 )
                 bulk_fts.append((eid, f"Bulk {i}", "", "quasar flux", f"{eid} tech/component", ""))
-            conn.executemany("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, ?);", bulk_entities)
+            conn.executemany(
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                bulk_entities,
+            )
             conn.executemany(
                 "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols) VALUES (?, ?, ?, ?, ?, ?);",
                 bulk_fts,
@@ -966,7 +969,7 @@ def test_h15_h16_m16_m17_l4_l5_traversal_fts_and_affected_tests(tmp_path: Path) 
         # L5: compute_governance_health tolerates non-numeric max_imports in ratchet_baseline
         with _immediate_write_transaction(conn):
             conn.execute(
-                "INSERT INTO entities VALUES ('ARCH-BAD', 'tech/architecture', 'Arch', 'active', 'DOM-A', 'eidos/arch.adoc', ?);",
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES ('ARCH-BAD', 'tech/architecture', 'Arch', 'active', 'DOM-A', 'eidos/arch.adoc', ?);",
                 (
                     orjson.dumps(
                         {
@@ -1306,7 +1309,10 @@ def test_h12_h13_h14_m15_m16c_m17b_m19_context_budgets_globs_and_queries(tmp_pat
                     )
                 )
                 dep_edges.append(("CNT-API", did, "depends_on", "declared_spec", "scale"))
-            cconn.executemany("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, ?);", dep_ents)
+            cconn.executemany(
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                dep_ents,
+            )
             cconn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?);", dep_edges)
         large_slice = build_tiered_context_slice(idx_ctx, component="CNT-API", tier="guardrails", use_semantic=False)
         assert any(c["id"] == "CNT-API" for c in large_slice.components)

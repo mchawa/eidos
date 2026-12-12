@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import hashlib
 import os
 import sqlite3
@@ -75,8 +76,8 @@ def is_active_entity_status(status: Any) -> bool:
     return str(status or "active").strip().lower() not in _INACTIVE_ENTITY_STATUSES
 
 
-# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-194).
-SCHEMA_VERSION = "2.26.0"
+# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-226).
+SCHEMA_VERSION = "2.27.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).
 # Bump whenever spec_embeddings DDL, Harrier model/revision/dim/truncation/prompt, normalization/dtype,
@@ -84,7 +85,6 @@ SCHEMA_VERSION = "2.26.0"
 EMBEDDING_SCHEMA_VERSION = "1"
 _INITIAL_EMBEDDING_SCHEMA_VERSION = "1"
 _EMBEDDING_SCHEMA_VERSION_KEY = "embedding_schema_ver"
-_SEMANTIC_SYNC_COMPLETE_KEY = "semantic_sync_complete"
 _SPEC_EMBEDDINGS_SCHEMA: tuple[tuple[str, str, int, int], ...] = (
     ("entity_id", "TEXT", 0, 1),
     ("content_sha256", "TEXT", 1, 0),
@@ -201,7 +201,8 @@ _CACHE_SCHEMA_STATEMENTS: tuple[str, ...] = (
     status TEXT,
     domain TEXT,
     file_path TEXT NOT NULL,
-    data_json TEXT NOT NULL
+    data_json TEXT NOT NULL,
+    embed_sha256 TEXT NOT NULL DEFAULT ''
 );""",
     "CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);",
     "CREATE INDEX IF NOT EXISTS idx_entities_domain ON entities(domain);",
@@ -387,15 +388,18 @@ def _acquire_os_file_lock(
         import msvcrt
 
         # Lock byte at offset 4096 so bytes 0..4095 stay readable without WinError 33.
-        os.lseek(fd, win_offset, os.SEEK_SET)
-        mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
-        try:
-            msvcrt.locking(fd, mode, 1)
-            return True
-        except OSError:
-            if not blocking:
-                return False
-            raise
+        # Retry LK_NBLCK cleanly when blocking=True so long syncs never fail after CRT's 10s LK_LOCK EDEADLK cap.
+        while True:
+            os.lseek(fd, win_offset, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError as exc:
+                if not blocking:
+                    return False
+                if exc.errno not in (errno.EACCES, errno.EDEADLK, errno.EAGAIN):
+                    raise
+                time.sleep(0.05)
     import fcntl
 
     flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
@@ -614,16 +618,6 @@ def _read_metadata_value_safe(conn: sqlite3.Connection, key: str) -> str | None:
     return str(row[0]) if row and row[0] is not None else None
 
 
-def _normalize_semantic_sync_complete(raw: str | None) -> str | None:
-    """Normalize preserved ``semantic_sync_complete`` marker ('1' only for '1', failing closed to '0' otherwise)."""
-    if raw is None:
-        return None
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    return "1" if cleaned == "1" else "0"
-
-
 def _is_schema_current(conn: sqlite3.Connection) -> bool:
     """Fast read-only check verifying ``conn`` already matches ``SCHEMA_VERSION`` and cache format versions with zero DDL statements."""
     existing_tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';")}
@@ -655,11 +649,6 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
         has_metadata = "metadata" in existing_tables
         stored_version = _read_metadata_value_safe(conn, "schema_version") if has_metadata else None
         stored_emb_ver = _read_metadata_value_safe(conn, _EMBEDDING_SCHEMA_VERSION_KEY) if has_metadata else None
-        preserved_sync_complete = (
-            _normalize_semantic_sync_complete(_read_metadata_value_safe(conn, _SEMANTIC_SYNC_COMPLETE_KEY))
-            if has_metadata
-            else None
-        )
         has_spec_embeddings = "spec_embeddings" in existing_tables
         spec_embeddings_compatible = has_spec_embeddings and _has_compatible_spec_embeddings_schema(conn)
 
@@ -698,10 +687,6 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
                     conn.execute("DROP TABLE IF EXISTS spec_embeddings;")
                     conn.execute(_SPEC_EMBEDDINGS_DDL)
                     conn.execute(
-                        "DELETE FROM metadata WHERE key = ?;",
-                        (_SEMANTIC_SYNC_COMPLETE_KEY,),
-                    )
-                    conn.execute(
                         "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?);",
                         (_EMBEDDING_SCHEMA_VERSION_KEY, EMBEDDING_SCHEMA_VERSION),
                     )
@@ -721,15 +706,9 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
             for table in tables_to_drop:
                 quoted = table.replace('"', '""')
                 conn.execute(f'DROP TABLE IF EXISTS "{quoted}";')
-        elif not preserve_embeddings:
+        elif not preserve_embeddings and has_spec_embeddings:
             # Partial managed-table subset on current SCHEMA_VERSION: fail closed on unverified/mismatched embeddings
-            if has_spec_embeddings:
-                conn.execute("DROP TABLE IF EXISTS spec_embeddings;")
-            if has_metadata:
-                conn.execute(
-                    "DELETE FROM metadata WHERE key = ?;",
-                    (_SEMANTIC_SYNC_COMPLETE_KEY,),
-                )
+            conn.execute("DROP TABLE IF EXISTS spec_embeddings;")
 
         for stmt in _CACHE_SCHEMA_STATEMENTS:
             conn.execute(stmt)
@@ -750,17 +729,6 @@ def _apply_cache_schema_ddl(conn: sqlite3.Connection) -> None:
             "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?);",
             (_EMBEDDING_SCHEMA_VERSION_KEY, EMBEDDING_SCHEMA_VERSION),
         )
-        if preserve_embeddings:
-            if preserved_sync_complete is not None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?);",
-                    (_SEMANTIC_SYNC_COMPLETE_KEY, preserved_sync_complete),
-                )
-            elif not full_rebuild and has_metadata:
-                conn.execute(
-                    "DELETE FROM metadata WHERE key = ?;",
-                    (_SEMANTIC_SYNC_COMPLETE_KEY,),
-                )
 
 
 def ensure_cache_schema(conn: sqlite3.Connection, db_path: Path | None = None) -> None:
