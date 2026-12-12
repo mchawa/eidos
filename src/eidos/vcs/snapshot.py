@@ -747,7 +747,7 @@ def _canonicalize_delta_target(
     extra_canon: dict[str, str] | None = None,
 ) -> str:
     """Resolve a SpecDelta target (ID, repo/eidos path, or delta-relative ``../`` path) to a canonical ID or path."""
-    from eidos.core.workspace.project import normalize_rel_path
+    from eidos.core.lifecycle.delta_verifier import resolve_delta_target_path
 
     t = str(raw_target or "").strip()
     if not t:
@@ -757,28 +757,20 @@ def _canonicalize_delta_target(
         return canon_id_map[t_up]
     if extra_canon and t_up in extra_canon:
         return extra_canon[t_up]
-    raw_posix = t.replace("\\", "/")
-    if raw_posix.startswith(("./", "../")):
-        base_dir = posixpath.dirname(delta_rel.replace("\\", "/")) if delta_rel else f"{pref_low_v}/deltas"
-        norm_t = normalize_rel_path(posixpath.normpath(posixpath.join(base_dir, raw_posix))).lower()
-    elif "/../" in raw_posix or "/./" in raw_posix or raw_posix.endswith(("/..", "/.")):
-        norm_t = normalize_rel_path(posixpath.normpath(raw_posix)).lower()
-    else:
-        norm_t = normalize_rel_path(raw_posix).lower()
-    for cand in (
-        norm_t,
-        f"{pref_low_v}/{norm_t}" if pref_low_v else "",
-        norm_t[len(pref_low_v) + 1 :] if pref_low_v and norm_t.startswith(f"{pref_low_v}/") else "",
-    ):
+    resolved_rel = resolve_delta_target_path(t, delta_rel, eidos_rel_prefix=pref_low_v)
+    if resolved_rel is None:
+        raw_posix = t.replace("\\", "/")
+        return "" if ("/" in raw_posix or raw_posix.lower().endswith(".adoc")) else t
+    norm_t = resolved_rel.lower()
+    eidos_rel = norm_t[len(pref_low_v) + 1 :] if pref_low_v and norm_t.startswith(f"{pref_low_v}/") else norm_t
+    for cand in (norm_t, eidos_rel):
         if not cand:
             continue
         if cand in canon_id_map:
             return canon_id_map[cand]
         if extra_canon and cand in extra_canon:
             return extra_canon[cand]
-    if pref_low_v and norm_t.startswith(f"{pref_low_v}/"):
-        return norm_t[len(pref_low_v) + 1 :]
-    return norm_t if "/" in raw_posix or raw_posix.endswith(".adoc") else t
+    return eidos_rel
 
 
 def _verify_delta_at_apply_commit(

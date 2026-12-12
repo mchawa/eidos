@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import logging
+import posixpath
 import sqlite3
 import subprocess
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ from eidos.core.workspace.project import (
     find_repo_root,
     is_safe_git_ref,
     is_shallow_git_repository,
+    normalize_rel_path,
     read_git_head_sha,
     resolve_spec_and_repo_roots,
 )
@@ -485,6 +487,64 @@ _EIDOS_TOP_DIRS: frozenset[str] = frozenset(
 _EIDOS_ROOT_SPEC_FILES: frozenset[str] = frozenset({"system.adoc", "architecture.adoc"})
 
 
+def resolve_delta_target_path(
+    raw_target: str,
+    delta_rel_path: str,
+    *,
+    eidos_rel_prefix: str = "eidos",
+) -> str | None:
+    """Resolve a SpecDelta path target (including ``./`` or ``../``) to a normalized repo-relative POSIX path.
+
+    Returns ``None`` for entity IDs (without path separators or spec/schema extensions) or any path escaping
+    outside ``eidos_rel_prefix``. Joins only explicit ``./``- or ``../``-prefixed targets against the delta's
+    directory so top-level or prefix-qualified paths collapse directly without prepending ``deltas/``.
+    """
+    clean = str(raw_target or "").strip().strip("'\"").strip()
+    if not clean or "\x00" in clean:
+        return None
+    raw_posix = clean.replace("\\", "/")
+    if raw_posix.startswith("/") or (len(raw_posix) >= 2 and raw_posix[1] == ":"):
+        return None
+    if "/" not in raw_posix and not raw_posix.lower().endswith((".adoc", ".json", ".yaml", ".yml")):
+        return None
+
+    pref = normalize_rel_path(eidos_rel_prefix).strip("/")
+    pref_low = pref.lower()
+
+    if raw_posix.startswith(("./", "../")):
+        delta_posix = normalize_rel_path(str(delta_rel_path or "").replace("\\", "/"))
+        base_dir = posixpath.dirname(delta_posix) if delta_posix else (f"{pref}/deltas" if pref else "deltas")
+        if pref and base_dir:
+            base_low = base_dir.lower()
+            if base_low != pref_low and not base_low.startswith(f"{pref_low}/"):
+                base_dir = f"{pref}/{base_dir}"
+        elif pref and not base_dir:
+            base_dir = f"{pref}/deltas"
+        joined = posixpath.normpath(posixpath.join(base_dir, raw_posix))
+        if joined in ("", ".", "..") or joined.startswith("../"):
+            return None
+        norm = normalize_rel_path(joined)
+        if pref:
+            norm_low = norm.lower()
+            if norm_low != pref_low and not norm_low.startswith(f"{pref_low}/"):
+                return None
+        return norm
+
+    raw_low = raw_posix.lower()
+    had_pref = bool(pref) and (raw_low == pref_low or raw_low.startswith(f"{pref_low}/"))
+    norm_collapsed = posixpath.normpath(raw_posix)
+    if norm_collapsed in ("", ".", "..") or norm_collapsed.startswith("../"):
+        return None
+    norm = normalize_rel_path(norm_collapsed)
+    if pref:
+        norm_low = norm.lower()
+        in_pref = norm_low == pref_low or norm_low.startswith(f"{pref_low}/")
+        if had_pref and not in_pref:
+            return None
+        return norm if in_pref else f"{pref}/{norm}"
+    return norm
+
+
 def _lexical_eidos_rel_path(
     target: str,
     eidos_dir: Path,
@@ -818,6 +878,12 @@ def _evaluate_declarative_postcondition(
                         diagnostics.append(f"frontmatter.{k} expected '{exp_v}', got '{actual}'")
                     return False
             elif isinstance(actual, list) and isinstance(exp_v, list):
+                if not exp_v:
+                    if actual:
+                        if diagnostics is not None:
+                            diagnostics.append(f"frontmatter.{k} expected empty list [], got {actual}")
+                        return False
+                    continue
                 missing_items = [
                     item
                     for item in exp_v

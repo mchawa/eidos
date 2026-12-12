@@ -86,6 +86,9 @@ from eidos.core.lifecycle.delta_verifier import (
     normalize_delta_mutation as normalize_delta_mutation,
 )
 from eidos.core.lifecycle.delta_verifier import (
+    resolve_delta_target_path as resolve_delta_target_path,
+)
+from eidos.core.lifecycle.delta_verifier import (
     verify_delta_mutations as verify_delta_mutations,
 )
 from eidos.core.spec.parser import _parse_spec_content, extract_frontmatter, parse_spec_file
@@ -547,6 +550,35 @@ def _is_archived_delta_path(eidos_dir: Path, file_path: Path) -> bool:
     return any(part.lower() == "archive" for part in rel_parts)
 
 
+def _check_delta_apply_preconditions(
+    eidos_dir: Path,
+    doc: Any,
+    delta_id_or_path: str,
+    *,
+    current_status: str,
+    verify: bool = True,
+    failure_prefix: str = "Verification failed before apply",
+) -> str | None:
+    """Validate shared preconditions before transitioning a SpecDelta to ``applied``."""
+    if current_status == "rejected":
+        return (
+            f"Cannot apply rejected SpecDelta '{doc.doc_id}'. "
+            f"Re-open it with 'eidos delta status {doc.doc_id} proposed' first."
+        )
+
+    raw_mutations = doc.frontmatter.get("mutations", [])
+    if not isinstance(raw_mutations, list) or not raw_mutations:
+        return f"Cannot apply SpecDelta '{doc.doc_id}': SpecDelta declares zero mutations (mutations: [])."
+
+    if verify:
+        ver_ok, ver_msg, report = verify_delta_mutations(eidos_dir, delta_id_or_path)
+        if not ver_ok:
+            unfulfilled = [f"{m.action}:{m.target}" for m in (report.mutations if report else []) if not m.verified]
+            return f"{failure_prefix}: {ver_msg} Unfulfilled: {', '.join(unfulfilled)}"
+
+    return None
+
+
 def set_delta_status(
     eidos_dir: Path,
     delta_id_or_path: str,
@@ -578,15 +610,16 @@ def set_delta_status(
             old_status,
         )
     if norm_status == "applied" and old_status != "applied":
-        ver_ok, ver_msg, report = verify_delta_mutations(eidos_dir, delta_id_or_path)
-        if not ver_ok:
-            unfulfilled = [f"{m.action}:{m.target}" for m in (report.mutations if report else []) if not m.verified]
-            return (
-                False,
-                f"Cannot transition SpecDelta '{doc.doc_id}' to 'applied' with unverified mutations: {ver_msg} Unfulfilled: {', '.join(unfulfilled)}",
-                file_path,
-                old_status,
-            )
+        pre_err = _check_delta_apply_preconditions(
+            eidos_dir,
+            doc,
+            delta_id_or_path,
+            current_status=old_status,
+            verify=True,
+            failure_prefix=f"Cannot transition SpecDelta '{doc.doc_id}' to 'applied' with unverified mutations",
+        )
+        if pre_err is not None:
+            return False, pre_err, file_path, old_status
 
     ok, err_msg = _transition_delta_status(
         file_path,
@@ -635,30 +668,16 @@ def apply_delta(
         )
 
     current_status = str(doc.frontmatter.get("status", "proposed")).lower().strip()
-    if current_status == "rejected":
-        return (
-            False,
-            f"Cannot apply rejected SpecDelta '{doc.doc_id}'. Re-open it with 'eidos delta status {doc.doc_id} proposed' first.",
-            file_path,
-        )
-
-    raw_mutations = doc.frontmatter.get("mutations", [])
-    if not isinstance(raw_mutations, list) or not raw_mutations:
-        return (
-            False,
-            f"Cannot apply SpecDelta '{doc.doc_id}': SpecDelta declares zero mutations (mutations: []).",
-            file_path,
-        )
-
-    if verify:
-        ver_ok, ver_msg, report = verify_delta_mutations(eidos_dir, delta_id_or_path)
-        if not ver_ok:
-            unfulfilled = [f"{m.action}:{m.target}" for m in (report.mutations if report else []) if not m.verified]
-            return (
-                False,
-                f"Verification failed before apply: {ver_msg} Unfulfilled: {', '.join(unfulfilled)}",
-                file_path,
-            )
+    pre_err = _check_delta_apply_preconditions(
+        eidos_dir,
+        doc,
+        delta_id_or_path,
+        current_status=current_status,
+        verify=verify,
+        failure_prefix="Verification failed before apply",
+    )
+    if pre_err is not None:
+        return False, pre_err, file_path
 
     if current_status == "applied":
         return True, f"SpecDelta '{doc.doc_id}' is already marked as applied.", file_path

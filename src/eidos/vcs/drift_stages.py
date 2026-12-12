@@ -279,6 +279,8 @@ def _collect_active_delta_targets(
             pre_apply_delta_files.append(df)
             if status in ("proposed", "in_review", "approved") and model.mutations:
                 open_deltas_in_diff.append((delta_rel, doc_id_str or delta_rel, status, new_dc))
+            from eidos.core.lifecycle.delta_verifier import resolve_delta_target_path
+
             for m in model.mutations:
                 val = m.target
                 if not val:
@@ -287,15 +289,17 @@ def _collect_active_delta_targets(
                 if not val_str:
                     continue
                 declared_delta_targets.add(val_str.lower())
-                if val_str.lower().endswith((".adoc", ".json", ".yaml", ".yml")) or "/" in val_str or "\\" in val_str:
-                    norm_p = val_str.replace("\\", "/").strip("/")
-                    declared_delta_paths.add(norm_p.lower())
+                resolved_rel = resolve_delta_target_path(val_str, delta_rel, eidos_rel_prefix=ctx.eidos_rel_prefix)
+                if resolved_rel is not None:
+                    norm_p = resolved_rel
+                    norm_low = norm_p.lower()
+                    declared_delta_paths.add(norm_low)
                     pref_low = ctx.eidos_rel_prefix.lower().strip("/")
-                    if pref_low and not norm_p.lower().startswith(f"{pref_low}/"):
-                        declared_delta_paths.add(f"{pref_low}/{norm_p.lower()}")
+                    eidos_rel_low = norm_low[len(pref_low) + 1 :] if pref_low and norm_low.startswith(f"{pref_low}/") else norm_low
+                    declared_delta_paths.add(eidos_rel_low)
                     found_target_doc = False
                     if ctx.effective_uncommitted:
-                        for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / norm_p):
+                        for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel_low):
                             if cand_p.is_file() and cand_p.suffix.lower() == ".adoc":
                                 t_doc, _, _ = get_cached_spec_document(cand_p)
                                 if t_doc is not None and t_doc.doc_id:
@@ -303,9 +307,7 @@ def _collect_active_delta_targets(
                                     found_target_doc = True
                                 break
                     else:
-                        rel_cands = [norm_p]
-                        if pref_low and not norm_p.lower().startswith(f"{pref_low}/"):
-                            rel_cands.append(f"{pref_low}/{norm_p}")
+                        rel_cands = [norm_p] if norm_p == eidos_rel_low else [norm_p, eidos_rel_low]
                         for rel_cand in rel_cands:
                             _, new_tc = ctx.fetch_versions(rel_cand)
                             if new_tc is not None:
@@ -315,7 +317,7 @@ def _collect_active_delta_targets(
                                     found_target_doc = True
                                     break
                         if not found_target_doc:
-                            for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / norm_p):
+                            for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel_low):
                                 if cand_p.is_file() and cand_p.suffix.lower() == ".adoc":
                                     t_doc, _, _ = get_cached_spec_document(cand_p)
                                     if t_doc is not None and t_doc.doc_id:
@@ -326,7 +328,7 @@ def _collect_active_delta_targets(
                         for ent in ctx.idx.get_entities():
                             efp = str(ent.get("file_path", "")).replace("\\", "/").lower()
                             eid = str(ent.get("id", "")).strip().lower()
-                            if eid and (efp == norm_p.lower() or efp.endswith("/" + norm_p.lower())):
+                            if eid and (efp in (norm_low, eidos_rel_low) or efp.endswith("/" + eidos_rel_low)):
                                 declared_delta_targets.add(eid)
                                 break
         except OSError:
@@ -980,12 +982,24 @@ def _find_ready_to_apply_deltas(
             id_key = d_id.lower()
             if norm_path_key in seen_open_delta_keys or (id_key and id_key in seen_open_delta_keys):
                 continue
+            from eidos.core.lifecycle.delta_verifier import resolve_delta_target_path
+
             overlaps = False
             for m in d_muts:
-                t_norm = normalize_rel_path(str(m.target or "")).lower()
-                if not t_norm:
+                raw_t = str(m.target or "").strip()
+                if not raw_t:
                     continue
-                if t_norm in touched_spec_keys or (pref_low and f"{pref_low}/{t_norm}" in touched_spec_keys):
+                resolved_rel = resolve_delta_target_path(raw_t, d_rel, eidos_rel_prefix=ctx.eidos_rel_prefix)
+                if resolved_rel is not None:
+                    res_low = resolved_rel.lower()
+                    eidos_rel = res_low[len(pref_low) + 1 :] if pref_low and res_low.startswith(f"{pref_low}/") else res_low
+                    if res_low in touched_spec_keys or eidos_rel in touched_spec_keys:
+                        overlaps = True
+                        break
+                t_norm = normalize_rel_path(raw_t).lower()
+                if t_norm and (
+                    t_norm in touched_spec_keys or (pref_low and f"{pref_low}/{t_norm}" in touched_spec_keys)
+                ):
                     overlaps = True
                     break
             if overlaps:
