@@ -41,7 +41,7 @@ site/
 .claude/
 .agents/*
 !.agents/skills/
-!.agents/.eidos-manifest.json
+!.agents/environment.json
 .aider*
 .clinerules
 .cline/
