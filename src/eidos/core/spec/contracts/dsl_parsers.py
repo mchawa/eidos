@@ -760,7 +760,7 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
                 and tokens[j].kind == "ident"
                 and tokens[j].text.upper() == "OR"
                 and tokens[j + 1].kind == "ident"
-                and tokens[j + 1].text.upper() == "REPLACE"
+                and tokens[j + 1].text.upper() in ("REPLACE", "ALTER")
             ):
                 j += 2
             while j < n and tokens[j].kind == "ident" and tokens[j].text.upper() in _SQL_CREATE_MODIFIERS:

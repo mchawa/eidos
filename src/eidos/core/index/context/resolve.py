@@ -681,6 +681,7 @@ def _resolve_file_seeds(state: _SliceBuildState, files: list[str] | str | None) 
                 sub_clean,
                 repo_root=resolved_root,
                 reject_escaping_symlinks=True,
+                preserve_contained_symlinks=True,
             )
             if norm_f not in state.requested_files:
                 state.requested_files.append(norm_f)

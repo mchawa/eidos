@@ -158,15 +158,7 @@ def create_spec(
     fm: dict[str, Any]
     body: str
 
-    raw_eidos_abs = eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir)
-    git_stop_bound: Path | None = None
-    for anc in raw_eidos_abs.parents:
-        if anc.is_symlink():
-            raise ValueError(f"Parent directory '{anc}' of '{eidos_dir}' cannot be a symbolic link.")
-        if (anc / ".git").exists():
-            git_stop_bound = anc
-            break
-    eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop_bound, error_cls=ValueError)
+    eidos_resolved = validate_contained_path(eidos_dir, root=None, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
 

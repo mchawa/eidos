@@ -459,10 +459,13 @@ def _scan_python_handlers_stdlib_ast(
                     val = _py_const_str_matching(left, token_re)
                     if val is not None:
                         dispatched.append(val)
-        elif include_dispatch and isinstance(node, ast.MatchValue):
-            val = _py_const_str_matching(node.value, token_re)
-            if val is not None:
-                dispatched.append(val)
+        elif include_dispatch and isinstance(node, ast.Match) and _py_is_method_expr(node.subject):
+            for case_item in node.cases:
+                for pat_node in ast.walk(case_item.pattern):
+                    if isinstance(pat_node, ast.MatchValue):
+                        val = _py_const_str_matching(pat_node.value, token_re)
+                        if val is not None:
+                            dispatched.append(val)
 
         for child in ast.iter_child_nodes(node):
             _visit(child)
@@ -588,12 +591,20 @@ def _scan_python_handlers_sg_fallback(
                 val = _py_sg_unquote_string(named[0], token_re)
                 if val is not None:
                     dispatched.append(val)
-        for case_n in root.find_all(kind="case_clause"):
-            for pat_n in (c for c in case_n.children() if c.kind() == "case_pattern"):
-                for str_n in pat_n.find_all(kind="string"):
-                    val = _py_sg_unquote_string(str_n, token_re)
-                    if val is not None:
-                        dispatched.append(val)
+        for match_n in root.find_all(kind="match_statement"):
+            subj_n = match_n.field("subject")
+            subj_s = subj_n.text().strip() if subj_n is not None else ""
+            if subj_s != "method" and not subj_s.endswith(".method"):
+                continue
+            body_n = match_n.field("body")
+            if body_n is None:
+                continue
+            for case_n in (c for c in body_n.children() if c.kind() == "case_clause"):
+                for pat_n in (c for c in case_n.children() if c.kind() == "case_pattern"):
+                    for str_n in pat_n.find_all(kind="string"):
+                        val = _py_sg_unquote_string(str_n, token_re)
+                        if val is not None:
+                            dispatched.append(val)
 
     return registered, dispatched
 
@@ -630,6 +641,21 @@ def _scan_js_ts_handlers_ast(
             registered.append((verb, val))
 
     if include_dispatch:
+        def _js_is_method_node(n: Any) -> bool:
+            if n is None:
+                return False
+            cur = n
+            while cur is not None and cur.kind() == "parenthesized_expression":
+                inner = _named_non_comment(cur)
+                cur = inner[0] if len(inner) == 1 else None
+            if cur is None:
+                return False
+            return (cur.kind() == "identifier" and cur.text().strip() == "method") or (
+                cur.kind() == "member_expression"
+                and cur.field("property") is not None
+                and cur.field("property").text().strip() == "method"
+            )
+
         for bin_n in root.find_all(kind="binary_expression"):
             op_n = bin_n.field("operator")
             if op_n is None or op_n.text().strip() not in ("==", "==="):
@@ -638,28 +664,24 @@ def _scan_js_ts_handlers_ast(
             right_n = bin_n.field("right")
             if left_n is None or right_n is None:
                 continue
-            left_is_m = (left_n.kind() == "identifier" and left_n.text().strip() == "method") or (
-                left_n.kind() == "member_expression"
-                and left_n.field("property") is not None
-                and left_n.field("property").text().strip() == "method"
-            )
-            right_is_m = (right_n.kind() == "identifier" and right_n.text().strip() == "method") or (
-                right_n.kind() == "member_expression"
-                and right_n.field("property") is not None
-                and right_n.field("property").text().strip() == "method"
-            )
-            if left_is_m:
+            if _js_is_method_node(left_n):
                 val = _unquote_js_string_node(right_n)
                 if val is not None and token_re.fullmatch(val):
                     dispatched.append(val)
-            elif right_is_m:
+            elif _js_is_method_node(right_n):
                 val = _unquote_js_string_node(left_n)
                 if val is not None and token_re.fullmatch(val):
                     dispatched.append(val)
-        for case_n in root.find_all(kind="switch_case"):
-            val = _unquote_js_string_node(case_n.field("value"))
-            if val is not None and token_re.fullmatch(val):
-                dispatched.append(val)
+        for sw_n in root.find_all(kind="switch_statement"):
+            if not _js_is_method_node(sw_n.field("value")):
+                continue
+            body_n = sw_n.field("body")
+            if body_n is None:
+                continue
+            for case_n in (c for c in body_n.children() if c.kind() == "switch_case"):
+                val = _unquote_js_string_node(case_n.field("value"))
+                if val is not None and token_re.fullmatch(val):
+                    dispatched.append(val)
 
     return registered, dispatched
 

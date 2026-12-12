@@ -612,3 +612,49 @@ def extract_frontmatter(content: str) -> tuple[dict | None, str, str | None]:
         return data, body, None
     except YamlError as exc:
         return None, body, str(exc)
+
+
+_ASCIIDOC_VERBATIM_FENCE_RE = re.compile(r"^[ \t]*(-{4,}|\.{4,}|\+{4,})[ \t]*$")
+_MARKDOWN_TILDE_TICK_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
+
+
+def strip_asciidoc_fenced_blocks(text: str) -> str:
+    """Strip matched AsciiDoc verbatim (``----``, ``....``, ``++++``) and Markdown fenced (`` ``` ``, ``~~~``) blocks."""
+    if not text or not any(tok in text for tok in ("----", "....", "++++", "```", "~~~")):
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        raw_line = lines[idx]
+        line_no_nl = raw_line.rstrip("\r\n")
+        m_ad = _ASCIIDOC_VERBATIM_FENCE_RE.match(line_no_nl)
+        if m_ad:
+            fence = m_ad.group(1)
+            close_idx = idx + 1
+            while close_idx < total and lines[close_idx].strip() != fence:
+                close_idx += 1
+            if close_idx < total:
+                idx = close_idx + 1
+                continue
+        else:
+            m_md = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line_no_nl)
+            if m_md:
+                fence = m_md.group(1)
+                info = m_md.group(2)
+                fence_char = fence[0]
+                if not (fence_char == "`" and "`" in info):
+                    min_len = len(fence)
+                    close_idx = idx + 1
+                    while close_idx < total:
+                        cand = lines[close_idx].strip()
+                        if len(cand) >= min_len and set(cand) == {fence_char}:
+                            break
+                        close_idx += 1
+                    if close_idx < total:
+                        idx = close_idx + 1
+                        continue
+        out.append(raw_line)
+        idx += 1
+    return "".join(out)

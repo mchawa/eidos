@@ -793,16 +793,25 @@ class _PythonCliExtractor:
         grp_cmd: str,
         direct_subs: set[str],
         nested_subs: dict[str, set[str]],
+        group_parent: dict[str, str] | None = None,
     ) -> None:
         if parent_grp in sub_click_groups:
-            parent_g_name = sub_click_groups[parent_grp]
-            self.subcommands_by_group.setdefault(parent_g_name, set()).add(grp_cmd)
-            if direct_subs:
-                self.subcommands_by_group.setdefault(parent_g_name, set()).update(direct_subs)
-                self.nested_subcommands_by_group.setdefault((parent_g_name, grp_cmd), set()).update(direct_subs)
-            for gc_set in nested_subs.values():
-                self.subcommands_by_group.setdefault(parent_g_name, set()).update(gc_set)
-                self.nested_subcommands_by_group.setdefault((parent_g_name, grp_cmd), set()).update(gc_set)
+            chain: list[str] = []
+            cur_v, seen_v = parent_grp, set()
+            while cur_v in sub_click_groups and cur_v not in seen_v:
+                seen_v.add(cur_v)
+                chain.append(sub_click_groups[cur_v])
+                cur_v = (group_parent or {}).get(cur_v, "")
+            chain.reverse()
+            top_g = chain[0]
+            sub_g = chain[1] if len(chain) >= 2 else grp_cmd
+            self.subcommands_by_group.setdefault(top_g, set()).add(grp_cmd)
+            if len(chain) >= 2:
+                self.nested_subcommands_by_group.setdefault((top_g, chain[1]), set()).add(grp_cmd)
+            all_subs = set(direct_subs).union(*nested_subs.values()) if nested_subs else set(direct_subs)
+            if all_subs:
+                self.subcommands_by_group.setdefault(top_g, set()).update(all_subs)
+                self.nested_subcommands_by_group.setdefault((top_g, sub_g), set()).update(all_subs)
         else:
             self.commands.add(grp_cmd)
             if direct_subs:
@@ -975,7 +984,9 @@ class _PythonCliExtractor:
             if child_var in group_parent:
                 _record_under_parent(group_parent[child_var], grp_cmd)
         for parent_grp, grp_cmd, direct_subs, nested_subs in sibling_group_mounts:
-            self._mount_click_group_subcommands(sub_click_groups, parent_grp, grp_cmd, direct_subs, nested_subs)
+            self._mount_click_group_subcommands(
+                sub_click_groups, parent_grp, grp_cmd, direct_subs, nested_subs, group_parent=group_parent
+            )
 
         all_click_groups = root_click_groups | set(sub_click_groups)
 
@@ -1056,14 +1067,15 @@ class _PythonCliExtractor:
                         if resolved_name:
                             if is_grp:
                                 self._mount_click_group_subcommands(
-                                    sub_click_groups, parent_grp, resolved_name, direct_subs, nested_subs
-                                )
-                            elif parent_grp in sub_click_groups:
-                                self.subcommands_by_group.setdefault(sub_click_groups[parent_grp], set()).add(
-                                    resolved_name
+                                    sub_click_groups,
+                                    parent_grp,
+                                    resolved_name,
+                                    direct_subs,
+                                    nested_subs,
+                                    group_parent=group_parent,
                                 )
                             else:
-                                self.commands.add(resolved_name)
+                                _record_under_parent(parent_grp, resolved_name)
                         continue
                 if isinstance(first_arg, ast.Name):
                     target_var = first_arg.id

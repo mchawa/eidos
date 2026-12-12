@@ -188,8 +188,10 @@ class AuditEngine:
         if repo_root is not None:
             self.repo_root = Path(repo_root).resolve()
         elif eidos_dir is not None:
-            edir_resolved = Path(eidos_dir).resolve()
-            self.repo_root = edir_resolved.parent
+            from eidos.core.workspace.project import resolve_spec_and_repo_roots
+
+            _, resolved_repo = resolve_spec_and_repo_roots(Path(eidos_dir))
+            self.repo_root = resolved_repo
         else:
             self.repo_root = Path.cwd().resolve()
 

@@ -312,10 +312,28 @@ def normalize_cli_repo_paths(
         if not p_f.is_absolute() and not (resolved_root / clean_posix).exists() and (cwd_resolved / p_f).exists():
             abs_cwd_cand = (cwd_resolved / p_f).resolve()
             if abs_cwd_cand.is_relative_to(resolved_root):
-                normalized.append(abs_cwd_cand.relative_to(resolved_root).as_posix())
+                lex_cwd_cand = _lexical_abs_path(p_f, cwd_resolved)
+                if lex_cwd_cand.is_relative_to(resolved_root):
+                    normalized.append(lex_cwd_cand.relative_to(resolved_root).as_posix())
+                else:
+                    normalized.append(abs_cwd_cand.relative_to(resolved_root).as_posix())
                 continue
         if _has_cli_glob_magic(clean_raw):
-            from eidos.core.workspace.project import _safe_resolve_or_none, normalize_repo_rel_path
+            from eidos.core.workspace.project import _safe_resolve_or_none, expand_brace_globs, normalize_repo_rel_path
+
+            if "{" in clean_posix and "}" in clean_posix:
+                _, escaped_brace = normalize_repo_rel_path(clean_posix)
+                if not escaped_brace:
+                    brace_variants = expand_brace_globs(clean_posix)
+                    if len(brace_variants) > 1:
+                        for sub_norm in normalize_cli_repo_paths(
+                            brace_variants,
+                            resolved_root,
+                            allow_cwd_glob_fallback=allow_cwd_glob_fallback,
+                        ):
+                            if sub_norm not in normalized:
+                                normalized.append(sub_norm)
+                        continue
 
             clean_pat = clean_posix
             was_absolute_glob = Path(clean_pat).is_absolute()
@@ -375,8 +393,6 @@ def normalize_cli_repo_paths(
                     parent_pat = (
                         raw_parent if any(not _has_cli_glob_magic(seg) for seg in raw_parent.split("/") if seg) else ""
                     )
-                    from eidos.core.workspace.project import expand_brace_globs
-
                     pat_variants = expand_brace_globs(clean_pat)
                     parent_variants = expand_brace_globs(parent_pat) if parent_pat else []
                     root_has_match = _dir_matches_glob_variants(
@@ -407,6 +423,7 @@ def normalize_cli_repo_paths(
                 p_f,
                 repo_root=resolved_root,
                 reject_escaping_symlinks=True,
+                preserve_contained_symlinks=True,
             )
             if not escaped_abs:
                 normalized.append(norm_abs or ".")
@@ -420,7 +437,16 @@ def normalize_cli_repo_paths(
         exists_in_root = root_lex.is_relative_to(resolved_root) and _safe_exists(root_lex)
 
         if abs_cand.is_relative_to(resolved_root) and exists_in_cwd:
-            normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+            norm_cwd_rel, escaped_cwd_rel = normalize_repo_rel_path(
+                cwd_resolved / p_f,
+                repo_root=resolved_root,
+                reject_escaping_symlinks=True,
+                preserve_contained_symlinks=True,
+            )
+            if not escaped_cwd_rel and norm_cwd_rel:
+                normalized.append(norm_cwd_rel)
+            else:
+                normalized.append(abs_cand.relative_to(resolved_root).as_posix())
         elif exists_in_root:
             normalized.append(root_lex.relative_to(resolved_root).as_posix())
         elif abs_cand.is_relative_to(resolved_root):

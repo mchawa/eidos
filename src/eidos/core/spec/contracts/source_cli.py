@@ -247,6 +247,24 @@ def _rust_following_field_name(attr_item: Any) -> str | None:
     return None
 
 
+def _in_rust_cfg_test_scope(node: Any) -> bool:
+    """Return True if ``node`` or any enclosing Rust item/module carries ``#[cfg(test)]`` or ``#![cfg(test)]``."""
+    from eidos.core.index.ast.preprocess import _has_rust_cfg_test_attr, _is_rust_cfg_test_attr_text
+
+    cur = node
+    while cur is not None:
+        if _has_rust_cfg_test_attr(cur):
+            return True
+        if cur.kind() in ("mod_item", "declaration_list", "source_file"):
+            body = cur.field("body") if cur.kind() == "mod_item" else cur
+            if body is not None:
+                for ch in body.children():
+                    if ch.kind() == "inner_attribute_item" and _is_rust_cfg_test_attr_text(ch.text()):
+                        return True
+        cur = cur.parent()
+    return False
+
+
 def _extract_rust_clap_arg_flags(text: str) -> list[str]:
     """Extract Clap ``--flag`` names from Rust ``#[arg(...)]`` attributes via ``SgRoot``."""
     root = _sg_parse_cli_root(text, "rust")
@@ -254,6 +272,8 @@ def _extract_rust_clap_arg_flags(text: str) -> list[str]:
         return []
     flags_out: list[str] = []
     for attr_item in root.find_all(kind="attribute_item"):
+        if _in_rust_cfg_test_scope(attr_item):
+            continue
         name, tt = _rust_attr_name_and_tree(attr_item)
         if name != "arg" or tt is None:
             continue
@@ -307,7 +327,7 @@ def _extract_rust_clap_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
         sib = attr_item.next()
         while sib is not None and sib.kind() in ("attribute_item", "line_comment", "block_comment"):
             sib = sib.next()
-        if sib is None or sib.kind() != "enum_item":
+        if sib is None or sib.kind() != "enum_item" or _in_rust_cfg_test_scope(sib):
             continue
         enum_off = sib.range().start.index
         if enum_off in seen_enum_offsets:
@@ -324,6 +344,8 @@ def _extract_rust_clap_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
                 commands.append(_camel_to_kebab(v_name.text().strip().removeprefix("r#")))
 
     for call in root.find_all(kind="call_expression"):
+        if _in_rust_cfg_test_scope(call):
+            continue
         fn = call.field("function")
         if fn is None or fn.kind() != "scoped_identifier":
             continue

@@ -77,8 +77,39 @@ def _concretize_glob_segment(seg: str) -> str:
     return cleaned or "_planned"
 
 
+def _has_pre_brace_glob_dotdot(pattern: str) -> bool:
+    """Return True when ``pattern`` contains ``..`` inside or immediately following a glob/brace segment."""
+    posix = pattern.strip().replace("\\", "/")
+    if ".." not in posix.split("/"):
+        return False
+    stack: list[str] = []
+    brace_depth = 0
+    for seg in posix.split("/"):
+        if not seg or seg == ".":
+            continue
+        if seg == "..":
+            if brace_depth > 0 or not stack:
+                return True
+            prev = stack[-1]
+            if (
+                "*" in prev
+                or "?" in prev
+                or "{" in prev
+                or "}" in prev
+                or _is_char_class_bracket_segment(prev)
+            ):
+                return True
+            stack.pop()
+        else:
+            stack.append(seg)
+        brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
+    return False
+
+
 def _expand_context_file_pattern(root: Path, conn: Any, pattern: str) -> list[str]:
     """Deterministically expand a repo-relative glob pattern across existing files and planned governed paths."""
+    if _has_pre_brace_glob_dotdot(pattern):
+        return []
     brace_variants = expand_brace_globs(pattern)
     if len(brace_variants) > 1:
         resolved_root = root.resolve()

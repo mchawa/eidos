@@ -29,6 +29,8 @@ class CliWorkspace:
 
     raw_eidos_dir: Path
     eidos_dir: Path
+    spec_root: Path
+    target_dir: Path
     repo_root: Path
     config_repo_root: Path
     config: EidosConfig
@@ -262,15 +264,20 @@ def resolve_hint_eidos_dirs(hint_files: list[str] | None) -> list[Path]:
     """Return deduplicated owning eidos/ directories resolved across one or more target file/glob hints."""
     if not hint_files:
         return []
+    from eidos.core.workspace.project import expand_brace_globs
+
     found: list[Path] = []
     seen: set[Path] = set()
     for raw_f in hint_files:
-        if not raw_f or not str(raw_f).strip():
+        clean_f = str(raw_f or "").strip()
+        if not clean_f:
             continue
-        resolved = _resolve_hint_file_eidos_dir(str(raw_f))
-        if resolved is not None and resolved not in seen:
-            seen.add(resolved)
-            found.append(resolved)
+        variants = expand_brace_globs(clean_f) if ("{" in clean_f and "}" in clean_f) else [clean_f]
+        for variant in variants:
+            resolved = _resolve_hint_file_eidos_dir(variant)
+            if resolved is not None and resolved not in seen:
+                seen.add(resolved)
+                found.append(resolved)
     return found
 
 
@@ -596,12 +603,9 @@ def resolve_cli_eidos_dir(
     explicit = explicit_sub or (global_path is not None)
     if target_path is None or (not explicit and target_path == Path("eidos")):
         if hint_files:
-            for raw_f in hint_files:
-                if not raw_f or not str(raw_f).strip():
-                    continue
-                resolved_hint = _resolve_hint_file_eidos_dir(str(raw_f))
-                if resolved_hint is not None:
-                    return resolved_hint
+            resolved_hints = resolve_hint_eidos_dirs(hint_files)
+            if resolved_hints:
+                return resolved_hints[0]
         resolved = Path("eidos")
         if resolved.is_symlink() or _has_symlink_loop(resolved) or has_eidos_markers(resolved):
             return resolved
@@ -621,9 +625,15 @@ def resolve_cli_eidos_dir(
     if target_path.is_symlink() or _has_symlink_loop(target_path):
         return target_path
     child_eidos = target_path / "eidos"
-    if (child_eidos.is_symlink() or _has_symlink_loop(child_eidos) or child_eidos.is_dir()) and not has_eidos_markers(
-        target_path
-    ):
+    child_eidos_is_spec = (
+        child_eidos.is_symlink()
+        or _has_symlink_loop(child_eidos)
+        or (
+            child_eidos.is_dir()
+            and (has_eidos_markers(child_eidos) or _safe_is_file(child_eidos / CONFIG_FILENAME))
+        )
+    )
+    if child_eidos_is_spec and not has_eidos_markers(target_path):
         return child_eidos
     if target_path.is_dir() and not has_eidos_markers(target_path):
         dot_spec = target_path / ".spec"
@@ -650,6 +660,12 @@ def resolve_cli_eidos_dir(
                 )
             ):
                 return repo_eidos_cand
+        if child_eidos.is_dir():
+            try:
+                if not any(child_eidos.iterdir()):
+                    return child_eidos
+            except OSError:
+                pass
     return target_path
 
 
@@ -846,6 +862,8 @@ def resolve_cli_workspace(
 
     config_eidos = raw_eidos
     config_root = config_repo_root
+    resolved_target_dir = display_eidos
+    resolved_spec_root = display_eidos
     if not allow_portal_ascent and symlink_error is None and _safe_exists(raw_eidos):
         from eidos.core.workspace.project import _safe_resolve_or_none, resolve_spec_and_repo_roots
 
@@ -878,6 +896,8 @@ def resolve_cli_workspace(
                         extra_json=extra_error_json,
                     )
                 _, config_root, _, _ = _resolve_cli_config_roots(config_eidos, fallback_start=fallback_start)
+            elif raw_res.is_relative_to(spec_root):
+                resolved_spec_root = spec_root
 
     if strict_config:
         cfg, cfg_path, cfg_sources = load_cli_repo_config_with_sources(
@@ -892,10 +912,12 @@ def resolve_cli_workspace(
         cfg_sources = {}
         cfg_errors = tuple(err_list)
 
-    norm_target = normalize_cli_spec_target(spec_target, display_eidos) if spec_target is not None else None
+    norm_target = normalize_cli_spec_target(spec_target, resolved_spec_root) if spec_target is not None else None
     return CliWorkspace(
         raw_eidos_dir=raw_eidos,
-        eidos_dir=display_eidos,
+        eidos_dir=resolved_spec_root,
+        spec_root=resolved_spec_root,
+        target_dir=resolved_target_dir,
         repo_root=repo_root,
         config_repo_root=config_repo_root,
         config=cfg,
