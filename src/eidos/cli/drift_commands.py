@@ -166,7 +166,9 @@ def _evaluate_project_drift(
         eval_cfg = cli_ws.config
         eval_cfg_errors = list(cli_ws.config_errors)
     else:
-        eidos_rel_prefix = resolve_eidos_rel_prefix(raw_eidos, repo_root) or "eidos"
+        eidos_rel_prefix = (
+            resolve_eidos_rel_prefix(raw_eidos if has_eidos_symlink_issue else display_eidos, repo_root) or "eidos"
+        )
         eval_cfg = _load_head_commit_config(git_root, repo_root.resolve(), eidos_rel_prefix, head)
 
     cli_strict = resolve_param_from_config("strict", strict, None)

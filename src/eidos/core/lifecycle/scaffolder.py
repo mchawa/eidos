@@ -158,8 +158,9 @@ def create_spec(
     fm: dict[str, Any]
     body: str
 
+    eidos_abs = Path(os.path.normpath(str(eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir))))
     git_stop = next(
-        (anc for anc in eidos_dir.parents if (anc / ".git").exists() and not anc.is_symlink()),
+        (anc for anc in reversed(eidos_abs.parents) if (anc / ".git").exists() and not anc.is_symlink()),
         None,
     )
     eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop, error_cls=ValueError)

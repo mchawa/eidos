@@ -158,3 +158,35 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
     )
     ready_ids = [item.get("id") for item in (res.ready_to_apply_deltas or [])]
     assert "DLT-2026-001-REL-1234" in ready_ids, res.ready_to_apply_deltas
+
+
+def test_track2_contract_spec_file_dot_slash_normalization() -> None:
+    """Verify _collect_1hop_spec_targets normalizes ./-prefixed contract specification_file paths."""
+    from eidos.vcs.structural import _collect_1hop_spec_targets, _path_in
+
+    class _FakeIdx:
+        def resolve_symbol_or_path(self, _cf: str):
+            return []
+
+        def get_k_hop_neighborhood(self, entity_id: str, **_kwargs):
+            if entity_id == "CMP-API":
+                return [
+                    {
+                        "id": "CMP-API",
+                        "type": "tech/component",
+                        "file_path": "eidos/architecture/components/api.adoc",
+                        "data": {},
+                    },
+                    {
+                        "id": "CTR-API",
+                        "type": "tech/contract",
+                        "file_path": "eidos/architecture/contracts/api.adoc",
+                        "data": {"specification_file": "./architecture/contracts/openapi.yaml"},
+                    },
+                ]
+            return []
+
+    allowed_paths, _ = _collect_1hop_spec_targets(
+        _FakeIdx(), "src/api.py", "CMP-API", "eidos/architecture/components/api.adoc"
+    )
+    assert _path_in("eidos/architecture/contracts/openapi.yaml", allowed_paths) is True

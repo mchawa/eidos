@@ -292,6 +292,18 @@ def normalize_repo_rel_path(
         p_obj = Path(raw_str) if os.name == "nt" else Path(posix_raw)
         if not p_obj.is_absolute() or _has_symlink_loop(p_obj) or root_res is None:
             return collapsed, True
+        abs_stack: list[str] = []
+        abs_brace_depth = 0
+        for part in p_obj.parts[1 if p_obj.anchor else 0 :]:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if abs_brace_depth > 0 or not abs_stack or _is_glob_magic_segment_for_dotdot(abs_stack[-1]):
+                    return collapsed, True
+                abs_stack.pop()
+            else:
+                abs_stack.append(part)
+            abs_brace_depth = max(0, abs_brace_depth + part.count("{") - part.count("}"))
         p_res = _safe_resolve_or_none(p_obj)
         if p_res is not None and (p_res == root_res or p_res.is_relative_to(root_res)):
             rel = "" if p_res == root_res else p_res.relative_to(root_res).as_posix()

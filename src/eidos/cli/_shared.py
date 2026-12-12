@@ -298,6 +298,8 @@ def normalize_cli_repo_paths(
     allow_cwd_glob_fallback: bool = False,
 ) -> list[str]:
     """Normalize CLI file paths and glob patterns relative to ``repo_root`` (POSIX style)."""
+    from eidos.core.workspace.project import _safe_resolve_or_none, expand_brace_globs, normalize_repo_rel_path
+
     if not raw_paths:
         return []
     resolved_root = repo_root.resolve()
@@ -310,17 +312,20 @@ def normalize_cli_repo_paths(
         clean_posix = clean_raw.replace("\\", "/")
         p_f = Path(clean_posix)
         if not p_f.is_absolute() and not (resolved_root / clean_posix).exists() and (cwd_resolved / p_f).exists():
-            abs_cwd_cand = (cwd_resolved / p_f).resolve()
-            if abs_cwd_cand.is_relative_to(resolved_root):
-                lex_cwd_cand = _lexical_abs_path(p_f, cwd_resolved)
-                if lex_cwd_cand.is_relative_to(resolved_root):
-                    normalized.append(lex_cwd_cand.relative_to(resolved_root).as_posix())
+            abs_cwd_cand = _safe_resolve_or_none(cwd_resolved / p_f)
+            if abs_cwd_cand is not None and abs_cwd_cand.is_relative_to(resolved_root):
+                norm_early, escaped_early = normalize_repo_rel_path(
+                    cwd_resolved / p_f,
+                    repo_root=resolved_root,
+                    reject_escaping_symlinks=True,
+                    preserve_contained_symlinks=True,
+                )
+                if not escaped_early:
+                    normalized.append(norm_early or ".")
                 else:
-                    normalized.append(abs_cwd_cand.relative_to(resolved_root).as_posix())
+                    normalized.append(clean_posix if not allow_cwd_glob_fallback else raw_f)
                 continue
         if _has_cli_glob_magic(clean_raw):
-            from eidos.core.workspace.project import _safe_resolve_or_none, expand_brace_globs, normalize_repo_rel_path
-
             if (
                 "{" in clean_posix
                 and "}" in clean_posix
@@ -328,13 +333,29 @@ def normalize_cli_repo_paths(
                 and resolved_root.is_relative_to(cwd_resolved)
             ):
                 rel_sub = resolved_root.relative_to(cwd_resolved).as_posix()
-                static_lead = _strip_glob_prefix(clean_posix).strip("/")
+                cwd_pfx = f"{cwd_resolved.as_posix().rstrip('/')}/"
+                raw_lead = _strip_glob_prefix(clean_posix)
+                if raw_lead.startswith(cwd_pfx):
+                    raw_lead = raw_lead[len(cwd_pfx) :]
+                static_lead = raw_lead.strip("/")
                 if not (static_lead == rel_sub or static_lead.startswith(f"{rel_sub}/")):
-                    _, escaped_brace = normalize_repo_rel_path(clean_posix)
+                    _, escaped_brace = normalize_repo_rel_path(
+                        clean_posix,
+                        repo_root=cwd_resolved if Path(clean_posix).is_absolute() else None,
+                    )
                     if not escaped_brace:
                         brace_variants = expand_brace_globs(clean_posix)
+
+                        def _variant_rel_to_cwd(v: str, _pfx: str = cwd_pfx) -> str:
+                            t = v.replace("\\", "/")
+                            if t.startswith(_pfx):
+                                t = t[len(_pfx) :]
+                            while t.startswith("./"):
+                                t = t[2:]
+                            return t
+
                         if len(brace_variants) > 1 and any(
-                            v.replace("\\", "/").lstrip("./").startswith(f"{rel_sub}/") for v in brace_variants
+                            _variant_rel_to_cwd(v).startswith(f"{rel_sub}/") for v in brace_variants
                         ):
                             for sub_norm in normalize_cli_repo_paths(
                                 brace_variants,
@@ -453,10 +474,10 @@ def normalize_cli_repo_paths(
                 reject_escaping_symlinks=True,
                 preserve_contained_symlinks=True,
             )
-            if not escaped_cwd_rel and norm_cwd_rel:
-                normalized.append(norm_cwd_rel)
+            if not escaped_cwd_rel:
+                normalized.append(norm_cwd_rel or ".")
             else:
-                normalized.append(abs_cand.relative_to(resolved_root).as_posix())
+                normalized.append(clean_posix if not allow_cwd_glob_fallback else raw_f)
         elif exists_in_root:
             normalized.append(root_lex.relative_to(resolved_root).as_posix())
         elif abs_cand.is_relative_to(resolved_root):
