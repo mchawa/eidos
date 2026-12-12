@@ -9,6 +9,7 @@ from typing import Any
 from eidos.core.index.ast.preprocess import (
     CodeSymbol,
     _extract_sfc_script_blocks,
+    is_comment_node,
     non_comment_named_children,
 )
 from eidos.core.index.http.expr import (
@@ -19,9 +20,10 @@ from eidos.core.index.http.expr import (
     _NEXT_APP_ROUTE_RE,
     HttpEndpointMeta,
     _collect_intra_file_url_env,
+    _collect_spring_string_consts,
     _compose_router_prefixes,
     _enclosing_parent_at_line,
-    _eval_spring_path_node,
+    _eval_spring_path_node_opt,
     _eval_url_expr,
     _eval_url_node,
     _expand_template_text,
@@ -277,16 +279,34 @@ def _extract_py_call_pos_and_kw(args_node: Any) -> tuple[list[Any], dict[str, An
     return pos_args, kw_args
 
 
+def _has_preceding_dot_token(node: Any) -> bool:
+    """Return True if the immediately preceding non-comment AST sibling at the node's start boundary is a '.' token."""
+    cur = node
+    start_idx = node.range().start.index
+    while cur is not None:
+        sib = cur.prev()
+        while sib is not None and is_comment_node(sib):
+            sib = sib.prev()
+        if sib is not None:
+            return sib.text().strip() == "."
+        parent = cur.parent()
+        if parent is None or parent.range().start.index != start_idx:
+            break
+        cur = parent
+    return False
+
+
 def _extract_spring_mapping_path_from_node(
     args_node: Any | None,
     consts: dict[str, str],
     *,
     is_kotlin: bool,
-) -> str:
+) -> str | None:
     """Extract the first route path string from a Java/Kotlin ``@*Mapping`` annotation argument AST node."""
     if args_node is None:
         return ""
 
+    saw_path_expr = False
     if is_kotlin:
         for arg in args_node.children():
             if arg.kind() != "value_argument":
@@ -297,28 +317,32 @@ def _extract_spring_mapping_path_from_node(
                 kname = named[0].text().strip()
                 if kname not in ("value", "path"):
                     continue
-                val = _eval_spring_path_node(named[-1], consts)
-                if val:
+                saw_path_expr = True
+                val = _eval_spring_path_node_opt(named[-1], consts)
+                if val is not None:
                     return val
             elif named:
-                val = _eval_spring_path_node(named[-1], consts)
-                if val:
+                saw_path_expr = True
+                val = _eval_spring_path_node_opt(named[-1], consts)
+                if val is not None:
                     return val
-        return ""
+        return None if saw_path_expr else ""
 
     for child in non_comment_named_children(args_node):
         if child.kind() == "element_value_pair":
             k_n = child.field("key")
             v_n = child.field("value")
             if k_n is not None and v_n is not None and k_n.text().strip() in ("value", "path"):
-                val = _eval_spring_path_node(v_n, consts)
-                if val:
+                saw_path_expr = True
+                val = _eval_spring_path_node_opt(v_n, consts)
+                if val is not None:
                     return val
         else:
-            val = _eval_spring_path_node(child, consts)
-            if val:
+            saw_path_expr = True
+            val = _eval_spring_path_node_opt(child, consts)
+            if val is not None:
                 return val
-    return ""
+    return None if saw_path_expr else ""
 
 
 def _emit_python_http_endpoints(sg_root: Any, consts: dict[str, str], emit_node: Any) -> None:
@@ -358,7 +382,7 @@ def _emit_python_http_endpoints(sg_root: Any, consts: dict[str, str], emit_node:
             parent_name = re.sub(r"\s+", "", obj_n.text())
             child_name = re.sub(r"\s+", "", r_node.text())
             inc_lit = _eval_url_node(pref_n, consts, {}) if pref_n is not None else ""
-            if child_name in base_prefixes or inc_lit:
+            if parent_name in base_prefixes or child_name in base_prefixes or inc_lit:
                 include_edges.append((parent_name, child_name, inc_lit or ""))
     router_prefixes = _compose_router_prefixes(base_prefixes, include_edges)
 
@@ -499,24 +523,51 @@ def _emit_ts_js_http_endpoints(
                     sub_path = _resolve_nest_node(dargs[0]) if dargs else ""
                     emit_node(dname, _join_http_paths(ctrl_prefix, sub_path), sub_path or "/", dec)
 
+    def _extract_hono_base_chain(expr_node: Any) -> tuple[str | None, str]:
+        cur = _unwrap_ts_expr_node(expr_node)
+        prefixes: list[str] = []
+        while cur is not None and cur.kind() == "call_expression":
+            c_fn, c_args = cur.field("function"), cur.field("arguments")
+            if c_fn is None or c_fn.kind() != "member_expression" or c_args is None:
+                break
+            c_prop = c_fn.field("property")
+            c_pname = c_prop.text().strip() if c_prop is not None else ""
+            if c_pname == "basePath":
+                c_arg_nodes = non_comment_named_children(c_args)
+                if c_arg_nodes and (c_lit := _unquote_str_token(c_arg_nodes[0].text())[0]):
+                    prefixes.append(c_lit)
+                cur = _unwrap_ts_expr_node(c_fn.field("object"))
+                continue
+            if c_pname in ("route", "use"):
+                cur = _unwrap_ts_expr_node(c_fn.field("object"))
+                continue
+            break
+        accum = ""
+        for pref_seg in reversed(prefixes):
+            accum = _join_http_paths(accum, pref_seg) if accum else pref_seg
+        if cur is not None and cur.kind() == "identifier":
+            return cur.text().strip(), accum
+        if cur is not None and "Hono" in cur.text():
+            return "__new_hono__", accum
+        return None, accum
+
     base_mounts: dict[str, str] = {}
+    mount_edges: list[tuple[str, str, str]] = []
     for decl in sg_root.find_all(kind="variable_declarator"):
         n_node, v_node = decl.field("name"), decl.field("value")
         if n_node is None or v_node is None or n_node.kind() != "identifier" or v_node.kind() != "call_expression":
             continue
-        fn, args_n = v_node.field("function"), v_node.field("arguments")
-        if fn is None or fn.kind() != "member_expression" or args_n is None:
+        root_var, accum_pref = _extract_hono_base_chain(v_node)
+        if not accum_pref:
             continue
-        prop = fn.field("property")
-        if prop is None or prop.text().strip() != "basePath" or "Hono" not in fn.field("object").text():
-            continue
-        arg_nodes = non_comment_named_children(args_n)
-        if arg_nodes and (lit := _unquote_str_token(arg_nodes[0].text())[0]):
-            base_mounts[n_node.text().strip()] = lit
+        var_name = n_node.text().strip()
+        if root_var == "__new_hono__":
+            base_mounts[var_name] = accum_pref
+        elif root_var:
+            mount_edges.append((root_var, var_name, accum_pref))
 
     all_calls = sg_root.find_all(kind="call_expression")
     # Pass 1: collect all app.use("/prefix", router) / app.route("/prefix", router) mounts before emitting routes.
-    mount_edges: list[tuple[str, str, str]] = []
     for call in all_calls:
         fn, args_n = call.field("function"), call.field("arguments")
         if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
@@ -528,8 +579,16 @@ def _emit_ts_js_http_endpoints(
         if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
             lit, _ = _unquote_str_token(arg_nodes[0].text())
             if lit:
-                parent_obj = re.sub(r"\s+", "", fn.field("object").text()) if fn.field("object") is not None else ""
-                mount_edges.append((parent_obj, arg_nodes[1].text().strip(), lit))
+                obj_node = fn.field("object")
+                root_var, accum_pref = _extract_hono_base_chain(obj_node)
+                edge_lit = _join_http_paths(accum_pref, lit) if accum_pref else lit
+                if root_var == "__new_hono__":
+                    mount_edges.append(("", arg_nodes[1].text().strip(), edge_lit))
+                elif root_var:
+                    mount_edges.append((root_var, arg_nodes[1].text().strip(), edge_lit))
+                else:
+                    parent_obj = re.sub(r"\s+", "", obj_node.text()) if obj_node is not None else ""
+                    mount_edges.append((parent_obj, arg_nodes[1].text().strip(), edge_lit))
     router_mounts = _compose_router_prefixes(base_mounts, mount_edges)
 
     # Pass 2: emit HTTP route handler endpoints using the complete mount map.
@@ -545,8 +604,7 @@ def _emit_ts_js_http_endpoints(
             continue
         if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
             continue
-        call_start = call.range().start.index
-        if call_start > 0 and content[:call_start].rstrip().endswith("."):
+        if _has_preceding_dot_token(call):
             continue
         type_args = call.field("type_arguments")
         if type_args is not None and type_args.find(kind="ERROR") is not None:
@@ -691,6 +749,7 @@ def _emit_rust_or_jvm_http_endpoints(
         return
 
     is_kotlin = suffix in (".kt", ".kts")
+    spring_consts = _collect_spring_string_consts(sg_root, consts, is_kotlin=is_kotlin)
     cls_kinds = (
         ("class_declaration",) if is_kotlin else ("class_declaration", "record_declaration", "interface_declaration")
     )
@@ -708,7 +767,9 @@ def _emit_rust_or_jvm_http_endpoints(
             for ann in _jvm_direct_annotations(cls_node):
                 short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
                 if short == "RequestMapping" and args_n is not None:
-                    cls_prefixes[cname] = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                    cls_p = _extract_spring_mapping_path_from_node(args_n, spring_consts, is_kotlin=is_kotlin)
+                    if cls_p is not None:
+                        cls_prefixes[cname] = cls_p
 
     for mnode in sg_root.find_all(kind=meth_kind):
         parent_cls = _enclosing_parent_at_line(struct_syms, mnode.range().start.line + 1)
@@ -716,7 +777,9 @@ def _emit_rust_or_jvm_http_endpoints(
             short, args_n = _jvm_annotation_name_and_args_node(ann, is_kotlin=is_kotlin)
             m_sp = _SPRING_MAPPING_VERB_RE.match(short)
             if m_sp is not None:
-                sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                sub_p = _extract_spring_mapping_path_from_node(args_n, spring_consts, is_kotlin=is_kotlin)
+                if sub_p is None:
+                    continue
                 emit_node(
                     m_sp.group(1), _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p), sub_p or "/", ann
                 )
@@ -724,7 +787,9 @@ def _emit_rust_or_jvm_http_endpoints(
                 methods = list(dict.fromkeys(_SPRING_REQ_METHOD_RE.findall(args_n.text())))
                 if not methods:
                     continue
-                sub_p = _extract_spring_mapping_path_from_node(args_n, consts, is_kotlin=is_kotlin)
+                sub_p = _extract_spring_mapping_path_from_node(args_n, spring_consts, is_kotlin=is_kotlin)
+                if sub_p is None:
+                    continue
                 full_p = _join_http_paths(cls_prefixes.get(parent_cls or "", ""), sub_p)
                 for meth in methods:
                     emit_node(meth, full_p, sub_p or "/", ann)
@@ -1023,8 +1088,7 @@ def _extract_polyglot_http_requests(
                 continue
             if fn.find(kind="ERROR") is not None or args_n.find(kind="ERROR") is not None:
                 continue
-            call_start = call.range().start.index
-            if call_start > 0 and block_text[:call_start].rstrip().endswith("."):
+            if _has_preceding_dot_token(call):
                 continue
             type_args = call.field("type_arguments")
             if type_args is not None and type_args.find(kind="ERROR") is not None:

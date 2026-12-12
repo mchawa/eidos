@@ -7,9 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
-from eidos.core.index.ast.preprocess import _parse_python_ast
+from eidos.core.index.ast.preprocess import _parse_python_ast, parse_sg_root
 from eidos.core.spec.contracts.schema import (
     check_forward_and_reverse_symbols,
     collect_protocol_source_files,
@@ -51,11 +49,11 @@ def _sg_lang_for_js_ts(suffix: str) -> str:
 
 
 def _sg_parse_rpc_root(raw_text: str, lang: str) -> Any | None:
-    """Safely parse ``raw_text`` with ``SgRoot`` after verifying ``lang`` against the supported allowlist."""
+    """Safely parse ``raw_text`` via ``parse_sg_root`` after verifying ``lang`` against the supported allowlist."""
     if not raw_text or lang not in _SUPPORTED_RPC_SG_LANGS:
         return None
     try:
-        return SgRoot(raw_text, lang).root()
+        return parse_sg_root(raw_text, lang).root()
     except (RuntimeError, ValueError):
         return None
 

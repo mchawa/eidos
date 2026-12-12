@@ -862,6 +862,15 @@ def _strip_css_and_preproc_comments(content: str, *, allow_line_comments: bool =
                         url_q = None
                     i += 1
                     continue
+                if uch == "\\" and i + 1 < n:
+                    out.append(content[i : i + 2])
+                    i += 2
+                    continue
+                if uch == "/" and i + 1 < n and content[i + 1] == "*":
+                    end_c = content.find("*/", i + 2)
+                    i = (end_c + 2) if end_c != -1 else n
+                    out.append(" ")
+                    continue
                 if uch in ('"', "'"):
                     url_q = uch
                     out.append(uch)

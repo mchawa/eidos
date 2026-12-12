@@ -261,7 +261,7 @@ def _blank_disabled_preproc_blocks(content: str) -> str:
 
 
 def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
-    """Replace empty C# 3-quote raw strings (``\"\"\"\"\"\"``) with same-length ``\"\"    `` so tree-sitter-c-sharp does not treat them as unclosed 6-quote openers."""
+    """Replace empty C# 3-quote raw strings (``\"\"\"\"\"\"``) with same-length ``\"\"    `` without touching real 6-quote raw literals."""
     if '""""""' not in raw_text:
         return raw_text
     out: list[str] = []
@@ -269,42 +269,40 @@ def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
     n = len(raw_text)
     while i < n:
         if raw_text[i] == '"' and raw_text.startswith('""""""', i) and (i == 0 or raw_text[i - 1] != '"'):
-            q_end = i
-            while q_end < n and raw_text[q_end] == '"':
-                q_end += 1
-            if q_end - i == 6:
-                nl = raw_text.find("\n", q_end)
-                line_end = n if nl == -1 else nl
-                rest_line = raw_text[q_end:line_end]
-                is_multiline_open = nl != -1 and not rest_line.strip()
-                if is_multiline_open:
-                    search = q_end
-                    matched_close = -1
-                    while search < n:
-                        cand = raw_text.find('""""""', search)
-                        if cand == -1:
-                            break
-                        c_end = cand + 6
-                        while c_end < n and raw_text[c_end] == '"':
-                            c_end += 1
-                        if c_end - cand == 6:
-                            matched_close = c_end
-                            break
-                        search = c_end
-                    if matched_close != -1:
+            run_end = i + 6
+            while run_end < n and raw_text[run_end] == '"':
+                run_end += 1
+            if run_end - i == 6:
+                search = run_end
+                matched_cand = -1
+                matched_close = -1
+                while search < n:
+                    cand = raw_text.find('""""""', search)
+                    if cand == -1:
+                        break
+                    c_end = cand + 6
+                    while c_end < n and raw_text[c_end] == '"':
+                        c_end += 1
+                    if c_end - cand == 6:
+                        matched_cand = cand
+                        matched_close = c_end
+                        break
+                    search = c_end
+                if matched_close != -1:
+                    between = raw_text[run_end:matched_cand]
+                    between_stripped = between.lstrip()
+                    is_expr_continuation = between_stripped.startswith(
+                        (";", ",", ")", "]", "}", "+", "?", "=", "!", ".", ":", "&", "|")
+                    )
+                    is_valid_multiline = ("\n" not in between) or (
+                        between.split("\n", 1)[0].strip() == "" and between.rsplit("\n", 1)[-1].strip() == ""
+                    )
+                    if not is_expr_continuation and is_valid_multiline:
                         out.append(raw_text[i:matched_close])
                         i = matched_close
                         continue
-                    out.append(raw_text[i:q_end])
-                    i = q_end
-                    continue
-                close_pos = raw_text.find('""""""', q_end, line_end)
-                if close_pos == -1 or rest_line.lstrip()[:1] in ";,)]}+" or rest_line.count('""""""') % 2 == 0:
-                    out.append('""    ')
-                    i = q_end
-                    continue
-                out.append(raw_text[i : close_pos + 6])
-                i = close_pos + 6
+                out.append('""    ')
+                i = run_end
                 continue
         out.append(raw_text[i])
         i += 1
@@ -328,8 +326,50 @@ def non_comment_named_children(node: Any) -> list[Any]:
     return [c for c in node.children() if c.is_named() and not is_comment_node(c)]
 
 
+def _split_cfg_top_level_args(expr: str) -> list[str]:
+    """Split top-level comma-separated Rust ``cfg(...)`` arguments respecting nested parentheses."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(expr):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            part = expr[start:idx].strip()
+            if part:
+                parts.append(part)
+            start = idx + 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _rust_cfg_expr_requires_test(expr: str) -> bool:
+    """Return True iff a Rust ``cfg(...)`` predicate can only hold when ``test`` is enabled."""
+    s = expr.strip()
+    if not s:
+        return False
+    if s == "test":
+        return True
+    m_op = re.match(r"^(all|any|not)\s*\(([\s\S]*)\)$", s)
+    if m_op is None:
+        return False
+    op_name, inner = m_op.group(1), m_op.group(2)
+    if op_name == "not":
+        return False
+    args = _split_cfg_top_level_args(inner)
+    if not args:
+        return False
+    if op_name == "all":
+        return any(_rust_cfg_expr_requires_test(arg) for arg in args)
+    return all(_rust_cfg_expr_requires_test(arg) for arg in args)
+
+
 def is_rust_cfg_test_attr(attr_text: str) -> bool:
-    """Return True if a Rust attribute enables ``cfg(test)`` (handling nested ``all(any(...), test)`` and excluding ``not(...)``)."""
+    """Return True if a Rust attribute requires ``cfg(test)`` (handling nested ``all``/``any``/``not`` boolean predicates)."""
     if "cfg" not in attr_text or "test" not in attr_text:
         return False
     scrubbed = re.sub(
@@ -347,27 +387,10 @@ def is_rust_cfg_test_attr(attr_text: str) -> bool:
             elif scrubbed[end_cfg] == ")":
                 cfg_depth -= 1
             end_cfg += 1
-        no_str = scrubbed[m_cfg.end() : max(m_cfg.end(), end_cfg - 1)]
-        out_chars: list[str] = []
-        idx_c = 0
-        n_c = len(no_str)
-        while idx_c < n_c:
-            if (idx_c == 0 or (not no_str[idx_c - 1].isalnum() and no_str[idx_c - 1] != "_")) and (
-                m_not := re.match(r"not\s*\(", no_str[idx_c:])
-            ):
-                depth = 1
-                j = idx_c + m_not.end()
-                while j < n_c and depth > 0:
-                    if no_str[j] == "(":
-                        depth += 1
-                    elif no_str[j] == ")":
-                        depth -= 1
-                    j += 1
-                idx_c = j
-                continue
-            out_chars.append(no_str[idx_c])
-            idx_c += 1
-        if re.search(r"\btest\b", "".join(out_chars)):
+        if cfg_depth != 0:
+            continue
+        inner = scrubbed[m_cfg.end() : max(m_cfg.end(), end_cfg - 1)]
+        if _rust_cfg_expr_requires_test(inner):
             return True
     return False
 

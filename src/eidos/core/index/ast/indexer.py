@@ -173,7 +173,7 @@ class AstGrepIndexer(BaseAstIndexer):
         node_header_sig: Any,
         py_dunder_all: set[str] | None,
         ts_exports: set[str] | None,
-    ) -> tuple[dict[str, Any], list[tuple[str, int, int]], dict[str, bool], set[str]]:
+    ) -> tuple[dict[str, Any], list[tuple[str, int, int]], dict[str, bool], set[str], dict[tuple[int, int], bool]]:
         """Extract top-level classes, structs, enums, interfaces, and C# positional record parameters."""
         ts_class_kinds = [
             "class_declaration",
@@ -378,7 +378,8 @@ class AstGrepIndexer(BaseAstIndexer):
             class_is_public = {}
             for _, t_sym in type_entries:
                 class_is_public[t_sym.name] = bool(class_is_public.get(t_sym.name, False) or t_sym.is_public)
-        return class_nodes, class_ranges, class_is_public, interface_or_trait_names
+        class_span_is_public = {span: bool(t_sym.is_public) for span, t_sym in type_by_span.items()}
+        return class_nodes, class_ranges, class_is_public, interface_or_trait_names, class_span_is_public
 
     def _extract_sg_callable_symbols(
         self,
@@ -395,6 +396,7 @@ class AstGrepIndexer(BaseAstIndexer):
         class_ranges: list[tuple[str, int, int]],
         class_is_public: dict[str, bool],
         interface_or_trait_names: set[str],
+        class_span_is_public: dict[tuple[int, int], bool] | None = None,
     ) -> None:
         """Extract top-level functions, methods, and C# members across all supported Tree-sitter languages."""
         ts_fn_kinds = [
@@ -456,6 +458,7 @@ class AstGrepIndexer(BaseAstIndexer):
                 dec_start, dec_list = self._extract_decorator_info(m, lang)
 
                 parent_cls = None
+                parent_span: tuple[int, int] | None = None
                 best_span: int | None = None
                 m_start_idx = rng.start.index
                 m_end_idx = rng.end.index
@@ -465,6 +468,7 @@ class AstGrepIndexer(BaseAstIndexer):
                         if best_span is None or span <= best_span:
                             best_span = span
                             parent_cls = cname
+                            parent_span = (c_start_idx, c_end_idx)
                 rust_is_trait_impl = False
                 if parent_cls is None and fk == "method_declaration":
                     recv = m.field("receiver")
@@ -631,12 +635,20 @@ class AstGrepIndexer(BaseAstIndexer):
                     sym.is_public = False
                     sym.is_boundary_export = False
                 else:
+                    eff_class_is_public = (
+                        {**class_is_public, parent_cls: class_span_is_public[parent_span]}
+                        if parent_cls
+                        and parent_span is not None
+                        and class_span_is_public
+                        and parent_span in class_span_is_public
+                        else class_is_public
+                    )
                     sym.is_public = _evaluate_symbol_visibility(
                         sym,
                         ast_node=m,
                         py_dunder_all=py_dunder_all,
                         ts_exports=ts_exports,
-                        class_is_public=class_is_public,
+                        class_is_public=eff_class_is_public,
                         cpp_member_is_private=cpp_member_is_private,
                         parent_is_interface_or_trait=bool(parent_cls and parent_cls in interface_or_trait_names),
                         rust_is_trait_impl=rust_is_trait_impl,
@@ -919,15 +931,17 @@ class AstGrepIndexer(BaseAstIndexer):
                 body_node_override=body_node_override,
             )
 
-        class_nodes, class_ranges, class_is_public, interface_or_trait_names = self._extract_sg_type_symbols(
-            node=node,
-            rel_path=rel_path,
-            lang=lang,
-            line_offset=line_offset,
-            symbols=symbols,
-            node_header_sig=_node_header_sig,
-            py_dunder_all=py_dunder_all,
-            ts_exports=ts_exports,
+        class_nodes, class_ranges, class_is_public, interface_or_trait_names, class_span_is_public = (
+            self._extract_sg_type_symbols(
+                node=node,
+                rel_path=rel_path,
+                lang=lang,
+                line_offset=line_offset,
+                symbols=symbols,
+                node_header_sig=_node_header_sig,
+                py_dunder_all=py_dunder_all,
+                ts_exports=ts_exports,
+            )
         )
         self._extract_sg_callable_symbols(
             node=node,
@@ -942,6 +956,7 @@ class AstGrepIndexer(BaseAstIndexer):
             class_ranges=class_ranges,
             class_is_public=class_is_public,
             interface_or_trait_names=interface_or_trait_names,
+            class_span_is_public=class_span_is_public,
         )
         if lang in ("typescript", "tsx", "javascript", "jsx"):
             self._extract_sg_js_ts_module_symbols(

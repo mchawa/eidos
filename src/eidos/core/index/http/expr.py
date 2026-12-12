@@ -12,6 +12,7 @@ from eidos.core.index.ast.lexers import (
 from eidos.core.index.ast.preprocess import (
     CodeSymbol,
     blank_comments_outside_strings,
+    is_comment_node,
     non_comment_named_children,
     parse_sg_root,
 )
@@ -452,14 +453,16 @@ def _expand_template_text(text: str, consts: dict[str, str]) -> str:
 def _flatten_ast_plus_operands(node: Any) -> list[Any] | None:
     """If ``node`` is a binary ``+`` expression, return its left-to-right operand AST nodes, else ``None``."""
     cur = _unwrap_ts_expr_node(node)
-    if cur is None or cur.kind() not in ("binary_expression", "binary_operator"):
+    if cur is None or cur.kind() not in ("binary_expression", "binary_operator", "additive_expression"):
         return None
     op = cur.field("operator")
-    if op is None or op.text().strip() != "+":
-        return None
     left = cur.field("left")
     right = cur.field("right")
-    if left is None or right is None:
+    if op is None or left is None or right is None:
+        kids = [c for c in cur.children() if not is_comment_node(c)]
+        if len(kids) == 3 and kids[1].text().strip() == "+" and kids[0].is_named() and kids[2].is_named():
+            left, op, right = kids[0], kids[1], kids[2]
+    if op is None or op.text().strip() != "+" or left is None or right is None:
         return None
     l_parts = _flatten_ast_plus_operands(left)
     r_parts = _flatten_ast_plus_operands(right)
@@ -966,8 +969,8 @@ def _enclosing_parent_at_line(symbols: list[CodeSymbol], line_no: int) -> str | 
     return best.name if best is not None else None
 
 
-def _eval_spring_path_node(v_node: Any, consts: dict[str, str]) -> str:
-    """Resolve a Java/Kotlin Spring ``@*Mapping`` path AST node (literals, arrays, intra-file consts, and ``+`` concat)."""
+def _eval_spring_path_node_opt(v_node: Any, consts: dict[str, str]) -> str | None:
+    """Resolve a Java/Kotlin Spring ``@*Mapping`` path AST node, returning ``None`` when any operand is unresolved."""
     cur = v_node
     while cur is not None and cur.kind() in (
         "parenthesized_expression",
@@ -976,23 +979,23 @@ def _eval_spring_path_node(v_node: Any, consts: dict[str, str]) -> str:
     ):
         named = non_comment_named_children(cur)
         if not named:
-            return ""
+            return None
         cur = named[0]
     if cur is None:
-        return ""
+        return None
     k = cur.kind()
     if k == "string_literal":
         lit, is_t = _unquote_str_token(cur.text())
         if lit is not None:
             return _expand_template_text(lit, consts) if is_t else lit
-        return ""
+        return None
     if k in ("binary_expression", "additive_expression"):
         plus_parts = _flatten_ast_plus_operands(cur)
         if plus_parts:
-            resolved_parts = [_eval_spring_path_node(p, consts) for p in plus_parts]
-            if any(resolved_parts):
-                return "".join(resolved_parts)
-        return ""
+            resolved_parts = [_eval_spring_path_node_opt(p, consts) for p in plus_parts]
+            if all(part is not None for part in resolved_parts):
+                return "".join(part for part in resolved_parts if part is not None)
+        return None
     if k in ("identifier", "simple_identifier", "field_access", "navigation_expression"):
         raw = cur.text().strip()
         if raw in consts:
@@ -1000,7 +1003,49 @@ def _eval_spring_path_node(v_node: Any, consts: dict[str, str]) -> str:
         leaf = raw.rsplit(".", 1)[-1].strip()
         if leaf in consts:
             return consts[leaf]
-    return ""
+    return None
+
+
+def _eval_spring_path_node(v_node: Any, consts: dict[str, str]) -> str:
+    """Resolve a Java/Kotlin Spring ``@*Mapping`` path AST node (literals, arrays, intra-file consts, and ``+`` concat)."""
+    return _eval_spring_path_node_opt(v_node, consts) or ""
+
+
+def _collect_spring_string_consts(sg_root: Any, base_consts: dict[str, str], *, is_kotlin: bool) -> dict[str, str]:
+    """Collect Java/Kotlin intra-file string constants (including relative segments and ``+`` concatenations) for Spring routes."""
+    consts = dict(base_consts)
+    decls: list[tuple[str, Any]] = []
+    if is_kotlin:
+        for prop in sg_root.find_all(kind="property_declaration"):
+            vd = prop.find(kind="variable_declaration")
+            if vd is None:
+                continue
+            ident = vd.find(kind="simple_identifier")
+            val_node = next(
+                (c for c in prop.children() if c.kind() in ("string_literal", "additive_expression")),
+                None,
+            )
+            if ident is not None and val_node is not None:
+                decls.append((ident.text().strip(), val_node))
+    else:
+        for decl in sg_root.find_all(kind="variable_declarator"):
+            named = non_comment_named_children(decl)
+            name_node = decl.field("name") or (named[0] if named and named[0].kind() == "identifier" else None)
+            val_node = decl.field("value") or (named[-1] if len(named) >= 2 else None)
+            if name_node is not None and val_node is not None and name_node.range() != val_node.range():
+                decls.append((name_node.text().strip(), val_node))
+    for _ in range(3):
+        changed = False
+        for name, val_node in decls:
+            if name in consts:
+                continue
+            resolved = _eval_spring_path_node_opt(val_node, consts)
+            if resolved is not None:
+                consts[name] = resolved
+                changed = True
+        if not changed:
+            break
+    return consts
 
 
 def _compose_router_prefixes(

@@ -8,8 +8,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
+from eidos.core.index.ast.preprocess import parse_sg_root
 from eidos.core.spec.contracts.schema import (
     _match_rust_raw_string_end,
     _match_triple_or_raw_quote_end,
@@ -304,36 +303,12 @@ def _strip_brace_blocks(
     return "".join(out)
 
 
-def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
-    """Replace empty C# 3-quote raw strings (``\"\"\"\"\"\"``) with same-length ``\"\"    `` so tree-sitter-c-sharp does not treat them as unclosed 6-quote openers."""
-    if '""""""' not in raw_text:
-        return raw_text
-    out: list[str] = []
-    i = 0
-    n = len(raw_text)
-    while i < n:
-        if raw_text[i] == '"' and raw_text.startswith('""""""', i) and (i == 0 or raw_text[i - 1] != '"'):
-            end = _match_triple_or_raw_quote_end(raw_text, i, is_raw_triple=True, allow_multi_quote_raw=True)
-            if end == i + 6:
-                out.append('""    ')
-                i = end
-                continue
-            if end > i + 6:
-                out.append(raw_text[i:end])
-                i = end
-                continue
-        out.append(raw_text[i])
-        i += 1
-    return "".join(out)
-
-
 def _sg_parse_root(raw_text: str, lang: str):
-    """Parse ``raw_text`` directly with ``ast_grep_py.SgRoot`` after verifying ``lang`` against the supported allowlist."""
+    """Parse ``raw_text`` via ``parse_sg_root`` after verifying ``lang`` against the supported allowlist."""
     if not raw_text or lang not in _SUPPORTED_SG_LANGS:
         return None
-    parse_text = _normalize_cs_empty_raw_strings(raw_text) if lang == "csharp" else raw_text
     try:
-        return SgRoot(parse_text, lang).root()
+        return parse_sg_root(raw_text, lang).root()
     except (RuntimeError, ValueError):
         return None
 
