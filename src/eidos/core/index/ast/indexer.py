@@ -7,8 +7,6 @@ import re
 from pathlib import Path
 from typing import Any, ClassVar
 
-from ast_grep_py import SgRoot
-
 from eidos.core.index.ast.constants import (
     _compact_variable_signature,
     extract_polyglot_constants_and_types,
@@ -27,6 +25,8 @@ from eidos.core.index.ast.preprocess import (
     _extract_sg_node_name,
     _is_nested_callable_node,
     _strip_nested_angle_brackets,
+    _strip_nested_square_brackets,
+    parse_sg_root,
 )
 from eidos.core.index.ast.preprocess import (
     INV_OR_POL_TOKEN_RE as INV_OR_POL_TOKEN_RE,
@@ -210,6 +210,9 @@ class AstGrepIndexer(BaseAstIndexer):
         class_ranges: list[tuple[str, int, int]] = []
         class_is_public: dict[str, bool] = {}
         interface_or_trait_names: set[str] = set()
+        type_entries: list[tuple[Any, CodeSymbol]] = []
+        type_by_span: dict[tuple[int, int], CodeSymbol] = {}
+        record_param_syms: dict[int, list[CodeSymbol]] = {}
         for ck in class_kinds:
             for m in node.find_all(kind=ck):
                 if lang in ("c", "cpp") and not any(
@@ -292,7 +295,8 @@ class AstGrepIndexer(BaseAstIndexer):
                             sig = f"declare {sig}"
                         parent = parent.parent()
                     if parent is not None and parent.kind() == "export_statement" and not sig.startswith("export "):
-                        sig = f"export {sig}"
+                        is_default = any(ch.kind() == "default" for ch in parent.children())
+                        sig = f"export default {sig}" if is_default else f"export {sig}"
                 if dec_list:
                     missing_decos = [d for d in dec_list if not sig.startswith(d) and d not in sig]
                     if missing_decos:
@@ -321,8 +325,10 @@ class AstGrepIndexer(BaseAstIndexer):
                     sym.is_boundary_export = _evaluate_boundary_export(sym, py_dunder_all=py_dunder_all)
                 class_is_public[cname] = bool(class_is_public.get(cname, False) or sym.is_public)
                 symbols.append(sym)
+                type_entries.append((m, sym))
+                type_by_span[(rng.start.index, rng.end.index)] = sym
                 class_nodes.setdefault(cname, m)
-                class_ranges.append((cname, m.range().start.line, m.range().end.line))
+                class_ranges.append((cname, rng.start.index, rng.end.index))
                 if lang == "csharp" and ck == "record_declaration":
                     plist = m.field("parameters") or next(
                         (ch for ch in m.children() if ch.kind() == "parameter_list"),
@@ -338,19 +344,40 @@ class AstGrepIndexer(BaseAstIndexer):
                             prng = param.range()
                             ptxt = re.sub(r"\s+", " ", param.text().strip())
                             psig = f"{'public' if sym.is_public else 'internal'} {ptxt}"
-                            symbols.append(
-                                CodeSymbol(
-                                    name=pname,
-                                    kind="method",
-                                    file_path=rel_path,
-                                    line_start=prng.start.line + 1 + line_offset,
-                                    line_end=prng.end.line + 1 + line_offset,
-                                    parent_symbol=cname,
-                                    signature=psig,
-                                    is_public=bool(sym.is_public),
-                                    is_boundary_export=bool(sym.is_public),
-                                )
+                            psym = CodeSymbol(
+                                name=pname,
+                                kind="method",
+                                file_path=rel_path,
+                                line_start=prng.start.line + 1 + line_offset,
+                                line_end=prng.end.line + 1 + line_offset,
+                                parent_symbol=cname,
+                                signature=psig,
+                                is_public=bool(sym.is_public),
+                                is_boundary_export=bool(sym.is_public),
                             )
+                            symbols.append(psym)
+                            record_param_syms.setdefault(id(sym), []).append(psym)
+        if lang in ("csharp", "java", "kotlin", "swift") and len(type_entries) > 1:
+            ck_set = set(class_kinds)
+            for t_node, t_sym in type_entries:
+                if not t_sym.is_public:
+                    continue
+                anc = t_node.parent()
+                while anc is not None:
+                    if anc.kind() in ck_set:
+                        arng = anc.range()
+                        anc_sym = type_by_span.get((arng.start.index, arng.end.index))
+                        if anc_sym is not None and not anc_sym.is_public:
+                            t_sym.is_public = False
+                            t_sym.is_boundary_export = False
+                            for rsym in record_param_syms.get(id(t_sym), ()):
+                                rsym.is_public = False
+                                rsym.is_boundary_export = False
+                            break
+                    anc = anc.parent()
+            class_is_public = {}
+            for _, t_sym in type_entries:
+                class_is_public[t_sym.name] = bool(class_is_public.get(t_sym.name, False) or t_sym.is_public)
         return class_nodes, class_ranges, class_is_public, interface_or_trait_names
 
     def _extract_sg_callable_symbols(
@@ -430,11 +457,11 @@ class AstGrepIndexer(BaseAstIndexer):
 
                 parent_cls = None
                 best_span: int | None = None
-                m_start_ln = rng.start.line
-                m_end_ln = rng.end.line
-                for cname, c_start_ln, c_end_ln in class_ranges:
-                    if c_start_ln <= m_start_ln and c_end_ln >= m_end_ln:
-                        span = c_end_ln - c_start_ln
+                m_start_idx = rng.start.index
+                m_end_idx = rng.end.index
+                for cname, c_start_idx, c_end_idx in class_ranges:
+                    if c_start_idx <= m_start_idx and c_end_idx >= m_end_idx:
+                        span = c_end_idx - c_start_idx
                         if best_span is None or span <= best_span:
                             best_span = span
                             parent_cls = cname
@@ -442,7 +469,7 @@ class AstGrepIndexer(BaseAstIndexer):
                 if parent_cls is None and fk == "method_declaration":
                     recv = m.field("receiver")
                     if recv is not None:
-                        recv_clean = re.sub(r"\[[^\]]*\]", "", recv.text())
+                        recv_clean = _strip_nested_square_brackets(recv.text())
                         recv_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", recv_clean)
                         for rtok in reversed(recv_tokens):
                             if rtok in class_nodes:
@@ -576,7 +603,8 @@ class AstGrepIndexer(BaseAstIndexer):
                             sig = f"declare {sig}"
                         parent = parent.parent()
                     if parent is not None and parent.kind() == "export_statement" and not sig.startswith("export "):
-                        sig = f"export {sig}"
+                        is_default = any(ch.kind() == "default" for ch in parent.children())
+                        sig = f"export default {sig}" if is_default else f"export {sig}"
                 if dec_list:
                     missing_decos = [d for d in dec_list if not sig.startswith(d) and d not in sig]
                     if missing_decos:
@@ -866,7 +894,7 @@ class AstGrepIndexer(BaseAstIndexer):
     ) -> list[CodeSymbol]:
         parse_content = _blank_cpp_export_macros(content) if lang in ("c", "cpp") else content
         try:
-            root = SgRoot(parse_content, lang)
+            root = parse_sg_root(parse_content, lang)
             node = root.root()
         except (RuntimeError, ValueError):
             return []

@@ -70,7 +70,7 @@ def test_inv_ast_preprocess_decomposed_facade() -> None:
     ):
         src = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert len(src.splitlines()) < 1200, f"{rel} exceeds 1,200 LOC"
-        assert "SgRoot" in src or "_sg_parse_root_safe" in src
+        assert "SgRoot" in src or "_sg_parse_root_safe" in src or "parse_sg_root" in src
 
     lex_src = (REPO_ROOT / "src/eidos/core/index/ast/lexers.py").read_text(encoding="utf-8")
     sig_src = (REPO_ROOT / "src/eidos/core/index/ast/signatures.py").read_text(encoding="utf-8")

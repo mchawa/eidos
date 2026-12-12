@@ -1,0 +1,106 @@
+---
+type: delta/mutation
+id: DLT-2026-226-ENFORCE-SGROOT-AST-CHOKEPOINT-1CDC
+title: "Enforce SgRoot AST Chokepoint Primitives and Fix Polyglot AST and HTTP Extraction"
+status: applied
+intent:
+  kind: enabler
+  motivation: "Eliminate duplicated Tree-sitter parsing, comment-filtering, Rust #[cfg(test)] scanning, and text/line-number AST shortcuts across polyglot symbol, HTTP, test-span, and design-diff extractors (13 verified functional bugs) by centralizing canonical SgRoot chokepoint primitives in src/eidos/core/index/ast/lexers.py (re-exported on ast/preprocess.py) backed by an AST CI guardrail."
+mutations:
+  - operation: modify
+    target: CMP-AST-SYMBOL-INDEXER
+    details: "Add canonical Tree-sitter chokepoint primitives parse_sg_root(source, lang), is_comment_node(node), non_comment_named_children(node), and balanced-paren is_rust_cfg_test_attr(attr_text) to src/eidos/core/index/ast/lexers.py (re-exported with exact identity on ast/preprocess.py and registered in FACADE_EXPORT_CONTRACTS), delegate _sg_parse_root_safe and http/expr.py:_parse_sg_root to parse_sg_root so there is a single SgRoot(...) call site in core/index/, migrate all C# SgRoot parses onto parse_sg_root (fixing empty raw string \"\"\"\"\"\" parse collapse), unify Rust #[cfg(test)] filtering across imports.py and visibility.py, fix byte-offset class_ranges, nested non-public outer type visibility, Go balanced-bracket generic receivers, Vue/Svelte HTML-comment blanking before <script>, TS/JS export default signatures, suite/context fast-path hint, and skipped-test preceding-comment rewinding, and record DEC-AST-SGROOT-CHOKEPOINT-PRIMITIVES."
+    expect:
+      frontmatter:
+        decisions.id:
+          - "DEC-AST-SGROOT-CHOKEPOINT-PRIMITIVES"
+      body:
+        contains:
+          - "parse_sg_root("
+          - "is_comment_node("
+          - "non_comment_named_children("
+          - "is_rust_cfg_test_attr("
+          - "DEC-AST-SGROOT-CHOKEPOINT-PRIMITIVES"
+  - operation: modify
+    target: CAP-AST-CODE-GRAPH
+    details: "Bump CAP-AST-CODE-GRAPH from 1.24.0 to 1.25.0 and bind INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL."
+    expect:
+      frontmatter:
+        version: "1.25.0"
+        technical.invariants.id:
+          - "INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL"
+      body:
+        contains:
+          - "INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL"
+  - operation: add
+    target: INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL
+    details: "Bind INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL on CAP-AST-CODE-GRAPH to tests/test_ast_sgroot_chokepoint.py::test_inv_ast_sgroot_chokepoint_guardrail."
+    expect:
+      frontmatter:
+        rule: "parse_sg_root"
+        test_binding: "tests/test_ast_sgroot_chokepoint.py::test_inv_ast_sgroot_chokepoint_guardrail"
+vcs:
+  branch: fix/dlt-2026-226-sgroot-ast-chokepoint
+  base_commit: b18b58d60a555eca1a6ad2ae623d860992ab4c7f
+---
+= SpecDelta: Enforce SgRoot AST Chokepoint Primitives and Fix Polyglot AST and HTTP Extraction
+:toc: left
+
+== Problem Statement
+
+A full-codebase functional bug hunt uncovered **13 independently reproduced AST, HTTP, test-span, and design-diff bugs** rooted in missing Tree-sitter chokepoint primitives and fragile text/line shortcuts:
+
+1. **Unprotected `SgRoot(..., "csharp")` calls**: Six direct `SgRoot` call sites in `ast/indexer.py`, `ast/references.py`, `ast/imports.py`, and `ast/test_spans.py` bypass `_normalize_cs_empty_raw_strings`, causing a C# 11 empty raw string (`""""""`) to collapse all symbols, references, namespaces, structural diffs, and test spans in the file.
+2. **Named Tree-sitter `comment` nodes shifting HTTP extraction**: Dozens of `[c for c in node.children() if c.is_named()]` scans in `http/ast_http.py`, `http/frameworks.py`, and `http/expr.py` fail to exclude named `comment`/`block_comment` nodes (`MEM-FILTER-TREE-SITTER-COMMENT-NODES-OUT-8A7E`), dropping routes, flipping `fetch(..., /* opts */ { method: "DELETE" })` to `GET`, and extracting `# auth` comments as FastAPI auth policies.
+3. **Duplicated/flat Rust `#[cfg(test)]` filtering**: `ast/imports.py` implements a balanced-paren `cfg(...)` scanner, while `ast/visibility.py` still uses a flat `[^)]*` regex that misses `#[cfg(all(any(unix, windows), test))]`.
+4. **Text/line shortcuts across polyglot AST & diff extractors**:
+   * Line-based `class_ranges` in `ast/indexer.py` misclassifies standalone functions on a class's line/closing line as methods.
+   * Nested `public` classes inside `private`/`internal` outer types (C#, Java, Kotlin, Swift) leak as `is_public=True`.
+   * Flat `\[[^\]]*\]` corrupts Go generic slice receivers (`Store[[]byte]` -> `Storebyte`) and drops `Store.` in references.
+   * Vue/Svelte HTML-commented `<!-- <script>...</script> -->` blocks are extracted as live symbols and imports.
+   * TS/JS `export` vs. `export default` classes/functions emit identical signatures, hiding breaking export-style changes in `ast_diff`.
+   * `_TS_SCAN_HINT_RE` omits `suite`/`context` wrappers; skipped non-TS tests leak preceding-comment `INV-*` tokens into `file_tokens_list`.
+   * CSS unquoted `url(https://...)` is truncated as a `//` line comment in `ast_diff.py:_strip_css_and_preproc_comments`.
+   * Java Spring `@RequestMapping` / `@*Mapping` ignores collected intra-file `consts`; FastAPI nested `include_router` / constant prefixes and Hono `.basePath()` + `app.route()` drop router prefixes.
+
+== Proposed Specification Changes
+
+=== 1. Canonical Tree-Sitter Chokepoint Primitives (`CMP-AST-SYMBOL-INDEXER`, `DEC-AST-SGROOT-CHOKEPOINT-PRIMITIVES`)
+* Add four canonical public helpers to `src/eidos/core/index/ast/lexers.py` (currently 543 LOC, zero `eidos.*` imports, strictly `< 1,200` LOC) and re-export them with exact identity on `src/eidos/core/index/ast/preprocess.py` (registered in `FACADE_EXPORT_CONTRACTS` in `tests/test_pipeline_facade_parity.py` per `INV-DECOMPOSED-CORE-PIPELINE-FACADES`):
+  * `parse_sg_root(source: str, lang: str) -> SgRoot`: single `SgRoot(...)` construction chokepoint that applies `_normalize_cs_empty_raw_strings` whenever `lang == "csharp"`. Both `ast/lexers.py:_sg_parse_root_safe` and `http/expr.py:_parse_sg_root` delegate to `parse_sg_root` so there is literally one `SgRoot(...)` call site in `src/eidos/core/index/`.
+  * `is_comment_node(node: Any) -> bool`: returns `True` for `kind == "comment"` or `kind.endswith("_comment")` (covering `comment`, `line_comment`, `block_comment`, and Kotlin/Swift `multiline_comment`).
+  * `non_comment_named_children(node: Any) -> list[Any]`: returns `[c for c in node.children() if c.is_named() and not is_comment_node(c)]`.
+  * `is_rust_cfg_test_attr(attr_text: str) -> bool`: balanced-parenthesis `cfg(...)` evaluator (promoted from `ast/imports.py`, handling `not(...)` exclusions and nested `all(any(...), test)` predicates).
+* Route all C# `SgRoot` calls in `ast/indexer.py`, `ast/references.py`, `ast/imports.py`, and `ast/test_spans.py` through `parse_sg_root`, and share `is_rust_cfg_test_attr` across `ast/imports.py` and `ast/visibility.py`.
+* Update `tests/test_ast_preprocess_decomposition.py` (`INV-AST-PREPROCESS-DECOMPOSED-FACADE`, line 73) to accept `parse_sg_root` alongside `SgRoot` and `_sg_parse_root_safe` so replacing direct `SgRoot(...)` calls in `ast/indexer.py` stays clean.
+
+=== 2. Polyglot AST, HTTP & Design-Diff Fixes (`CMP-AST-SYMBOL-INDEXER`, body-only updates in `http/*`, `ast_diff.py`, `surface_ast.py`)
+* **AST extraction (`ast/indexer.py`, `ast/references.py`, `ast/lexers.py`, `ast/test_spans.py`)**:
+  * Switch `class_ranges` containment in `ast/indexer.py` from `(start.line, end.line)` to byte/char offsets `(start.index, end.index)`.
+  * Propagate enclosing non-public outer type visibility to nested type declarations in C#, Java, Kotlin, and Swift.
+  * Replace flat `\[[^\]]*\]` Go receiver stripping with balanced-bracket stripping in `ast/indexer.py` and `ast/references.py`.
+  * Blank non-newline characters inside `<!-- ... -->` HTML comments before `_SCRIPT_BLOCK_RE` extraction in `ast/lexers.py`.
+  * Preserve `"export default "` in TS/JS class and function signatures in `ast/indexer.py`.
+  * Add `suite` and `context` to `_TS_SCAN_HINT_RE`, and rewind/blank preceding attached comment lines for skipped non-TS tests in `ast/test_spans.py`.
+* **HTTP & Design-Diff (`http/ast_http.py`, `http/frameworks.py`, `http/expr.py`, `ast_diff.py`, `spec/surface_ast.py`) — all `(body-only; no spec mutation)`**:
+  * Adopt `non_comment_named_children` across `http/ast_http.py`, `http/frameworks.py`, `http/expr.py`, and `spec/surface_ast.py`.
+  * **LOC Budget Discipline (`MAX_DECOMPOSED_LOC = 1200`)**: `http/frameworks.py` is currently 1,192 LOC (7 lines headroom). Keep all new helper functions strictly `_`-prefixed and place Java Spring `consts` evaluation and FastAPI/Hono prefix composition helpers in `http/expr.py` (1,007 LOC) so `http/frameworks.py`, `http/ast_http.py`, `http/expr.py`, and `ast/indexer.py` all stay strictly `< 1,200` LOC.
+  * Guard `_strip_css_and_preproc_comments` in `ast_diff.py` so `//` is never treated as a comment in `.css` files or inside unquoted `url(...)` expressions.
+
+=== 3. Capability Invariant & Guardrail (`CAP-AST-CODE-GRAPH` `1.25.0`, `INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL`)
+* Bind `INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL` (`tests/test_ast_sgroot_chokepoint.py::test_inv_ast_sgroot_chokepoint_guardrail`):
+  * Static Python AST `Call`-node guardrail verifying zero direct `SgRoot(...)` calls across `src/eidos/core/index/` outside `parse_sg_root` in `ast/lexers.py` and zero raw `[c for c in ... if c.is_named()]` comment-unsafe child comprehensions in `src/eidos/core/index/http/`.
+  * End-to-end regressions for all 13 verified bugs (C# `""""""`, comment-interleaved HTTP/FastAPI auth, Java Spring `consts`, FastAPI/Hono prefixes, CSS `url(https://...)`, skipped non-TS preceding comments, TS `suite`/`context`, same-line class+function, nested non-public types, Go `Store[[]byte]`, Rust `#[cfg(all(any(...), test))]`, Vue `<!-- <script> -->`, and TS `export default`).
+* Maintain `> 90.0%` per-file statement coverage (`POL-STATEMENT-TEST-COVERAGE`), `< 1,200` LOC per decomposed module (`INV-DECOMPOSED-CORE-PIPELINE-FACADES`), and `from __future__ import annotations` on any module using `TYPE_CHECKING` (`MEM-ADD-FUTURE-ANNOTATIONS-WITH-TYPE-F81A`).
+
+== Implementation Plan
+
+1. **Chokepoint Primitives (`CMP-AST-SYMBOL-INDEXER`)**:
+   * Add `parse_sg_root`, `is_comment_node`, `non_comment_named_children`, and `is_rust_cfg_test_attr` to `src/eidos/core/index/ast/lexers.py`, delegate `_sg_parse_root_safe` to `parse_sg_root`, re-export all 4 with exact identity on `src/eidos/core/index/ast/preprocess.py`, and register them in `FACADE_EXPORT_CONTRACTS` in `tests/test_pipeline_facade_parity.py`.
+   * Update `tests/test_ast_preprocess_decomposition.py` (`L73`) to accept `parse_sg_root`.
+2. **Polyglot AST & Test-Span Fixes (`CMP-AST-SYMBOL-INDEXER`)**:
+   * Migrate `src/eidos/core/index/ast/{indexer,references,imports,test_spans,visibility}.py` onto `parse_sg_root` and `is_rust_cfg_test_attr`, and apply the byte-offset `class_ranges`, nested visibility, Go balanced-bracket receiver, Vue HTML-comment blanking, TS `export default`, `suite`/`context`, and skipped-test comment rewinding fixes (keeping every module `< 1,200` LOC).
+3. **HTTP, Design-Diff & Surface Delegation (body-only)**:
+   * Delegate `_parse_sg_root` in `src/eidos/core/index/http/expr.py` `(body-only; no spec mutation)` to `parse_sg_root`, place private `_`-prefixed Spring `consts` and FastAPI/Hono prefix helpers in `http/expr.py`, adopt `non_comment_named_children` in `src/eidos/core/index/http/{ast_http,frameworks,expr}.py` `(body-only; no spec mutation)` (keeping `frameworks.py < 1,200` LOC), fix `url(...)` / `.css` comment stripping in `src/eidos/core/index/ast_diff.py` `(body-only; no spec mutation)`, and delegate `_is_comment_node` / `_non_comment_named_children` in `src/eidos/core/spec/surface_ast.py` `(body-only; no spec mutation)`.
+4. **Specs, Invariant Tests & Verification (`CMP-AST-SYMBOL-INDEXER`, `CAP-AST-CODE-GRAPH`)**:
+   * Add `tests/test_ast_sgroot_chokepoint.py::test_inv_ast_sgroot_chokepoint_guardrail`, update `eidos/architecture/components/ast-symbol-indexer.adoc` and `eidos/domains/agent-intelligence/capabilities/ast-code-graph.adoc` (`1.25.0`), then run `uv run pytest --cov=src/eidos`, `uv run ruff check src/ tests/`, `uv run ty check src/`, `uv run eidos delta verify DLT-2026-226-ENFORCE-SGROOT-AST-CHOKEPOINT-1CDC --json`, `uv run eidos delta apply DLT-2026-226-ENFORCE-SGROOT-AST-CHOKEPOINT-1CDC`, and `uv run eidos drift --uncommitted --json`.

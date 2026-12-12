@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast.preprocess import (
     _RUST_LIFETIME_AT_START_RE,
@@ -18,6 +16,7 @@ from eidos.core.index.ast.preprocess import (
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _strip_leading_decorators_from_signature,
+    parse_sg_root,
 )
 from eidos.core.index.ast.visibility import (
     _extract_ts_exported_names,
@@ -261,7 +260,7 @@ def boundary_symbol_map(
     fname_lower = p.name.lower()
     if suffix == ".py" and (fname_lower == "__init__.py" or "__all__" in content):
         try:
-            py_root = SgRoot(content, "python").root()
+            py_root = parse_sg_root(content, "python").root()
             py_dunder_all = _extract_python_dunder_all_from_source(content, py_root=py_root)
             if fname_lower == "__init__.py":
                 py_wrap_kinds = frozenset(
@@ -347,7 +346,7 @@ def boundary_symbol_map(
                 reexported[("export", "", name)] = f"reexport {name}"
     elif fname_lower in ("mod.rs", "lib.rs"):
         try:
-            rs_root = SgRoot(content, "rust").root()
+            rs_root = parse_sg_root(content, "rust").root()
             for udecl in rs_root.find_all(kind="use_declaration"):
                 if _is_rust_test_or_private_mod_item(udecl):
                     continue
@@ -820,8 +819,8 @@ _SVELTE_PROP_RE = re.compile(r"\bexport\s+let\s+([A-Za-z_$][\w$]*)")
 _VUE_PROPS_START_RE = re.compile(r"\bdefineProps\b")
 
 
-def _strip_css_and_preproc_comments(content: str) -> str:
-    """Strip /* ... */ and // ... comments outside quoted CSS/SCSS/Less strings."""
+def _strip_css_and_preproc_comments(content: str, *, allow_line_comments: bool = True) -> str:
+    """Strip /* ... */ and (in SCSS/Less/Sass) // ... comments outside quoted strings and url(...) expressions."""
     out: list[str] = []
     i = 0
     n = len(content)
@@ -843,13 +842,43 @@ def _strip_css_and_preproc_comments(content: str) -> str:
             out.append(ch)
             i += 1
             continue
+        if (
+            ch in ("u", "U")
+            and content[i : i + 4].lower() == "url("
+            and (i == 0 or not (content[i - 1].isalnum() or content[i - 1] in ("_", "-")))
+        ):
+            out.append(content[i : i + 4])
+            i += 4
+            url_q: str | None = None
+            while i < n:
+                uch = content[i]
+                if url_q is not None:
+                    if uch == "\\" and i + 1 < n:
+                        out.append(content[i : i + 2])
+                        i += 2
+                        continue
+                    out.append(uch)
+                    if uch == url_q:
+                        url_q = None
+                    i += 1
+                    continue
+                if uch in ('"', "'"):
+                    url_q = uch
+                    out.append(uch)
+                    i += 1
+                    continue
+                out.append(uch)
+                i += 1
+                if uch == ")":
+                    break
+            continue
         if ch == "/" and i + 1 < n:
             if content[i + 1] == "*":
                 end_c = content.find("*/", i + 2)
                 i = (end_c + 2) if end_c != -1 else n
                 out.append(" ")
                 continue
-            if content[i + 1] == "/":
+            if allow_line_comments and content[i + 1] == "/":
                 end_nl = content.find("\n", i + 2)
                 if end_nl == -1:
                     break
@@ -982,9 +1011,9 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _extract_style_tokens(content: str) -> set[str]:
+def _extract_style_tokens(content: str, *, suffix: str = "") -> set[str]:
     """Extract design-token declarations from a stylesheet (custom props, preprocessor vars, @theme/@keyframes/@font-face)."""
-    clean = _strip_css_and_preproc_comments(content)
+    clean = _strip_css_and_preproc_comments(content, allow_line_comments=(suffix != ".css"))
     tokens: set[str] = set()
     for name, value in _CSS_CUSTOM_PROP_RE.findall(clean):
         tokens.add(f"prop:{name}={_normalize_ws(value)}")
@@ -1012,7 +1041,7 @@ def _extract_ui_contract(content: str, suffix: str) -> dict[str, set[str]]:
     if suffix != ".html":
         for block_text, _ in blocks:
             try:
-                ts_root = SgRoot(block_text, ts_lang).root()
+                ts_root = parse_sg_root(block_text, ts_lang).root()
             except (RuntimeError, ValueError):
                 continue
             exports.update(
@@ -1071,7 +1100,8 @@ def classify_design_changes(
         return "body_only", []
 
     if is_style:
-        old_t, new_t = _extract_style_tokens(old_content), _extract_style_tokens(new_content)
+        old_t = _extract_style_tokens(old_content, suffix=suffix)
+        new_t = _extract_style_tokens(new_content, suffix=suffix)
         if old_t != new_t:
             changed = sorted(t.split("=", 1)[0] for t in (old_t ^ new_t))
             return "token", [f"design token declarations changed: {', '.join(changed[:5])}"]

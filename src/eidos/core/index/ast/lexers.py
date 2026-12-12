@@ -190,10 +190,28 @@ def _blank_cpp_export_macros(content: str) -> str:
     return _CPP_TYPE_MACRO_HEADER_RE.sub(_replace_type_hdr, res)
 
 
+_SFC_COMMENT_OR_SCRIPT_RE = re.compile(
+    r"""<!--.*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>(.*?)</script>""",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
 def _extract_sfc_script_blocks_with_offsets(content: str) -> list[tuple[str, int, int]]:
-    """Extract ``(script_body, line_offset_0based, char_offset_0based)`` blocks from ``.vue`` / ``.svelte`` SFCs."""
-    blocks = [(m.group(1), content[: m.start(1)].count("\n"), m.start(1)) for m in _SCRIPT_BLOCK_RE.finditer(content)]
-    return blocks if blocks else [(content, 0, 0)]
+    """Extract ``(script_body, line_offset_0based, char_offset_0based)`` blocks from ``.vue`` / ``.svelte`` SFCs, skipping HTML-commented ``<!-- <script>...</script> -->`` blocks."""
+    blocks: list[tuple[str, int, int]] = []
+    saw_commented_script = False
+    for m in _SFC_COMMENT_OR_SCRIPT_RE.finditer(content):
+        body = m.group(1)
+        if body is None:
+            if "<script" in m.group(0).lower():
+                saw_commented_script = True
+            continue
+        blocks.append((body, content[: m.start(1)].count("\n"), m.start(1)))
+    if blocks:
+        return blocks
+    if saw_commented_script:
+        return []
+    return [(content, 0, 0)]
 
 
 def _extract_sfc_script_blocks(content: str) -> list[tuple[str, int]]:
@@ -293,13 +311,73 @@ def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
     return "".join(out)
 
 
+def parse_sg_root(source: str, lang: str) -> SgRoot:
+    """Canonical ``SgRoot`` construction chokepoint normalizing C# 11 empty raw strings (``\"\"\"\"\"\"``)."""
+    parse_source = _normalize_cs_empty_raw_strings(source) if lang == "csharp" else source
+    return SgRoot(parse_source, lang)
+
+
+def is_comment_node(node: Any) -> bool:
+    """Return True for any Tree-sitter comment node kind (``comment``, ``line_comment``, ``block_comment``, ``multiline_comment``)."""
+    kind = node.kind()
+    return kind == "comment" or kind.endswith("_comment")
+
+
+def non_comment_named_children(node: Any) -> list[Any]:
+    """Return named children of ``node`` excluding Tree-sitter comment nodes."""
+    return [c for c in node.children() if c.is_named() and not is_comment_node(c)]
+
+
+def is_rust_cfg_test_attr(attr_text: str) -> bool:
+    """Return True if a Rust attribute enables ``cfg(test)`` (handling nested ``all(any(...), test)`` and excluding ``not(...)``)."""
+    if "cfg" not in attr_text or "test" not in attr_text:
+        return False
+    scrubbed = re.sub(
+        r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\r\n]*',
+        '""',
+        attr_text,
+        flags=re.DOTALL,
+    )
+    for m_cfg in re.finditer(r"\bcfg\s*\(", scrubbed):
+        cfg_depth = 1
+        end_cfg = m_cfg.end()
+        while end_cfg < len(scrubbed) and cfg_depth > 0:
+            if scrubbed[end_cfg] == "(":
+                cfg_depth += 1
+            elif scrubbed[end_cfg] == ")":
+                cfg_depth -= 1
+            end_cfg += 1
+        no_str = scrubbed[m_cfg.end() : max(m_cfg.end(), end_cfg - 1)]
+        out_chars: list[str] = []
+        idx_c = 0
+        n_c = len(no_str)
+        while idx_c < n_c:
+            if (idx_c == 0 or (not no_str[idx_c - 1].isalnum() and no_str[idx_c - 1] != "_")) and (
+                m_not := re.match(r"not\s*\(", no_str[idx_c:])
+            ):
+                depth = 1
+                j = idx_c + m_not.end()
+                while j < n_c and depth > 0:
+                    if no_str[j] == "(":
+                        depth += 1
+                    elif no_str[j] == ")":
+                        depth -= 1
+                    j += 1
+                idx_c = j
+                continue
+            out_chars.append(no_str[idx_c])
+            idx_c += 1
+        if re.search(r"\btest\b", "".join(out_chars)):
+            return True
+    return False
+
+
 def _sg_parse_root_safe(text: str, sg_lang: str) -> Any | None:
-    """Safely parse ``text`` via ``SgRoot`` after checking the allowlist and normalizing C# empty raw strings."""
+    """Safely parse ``text`` via ``parse_sg_root`` after checking the allowlist."""
     if not text or sg_lang not in _SUPPORTED_SG_LANGS:
         return None
-    parse_text = _normalize_cs_empty_raw_strings(text) if sg_lang == "csharp" else text
     try:
-        return SgRoot(parse_text, sg_lang).root()
+        return parse_sg_root(text, sg_lang).root()
     except (RuntimeError, ValueError):
         return None
 
