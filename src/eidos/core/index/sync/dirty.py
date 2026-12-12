@@ -726,7 +726,6 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     tracked_code_dirs: set[str] = set()
     test_only_dirs: set[str] = set()
     explicit_code_files: list[str] = []
-    manifest_files: set[str] = set()
 
     for std_dir, is_test_dir in (("src", False), ("tests", True), ("test", True)):
         res_std = _safe_resolve_or_none(root_res / std_dir)
@@ -811,10 +810,15 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             for cand_pp in candidates_pp:
                 if _is_absolute_or_drive_path(cand_pp):
                     continue
-                cand_full = os.path.normpath(os.path.join(root_str, cand_pp))
-                if not os.path.islink(cand_full) and os.path.isfile(cand_full) and cand_full.startswith(root_prefix):
-                    explicit_code_files.append(cand_full)
-                    continue
+                if ".." not in cand_pp.replace("\\", "/").split("/"):
+                    cand_full = os.path.normpath(os.path.join(root_str, cand_pp))
+                    if (
+                        not os.path.islink(cand_full)
+                        and os.path.isfile(cand_full)
+                        and cand_full.startswith(root_prefix)
+                    ):
+                        explicit_code_files.append(cand_full)
+                        continue
                 cand_path = root_res / cand_pp
                 resolved_cand = _safe_resolve_or_none(cand_path)
                 if resolved_cand is None or not str(resolved_cand).startswith(root_prefix) or resolved_cand == root_res:
@@ -862,23 +866,10 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                     return True
         return False
 
-    def _is_polyglot_manifest_name(fn: str) -> bool:
-        low = fn.lower()
-        return low in ("go.mod", "cargo.toml") or low.endswith((".csproj", ".fsproj", ".vbproj"))
-
-    def _scan_code_dir(dir_path: str, *, test_only: bool = False, _resolved: bool = False) -> None:
+    def _scan_code_dir(dir_path: str, *, test_only: bool = False) -> None:
         norm_dir = os.path.normpath(dir_path)
         if norm_dir in nested_dir_strs or os.path.islink(norm_dir):
             return
-        if not _resolved:
-            res_dir = _safe_resolve_or_none(Path(norm_dir))
-            if (
-                res_dir is None
-                or res_dir == root_res
-                or not str(res_dir).startswith(root_prefix)
-                or os.path.normpath(str(res_dir)) != norm_dir
-            ):
-                return
         rel_d = _rel_path(norm_dir)
         if _is_under_nested_prefixes(rel_d, nested_prefixes):
             return
@@ -896,16 +887,10 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                                 continue
                             if ws_exclude and _is_dir_excluded_by_patterns(_rel_path(entry.path), ws_exclude):
                                 continue
-                            _scan_code_dir(entry.path, test_only=test_only, _resolved=True)
+                            _scan_code_dir(entry.path, test_only=test_only)
                             continue
                     except OSError:
                         continue
-                    if not test_only and _is_polyglot_manifest_name(name):
-                        with contextlib.suppress(OSError):
-                            if entry.is_file(follow_symlinks=False):
-                                rel_m = _rel_path(entry.path)
-                                if not (ws_exclude and is_excluded_by_config(rel_m, ws_exclude)):
-                                    manifest_files.add(entry.path)
                     if not _is_governed_source_file(name):
                         continue
                     full_file = entry.path
@@ -952,7 +937,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
 
     for code_dir in top_code_dirs:
         if os.path.isdir(code_dir):
-            _scan_code_dir(code_dir, _resolved=True)
+            _scan_code_dir(code_dir)
 
     top_test_only_dirs: list[str] = []
     for t_dir in sorted(test_only_dirs):
@@ -962,10 +947,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             top_test_only_dirs.append(t_dir)
     for t_dir in top_test_only_dirs:
         if os.path.isdir(t_dir):
-            _scan_code_dir(t_dir, test_only=True, _resolved=True)
+            _scan_code_dir(t_dir, test_only=True)
 
     for raw_tb in sorted(test_binding_paths):
-        norm_tb = raw_tb.replace("\\", "/").lstrip("./")
+        norm_tb = raw_tb.replace("\\", "/")
+        while norm_tb.startswith("./"):
+            norm_tb = norm_tb[2:]
         if norm_tb in disk_files:
             continue
         resolved_tb = _resolve_contained_code_file(
@@ -1031,7 +1018,8 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         exp_pp.strip()
         for raw_pp in source_mapping_paths
         for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/"))
-        if any(ch in exp_pp for ch in "*?[") and "/" not in exp_pp.strip().split("*", 1)[0].split("?", 1)[0]
+        if any(ch in exp_pp for ch in "*?[")
+        and "/" not in exp_pp.strip().split("*", 1)[0].split("?", 1)[0].split("[", 1)[0]
     ]
     for rel_tracked in db_files:
         if nested_prefixes and rel_tracked.startswith(nested_prefixes):
@@ -1121,7 +1109,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         conn,
         root_res,
         ws_exclude,
-        manifest_paths=manifest_files,
+        source_rel_paths=(p for p in disk_files if not p.endswith(".adoc")),
         nested_dir_strs=nested_dir_strs,
     )
     cc_cfg = cfg.context.cochange

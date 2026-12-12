@@ -208,50 +208,19 @@ def _check_target_paths(repo_root: Path, raw_paths: list[str]) -> tuple[list[str
     return missing_paths, git_pathspecs
 
 
-def _check_instant_freshness(
-    repo_root: Path,
-    frontmatter: dict[str, Any],
-    catalog_ids: set[str],
-    effective_today: date,
-) -> tuple[str, str] | None:
-    """Evaluate instant in-memory / stat freshness checks before consulting cache or Git."""
-    expires_at = frontmatter.get("expires_at")
-    if isinstance(expires_at, str) and expires_at.strip():
-        exp_str = expires_at.strip()
-        with contextlib.suppress(ValueError):
-            if date.fromisoformat(exp_str) < effective_today:
-                return "expired", f"expired on {exp_str} (today is {effective_today.isoformat()})"
-
-    entities, raw_paths = _extract_target_lists(frontmatter)
-    missing_entities = [e for e in entities if e not in catalog_ids]
-    if missing_entities:
-        return "stale", f"missing target entity ID(s): {', '.join(missing_entities)}"
-
-    if not raw_paths:
-        return "fresh", "no path anchors; entity anchors and TTL valid"
-
-    missing_paths, _ = _check_target_paths(repo_root, raw_paths)
-    if missing_paths:
-        return "stale", f"missing target path(s): {', '.join(missing_paths)}"
-
-    return None
-
-
 def _check_instant_freshness_with_pathspecs(
     repo_root: Path,
     frontmatter: dict[str, Any],
     catalog_ids: set[str],
     effective_today: date,
 ) -> tuple[tuple[str, str] | None, list[str]]:
-    """Like ``_check_instant_freshness`` but also returns resolved ``git_pathspecs`` on a single filesystem pass."""
+    """Evaluate instant in-memory / stat freshness checks and return resolved ``git_pathspecs`` on a single filesystem pass."""
     expires_raw = frontmatter.get("expires_at")
     if isinstance(expires_raw, str) and expires_raw.strip():
-        try:
-            exp_date = date.fromisoformat(expires_raw.strip()[:10])
-        except ValueError:
-            exp_date = None
-        if exp_date is not None and effective_today > exp_date:
-            return ("expired", f"expired on {exp_date.isoformat()}"), []
+        exp_str = expires_raw.strip()
+        with contextlib.suppress(ValueError):
+            if date.fromisoformat(exp_str) < effective_today:
+                return ("expired", f"expired on {exp_str} (today is {effective_today.isoformat()})"), []
 
     target_entities, raw_paths = _extract_target_lists(frontmatter)
     missing_entities = [eid for eid in target_entities if eid not in catalog_ids]
@@ -279,16 +248,26 @@ def _compute_git_head_cache_key(git_cwd: Path, head_sha: str) -> str:
     git_dir = git_entry
     if git_entry.is_file():
         with contextlib.suppress(OSError):
-            first_ln = git_entry.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            lines = git_entry.read_text(encoding="utf-8", errors="ignore").splitlines()
+            first_ln = lines[0].strip() if lines else ""
             if first_ln.lower().startswith("gitdir:"):
                 raw_gd = first_ln.split(":", 1)[1].strip()
                 git_dir = Path(raw_gd) if os.path.isabs(raw_gd) else (git_root / raw_gd).resolve()
-    shallow_file = git_dir / "shallow"
-    try:
-        st = shallow_file.stat()
-        return f"{head_sha}|shallow:{st.st_mtime_ns}:{st.st_size}"
-    except OSError:
-        return head_sha
+    shallow_candidates = [git_dir / "shallow"]
+    commondir_file = git_dir / "commondir"
+    if commondir_file.is_file():
+        with contextlib.suppress(OSError):
+            raw_cd = commondir_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw_cd:
+                common_dir = Path(raw_cd) if os.path.isabs(raw_cd) else (git_dir / raw_cd).resolve()
+                shallow_candidates.insert(0, common_dir / "shallow")
+    for shallow_file in shallow_candidates:
+        try:
+            st = shallow_file.stat()
+            return f"{head_sha}|shallow:{st.st_mtime_ns}:{st.st_size}"
+        except OSError:
+            continue
+    return head_sha
 
 
 def _resolve_memory_config(
@@ -468,7 +447,7 @@ def resolve_memory_freshness_batch(
             _precomputed_pathspecs=git_pathspecs,
         )
         results[mem_id] = (freshness, reason)
-        if cache_head_key:
+        if cache_head_key and not (freshness == "unverifiable" and reason.startswith("could not compute")):
             to_upsert.append((mem_id, cache_head_key, mem_sha, freshness, reason, today_iso))
 
     if to_upsert and effective_db_path is not None:

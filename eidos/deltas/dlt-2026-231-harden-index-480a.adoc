@@ -54,18 +54,18 @@ A v0.44.0 deep audit of the index sync, dirty-checking, graph traversal, and mem
 2. **Quadratic `known_files` rescan (`code_graph.py`)**: `resolve_import_target_files` and `resolve_import_target_file` rescanned `known_files` twice per import row (518ms–548ms per call).
 3. **Redundant `Path.resolve()` churn (`dirty.py`, `spec_edges.py`, `project_paths.py`)**: `check_index_dirty` resolved 234 `explicit_code_files` before checking `disk_files` and re-resolved non-symlink test files (871 `Path.resolve()` calls, ~260ms).
 4. **Symlinked `source_path` symbol loss & `eidos.yaml` exclude desync (`spec_edges.py`, `write_phases.py`, `dirty.py`)**: Lexical symlink directory mappings mismatched dereferenced scans; `config_changed` skipped spec re-projection; moved/removed non-`src/` `package_path` files persisted as zombies; `.csproj`/`go.mod`/`Cargo.toml` manifest edits were invisible to `is_dirty()`.
-5. **Memory freshness cache & provenance precedence (`memories.py`, `storage.py`)**: `resolve_memory_freshness_batch` dropped writes when `db_path=None` and left shallow-clone `unverifiable` verdicts uncached; `EDGE_PROVENANCE_PRECEDENCE` ranked `ast_symbol` below derived provenances.
+5. **Memory freshness cache & provenance SQL parity (`memories.py`, `storage.py`)**: `resolve_memory_freshness_batch` dropped writes when `db_path=None` and left shallow-clone `unverifiable` verdicts uncached; `_PROVENANCE_RANK_SQL_EXPR` hardcoded provenance ranks separately from `EDGE_PROVENANCE_PRECEDENCE`.
 
 == Proposed Specification Changes
 * `CMP-GRAPH-TRAVERSAL-ENGINE`: Record `DEC-GRAPH-BOUNDED-BFS-TRAVERSAL` for bounded hop-by-hop shortest-path BFS in `execute_k_hop_traversal`.
 * `CMP-INCREMENTAL-SYNC-ENGINE`: Update dirty-checking, manifest tracking (`polyglot_manifests_sha256`), symlinked directory canonicalization, `eidos.yaml` parity, zombie pruning, and `rebuild_spec_edges(..., derive_imports=True)`.
-* `CMP-GRAPH-STORAGE` `(body-only; no spec mutation)`: Align `EDGE_PROVENANCE_PRECEDENCE` so `ast_symbol` (`5`) outranks derived provenances (`2–4`).
+* `CMP-GRAPH-STORAGE` `(body-only; no spec mutation)`: Derive `_PROVENANCE_RANK_SQL_EXPR` dynamically from `EDGE_PROVENANCE_PRECEDENCE` as a single source of truth preserving `INV-INDEX-EPISTEMIC-PROVENANCE`.
 * `CMP-TIERED-CONTEXT-COMPRESSOR` `(body-only; no spec mutation)`: Persist `memory_freshness_cache` via inferred `db_path` and cache shallow-clone `unverifiable` verdicts keyed by `.git/shallow` stat signature.
 * `CMP-PROJECT-RESOLVER` `(body-only; no spec mutation)`: Add internal `_resolved_root` / `_skip_fs_resolve` fast-path parameters to `is_polyglot_test_file`.
 * `CAP-AST-CODE-GRAPH` (`1.26.0`): Add `INV-INDEX-SYNC-BFS-AND-DIRTY-PERF`.
 
 == Implementation Plan
-1. Replace recursive path CTE in `src/eidos/core/index/graph/traversal.py` with bounded hop-by-hop BFS and fix `EDGE_PROVENANCE_PRECEDENCE` in `src/eidos/core/index/graph/storage.py` `(body-only; no spec mutation)`.
+1. Replace recursive path CTE in `src/eidos/core/index/graph/traversal.py` with bounded hop-by-hop BFS and derive `_PROVENANCE_RANK_SQL_EXPR` dynamically from `EDGE_PROVENANCE_PRECEDENCE` in `src/eidos/core/index/graph/storage.py` `(body-only; no spec mutation)`.
 2. Add `_known_normalized` fast path and `_check_polyglot_manifests_dirty` in `src/eidos/core/index/sync/code_graph.py`, optimize `check_index_dirty` & prune zombies in `src/eidos/core/index/sync/dirty.py`, canonicalize symlinked dirs & add `derive_imports` in `src/eidos/core/index/sync/spec_edges.py`, update `src/eidos/core/index/sync/write_phases.py` and `src/eidos/core/index/sync/__init__.py`, and add fast-path args to `src/eidos/core/workspace/project_paths.py` `(body-only; no spec mutation)`.
 3. Deduplicate path checks and cache shallow-clone verdicts in `src/eidos/core/index/context/memories.py` `(body-only; no spec mutation)`.
 4. Add `tests/test_index_sync_bfs_and_dirty_perf.py::test_inv_index_sync_bfs_and_dirty_perf`, verify and apply `DLT-2026-231-HARDEN-INDEX-480A`.

@@ -1651,15 +1651,30 @@ def _derive_ast_import_edges(
         pkg_dirs = resolver.package_dirs()
         seen_csproj: set[Path] = set()
         csproj_files: list[Path] = []
+        resolved_pkg_dirs = sorted(
+            {
+                cand_dir
+                for pkg_dir in pkg_dirs
+                if (cand_dir := (eff_root / pkg_dir).resolve()).is_dir() and cand_dir not in nested_roots
+            },
+            key=lambda p: str(p),
+        )
         top_pkg_dirs: list[Path] = []
-        for pkg_dir in sorted(pkg_dirs):
-            cand_dir = (eff_root / pkg_dir).resolve()
-            if not cand_dir.is_dir() or cand_dir in nested_roots:
-                continue
+        for cand_dir in resolved_pkg_dirs:
             cand_s = str(cand_dir)
-            if any(cand_s == str(p) or cand_s.startswith(str(p) + os.sep) for p in top_pkg_dirs):
-                continue
-            top_pkg_dirs.append(cand_dir)
+            covered_by_parent = False
+            for parent in top_pkg_dirs:
+                parent_s = str(parent)
+                if cand_s == parent_s:
+                    covered_by_parent = True
+                    break
+                if cand_s.startswith(parent_s + os.sep):
+                    rel_parts = cand_s[len(parent_s) + 1 :].split(os.sep)
+                    if not any(seg.startswith(".") or seg in STANDARD_EXCLUDED_DIRS for seg in rel_parts):
+                        covered_by_parent = True
+                        break
+            if not covered_by_parent:
+                top_pkg_dirs.append(cand_dir)
         for cand_dir in top_pkg_dirs:
             for dirpath, dirnames, filenames in os.walk(str(cand_dir)):
                 dirnames[:] = [
@@ -1956,7 +1971,7 @@ def _check_polyglot_manifests_dirty(
     root_res: Path,
     ws_exclude: tuple[str, ...],
     *,
-    manifest_paths: Iterable[str] | None = None,
+    source_rel_paths: Iterable[str] | None = None,
     nested_dir_strs: set[str] | None = None,
     repo_config: Any = None,
 ) -> tuple[bool, str]:
@@ -1968,34 +1983,43 @@ def _check_polyglot_manifests_dirty(
         if nested_dir_strs is not None
         else {os.path.normpath(str(p)) for p in discover_nested_subproject_roots(root_res, repo_config=repo_config)}
     )
+    rel_sources = (
+        list(source_rel_paths)
+        if source_rel_paths is not None
+        else [
+            str(r[0])
+            for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall()
+            if r[0]
+        ]
+    )
     cand_paths: set[str] = set()
-    if manifest_paths is not None:
-        cand_paths.update(manifest_paths)
-    else:
-        for (rel_f,) in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall():
-            if not rel_f:
-                continue
-            low = str(rel_f).lower()
-            if low.endswith((".go", ".rs", ".cs", ".fs", ".vb")):
-                cur = (root_res / str(rel_f)).parent
-                while str(cur).startswith(root_pref) or cur == root_res:
-                    cur_s = os.path.normpath(str(cur))
-                    if cur_s in eff_nested:
-                        break
-                    for m_name in ("go.mod", "Cargo.toml"):
-                        mp = cur / m_name
-                        if mp.is_file() and not mp.is_symlink():
-                            cand_paths.add(str(mp))
-                    if low.endswith((".cs", ".fs", ".vb")):
-                        with contextlib.suppress(OSError), os.scandir(cur) as it:
-                            for entry in it:
-                                if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")) and entry.is_file(
-                                    follow_symlinks=False
-                                ):
-                                    cand_paths.add(entry.path)
-                    if cur == root_res or cur.parent == cur:
-                        break
-                    cur = cur.parent
+    visited_dirs: set[Path] = set()
+    for rel_f in rel_sources:
+        low = str(rel_f).lower()
+        if not low.endswith((".go", ".rs", ".cs", ".fs", ".vb")):
+            continue
+        is_dotnet = low.endswith((".cs", ".fs", ".vb"))
+        cur = (root_res / str(rel_f)).parent
+        while str(cur).startswith(root_pref) or cur == root_res:
+            cur_s = os.path.normpath(str(cur))
+            if cur_s in eff_nested:
+                break
+            if cur not in visited_dirs:
+                visited_dirs.add(cur)
+                for m_name in ("go.mod", "Cargo.toml"):
+                    mp = cur / m_name
+                    if mp.is_file() and not mp.is_symlink():
+                        cand_paths.add(str(mp))
+            if is_dotnet:
+                with contextlib.suppress(OSError), os.scandir(cur) as it:
+                    for entry in it:
+                        if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")) and entry.is_file(
+                            follow_symlinks=False
+                        ):
+                            cand_paths.add(entry.path)
+            if cur == root_res or cur.parent == cur:
+                break
+            cur = cur.parent
 
     # Always inspect repo root (and immediate non-excluded subdirs) for root go.mod / Cargo.toml / .*proj
     with contextlib.suppress(OSError), os.scandir(root_res) as it:

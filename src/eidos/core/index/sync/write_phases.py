@@ -890,6 +890,7 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
         or ctx.specs_deleted
         or needs_test_import_backfill
         or needs_unindexed_test_scan
+        or (not ctx.code_updates and not ctx.code_deleted)
     )
     candidate_test_files: dict[str, Path] = {}
     if should_walk_test_roots:
@@ -1006,6 +1007,48 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
                         _skip_fs_resolve=not tp.is_symlink(),
                     ):
                         candidate_test_files.setdefault(rel_t, tp)
+    else:
+        for p_c in ctx.code_updates:
+            if p_c.suffix.lower() not in _CODE_EXTS:
+                continue
+            contained_c = _resolve_contained_code_file(
+                p_c,
+                ctx.root_res,
+                ws_exclude=ctx.ws_exclude,
+                nested_prefixes=ctx.nested_prefixes,
+            )
+            if contained_c is not None:
+                tp_c, rel_tc = contained_c
+                if is_polyglot_test_file(
+                    rel_tc,
+                    repo_root=ctx.index.root,
+                    eidos_dir=ctx.index.eidos_dir,
+                    package_paths=ctx.pkg_dirs,
+                    repo_config=ctx.cfg,
+                    _resolved_root=ctx.root_res,
+                    _skip_fs_resolve=not tp_c.is_symlink(),
+                ):
+                    candidate_test_files.setdefault(rel_tc, tp_c)
+        for (rel_src,) in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall():
+            if not rel_src or Path(rel_src).suffix.lower() not in _CODE_EXTS:
+                continue
+            if is_polyglot_test_file(
+                rel_src,
+                repo_root=ctx.index.root,
+                eidos_dir=ctx.index.eidos_dir,
+                package_paths=ctx.pkg_dirs,
+                repo_config=ctx.cfg,
+                _resolved_root=ctx.root_res,
+                _skip_fs_resolve=True,
+            ):
+                contained_s = _resolve_contained_code_file(
+                    ctx.index.root / rel_src,
+                    ctx.root_res,
+                    ws_exclude=ctx.ws_exclude,
+                    nested_prefixes=ctx.nested_prefixes,
+                )
+                if contained_s is not None:
+                    candidate_test_files.setdefault(contained_s[1], contained_s[0])
 
     for (tb_sym,) in conn.execute(
         "SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'test_binding';"

@@ -1211,10 +1211,10 @@ def save_mermaid_validation_cache(
 EDGE_PROVENANCE_PRECEDENCE: dict[str, int] = {
     "git_cochange": 0,
     "inferred_ownership": 1,
-    "ast_http": 2,
-    "ast_reference": 3,
-    "ast_import": 4,
-    "ast_symbol": 5,
+    "ast_symbol": 2,
+    "ast_http": 3,
+    "ast_reference": 4,
+    "ast_import": 5,
     "declared_spec": 6,
 }
 

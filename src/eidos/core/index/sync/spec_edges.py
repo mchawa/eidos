@@ -348,8 +348,9 @@ def _resolve_contained_code_file(
         return None
     root_s = str(root_res)
     root_pref = root_s if root_s.endswith(("/", "\\")) else root_s + os.sep
+    root_pref_nc = os.path.normcase(root_pref)
     res_s = str(res_p)
-    if not res_s.startswith(root_pref):
+    if not os.path.normcase(res_s).startswith(root_pref_nc):
         return None
     target_rel = res_s[len(root_pref) :].replace("\\", "/")
     if _is_under_nested_prefixes(target_rel, nested_prefixes):
@@ -357,7 +358,7 @@ def _resolve_contained_code_file(
     if ws_exclude and is_excluded_by_config(target_rel, ws_exclude):
         return None
     p_s = str(p_file)
-    if ".." not in p_file.parts and p_s.startswith(root_pref):
+    if ".." not in p_file.parts and os.path.normcase(p_s).startswith(root_pref_nc):
         link_rel = p_s[len(root_pref) :].replace("\\", "/")
         if link_rel != target_rel:
             if _is_under_nested_prefixes(link_rel, nested_prefixes):
@@ -565,7 +566,14 @@ def _validate_contained_spec_path(
             static_prefix.append(seg)
         if static_prefix:
             abs_pref = _resolve_contained_prefix_steps(static_prefix, root_res)
-            if abs_pref is not None and abs_pref != root_res and _safe_is_dir(abs_pref):
+            if (
+                abs_pref is not None
+                and abs_pref != root_res
+                and (
+                    _safe_is_dir(abs_pref)
+                    or (not glob_tail and _safe_is_file(abs_pref) and not (root_res / collapsed).is_symlink())
+                )
+            ):
                 canon_pref = abs_pref.relative_to(root_res).as_posix()
                 collapsed = f"{canon_pref}/{'/'.join(glob_tail)}" if glob_tail else canon_pref
     return collapsed if (strip_trailing_slash or not has_trailing_slash) else f"{collapsed}/"
