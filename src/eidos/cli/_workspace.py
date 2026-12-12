@@ -628,10 +628,7 @@ def resolve_cli_eidos_dir(
     child_eidos_is_spec = (
         child_eidos.is_symlink()
         or _has_symlink_loop(child_eidos)
-        or (
-            child_eidos.is_dir()
-            and (has_eidos_markers(child_eidos) or _safe_is_file(child_eidos / CONFIG_FILENAME))
-        )
+        or (child_eidos.is_dir() and (has_eidos_markers(child_eidos) or _safe_is_file(child_eidos / CONFIG_FILENAME)))
     )
     if child_eidos_is_spec and not has_eidos_markers(target_path):
         return child_eidos

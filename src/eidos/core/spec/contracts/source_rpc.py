@@ -641,6 +641,7 @@ def _scan_js_ts_handlers_ast(
             registered.append((verb, val))
 
     if include_dispatch:
+
         def _js_is_method_node(n: Any) -> bool:
             if n is None:
                 return False

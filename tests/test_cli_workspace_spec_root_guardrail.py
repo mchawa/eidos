@@ -300,7 +300,7 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
         "    pub trait TestTrait { fn fake(&self); }\n"
         "    #[derive(Subcommand)]\n"
         "    enum TestSub { FakeCmd }\n"
-        "    fn helper() { let _ = Command::new(\"fake-sub\"); }\n"
+        '    fn helper() { let _ = Command::new("fake-sub"); }\n'
         "}\n"
         "#[derive(Subcommand)]\n"
         "pub enum RealSub { Sync }\n"
@@ -318,12 +318,7 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
 
     # 14. Reverse table-row backtick fallthrough (schema.py & parity.py)
     phantom_contract_body = (
-        "== Interface\n"
-        "|===\n"
-        "| Method | Notes\n"
-        "| `RPC tools/list` | ok\n"
-        "| `RPC phantom/op` | stale\n"
-        "|===\n"
+        "== Interface\n|===\n| Method | Notes\n| `RPC tools/list` | ok\n| `RPC phantom/op` | stale\n|===\n"
     )
     spec_doc_path = spec_root / "architecture" / "contracts" / "rpc.adoc"
     spec_doc_path.write_text(

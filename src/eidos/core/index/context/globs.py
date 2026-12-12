@@ -91,13 +91,7 @@ def _has_pre_brace_glob_dotdot(pattern: str) -> bool:
             if brace_depth > 0 or not stack:
                 return True
             prev = stack[-1]
-            if (
-                "*" in prev
-                or "?" in prev
-                or "{" in prev
-                or "}" in prev
-                or _is_char_class_bracket_segment(prev)
-            ):
+            if "*" in prev or "?" in prev or "{" in prev or "}" in prev or _is_char_class_bracket_segment(prev):
                 return True
             stack.pop()
         else:
