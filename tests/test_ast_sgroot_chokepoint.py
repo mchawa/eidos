@@ -152,7 +152,11 @@ def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
     assert [e.name for e in py_eps] == ["GET /api/users"]
     enriched = _enrich_fastapi_endpoint_auth(
         py_http,
-        [HttpEndpointMeta(method="GET", path="/api/users", raw_signature='@app.get("/api/users")', line_start=3, line_end=13)],
+        [
+            HttpEndpointMeta(
+                method="GET", path="/api/users", raw_signature='@app.get("/api/users")', line_start=3, line_end=13
+            )
+        ],
     )
     assert enriched[0].auth_policies == ("get_current_user",)
     assert all("#" not in p for p in enriched[0].auth_policies)
@@ -184,12 +188,7 @@ def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
 
     # 5. Bug 6.4: Skipped non-TS test preceding-comment INV-* rewinding
     auth_tok = f"{inv_pfx}-AUTH-001"
-    py_skipped = (
-        f"# {auth_tok}\n"
-        '@pytest.mark.skip(reason="wip")\n'
-        "def test_auth():\n"
-        "    assert True\n"
-    )
+    py_skipped = f'# {auth_tok}\n@pytest.mark.skip(reason="wip")\ndef test_auth():\n    assert True\n'
     sk_fns, sk_toks, _, _ = extract_test_file_cache_payload("test_auth.py", py_skipped, idx)
     assert sk_fns == {}
     assert sk_toks == []
