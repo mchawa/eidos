@@ -22,6 +22,11 @@ import { FullscreenDialog } from "@/components/ui/FullscreenDialog";
 import { MermaidDiagram } from "@/components/ui/MermaidDiagram";
 import { getSpecPathById, hasSpecBodyOrChunk } from "@/lib/specChunks";
 import {
+  findEntityById,
+  useSelectedEntity,
+  type TaggedSelection,
+} from "@/lib/useSelectedEntity";
+import {
   formatDisplayTitle,
   formatFlowType,
   hasRealTestBinding,
@@ -329,20 +334,95 @@ export function DesignView({
   const [selectedVariantByComp, setSelectedVariantByComp] = React.useState<Record<string, string>>({});
   const [copiedToken, setCopiedToken] = React.useState<string | null>(null);
   const [flowsLayout, setFlowsLayout] = React.useState<"split" | "stacked">("split");
-  const [fullscreenFlow, setFullscreenFlow] = React.useState<SpecFlow | null>(null);
   const [showFullscreenSteps, setShowFullscreenSteps] = React.useState<boolean>(true);
-  const [inspectingItem, setInspectingItem] = React.useState<{
+
+  const resolveFullscreenFlow = React.useCallback(
+    (sel: TaggedSelection<"flow">): SpecFlow | null => findEntityById(flows, sel.id) ?? null,
+    [flows],
+  );
+  const {
+    selected: fullscreenFlow,
+    select: selectFullscreenFlowById,
+    clear: clearFullscreenFlow,
+  } = useSelectedEntity<"flow", SpecFlow>(resolveFullscreenFlow);
+
+  type InspectingKind = "client" | "component" | "screen" | "flow";
+  interface InspectingDesignItem {
     id?: string;
     path?: string;
     title: string;
     subtitle?: string;
     body?: string;
-  } | null>(null);
+  }
 
-  const openFlowFullscreen = React.useCallback((flow: SpecFlow) => {
-    setShowFullscreenSteps(Boolean(flow.steps && flow.steps.length > 0));
-    setFullscreenFlow(flow);
-  }, []);
+  const resolveInspectingItem = React.useCallback(
+    (sel: TaggedSelection<InspectingKind>): InspectingDesignItem | null => {
+      switch (sel.kind) {
+        case "client": {
+          const clt = findEntityById(clients, sel.id);
+          if (!clt) return null;
+          return {
+            id: clt.id,
+            path: getSpecPathById(clt.id, data.specs),
+            title: formatDisplayTitle(clt.title, clt.id),
+            subtitle: humanizeToken(clt.platform || "Web"),
+            body: clt.body,
+          };
+        }
+        case "component": {
+          const comp = findEntityById(ui_components, sel.id);
+          if (!comp) return null;
+          return {
+            id: comp.id,
+            path: getSpecPathById(comp.id, data.specs),
+            title: formatDisplayTitle(comp.title, comp.id),
+            subtitle: humanizeToken(comp.category || "UI Component"),
+            body: comp.body,
+          };
+        }
+        case "screen": {
+          const scr = findEntityById(screens, sel.id);
+          if (!scr) return null;
+          return {
+            id: scr.id,
+            path: scr.path || getSpecPathById(scr.id, data.specs),
+            title: formatDisplayTitle(scr.title, scr.id),
+            subtitle: `Route: ${scr.route || "/"}`,
+            body: scr.body,
+          };
+        }
+        case "flow": {
+          const fl = findEntityById(flows, sel.id);
+          if (!fl) return null;
+          return {
+            id: fl.id,
+            path: getSpecPathById(fl.id, data.specs),
+            title: formatDisplayTitle(fl.title, fl.id),
+            subtitle: formatFlowType(fl.flow_type),
+            body: fl.body,
+          };
+        }
+      }
+    },
+    [clients, ui_components, screens, flows, data.specs],
+  );
+
+  const {
+    selected: inspectingItem,
+    select: selectInspectingById,
+    clear: clearInspectingItem,
+  } = useSelectedEntity<InspectingKind, InspectingDesignItem>(
+    resolveInspectingItem,
+    onClearSelected,
+  );
+
+  const openFlowFullscreen = React.useCallback(
+    (flow: SpecFlow) => {
+      setShowFullscreenSteps(Boolean(flow.steps && flow.steps.length > 0));
+      selectFullscreenFlowById("flow", flow.id);
+    },
+    [selectFullscreenFlowById],
+  );
 
   const lastConsumedDesignKeyRef = React.useRef<string | null>(null);
   React.useEffect(() => {
@@ -352,57 +432,68 @@ export function DesignView({
     }
     const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
     if (lastConsumedDesignKeyRef.current === key) return;
-    const ds = design_systems.find((s) => s.id === initialSelectedId);
+    const ds = findEntityById(design_systems, initialSelectedId);
     if (ds) {
       lastConsumedDesignKeyRef.current = key;
+      clearFullscreenFlow(false);
+      clearInspectingItem(false);
       setSelectedDSId(ds.id);
       setActiveTab("tokens");
       return;
     }
-    const clt = clients.find((c) => c.id === initialSelectedId);
+    const clt = findEntityById(clients, initialSelectedId);
     if (clt) {
       lastConsumedDesignKeyRef.current = key;
+      clearFullscreenFlow(false);
+      clearInspectingItem(false);
       setSelectedClientId(clt.id);
       setActiveTab("clients");
       return;
     }
-    const scr = screens.find((s) => s.id === initialSelectedId);
+    const scr = findEntityById(screens, initialSelectedId);
     if (scr) {
       lastConsumedDesignKeyRef.current = key;
+      clearFullscreenFlow(false);
+      clearInspectingItem(false);
       setSelectedScreenId(scr.id);
       setActiveTab("screens");
       return;
     }
-    const uic = ui_components.find((u) => u.id === initialSelectedId);
+    const uic = findEntityById(ui_components, initialSelectedId);
     if (uic) {
       lastConsumedDesignKeyRef.current = key;
+      clearFullscreenFlow(false);
       setActiveTab("components");
       if (hasSpecBodyOrChunk(uic.id, uic.body)) {
-        setInspectingItem({
-          id: uic.id,
-          path: getSpecPathById(uic.id, data.specs),
-          title: formatDisplayTitle(uic.title, uic.id),
-          subtitle: humanizeToken(uic.category || "UI Component"),
-          body: uic.body,
-        });
+        selectInspectingById("component", uic.id);
+      } else {
+        clearInspectingItem(false);
       }
       return;
     }
-    const fl = flows.find((f) => f.id === initialSelectedId);
+    const fl = findEntityById(flows, initialSelectedId);
     if (fl) {
       lastConsumedDesignKeyRef.current = key;
+      clearFullscreenFlow(false);
       setActiveTab("flows");
       if (hasSpecBodyOrChunk(fl.id, fl.body)) {
-        setInspectingItem({
-          id: fl.id,
-          path: getSpecPathById(fl.id, data.specs),
-          title: formatDisplayTitle(fl.title, fl.id),
-          subtitle: formatFlowType(fl.flow_type),
-          body: fl.body,
-        });
+        selectInspectingById("flow", fl.id);
+      } else {
+        clearInspectingItem(false);
       }
     }
-  }, [initialSelectedId, initialSelectedNonce, design_systems, clients, screens, ui_components, flows, data.specs]);
+  }, [
+    initialSelectedId,
+    initialSelectedNonce,
+    design_systems,
+    clients,
+    screens,
+    ui_components,
+    flows,
+    clearFullscreenFlow,
+    clearInspectingItem,
+    selectInspectingById,
+  ]);
 
   const flattenedTokenTree = React.useMemo(() => {
     const out: Array<{ path: string; value: string; type?: string; description?: string }> = [];
@@ -1019,15 +1110,7 @@ export function DesignView({
                 <div className="pt-2 flex justify-end">
                   <button
                     type="button"
-                    onClick={() =>
-                      setInspectingItem({
-                        id: activeClient.id,
-                        path: getSpecPathById(activeClient.id, data.specs),
-                        title: formatDisplayTitle(activeClient.title, activeClient.id),
-                        subtitle: humanizeToken(activeClient.platform || "Web"),
-                        body: activeClient.body,
-                      })
-                    }
+                    onClick={() => selectInspectingById("client", activeClient.id)}
                     className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer font-medium"
                   >
                     <FileText className="h-3.5 w-3.5" />
@@ -1179,15 +1262,7 @@ export function DesignView({
                     {hasSpecBodyOrChunk(comp.id, comp.body) && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setInspectingItem({
-                            id: comp.id,
-                            path: getSpecPathById(comp.id, data.specs),
-                            title: compTitle,
-                            subtitle: humanizeToken(comp.category || "UI Component"),
-                            body: comp.body,
-                          })
-                        }
+                        onClick={() => selectInspectingById("component", comp.id)}
                         className="text-primary hover:underline font-medium cursor-pointer"
                       >
                         Read Details →
@@ -1265,15 +1340,7 @@ export function DesignView({
                   {hasSpecBodyOrChunk(activeScreen.id, activeScreen.body) && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setInspectingItem({
-                          id: activeScreen.id,
-                          path: activeScreen.path || getSpecPathById(activeScreen.id, data.specs),
-                          title: formatDisplayTitle(activeScreen.title, activeScreen.id),
-                          subtitle: `Route: ${activeScreen.route || "/"}`,
-                          body: activeScreen.body,
-                        })
-                      }
+                      onClick={() => selectInspectingById("screen", activeScreen.id)}
                       className="px-2.5 py-1 rounded-lg bg-muted/40 border border-border text-xs text-primary hover:underline cursor-pointer flex items-center gap-1 font-medium"
                     >
                       <FileText className="h-3.5 w-3.5" />
@@ -1482,7 +1549,7 @@ export function DesignView({
       <FullscreenDialog
         id="flowFullscreenDialog"
         open={Boolean(fullscreenFlow)}
-        onClose={() => setFullscreenFlow(null)}
+        onClose={() => clearFullscreenFlow(false)}
         title={
           fullscreenFlow
             ? formatDisplayTitle(fullscreenFlow.title, fullscreenFlow.id)
@@ -1522,16 +1589,9 @@ export function DesignView({
                 <button
                   type="button"
                   onClick={() => {
-                    const fl = fullscreenFlow;
-                    const fsTitle = formatDisplayTitle(fl.title, fl.id);
-                    setFullscreenFlow(null);
-                    setInspectingItem({
-                      id: fl.id,
-                      path: getSpecPathById(fl.id, data.specs),
-                      title: fsTitle,
-                      subtitle: formatFlowType(fl.flow_type),
-                      body: fl.body,
-                    });
+                    const flowId = fullscreenFlow.id;
+                    clearFullscreenFlow(false);
+                    selectInspectingById("flow", flowId);
                   }}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-border bg-muted/40 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 >
@@ -1587,8 +1647,7 @@ export function DesignView({
         open={Boolean(inspectingItem)}
         onOpenChange={(open) => {
           if (!open) {
-            setInspectingItem(null);
-            onClearSelected?.();
+            clearInspectingItem(true);
           }
         }}
         title={inspectingItem?.title}
