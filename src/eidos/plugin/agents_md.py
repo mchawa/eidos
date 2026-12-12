@@ -12,6 +12,7 @@ from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
     _mask_fenced_code_blocks,
+    is_managed_block_opted_out,
     read_managed_block,
     upsert_managed_block,
 )
@@ -107,6 +108,12 @@ def project_claude_import_block(root: Path, *, force: bool = False) -> BlockResu
             detail="CLAUDE.md is a symlink; refusing to write through it",
         )
     if claude_md.is_file():
+        if is_managed_block_opted_out(claude_md, CLAUDE_IMPORT_BLOCK):
+            return BlockResult(
+                BlockStatus.OPTED_OUT,
+                claude_md,
+                detail=f"opted out via <!-- eidos:{CLAUDE_IMPORT_BLOCK} off -->",
+            )
         text = claude_md.read_text(encoding="utf-8", errors="replace")
         try:
             existing_block = read_managed_block(claude_md, CLAUDE_IMPORT_BLOCK)

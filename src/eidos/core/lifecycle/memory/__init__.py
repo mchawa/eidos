@@ -116,10 +116,19 @@ from eidos.core.lifecycle.memory.overlaps import (
     DUP_MEMORY_BM25_THRESHOLD as DUP_MEMORY_BM25_THRESHOLD,
 )
 from eidos.core.lifecycle.memory.overlaps import (
+    DUP_MEMORY_LEXICAL_DICE_THRESHOLD as DUP_MEMORY_LEXICAL_DICE_THRESHOLD,
+)
+from eidos.core.lifecycle.memory.overlaps import (
     DUP_MEMORY_SEMANTIC_THRESHOLD as DUP_MEMORY_SEMANTIC_THRESHOLD,
 )
 from eidos.core.lifecycle.memory.overlaps import (
     SPEC_OVERLAP_BM25_THRESHOLD as SPEC_OVERLAP_BM25_THRESHOLD,
+)
+from eidos.core.lifecycle.memory.overlaps import (
+    SPEC_OVERLAP_LEXICAL_COVERAGE_THRESHOLD as SPEC_OVERLAP_LEXICAL_COVERAGE_THRESHOLD,
+)
+from eidos.core.lifecycle.memory.overlaps import (
+    SPEC_OVERLAP_LEXICAL_DICE_THRESHOLD as SPEC_OVERLAP_LEXICAL_DICE_THRESHOLD,
 )
 from eidos.core.lifecycle.memory.overlaps import (
     SPEC_OVERLAP_SEMANTIC_THRESHOLD as SPEC_OVERLAP_SEMANTIC_THRESHOLD,

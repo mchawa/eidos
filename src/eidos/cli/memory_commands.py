@@ -144,6 +144,7 @@ def memory_add_cmd(
             json_output=json_output,
             strict_config=False,
             reject_symlinks=True,
+            exclude_memory=True,
         )
         if routed_ws:
             effective_path = routed_ws[0].raw_eidos_dir

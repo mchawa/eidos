@@ -905,10 +905,7 @@ class AuditEngine:
         # 5. Tests in polyglot test suites
         if doc_type == "code/test" or rel_str.startswith("tests/") or is_polyglot_test_file(rel_str):
             # Check if this is audit/test tooling or inspecting the audit results
-            if (
-                any(term in line_text for term in ("targets_audited", "audit_delta", "AuditEngine", "DeltaAuditResult"))
-                or rel_path.name == "test_audit.py"
-            ):
+            if any(term in line_text for term in ("targets_audited", "audit_delta", "AuditEngine", "DeltaAuditResult")):
                 return AuditFinding(
                     file_path=rel_str,
                     line_number=line_number,

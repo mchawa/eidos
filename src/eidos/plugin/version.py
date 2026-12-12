@@ -324,7 +324,7 @@ def has_eidos_skills_lock_entry(root: Path, *, skill_name: str | None = None) ->
 
 
 def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None:
-    """Locate installed ``eidos/SKILL.md`` cleanly (``.agents/skills/`` first, then sorted top-level ``.<client>/skills/``)."""
+    """Locate installed ``eidos/SKILL.md`` (or companion ``EIDOS_SKILL_NAMES``) in ``.agents/skills/`` or ``.<client>/skills/``."""
     if project_dir is not None and project_dir.is_symlink():
         return None
     root = _resolve_plugin_root(project_dir=project_dir) if resolve_git_root else (project_dir or Path.cwd()).resolve()
@@ -332,44 +332,56 @@ def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_r
     if root_res is None:
         return None
 
-    # 1. Prioritize canonical .agents/skills/eidos/SKILL.md ahead of alphabetically earlier dot-dirs (e.g. .agent).
-    if not _has_symlink_segment(root, f".agents/skills/{EIDOS_SKILL_NAME}"):
-        canonical_md = root / ".agents" / "skills" / EIDOS_SKILL_NAME / "SKILL.md"
-        if not canonical_md.is_symlink() and canonical_md.is_file():
-            md_res = _safe_resolve_or_none(canonical_md)
-            if md_res is not None and md_res.is_relative_to(root_res):
-                return canonical_md
+    def _find_skill_in_root(skill_name: str) -> Path | None:
+        # 1. Prioritize canonical .agents/skills/<skill_name>/SKILL.md ahead of alphabetically earlier dot-dirs.
+        if not _has_symlink_segment(root, f".agents/skills/{skill_name}"):
+            canonical_md = root / ".agents" / "skills" / skill_name / "SKILL.md"
+            if not canonical_md.is_symlink() and canonical_md.is_file():
+                md_res = _safe_resolve_or_none(canonical_md)
+                if md_res is not None and md_res.is_relative_to(root_res):
+                    return canonical_md
 
-    # 2. Scan direct top-level dot-directories .<client>/skills/eidos/SKILL.md (multi-segment XDG dirs out of scope).
-    try:
-        entries = sorted(root.iterdir(), key=lambda p: p.name)
-    except OSError:
+        # 2. Scan direct top-level dot-directories .<client>/skills/<skill_name>/SKILL.md.
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return None
+        for entry in entries:
+            name = entry.name
+            if (
+                not name.startswith(".")
+                or name == ".agents"
+                or name in _EXCLUDED_SKILL_ROOT_DIRS
+                or entry.is_symlink()
+                or not entry.is_dir()
+            ):
+                continue
+            skills_dir = entry / "skills"
+            skill_dir = skills_dir / skill_name
+            if skills_dir.is_symlink() or not skills_dir.is_dir() or skill_dir.is_symlink():
+                continue
+            skill_md = skill_dir / "SKILL.md"
+            if skill_md.is_symlink() or not skill_md.is_file():
+                continue
+            md_res = _safe_resolve_or_none(skill_md)
+            if md_res is not None and md_res.is_relative_to(root_res):
+                return skill_md
         return None
-    for entry in entries:
-        name = entry.name
-        if (
-            not name.startswith(".")
-            or name == ".agents"
-            or name in _EXCLUDED_SKILL_ROOT_DIRS
-            or entry.is_symlink()
-            or not entry.is_dir()
-        ):
+
+    primary = _find_skill_in_root(EIDOS_SKILL_NAME)
+    if primary is not None:
+        return primary
+    for companion in EIDOS_SKILL_NAMES:
+        if companion == EIDOS_SKILL_NAME:
             continue
-        skills_dir = entry / "skills"
-        skill_dir = skills_dir / EIDOS_SKILL_NAME
-        if skills_dir.is_symlink() or not skills_dir.is_dir() or skill_dir.is_symlink():
-            continue
-        skill_md = skill_dir / "SKILL.md"
-        if skill_md.is_symlink() or not skill_md.is_file():
-            continue
-        md_res = _safe_resolve_or_none(skill_md)
-        if md_res is not None and md_res.is_relative_to(root_res):
-            return skill_md
+        found = _find_skill_in_root(companion)
+        if found is not None:
+            return found
     return None
 
 
 def has_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> bool:
-    """Return True if a valid contained ``eidos/SKILL.md`` is installed in the repository."""
+    """Return True if a valid contained Eidos skill is installed in the repository."""
     return find_installed_eidos_skill(project_dir=project_dir, resolve_git_root=resolve_git_root) is not None
 
 
@@ -426,9 +438,10 @@ def _discover_sibling_eidos_skills(primary_skill_md: Path, root: Path) -> list[P
     if root_res is None:
         return [primary_skill_md]
     skills_root = primary_skill_md.parent.parent
+    primary_name = primary_skill_md.parent.name
     discovered = [primary_skill_md]
     for name in EIDOS_SKILL_NAMES:
-        if name == EIDOS_SKILL_NAME:
+        if name == primary_name:
             continue
         skill_dir = skills_root / name
         if skill_dir.is_symlink() or not skill_dir.is_dir():
@@ -574,7 +587,8 @@ def check_cli_update_status(
     raw_ver = current_version if current_version is not None else getattr(eidos, "__version__", "0.2.0")
     installed_raw = str(raw_ver).strip() or "0.2.0"
     installed_semver = _to_comparable_semver(installed_raw)
-    no_update_env = os.environ.get("EIDOS_NO_UPDATE_CHECK", "").strip().lower() in ("1", "true", "yes", "on")
+    raw_no_update_env = os.environ.get("EIDOS_NO_UPDATE_CHECK", "").strip().lower()
+    no_update_env = bool(raw_no_update_env) and raw_no_update_env not in ("0", "false", "no", "off")
     force_update_env = os.environ.get("EIDOS_FORCE_UPDATE_CHECK", "").strip().lower() in ("1", "true", "yes", "on")
     if no_update_env or (not allow_network and not force_update_env):
         return _cli_update_payload(

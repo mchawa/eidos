@@ -178,19 +178,14 @@ def _escape_code_line(line: str) -> str:
 
 def _match_md_fence_open(stripped: str) -> tuple[str, int, str] | None:
     """Return ``(fence_char, fence_len, raw_lang)`` when ``stripped`` opens a CommonMark fenced code block."""
-    m_fence = _MD_FENCE_RE.match(stripped)
-    if not m_fence:
+    from eidos.core.spec.parser import match_markdown_fence_open
+
+    opened = match_markdown_fence_open(stripped)
+    if opened is None:
         return None
-    fence_token = m_fence.group(1)
-    fence_char = fence_token[0]
-    fence_len = len(fence_token)
-    rest = stripped[fence_len:]
-    # CommonMark §4.5: backtick fence info strings cannot contain backticks; also reject inline ~~~...~~~ spans.
-    if fence_char == "`" and "`" in rest:
-        return None
-    if fence_char == "~" and ("~" * fence_len) in rest:
-        return None
-    return fence_char, fence_len, m_fence.group(2)
+    fence_char, fence_len, info = opened
+    lang_tok = info.strip().split(None, 1)[0] if info.strip() else ""
+    return fence_char, fence_len, lang_tok
 
 
 def sanitize_memory_asciidoc_body(raw_text: str) -> str:

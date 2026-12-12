@@ -89,8 +89,8 @@ def _rewrite_adoc_path_ref(
             doc_res = (source_file.parent / norm_val).resolve(strict=False)
             if doc_res.is_file() or doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res):
                 return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
-        elif norm_val.startswith("./"):
-            stripped_rel = norm_val[2:]
+        else:
+            stripped_rel = norm_val[2:] if norm_val.startswith("./") else norm_val
             first_seg = stripped_rel.split("/", 1)[0].lower()
             is_repo_or_spec_live = (repo_res / stripped_rel).is_file() or (spec_res / stripped_rel).is_file()
             root_prefixes = {
@@ -107,7 +107,9 @@ def _rewrite_adoc_path_ref(
             }
             if not is_repo_or_spec_live and first_seg not in root_prefixes:
                 doc_res = (source_file.parent / norm_val).resolve(strict=False)
-                if doc_res.is_file() or doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res):
+                if doc_res.is_file() or (
+                    norm_val.startswith("./") and (doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res))
+                ):
                     return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
         return val
     if target_abs is None or matched_kind is None:

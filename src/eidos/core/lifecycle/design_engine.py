@@ -250,7 +250,9 @@ def build_design_spec(
         body = render_spec_template("design/system", heading=heading)
 
     elif canonical_key == "ui-component":
-        clean_comp = slug.removeprefix("uic-")
+        clean_comp = slug.strip().lower().removeprefix("uic-").strip("-_")
+        if not clean_comp or not re.fullmatch(r"[a-z0-9_-]+", clean_comp) or not re.search(r"[a-z0-9]", clean_comp):
+            raise ValueError(f"Invalid ui-component ID '{doc_id}': slug after 'UIC-' prefix must be non-empty.")
         resolved_ds_id, sys_slug = _resolve_and_validate_design_system(design_system, eidos_dir)
         dest_dir = eidos_dir / "design" / "systems" / sys_slug / "components"
         dest_file = dest_dir / f"{clean_comp}.adoc"
@@ -278,7 +280,13 @@ def build_design_spec(
         client_slug = _normalize_design_parent_slug(raw_client_slug, eidos_dir / "design" / "clients")
         if not client_slug or not re.search(r"[A-Za-z0-9]", client_slug):
             raise ValueError(f"Invalid --client value '{raw_client}': could not resolve a valid client slug.")
-        clean_screen = slug.removeprefix("scr-")
+        clean_screen = slug.strip().lower().removeprefix("scr-").strip("-_")
+        if (
+            not clean_screen
+            or not re.fullmatch(r"[a-z0-9_-]+", clean_screen)
+            or not re.search(r"[a-z0-9]", clean_screen)
+        ):
+            raise ValueError(f"Invalid screen ID '{doc_id}': slug after 'SCR-' prefix must be non-empty.")
         dest_dir = eidos_dir / "design" / "clients" / client_slug / "screens"
         dest_file = dest_dir / f"{clean_screen}.adoc"
         fm = {
@@ -291,7 +299,9 @@ def build_design_spec(
         body = render_spec_template("design/screen", heading=heading)
 
     elif canonical_key == "client":
-        client_slug = slug.removeprefix("clt-")
+        client_slug = slug.strip().lower().removeprefix("clt-").strip("-_")
+        if not client_slug or not re.fullmatch(r"[a-z0-9_-]+", client_slug) or not re.search(r"[a-z0-9]", client_slug):
+            raise ValueError(f"Invalid client ID '{doc_id}': slug after 'CLT-' prefix must be non-empty.")
         resolved_ds_id, _ = _resolve_and_validate_design_system(design_system, eidos_dir)
         dest_dir = eidos_dir / "design" / "clients" / client_slug
         dest_file = dest_dir / "client.adoc"
@@ -306,7 +316,9 @@ def build_design_spec(
         body = render_spec_template("design/client", heading=heading)
 
     elif canonical_key == "flow":
-        flow_slug = slug.removeprefix("flow-")
+        flow_slug = slug.strip().lower().removeprefix("flow-").strip("-_")
+        if not flow_slug or not re.fullmatch(r"[a-z0-9_-]+", flow_slug) or not re.search(r"[a-z0-9]", flow_slug):
+            raise ValueError(f"Invalid flow ID '{doc_id}': slug after 'FLOW-' prefix must be non-empty.")
         dest_dir = eidos_dir / "design" / "flows"
         dest_file = dest_dir / f"{flow_slug}.adoc"
         fm = {

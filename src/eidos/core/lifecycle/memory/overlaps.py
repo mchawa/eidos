@@ -8,7 +8,7 @@ import struct
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.graph.fts_query import FTS_COLUMN_WEIGHTS, build_fts_match_query
+from eidos.core.index.graph.fts_query import _FTS_STOP_WORDS, FTS_COLUMN_WEIGHTS, build_fts_match_query
 from eidos.core.lifecycle.memory.format import _sync_index_silently
 
 _logger = logging.getLogger(__name__)
@@ -164,17 +164,67 @@ def _scan_precomputed_semantic_overlaps(
     return {"duplicate_memories": dup_memories[:3], "spec_overlaps": spec_overlaps[:3]}
 
 
+_OVERLAP_STOPWORDS = _FTS_STOP_WORDS | frozenset(
+    {
+        "must",
+        "should",
+        "only",
+        "also",
+        "never",
+        "always",
+        "before",
+        "after",
+        "using",
+        "used",
+        "use",
+        "make",
+        "sure",
+        "code",
+        "does",
+    }
+)
+DUP_MEMORY_LEXICAL_DICE_THRESHOLD = 0.55
+SPEC_OVERLAP_LEXICAL_DICE_THRESHOLD = 0.50
+SPEC_OVERLAP_LEXICAL_COVERAGE_THRESHOLD = 0.70
+
+
+def _tokenize_overlap_terms(text: str) -> set[str]:
+    """Extract normalized significant alphanumeric tokens (>= 3 chars, stopwords removed) for corpus-independent overlap checks."""
+    import re
+
+    return {
+        tok for tok in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(tok) >= 3 and tok not in _OVERLAP_STOPWORDS
+    }
+
+
+def _lexical_overlap_metrics(query_tokens: set[str], doc_tokens: set[str]) -> tuple[int, float, float]:
+    """Return ``(shared_count, dice_similarity, query_coverage)`` between two token sets."""
+    if not query_tokens or not doc_tokens:
+        return 0, 0.0, 0.0
+    shared = len(query_tokens & doc_tokens)
+    if shared == 0:
+        return 0, 0.0, 0.0
+    dice = (2.0 * shared) / (len(query_tokens) + len(doc_tokens))
+    q_cov = shared / len(query_tokens)
+    return shared, dice, q_cov
+
+
+def _is_lexical_duplicate(shared: int, dice: float) -> bool:
+    return (shared >= 3 and dice >= DUP_MEMORY_LEXICAL_DICE_THRESHOLD) or (shared >= 2 and dice >= 0.80)
+
+
 def _scan_bm25_overlaps(
     conn: Any,
     query_text: str,
     *,
     exclude_id: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Scan raw FTS5 BM25 scores (without synthetic -1000/-50 search boosts) against calibrated Spike 3 thresholds."""
+    """Scan raw FTS5 BM25 scores supplemented by corpus-size-independent lexical token similarity."""
     fts_query = build_fts_match_query(query_text, operator="OR", expand_synonyms=False)
     if not fts_query:
         return {"duplicate_memories": [], "spec_overlaps": []}
 
+    query_tokens = _tokenize_overlap_terms(query_text)
     weights_sql = ", ".join(str(w) for w in FTS_COLUMN_WEIGHTS)
     dup_memories: list[dict[str, Any]] = []
     spec_overlaps: list[dict[str, Any]] = []
@@ -182,7 +232,11 @@ def _scan_bm25_overlaps(
     try:
         mem_rows = conn.execute(
             f"""
-            SELECT e.id, e.title, e.file_path, bm25(specs_fts, {weights_sql}) AS raw_rank
+            SELECT e.id, e.title, e.file_path,
+                   specs_fts.title AS fts_title,
+                   specs_fts.jtbd_or_rule AS fts_rule,
+                   specs_fts.body_text AS fts_body,
+                   bm25(specs_fts, {weights_sql}) AS raw_rank
             FROM specs_fts
             JOIN entities e ON e.id = specs_fts.entity_id
             WHERE specs_fts MATCH ?
@@ -190,7 +244,7 @@ def _scan_bm25_overlaps(
               AND e.status = 'active'
               AND (? IS NULL OR e.id != ?)
             ORDER BY raw_rank ASC
-            LIMIT 5;
+            LIMIT 25;
             """,
             (fts_query, exclude_id, exclude_id),
         ).fetchall()
@@ -201,28 +255,43 @@ def _scan_bm25_overlaps(
         hid = str(row["id"] or "")
         if not hid:
             continue
-        score = abs(float(row["raw_rank"] or 0.0))
-        if score >= DUP_MEMORY_BM25_THRESHOLD:
+        bm25_score = abs(float(row["raw_rank"] or 0.0))
+        cand_title_rule = f"{row['fts_title'] or row['title'] or ''} {row['fts_rule'] or ''}".strip()
+        cand_full = f"{cand_title_rule} {row['fts_body'] or ''}".strip()
+        shared_tr, dice_tr, _ = _lexical_overlap_metrics(query_tokens, _tokenize_overlap_terms(cand_title_rule))
+        shared_full, dice_full, _ = _lexical_overlap_metrics(query_tokens, _tokenize_overlap_terms(cand_full))
+        qualifying_dices = [
+            dice
+            for shared, dice in ((shared_tr, dice_tr), (shared_full, dice_full))
+            if _is_lexical_duplicate(shared, dice)
+        ]
+        lexical_dup = bool(qualifying_dices)
+        best_dice = max(qualifying_dices) if qualifying_dices else 0.0
+        if bm25_score >= DUP_MEMORY_BM25_THRESHOLD or lexical_dup:
             dup_memories.append(
                 {
                     "id": hid,
                     "title": str(row["title"] or hid),
                     "file_path": str(row["file_path"] or ""),
-                    "score": round(score, 2),
-                    "method": "bm25",
+                    "score": round(bm25_score if bm25_score >= DUP_MEMORY_BM25_THRESHOLD else best_dice, 4),
+                    "method": "bm25" if bm25_score >= DUP_MEMORY_BM25_THRESHOLD else "lexical",
                 }
             )
 
     try:
         spec_rows = conn.execute(
             f"""
-            SELECT e.id, e.type, e.title, e.file_path, bm25(specs_fts, {weights_sql}) AS raw_rank
+            SELECT e.id, e.type, e.title, e.file_path,
+                   specs_fts.title AS fts_title,
+                   specs_fts.jtbd_or_rule AS fts_rule,
+                   specs_fts.body_text AS fts_body,
+                   bm25(specs_fts, {weights_sql}) AS raw_rank
             FROM specs_fts
             JOIN entities e ON e.id = specs_fts.entity_id
             WHERE specs_fts MATCH ?
               AND e.type IN ('product/policy', 'invariant')
             ORDER BY raw_rank ASC
-            LIMIT 5;
+            LIMIT 25;
             """,
             (fts_query,),
         ).fetchall()
@@ -233,19 +302,29 @@ def _scan_bm25_overlaps(
         hid = str(row["id"] or "")
         if not hid:
             continue
-        score = abs(float(row["raw_rank"] or 0.0))
-        if score >= SPEC_OVERLAP_BM25_THRESHOLD:
+        bm25_score = abs(float(row["raw_rank"] or 0.0))
+        cand_text = f"{row['fts_title'] or row['title'] or ''} {row['fts_rule'] or ''} {row['fts_body'] or ''}".strip()
+        shared, dice, q_cov = _lexical_overlap_metrics(query_tokens, _tokenize_overlap_terms(cand_text))
+        lexical_spec = shared >= 4 and (
+            dice >= SPEC_OVERLAP_LEXICAL_DICE_THRESHOLD or q_cov >= SPEC_OVERLAP_LEXICAL_COVERAGE_THRESHOLD
+        )
+        if bm25_score >= SPEC_OVERLAP_BM25_THRESHOLD or lexical_spec:
             spec_overlaps.append(
                 {
                     "id": hid,
                     "type": str(row["type"] or ""),
                     "title": str(row["title"] or hid),
                     "file_path": str(row["file_path"] or ""),
-                    "score": round(score, 2),
-                    "method": "bm25",
+                    "score": round(
+                        bm25_score if bm25_score >= SPEC_OVERLAP_BM25_THRESHOLD else max(dice, q_cov),
+                        4,
+                    ),
+                    "method": "bm25" if bm25_score >= SPEC_OVERLAP_BM25_THRESHOLD else "lexical",
                 }
             )
 
+    dup_memories.sort(key=lambda r: (0 if r["method"] == "bm25" else 1, -r["score"], r["id"]))
+    spec_overlaps.sort(key=lambda r: (0 if r["method"] == "bm25" else 1, -r["score"], r["id"]))
     return {"duplicate_memories": dup_memories[:3], "spec_overlaps": spec_overlaps[:3]}
 
 
@@ -345,7 +424,14 @@ def _audit_overlaps_for_active_memories(
             pair = (min(mid, dup["id"]), max(mid, dup["id"]))
             if pair not in seen_pairs:
                 seen_pairs.add(pair)
-                dup_pairs.append({"memory_a": pair[0], "memory_b": pair[1], "score": dup["score"], "method": "bm25"})
+                dup_pairs.append(
+                    {
+                        "memory_a": pair[0],
+                        "memory_b": pair[1],
+                        "score": dup["score"],
+                        "method": dup.get("method", "bm25"),
+                    }
+                )
         for ov in overlaps["spec_overlaps"]:
             spec_overlaps.append(
                 {
@@ -354,7 +440,7 @@ def _audit_overlaps_for_active_memories(
                     "spec_type": ov["type"],
                     "spec_title": ov["title"],
                     "score": ov["score"],
-                    "method": "bm25",
+                    "method": ov.get("method", "bm25"),
                 }
             )
     dup_pairs.sort(key=lambda r: (-r["score"], r["memory_a"], r["memory_b"]))

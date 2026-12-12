@@ -1232,11 +1232,15 @@ def _apply_env_overrides(
             sources["context.cochange.enabled"] = "env"
 
     no_update_val: bool | None = None
+    no_update_invalid = False
     raw_no_upd = _raw("EIDOS_NO_UPDATE_CHECK")
     if raw_no_upd is not None:
         parsed_b, b_err = _parse_env_bool("EIDOS_NO_UPDATE_CHECK", raw_no_upd)
         if b_err is not None:
             errors.append(b_err)
+            no_update_invalid = True
+            merged["doctor"]["updates_check"] = False
+            sources["doctor.updates_check"] = "env"
         else:
             no_update_val = parsed_b
             if parsed_b:
@@ -1248,7 +1252,7 @@ def _apply_env_overrides(
         parsed_b, b_err = _parse_env_bool("EIDOS_FORCE_UPDATE_CHECK", raw_force_upd)
         if b_err is not None:
             errors.append(b_err)
-        elif parsed_b and not no_update_val:
+        elif parsed_b and not no_update_val and not no_update_invalid:
             merged["doctor"]["updates_check"] = True
             sources["doctor.updates_check"] = "env"
 
