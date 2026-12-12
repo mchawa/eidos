@@ -2124,3 +2124,86 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
             legacy_conn.close()
     finally:
         idx.close()
+
+
+def test_track4_semantic_model_id_post_migration_fresh_path_and_delta_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Track 4 fixes: post-migration not_synced telemetry, model_id isolation, zero eidos.yaml I/O on fresh queries, and unambiguous DLT-2026-226/230 prefixes."""
+    import sqlite3
+    import struct
+
+    from eidos.core.index import semantic as sem_mod
+    from eidos.core.index.graph.storage import ensure_cache_schema
+    from eidos.core.index.semantic import (
+        HARRIER_MODEL_ID,
+        _refresh_stale_embeddings_for_query,
+        get_semantic_index_status,
+        is_semantic_index_complete,
+        query_semantic_embeddings,
+    )
+    from eidos.core.index.semantic import sync as sync_mod
+    from eidos.core.lifecycle.catalog import find_spec_by_id_or_path
+
+    eidos_dir = tmp_path / "eidos"
+    (eidos_dir / ".cache").mkdir(parents=True)
+    model_dir = tmp_path / "model"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"q")
+    (model_dir / "onnx" / "model_quantized.onnx_data").write_bytes(b"qd")
+
+    monkeypatch.setattr(sem_mod, "is_semantic_runtime_available", lambda: {"available": True})
+    monkeypatch.setattr(sem_mod, "resolve_semantic_model_dir", lambda _p: model_dir)
+    monkeypatch.setattr(sem_mod, "_is_semantic_sync_locked_by_other", lambda _p: False)
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    ensure_cache_schema(conn)
+    unit_vec = struct.pack("<4f", 1.0, 0.0, 0.0, 0.0)
+    try:
+        # 1. Post-migration empty entities + preserved spec_embeddings -> not_synced (not false 'incomplete')
+        conn.execute(
+            "INSERT INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES ('CMP-1', 'sha1', ?, ?);",
+            (HARRIER_MODEL_ID, unit_vec),
+        )
+        conn.commit()
+        st_post_mig = get_semantic_index_status(conn, eidos_dir)
+        assert st_post_mig["state"] == "not_synced", st_post_mig
+
+        # 2. Cross-model embeddings are ignored by completeness and query_semantic_embeddings
+        conn.execute("DELETE FROM spec_embeddings;")
+        conn.execute(
+            "INSERT INTO entities (id, type, title, status, domain, file_path, data_json, embed_sha256) "
+            "VALUES ('CMP-1', 'tech/component', 'Comp 1', 'active', 'DOM-A', 'eidos/c1.adoc', '{}', 'sha1');"
+        )
+        conn.execute("INSERT INTO specs_fts VALUES ('CMP-1', 'Comp 1', '', 'body', '', '');")
+        conn.execute(
+            "INSERT INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES ('CMP-1', 'sha1', 'other/model', ?);",
+            (unit_vec,),
+        )
+        conn.commit()
+        assert is_semantic_index_complete(conn) is False
+        assert query_semantic_embeddings(conn, unit_vec, tau_min=0.5) == []
+
+        # 3. Fresh index skips _resolve_semantic_config_settings on query path
+        conn.execute("UPDATE spec_embeddings SET model_id = ? WHERE entity_id = 'CMP-1';", (HARRIER_MODEL_ID,))
+        conn.commit()
+        assert is_semantic_index_complete(conn) is True
+        assert len(query_semantic_embeddings(conn, unit_vec, tau_min=0.5)) == 1
+        cfg_calls: list[Path] = []
+        monkeypatch.setattr(
+            sync_mod, "_resolve_semantic_config_settings", lambda p: cfg_calls.append(p) or (True, None, 10)
+        )
+        assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 0
+        assert cfg_calls == []
+    finally:
+        conn.close()
+
+    # 4. Short-prefix lookups for DLT-2026-226 and DLT-2026-230 resolve unambiguously on the live repo
+    repo_eidos = Path(__file__).resolve().parent.parent / "eidos"
+    p226 = find_spec_by_id_or_path(repo_eidos, "DLT-2026-226")
+    p230 = find_spec_by_id_or_path(repo_eidos, "DLT-2026-230")
+    assert p226 is not None and "sgroot-ast-chokepoint" in p226.name
+    assert p230 is not None and "simplify-semantic-embedding-sync" in p230.name

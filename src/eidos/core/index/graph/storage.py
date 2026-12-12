@@ -76,7 +76,7 @@ def is_active_entity_status(status: Any) -> bool:
     return str(status or "active").strip().lower() not in _INACTIVE_ENTITY_STATUSES
 
 
-# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-226).
+# Canonical schema version shared across ArchitecturalIndex, SpecValidator, and DriftDetector (DLT-2026-230).
 SCHEMA_VERSION = "2.27.0"
 
 # Independent embedding format version (DLT-2026-179, DEC-INDEX-PRESERVE-EMBEDDINGS-ON-SCHEMA-MIGRATION).

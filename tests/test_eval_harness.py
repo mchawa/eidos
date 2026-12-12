@@ -275,6 +275,8 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
     def _pack(vals: list[float]) -> bytes:
         return struct.pack(f"<{len(vals)}f", *vals)
 
+    from eidos.core.index.semantic import HARRIER_MODEL_ID
+
     fts_rows = conn.execute("SELECT entity_id FROM specs_fts;").fetchall()
     for row in fts_rows:
         eid = str(row["entity_id"])
@@ -282,7 +284,7 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
         conn.execute(
             "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) "
             "VALUES (?, ?, ?, ?);",
-            (eid, f"sha-{eid}", "test-model", _pack(vec)),
+            (eid, f"sha-{eid}", HARRIER_MODEL_ID, _pack(vec)),
         )
     conn.commit()
 
