@@ -73,9 +73,7 @@ def _resolve_semantic_config_settings(eidos_dir: Path) -> tuple[bool, str | None
         enabled = raw_enabled not in {"0", "false", "no", "off"}
         configured_variant = str(os.environ.get("EIDOS_SEMANTIC_VARIANT") or "").strip().lower() or None
         raw_max = str(os.environ.get("EIDOS_SEMANTIC_MAX_INLINE_REFRESH") or "").strip()
-        max_inline = (
-            int(raw_max) if (raw_max.isascii() and raw_max.isdigit()) else DEFAULT_SEMANTIC_MAX_INLINE_REFRESH
-        )
+        max_inline = int(raw_max) if (raw_max.isascii() and raw_max.isdigit()) else DEFAULT_SEMANTIC_MAX_INLINE_REFRESH
         return enabled, configured_variant, max_inline
 
 

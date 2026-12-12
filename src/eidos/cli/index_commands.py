@@ -907,8 +907,7 @@ def index_semantic_cmd(
         )
         grid.add_row(
             "Inline Refresh Cap:",
-            f"[bold white]{status['max_inline_refresh']}[/bold white] "
-            "[dim](context.semantic.max_inline_refresh)[/dim]",
+            f"[bold white]{status['max_inline_refresh']}[/bold white] [dim](context.semantic.max_inline_refresh)[/dim]",
         )
         console.print(
             Panel(grid, title="[bold blue]Eidos Semantic Embedding Index (Harrier ONNX)[/bold blue]", expand=False)

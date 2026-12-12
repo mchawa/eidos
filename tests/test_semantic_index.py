@@ -951,18 +951,14 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypat
                 encode_fn=lambda _texts: (_ for _ in ()).throw(KeyboardInterrupt()),
             )
         assert is_semantic_index_complete(conn) is True
-        sync_spec_embeddings(
-            conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts]
-        )
+        sync_spec_embeddings(conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
 
         # 5. Exact incremental gap boundary: missing == 10 (with >=85% or small corpus? add enough specs so >=85%!)
         #    Add enough containers first so 10 missing stays >= 85% coverage, then add 10 new specs.
         for base_i in range(7, 68):
             create_spec(eidos_dir, "container", f"CNT-BASE-{base_i:02d}", title=f"Base Container {base_i:02d}")
         idx.sync(force=False)
-        sync_spec_embeddings(
-            conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts]
-        )
+        sync_spec_embeddings(conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
         for extra_i in range(1, 11):
             create_spec(eidos_dir, "container", f"CNT-INC-{extra_i:02d}", title=f"Incremental Container {extra_i:02d}")
         idx.sync(force=False)
@@ -995,9 +991,7 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypat
         )
         assert any(hit["provenance"] in ("hybrid_rrf", "semantic_rrf") for hit in hybrid_zero)
         cfg_path.unlink()
-        sync_spec_embeddings(
-            conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts]
-        )
+        sync_spec_embeddings(conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
 
         # 7. Default max_inline_refresh=10 skips inline refresh when 11 specs are stale (no background worker spawned);
         #    raising context.semantic.max_inline_refresh: 12 refreshes all 11 inline.
@@ -1030,9 +1024,7 @@ def test_partial_semantic_embeddings_fall_back_to_bm25(tmp_path: Path, monkeypat
         assert bm25_inc and all(h["provenance"] == "fts_bm25" for h in bm25_inc)
 
         # 9. PRAGMA query_only = ON never mutates spec_embeddings even when 1 spec is stale
-        sync_spec_embeddings(
-            conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts]
-        )
+        sync_spec_embeddings(conn, eidos_dir, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
         with conn:
             conn.execute("UPDATE spec_embeddings SET content_sha256 = 'ro_stale' WHERE entity_id = 'CNT-SVC-01';")
         conn.execute("PRAGMA query_only = ON;")
@@ -1177,9 +1169,12 @@ source_path: "src/svc_{i:02d}"
         # Data-derived completeness: 9/10 specs (90% >= 85%, missing=1 <= 10) is complete; 5/10 (50%) is incomplete.
         assert is_semantic_index_complete(conn) is True
         assert all(
-            len(r[0]) == 64 for r in conn.execute("SELECT embed_sha256 FROM entities WHERE type = 'tech/container';").fetchall()
+            len(r[0]) == 64
+            for r in conn.execute("SELECT embed_sha256 FROM entities WHERE type = 'tech/container';").fetchall()
         )
-        conn.execute("DELETE FROM spec_embeddings WHERE entity_id IN ('CNT-ITEM-05', 'CNT-ITEM-06', 'CNT-ITEM-07', 'CNT-ITEM-08');")
+        conn.execute(
+            "DELETE FROM spec_embeddings WHERE entity_id IN ('CNT-ITEM-05', 'CNT-ITEM-06', 'CNT-ITEM-07', 'CNT-ITEM-08');"
+        )
         conn.commit()
         assert is_semantic_index_complete(conn) is False
         _seed_embeddings(conn, count=9)
@@ -1970,7 +1965,9 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
                 conn,
                 eidos_dir,
                 _is_locked_fn=lambda _d: (_ for _ in ()).throw(AssertionError("lock probe should not run when fresh")),
-                _get_engine_fn=lambda _d: (_ for _ in ()).throw(AssertionError("engine lookup should not run when fresh")),
+                _get_engine_fn=lambda _d: (_ for _ in ()).throw(
+                    AssertionError("engine lookup should not run when fresh")
+                ),
             )
             == 0
         )
@@ -2107,9 +2104,7 @@ def test_embed_sha256_parity_across_specs_invariants_memories_and_empty_hash_fal
             legacy_conn.execute(
                 "INSERT INTO entities VALUES ('CMP-LEG', 'tech/component', 'Legacy Comp', 'active', 'DOM-A', 'eidos/leg.adoc', '{}');"
             )
-            legacy_conn.execute(
-                "INSERT INTO specs_fts VALUES ('CMP-LEG', 'Legacy Comp', '', 'body', '', '');"
-            )
+            legacy_conn.execute("INSERT INTO specs_fts VALUES ('CMP-LEG', 'Legacy Comp', '', 'body', '', '');")
             _, leg_sha = build_spec_embedding_doc_and_sha256(
                 entity_id="CMP-LEG",
                 entity_type="tech/component",

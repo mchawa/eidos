@@ -470,7 +470,9 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         assert st_stale["state"] == "stale" and st_stale["stale_or_missing_entities"] == 1
         r_stale = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
         stale_flat = " ".join(r_stale.stdout.replace("│", " ").split())
-        assert r_stale.exit_code == 0 and "STALE" in stale_flat and "refreshes inline on next semantic query" in stale_flat
+        assert (
+            r_stale.exit_code == 0 and "STALE" in stale_flat and "refreshes inline on next semantic query" in stale_flat
+        )
 
         # Re-sync and verify model_id mismatch alone marks row stale
         sem_mod.sync_spec_embeddings(conn, iso_eidos, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
