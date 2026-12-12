@@ -1,6 +1,6 @@
 # AI Agent Integration
 
-Eidos is **agent-agnostic** and **model-agnostic**. It provides a single unified **Agent Skill** (`skills/eidos/` with on-demand `references/` guides) conforming to **[agentskills.io](https://agentskills.io)** and distributed via **`npx skills add mchawa/eidos`** or **`uvx npx-skills add mchawa/eidos`** (supporting Google Antigravity, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, Windsurf, Roo Code, Cline, Kilo Code, OpenCode, Gemini CLI, and every other `skills.sh` coding harness) alongside a canonical root `AGENTS.md` managed block projected by `eidos init`—so agents can understand, query, and mutate your living specifications safely.
+Eidos is **agent-agnostic** and **model-agnostic**. It provides a cohesive **5-skill Agent Skills catalog** (`skills/eidos/`, `skills/eidos-spec/`, `skills/eidos-plan/`, `skills/eidos-ops/`, and `skills/eidos-memory/`, with `skills/eidos/references/setup.md` for one-off setup) conforming to **[agentskills.io](https://agentskills.io)** and distributed via **`npx skills add mchawa/eidos`** or **`uvx npx-skills add mchawa/eidos`** (supporting Google Antigravity, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, Windsurf, Roo Code, Cline, Kilo Code, OpenCode, Gemini CLI, and every other `skills.sh` coding harness) alongside a canonical root `AGENTS.md` managed block projected by `eidos init`—so agents can understand, query, and mutate your living specifications safely.
 
 ```
                     ┌─────────────────────────────────────────┐
@@ -47,14 +47,14 @@ Modern AI coding agents (Claude Code, Cursor Composer, Google Antigravity, GitHu
 eidos init --title "My System"
 ```
 
-2. **Install the unified `eidos` Agent Skill via `npx skills` (Node) or `uvx npx-skills` (Python)** (includes `references/setup.md` for self-setup):
+2. **Install the 5 Eidos Agent Skills via `npx skills` (Node) or `uvx npx-skills` (Python)** (includes `eidos/references/setup.md` for self-setup; pass `--all` to install all 5 without prompting, or `--skill` to select specific ones):
 
 ```bash
 # Node.js
-npx skills add mchawa/eidos
+npx skills add mchawa/eidos --all
 
 # Python (no Node required)
-uvx npx-skills add mchawa/eidos
+uvx npx-skills add mchawa/eidos --all
 ```
 
 ### Repository Update-Check Configuration (`eidos/eidos.yaml`)
@@ -123,8 +123,8 @@ Select your AI coding assistant below for step-by-step setup instructions and co
 
     ```bash
     eidos init --title "My System"
-    npx skills add mchawa/eidos          # Node.js
-    uvx npx-skills add mchawa/eidos      # Python (no Node required)
+    npx skills add mchawa/eidos --all          # Node.js
+    uvx npx-skills add mchawa/eidos --all      # Python (no Node required)
     ```
 
     This creates the following structure inside your project:
@@ -134,20 +134,24 @@ Select your AI coding assistant below for step-by-step setup instructions and co
     AGENTS.md                         # Canonical root Eidos managed block
     .agents/
     └── skills/
-        └── eidos/
-            ├── SKILL.md              # Master orchestrator, context slicing & continuous drift detection
-            └── references/
-                ├── setup.md          # Self-setup: CLI install, init, eidos.yaml, skills & doctor
-                ├── spec.md           # Product, Arc42/C4 architecture, design systems & invariants (NO ADRs)
-                ├── plan.md           # Technical spikes (EXP-*), SpecDeltas (DLT-*) & Staff Architect review
-                ├── ops.md            # Greenfield init, brownfield extraction & Living Web Portal
-                └── memory.md         # Git-native team operational memory (eidos/memory/mem-*.adoc)
+        ├── eidos/
+        │   ├── SKILL.md              # Master orchestrator, context slicing & continuous drift detection
+        │   └── references/
+        │       └── setup.md          # Self-setup: CLI install, init, eidos.yaml, skills & doctor
+        ├── eidos-spec/
+        │   └── SKILL.md              # Product, Arc42/C4 architecture, design systems & invariants (NO ADRs)
+        ├── eidos-plan/
+        │   └── SKILL.md              # Technical spikes (EXP-*), SpecDeltas (DLT-*) & Staff Architect review
+        ├── eidos-ops/
+        │   └── SKILL.md              # Greenfield init, brownfield extraction & Living Web Portal
+        └── eidos-memory/
+            └── SKILL.md              # Git-native team operational memory (eidos/memory/mem-*.adoc)
     ```
 
     ### 2. How Antigravity Uses Eidos
 
-    * **Unified Engineering Skill (`eidos`)**: Antigravity indexes `.agents/skills/eidos/SKILL.md` to guide agent decision-making, strictly enforcing the 8 Constitutional Guardrails alongside `eidos context`, `eidos index`, `eidos memory`, and `eidos drift`.
-    * **Progressive-Disclosure References (`references/`)**: Agents read `references/setup.md` for self-setup (installing `eidos-ai`, `eidos init`, `eidos config`, `npx skills` / `uvx npx-skills`, `eidos doctor`); `references/spec.md` when authoring living specs, schemas (`eidos spec schema`), and invariants; `references/plan.md` for explorations, SpecDeltas, and Staff reviews; `references/ops.md` for repository initialization, brownfield extraction, and Web Portal operations; and `references/memory.md` for shared team operational memories (`eidos memory`).
+    * **Master Engineering Skill (`eidos`)**: Antigravity indexes `.agents/skills/eidos/SKILL.md` to guide agent decision-making, strictly enforcing the 8 Constitutional Guardrails alongside `eidos context`, `eidos index`, `eidos memory`, and `eidos drift` (with `references/setup.md` for first-time CLI/repo setup).
+    * **Specialized Companion Skills (`eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`)**: Antigravity natively discovers and triggers `eidos-spec` when authoring living specs, schemas (`eidos spec schema`), and invariants; `eidos-plan` for explorations, SpecDeltas, and 5-Dimension Staff reviews; `eidos-ops` for repository initialization, brownfield extraction, index ops, and Web Portal operations; and `eidos-memory` for shared team operational memories (`eidos memory`).
     * **Root `AGENTS.md`**: The shared Eidos block in the repository's root `AGENTS.md` is loaded as a project rule.
 
 === "Claude Code"
@@ -346,22 +350,21 @@ Before presenting work or concluding a task, the agent executes an autonomous ad
 
 ---
 
-## Unified `eidos` Skill (`skills/eidos/`)
+## Eidos Multi-Skill Catalog (`skills/`)
 
-Installing `mchawa/eidos` via `npx skills` or `uvx npx-skills` deploys a single unified `eidos` skill using the `agentskills.io` 3-stage progressive disclosure model:
+Installing `mchawa/eidos` via `npx skills add mchawa/eidos --all` or `uvx npx-skills add mchawa/eidos --all` deploys 5 cohesive `agentskills.io` skills so coding harnesses auto-trigger specialized workflows natively without relying on secondary reference reads:
 
-* **`eidos` (`SKILL.md`)**: Master workflow orchestrator (Direct vs. Planned Mode), token-efficient architectural context slicing (`eidos context`), continuous spec-to-code drift detection (`eidos drift`), and conditional triggers to load on-demand references.
-* **`references/setup.md`**: End-to-end self-setup guide — installing/upgrading `eidos-ai` (`uv`/`pipx`/`uvx`), initializing repos and root `AGENTS.md` (`eidos init`), configuring `eidos/eidos.yaml` (`eidos config`), installing agent skills (`npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`), and verifying workspace health (`eidos doctor`).
-* **`references/spec.md`**: Unified authoring reference for Product domains (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), Arc42/C4 architecture (`CNT-*`, standalone `CMP-*`, `CTR-*`, embedded `decisions:`), Multi-Design Systems (`DS-*`, W3C Design Tokens, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`), and system policies/invariants (`POL-*`, `INV-*` with polyglot `file::func` test bindings).
-* **`references/plan.md`**: Technical feasibility spikes (`EXP-*`), the SpecDelta mutation lifecycle (`DLT-*`, `create`, `verify`, `audit`, `apply`, `changelog`), and 5-dimension Staff Systems Architect reviews.
-* **`references/ops.md`**: Greenfield repository initialization (`eidos init`), systematic reverse-engineering of brownfield codebases into living specifications, and Living Web Portal operations (`eidos portal serve`, `eidos portal build`).
-* **`references/memory.md`**: Shared Git-native team operational memory (`eidos/memory/mem-*.adoc`) — automatic capture with explicit disclosure, freshness verification, non-blocking audits, and promotion into formal `DEC-*`/`INV-*`/`POL-*` specs (`eidos memory`).
+* **`eidos` (`skills/eidos/SKILL.md` + `references/setup.md`)**: Master workflow orchestrator (Direct vs. Planned Mode), token-efficient architectural context slicing (`eidos context`), continuous spec-to-code drift detection (`eidos drift`), and on-demand `references/setup.md` for end-to-end CLI/workspace self-setup.
+* **`eidos-spec` (`skills/eidos-spec/SKILL.md`)**: Unified authoring reference for Product domains (`DOM-*`), capabilities (`CAP-*`), personas (`PER-*`), Arc42/C4 architecture (`CNT-*`, standalone `CMP-*`, `CTR-*`, embedded `decisions:`), Multi-Design Systems (`DS-*`, W3C Design Tokens, `UIC-*`, `CLT-*`, `SCR-*`, `FLOW-*`), and system policies/invariants (`POL-*`, `INV-*` with polyglot `file::func` test bindings).
+* **`eidos-plan` (`skills/eidos-plan/SKILL.md`)**: Technical feasibility spikes (`EXP-*`), the SpecDelta mutation lifecycle (`DLT-*`, `create`, `verify`, `audit`, `apply`, `changelog`), and 5-dimension Staff Systems Architect reviews.
+* **`eidos-ops` (`skills/eidos-ops/SKILL.md`)**: Greenfield repository initialization (`eidos init`), systematic reverse-engineering of brownfield codebases into living specifications, index health/eval/semantic operations, and Living Web Portal operations (`eidos portal serve`, `eidos portal build`).
+* **`eidos-memory` (`skills/eidos-memory/SKILL.md`)**: Shared Git-native team operational memory (`eidos/memory/mem-*.adoc`) — automatic capture with explicit disclosure, freshness verification, non-blocking audits, and promotion into formal `DEC-*`/`INV-*`/`POL-*` specs (`eidos memory`).
 
 ---
 
 ## Skill Skew Diagnostics (`eidos doctor`)
 
-`eidos doctor` inspects installed skills for bidirectional version skew, comparing installed `eidos/SKILL.md` (`metadata.version` and optional `metadata.min_cli_version`) against the CLI's expected decoupled skill version (`assets/onboarding/VERSION`, which only bumps when skill guidance changes):
+`eidos doctor` inspects installed skills (`eidos/SKILL.md` plus any installed sibling companion `eidos-*` skills) for bidirectional version skew, comparing `metadata.version` and optional `metadata.min_cli_version` against the CLI's expected decoupled skill version (`assets/onboarding/VERSION`, which only bumps when skill guidance changes):
 
 ```bash
 eidos doctor

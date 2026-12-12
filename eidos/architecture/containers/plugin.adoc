@@ -9,7 +9,7 @@ source_path:
   - "src/eidos/__init__.py"
   - "src/eidos/plugin"
   - "assets/onboarding"
-  - "skills/eidos"
+  - "skills"
 
 domain: DOM-AGENT-INTELLIGENCE
 tier: extensibility
@@ -185,6 +185,16 @@ decisions:
       - option: "Drop root AGENTS.md managed-block projection completely"
         reason_rejected: "npx skills installs on-demand SKILL.md files only and does not project unconditional root AGENTS.md guardrails or monorepo sub-project scoping lists."
     graduated_from: DLT-2026-224-REMOVE-BUILT-IN-PLUGIN-FE60
+  - id: DEC-PLUGIN-MULTI-SKILL-CATALOG
+    title: "Restore 5-Skill Top-Level Agent Skills Catalog Under skills/ for Native skills.sh Multi-Skill Distribution"
+    decision: "Supersede DEC-PLUGIN-SINGLE-UNIFIED-SKILL by restoring the 5 top-level agentskills.io skills under skills/ (eidos <= 2050 words, eidos-spec <= 2250, eidos-plan <= 1650, eidos-ops <= 850, eidos-memory <= 450, each description <= 400 chars) while retaining skills/eidos/references/setup.md (<= 650 words) for one-off CLI/repo bootstrap, expanding CNT-EIDOS-PLUGIN source_path to skills, bumping assets/onboarding/VERSION and all 5 SKILL.md metadata.version fields to 5.0.0, keeping external distribution exclusively via npx skills add mchawa/eidos / uvx npx-skills add mchawa/eidos, and extending CMP-AGENT-ONBOARDING skew detection (EIDOS_SKILL_NAMES) to evaluate eidos/SKILL.md plus any installed sibling companion eidos-* skills."
+    rationale: "Pull-based references/*.md files under a single eidos skill caused coding agents to skip opening specialized spec, SpecDelta, ops, and memory guides in practice, whereas EXP-2026-007 and DEC-PLUGIN-SKILLS-SELF-CONTAINED showed a cohesive 4-5 skill topology yields reliable harness-native trigger discovery without 14-skill fragmentation. Because skills.sh natively discovers and installs multiple skills under top-level skills/<name>/SKILL.md, restoring the 5-skill layout eliminates reference-skipping while keeping external skills.sh distribution and eidos doctor skew checks intact."
+    rejected_alternatives:
+      - option: "Retain single unified skills/eidos/ with 5 references/*.md files"
+        reason_rejected: "Relies on agents making a secondary pull decision to open reference files, reducing compliance on specialized spec, SpecDelta, ops, and memory workflows."
+      - option: "Promote setup.md to a 6th top-level eidos-setup skill"
+        reason_rejected: "Clutters every session's startup skill catalog with a one-off installation guide when keeping references/setup.md inside eidos preserves setup discoverability and exercises 1-level-deep references/ conformance checks."
+    graduated_from: DLT-2026-225-RESTORE-MULTI-SKILL-AGENT-8B82
 
 contracts:
   provides: []
@@ -194,14 +204,14 @@ contracts:
 :toc: left
 
 == Architectural Boundary
-This container represents the Agent Onboarding and Skew Diagnostics subsystem under `src/eidos/plugin/`, `assets/onboarding/` (`VERSION` and `agents-md.md`), and canonical top-level `skills/eidos/`. Agent Skill installation and updates are delegated exclusively to `npx skills add mchawa/eidos` (Node) or `uvx npx-skills add mchawa/eidos` (Python without Node), while `CNT-EIDOS-PLUGIN` owns root `AGENTS.md` / conditional `CLAUDE.md` managed-block onboarding and bidirectional CLI-to-skill SemVer skew diagnostics (`CMP-AGENT-ONBOARDING`). `agentskills.io` package conformance of `skills/eidos/` is enforced directly in `tests/test_plugin.py` during CI and `pytest`.
+This container represents the Agent Onboarding and Skew Diagnostics subsystem under `src/eidos/plugin/`, `assets/onboarding/` (`VERSION` and `agents-md.md`), and canonical top-level `skills/` (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`). Agent Skill installation and updates are delegated exclusively to `npx skills add mchawa/eidos` (Node) or `uvx npx-skills add mchawa/eidos` (Python without Node), while `CNT-EIDOS-PLUGIN` owns root `AGENTS.md` / conditional `CLAUDE.md` managed-block onboarding and bidirectional CLI-to-skill SemVer skew diagnostics (`CMP-AGENT-ONBOARDING`). `agentskills.io` package conformance across `skills/` is enforced directly in `tests/test_plugin.py` during CI and `pytest`.
 
 == Internal Structure & Key Mechanisms
-* **Canonical `skills/eidos/` & External Skill Distribution (`DEC-PLUGIN-SINGLE-UNIFIED-SKILL`, `DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS`, `DEC-PLUGIN-DELTA-BLAST-RADIUS-RECONCILIATION`)**: Top-level `skills/eidos/` (`SKILL.md` `<= 2,050` words + 1-level-deep `references/{setup,spec,plan,ops,memory}.md`) is the single canonical Agent Skill tree installed via `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`, with zero duplicate skill trees packaged inside the Python wheel.
+* **Canonical Multi-Skill Catalog & External `skills.sh` Distribution (`DEC-PLUGIN-MULTI-SKILL-CATALOG`, `DEC-PLUGIN-DELEGATE-SKILL-INSTALL-TO-NPX-SKILLS`, `DEC-PLUGIN-DELTA-BLAST-RADIUS-RECONCILIATION`)**: Top-level `skills/` hosts 5 self-contained `agentskills.io` skills (`eidos` `<= 2,050` words + 1-level-deep `references/setup.md` `<= 650` words, `eidos-spec` `<= 2,250`, `eidos-plan` `<= 1,650`, `eidos-ops` `<= 850`, and `eidos-memory` `<= 450`) installed via `npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`, with zero duplicate skill trees packaged inside the Python wheel.
 * **Canonical Root `AGENTS.md` & Conditional `CLAUDE.md` Onboarding (`CMP-AGENT-ONBOARDING`, `DEC-PLUGIN-AGENTS-MD-MANAGED-BLOCK`, `DEC-PLUGIN-MONOREPO-ROOT-ROUTING`)**: `eidos init` projects one target-free, hash-stamped `agents-md` managed block from `assets/onboarding/agents-md.md` into the enclosing Git root's `AGENTS.md` (automatically listing discovered monorepo sub-project `eidos/` paths) and conditionally bridges root `CLAUDE.md` (`@AGENTS.md`) strictly when `CLAUDE.md` or `.claude/` exists; user content outside markers is never modified.
-* **Decoupled Skill Versioning & Bidirectional Skew Diagnostics (`CMP-AGENT-ONBOARDING`, `DEC-PLUGIN-DECOUPLED-VERSION`, `INV-DOCTOR-SKILL-SKEW-DETECTION`)**: Compares installed `eidos/SKILL.md` `metadata.version` and optional `metadata.min_cli_version` (discovered generically across `.agents/skills/eidos/SKILL.md` and top-level `.<client>/skills/eidos/SKILL.md` with symlink containment) against `assets/onboarding/VERSION` and `get_cli_release_semver()`, reporting deterministic statuses (`not_installed`, `invalid`, `cli_too_old`, `outdated`, `newer`, `up_to_date`) in `eidos doctor` alongside non-blocking PyPI CLI update checks.
+* **Decoupled Skill Versioning & Bidirectional Multi-Skill Skew Diagnostics (`CMP-AGENT-ONBOARDING`, `DEC-PLUGIN-DECOUPLED-VERSION`, `INV-DOCTOR-SKILL-SKEW-DETECTION`)**: Compares installed `eidos/SKILL.md` and any installed sibling companion skills in `EIDOS_SKILL_NAMES` (`eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`) (`metadata.version` and optional `metadata.min_cli_version`, discovered generically across `.agents/skills/` and top-level `.<client>/skills/` with symlink containment) against `assets/onboarding/VERSION` and `get_cli_release_semver()`, reporting deterministic statuses (`not_installed`, `invalid`, `cli_too_old`, `outdated`, `newer`, `up_to_date`) in `eidos doctor` alongside non-blocking PyPI CLI update checks.
 
 == Quality Attributes & Operational Policies
 * **Non-Destructive File Safety**: Rejects symlinked `AGENTS.md` / `CLAUDE.md` targets, refuses to overwrite hand-edited managed blocks without `--force`, and never overwrites malformed markers even under `--force`.
-* **Test-Enforced `agentskills.io` Conformance**: `tests/test_plugin.py` enforces `SKILL.md` frontmatter, skill directory naming parity, 1-level-deep `references/`, strict SemVer 2.0.0 strings on `metadata.version` and `metadata.min_cli_version`, word ceilings, live CLI parity, `.agents/skills/eidos/` mirror parity, and publisher `VERSION` parity directly in `pytest` and CI.
+* **Test-Enforced `agentskills.io` Conformance**: `tests/test_plugin.py` enforces `SKILL.md` frontmatter, skill directory naming parity across all 5 canonical skills, 1-level-deep `references/` (`skills/eidos/references/setup.md`), strict SemVer 2.0.0 strings on `metadata.version` and `metadata.min_cli_version`, word ceilings, live CLI parity, `.agents/skills/` mirror parity, and publisher `VERSION` parity directly in `pytest` and CI.
 

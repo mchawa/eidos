@@ -240,6 +240,21 @@ def test_drift_detection_code_without_specs(monkeypatch, tmp_path):
     res_legacy_removed = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
     assert ".agents/skills/legacy-skill/SKILL.md" not in res_legacy_removed.validation_report.schema_errors
 
+    # Deleting a tracked Eidos companion skill while skills-lock.json tracks it must be flagged
+    comp_skill = repo / ".agents" / "skills" / "eidos-plan" / "SKILL.md"
+    comp_skill.parent.mkdir(parents=True, exist_ok=True)
+    comp_skill.write_text("---\nname: eidos-plan\ndescription: Planned mode.\n---\n# Plan\n", encoding="utf-8")
+    (repo / "skills-lock.json").write_text(
+        '{"version": 1, "skills": {"eidos": {"source": "mchawa/eidos"}, "eidos-plan": {"source": "mchawa/eidos"}}}\n',
+        encoding="utf-8",
+    )
+    sp.run(["git", "add", ".agents", "skills-lock.json"], cwd=repo, env=git_env, check=True, capture_output=True)
+    sp.run(["git", "commit", "-m", "track companion skill"], cwd=repo, env=git_env, check=True, capture_output=True)
+    comp_skill.unlink()
+    res_comp_removed = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
+    assert ".agents/skills/eidos-plan/SKILL.md" in res_comp_removed.validation_report.schema_errors
+    sp.run(["git", "checkout", "--", ".agents"], cwd=repo, env=git_env, check=True)
+
     (repo / "AGENTS.md").write_text("<!-- eidos:agents-md off -->\nCustom manual instructions.\n", encoding="utf-8")
     res_ob_optout = detect_drift(repo_root=repo, eidos_dir=repo / "eidos", uncommitted=True)
     assert res_ob_optout.drift_detected is False

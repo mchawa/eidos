@@ -1,6 +1,6 @@
 project
 
-<!-- eidos:begin agents-md sha256:f57a1554f5ae · managed by `eidos init`; edits inside this block are overwritten -->
+<!-- eidos:begin agents-md sha256:71b701e6a389 · managed by `eidos init`; edits inside this block are overwritten -->
 ## Eidos Living Specifications
 
 This repo is governed by Eidos living specs in `eidos/` (or `<subproject>/eidos/` in monorepos): C4 architecture, domains, capabilities, personas, policies, design systems, and test-bound invariants.
@@ -12,5 +12,5 @@ This repo is governed by Eidos living specs in `eidos/` (or `<subproject>/eidos/
 - Bind every invariant to a test (`test_binding: path::func`) mentioning its `INV-*` ID.
 - Before finishing, run `eidos drift --uncommitted --json`, do an adversarial `git diff` review (fix every finding), and save/update team memory via `eidos memory add` (`--file`/`--from-diff`) or `eidos memory update` for corrections or non-obvious gotchas/root causes (note `MEM-*`; never personal prefs).
 
-Load the `eidos` skill (`references/` guides for setup, specs, SpecDeltas/reviews, ops/portal, and memory) for detailed workflows.
+Load the `eidos` skill for core workflows; load specialized `eidos-*` skills only when their task applies.
 <!-- eidos:end agents-md -->

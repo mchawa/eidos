@@ -240,9 +240,9 @@ In **Planned Mode**, architectural changes are governed by **SpecDeltas (`eidos/
 
 Eidos integrates with AI coding assistants through the open **[agentskills.io](https://agentskills.io)** standard (`npx skills add mchawa/eidos` or `uvx npx-skills add mchawa/eidos`), canonical root `AGENTS.md` onboarding (`eidos init`), and deterministic CLI/skill skew diagnostics (`src/eidos/plugin/`):
 
-1. **Unified Skill Distribution via `npx skills` / `uvx npx-skills` & Root `AGENTS.md` Onboarding (`CMP-AGENT-ONBOARDING`)**:
-    * Top-level `skills/eidos/` (`SKILL.md` + `references/{setup,spec,plan,ops,memory}.md`) is installed and updated across coding assistants via `npx skills add mchawa/eidos` (Node) or `uvx npx-skills add mchawa/eidos` (Python without Node).
-    * `eidos init` projects and refreshes the canonical root `AGENTS.md` managed block (with monorepo sub-project paths and conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), while `eidos doctor` compares installed `eidos/SKILL.md` `metadata.version` and optional `metadata.min_cli_version` against expected skill and CLI versions to surface bidirectional skew cleanly.
+1. **Multi-Skill Distribution via `npx skills` / `uvx npx-skills` & Root `AGENTS.md` Onboarding (`CMP-AGENT-ONBOARDING`)**:
+    * Top-level `skills/` (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`, plus `eidos/references/setup.md`) is installed and updated across coding assistants via `npx skills add mchawa/eidos` (Node) or `uvx npx-skills add mchawa/eidos` (Python without Node).
+    * `eidos init` projects and refreshes the canonical root `AGENTS.md` managed block (with monorepo sub-project paths and conditional `CLAUDE.md` `@AGENTS.md` import when `CLAUDE.md` or `.claude/` exists), while `eidos doctor` compares installed `eidos/SKILL.md` and sibling companion `eidos-*` `metadata.version` / optional `metadata.min_cli_version` against expected skill and CLI versions to surface bidirectional skew cleanly.
 
 ---
 

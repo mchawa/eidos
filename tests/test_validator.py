@@ -5625,9 +5625,7 @@ def test_contract_protocol_schema_and_grpc_proto_parity(tmp_path: Path):
     assert "custom_protocol" in schema_info["properties"]
     assert "soap_wcf" not in proto_prop["description"]
 
-    skill_text = (Path(__file__).parent.parent / "skills" / "eidos" / "references" / "spec.md").read_text(
-        encoding="utf-8"
-    )
+    skill_text = (Path(__file__).parent.parent / "skills" / "eidos-spec" / "SKILL.md").read_text(encoding="utf-8")
     glossary_text = (Path(__file__).parent.parent / "docs" / "concepts" / "schema-glossary.md").read_text(
         encoding="utf-8"
     )

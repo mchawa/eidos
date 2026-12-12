@@ -1,0 +1,157 @@
+---
+type: delta/mutation
+id: DLT-2026-225-RESTORE-MULTI-SKILL-AGENT-8B82
+title: Restore Multi-Skill Agent Layout for skills.sh
+status: applied
+intent:
+  kind: enabler
+  motivation: "Restore the 5-skill top-level Agent Skills catalog (eidos, eidos-spec, eidos-plan, eidos-ops, eidos-memory) under skills/ for native multi-skill distribution via skills.sh (npx skills add mchawa/eidos / uvx npx-skills add mchawa/eidos) while retaining skills/eidos/references/setup.md for rare one-off CLI/repo onboarding, eliminating the pull-based reference-file skip failure mode while preserving eidos doctor multi-skill skew detection and all per-skill word ceilings."
+mutations:
+  - operation: modify
+    target: CNT-EIDOS-PLUGIN
+    details: "Expand source_path from skills/eidos to skills, record DEC-PLUGIN-MULTI-SKILL-CATALOG superseding DEC-PLUGIN-SINGLE-UNIFIED-SKILL, bump assets/onboarding/VERSION to 5.0.0, and document the 5 top-level skills (eidos, eidos-spec, eidos-plan, eidos-ops, eidos-memory) plus skills/eidos/references/setup.md."
+    expect:
+      frontmatter:
+        source_path: "skills"
+        decisions.id:
+          - "DEC-PLUGIN-MULTI-SKILL-CATALOG"
+      body:
+        contains:
+          - "DEC-PLUGIN-MULTI-SKILL-CATALOG"
+          - "eidos-plan"
+          - "eidos-spec"
+          - "eidos-ops"
+          - "eidos-memory"
+  - operation: modify
+    target: CMP-AGENT-ONBOARDING
+    details: "Export EIDOS_SKILL_NAMES in src/eidos/plugin/version.py and extend check_plugin_version_status to evaluate bidirectional CLI/skill skew across installed eidos/SKILL.md and any installed sibling companion eidos-* skills in the same skills root."
+    expect:
+      body:
+        contains:
+          - "EIDOS_SKILL_NAMES"
+          - "eidos-plan"
+  - operation: modify
+    target: CMP-DRIFT-DETECTOR
+    details: "Update onboarding governance checks in src/eidos/vcs/snapshot.py to recognize all EIDOS_SKILL_NAMES when validating deleted skill files against skills-lock.json and detecting active .claude/skills/eidos* installations."
+    expect:
+      body:
+        contains:
+          - "EIDOS_SKILL_NAMES"
+  - operation: modify
+    target: CAP-AGENT-ADAPTER
+    details: "Bump CAP-AGENT-ADAPTER to 3.1.0 and update multi-skill prose and invariants (INV-PLUGIN-SKILL-SIZE-CEILING, INV-PLUGIN-SKILL-CLI-PARITY, INV-PLUGIN-SKILL-DELTA-RECONCILIATION, INV-DOCTOR-SKILL-SKEW-DETECTION, INV-MEMORY-CLI-AND-SKILL-PARITY)."
+    expect:
+      frontmatter:
+        status: "active"
+        version: "3.1.0"
+        technical.invariants.id:
+          - "INV-PLUGIN-SKILL-SIZE-CEILING"
+          - "INV-PLUGIN-SKILL-CLI-PARITY"
+          - "INV-PLUGIN-SKILL-DELTA-RECONCILIATION"
+          - "INV-DOCTOR-SKILL-SKEW-DETECTION"
+          - "INV-MEMORY-CLI-AND-SKILL-PARITY"
+      body:
+        contains:
+          - "eidos-spec"
+          - "eidos-plan"
+          - "eidos-ops"
+          - "eidos-memory"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-SIZE-CEILING
+    details: "Enforce per-skill word ceilings across all 5 top-level skills (eidos <= 2050, eidos-spec <= 2250, eidos-plan <= 1650, eidos-ops <= 850, eidos-memory <= 450, each description <= 400 chars), skills/eidos/references/setup.md (<= 650 words), and root AGENTS.md template/rendered ceilings."
+    expect:
+      frontmatter:
+        rule: "eidos-spec"
+        test_binding: "tests/test_plugin.py::test_bundled_skill_size_ceilings"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-CLI-PARITY
+    details: "Scan all 5 canonical skills/eidos*/SKILL.md files, skills/eidos/references/setup.md, and assets/onboarding/agents-md.md against the live Typer CLI command tree."
+    expect:
+      frontmatter:
+        rule: "skills/"
+        test_binding: "tests/test_plugin.py::test_bundled_skill_cli_parity"
+  - operation: modify
+    target: INV-PLUGIN-SKILL-DELTA-RECONCILIATION
+    details: "Target skills/eidos/SKILL.md and skills/eidos-plan/SKILL.md (including canonical DLT-2026-015 template) for SpecDelta blast-radius reconciliation rules."
+    expect:
+      frontmatter:
+        rule: "skills/eidos-plan/SKILL.md"
+        test_binding: "tests/test_plugin.py::test_eidos_plan_skill_blast_radius_reconciliation_rules"
+  - operation: modify
+    target: INV-DOCTOR-SKILL-SKEW-DETECTION
+    details: "Extend CMP-AGENT-ONBOARDING and eidos doctor skew checks to inspect eidos/SKILL.md plus any installed sibling EIDOS_SKILL_NAMES companion skills under the discovered skills root."
+    expect:
+      frontmatter:
+        rule: "EIDOS_SKILL_NAMES"
+        test_binding: "tests/test_plugin.py::test_doctor_and_plugin_version_detect_bidirectional_skill_skew"
+  - operation: modify
+    target: INV-MEMORY-CLI-AND-SKILL-PARITY
+    details: "Reference skills/eidos-memory/SKILL.md (<= 450 words) in place of skills/eidos/references/memory.md."
+    expect:
+      frontmatter:
+        rule: "skills/eidos-memory/SKILL.md"
+        test_binding: "tests/test_memory.py::test_memory_cli_subcommands_and_nonblocking_audit"
+  - operation: modify
+    target: CAP-LIVING-SPEC-ENGINE
+    details: "Bump CAP-LIVING-SPEC-ENGINE to 1.34.0 and update INV-ENGINE-GENERICITY (skills/) and INV-CONTRACT-PROTOCOL-SCHEMA-SYNC (skills/eidos-spec/SKILL.md)."
+    expect:
+      frontmatter:
+        status: "active"
+        version: "1.34.0"
+        technical.invariants.id:
+          - "INV-ENGINE-GENERICITY"
+          - "INV-CONTRACT-PROTOCOL-SCHEMA-SYNC"
+  - operation: modify
+    target: INV-ENGINE-GENERICITY
+    details: "Scan all canonical Agent Skills under skills/ (not only skills/eidos/) for zero Eidos-self entity IDs or repository paths."
+    expect:
+      frontmatter:
+        rule: "(skills/)"
+        test_binding: "tests/test_scaffolder.py::test_engine_genericity_zero_self_references"
+  - operation: modify
+    target: INV-CONTRACT-PROTOCOL-SCHEMA-SYNC
+    details: "Reference skills/eidos-spec/SKILL.md instead of skills/eidos/references/spec.md for canonical 17-value contract protocol parity."
+    expect:
+      frontmatter:
+        rule: "skills/eidos-spec/SKILL.md"
+        test_binding: "tests/test_validator.py::test_contract_protocol_schema_and_grpc_proto_parity"
+  - operation: modify
+    target: CMP-DOCS-USER-GUIDES
+    details: "Update UserGuides specification prose for the 5-skill multi-skill catalog (skills/{eidos,eidos-spec,eidos-plan,eidos-ops,eidos-memory}/SKILL.md + skills/eidos/references/setup.md) documented in docs/guides/agent-plugin.md."
+    expect:
+      body:
+        contains:
+          - "eidos-plan"
+          - "eidos-spec"
+vcs:
+  branch: main
+  base_commit: 81f32c67674c6211e0200e9f5bb4f831cecff892
+---
+= SpecDelta: Restore Multi-Skill Agent Layout for skills.sh
+:toc: left
+
+== Problem Statement
+Consolidating Eidos's 5 workflow skills into a single `skills/eidos/` skill with 5 `references/*.md` files (`DLT-2026-189`) introduced a pull-based failure mode where coding agents often skip opening specialized `references/*.md` guides during spec authoring, SpecDelta planning, brownfield ops, or team memory capture. As previously observed in `EXP-2026-007` and `DEC-PLUGIN-SKILLS-SELF-CONTAINED`, a cohesive 5-skill catalog gives every harness native trigger-based discovery for each workflow while staying far below the 14-skill fragmentation threshold. Meanwhile, `skills.sh` (`npx skills add mchawa/eidos` / `uvx npx-skills add mchawa/eidos`) natively discovers and installs multiple skills under top-level `skills/<name>/SKILL.md`.
+
+== Proposed Specification Changes
+* **`CNT-EIDOS-PLUGIN` (`eidos/architecture/containers/plugin.adoc`)**: Broaden `source_path` from `skills/eidos` to `skills`, record `DEC-PLUGIN-MULTI-SKILL-CATALOG` superseding `DEC-PLUGIN-SINGLE-UNIFIED-SKILL`, bump `assets/onboarding/VERSION` to `5.0.0`, and document the 5 top-level skills (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`) plus `skills/eidos/references/setup.md`.
+* **`CMP-AGENT-ONBOARDING` (`eidos/architecture/components/agent-onboarding.adoc`)**: Export `EIDOS_SKILL_NAMES` from `src/eidos/plugin/version.py` and extend `check_plugin_version_status` to check `eidos/SKILL.md` plus any installed sibling companion skills in the same skills directory (reporting worst-precedence skew while keeping selective installs non-blocking).
+* **`CMP-DRIFT-DETECTOR` (`eidos/architecture/components/drift-detector.adoc`)**: Update `_validate_onboarding_governance` in `src/eidos/vcs/snapshot.py` to check `EIDOS_SKILL_NAMES` for deleted skills tracked in `skills-lock.json` and active `.claude/skills/eidos*` directories.
+* **`CAP-AGENT-ADAPTER` (`3.1.0`) & `CAP-LIVING-SPEC-ENGINE` (`1.34.0`)**: Update `INV-PLUGIN-SKILL-SIZE-CEILING`, `INV-PLUGIN-SKILL-CLI-PARITY`, `INV-PLUGIN-SKILL-DELTA-RECONCILIATION`, `INV-DOCTOR-SKILL-SKEW-DETECTION`, `INV-MEMORY-CLI-AND-SKILL-PARITY`, `INV-ENGINE-GENERICITY`, and `INV-CONTRACT-PROTOCOL-SCHEMA-SYNC` to reflect the 5-skill layout under `skills/`.
+* **`CMP-DOCS-USER-GUIDES` (`eidos/architecture/components/docs-user-guides.adoc`)**: Update UserGuides prose for the 5-skill `skills.sh` catalog documented in `docs/guides/agent-plugin.md`.
+
+== Implementation Plan
+1. **Split Canonical Skills & Mirror Workspace (`skills/eidos/SKILL.md`, `skills/eidos/references/setup.md`, `skills/eidos-spec/SKILL.md`, `skills/eidos-plan/SKILL.md`, `skills/eidos-ops/SKILL.md`, `skills/eidos-memory/SKILL.md`, `assets/onboarding/VERSION`, `assets/onboarding/agents-md.md`)** *(covered via `CNT-EIDOS-PLUGIN`)*:
+   * Promote `skills/eidos/references/{spec,plan,ops,memory}.md` to top-level `skills/eidos-{spec,plan,ops,memory}/SKILL.md` with trigger-focused `agentskills.io` frontmatter (`<= 400` chars `description`, `metadata.version: "5.0.0"`, `metadata.min_cli_version: "0.41.0"`), core `eidos context`/`eidos drift` guardrail reminders, and updated cross-skill references, while removing the 4 old reference files and keeping `skills/eidos/references/setup.md` for rare CLI/repo bootstrap.
+   * Update `skills/eidos/SKILL.md` (`metadata.version: "5.0.0"`) to route specialized workflows to `eidos-spec`, `eidos-plan`, `eidos-ops`, and `eidos-memory` and first-time bootstrap to `references/setup.md` (preserving all word ceilings in `INV-PLUGIN-SKILL-SIZE-CEILING`).
+   * Bump `assets/onboarding/VERSION` to `5.0.0`, update `assets/onboarding/agents-md.md` (`<= 250` template / `<= 320` rendered words) to list the 5 Eidos skills, mirror `skills/` into `.agents/skills/`, update `skills-lock.json` and root `AGENTS.md` via `eidos init --force`.
+2. **Multi-Skill Skew & Onboarding Governance (`src/eidos/plugin/version.py`, `src/eidos/vcs/snapshot.py`)** *(covered via `CMP-AGENT-ONBOARDING` and `CMP-DRIFT-DETECTOR`)*:
+   * Export `EIDOS_SKILL_NAMES = ("eidos", "eidos-spec", "eidos-plan", "eidos-ops", "eidos-memory")` in `src/eidos/plugin/version.py` and extend `check_plugin_version_status` to evaluate `eidos/SKILL.md` plus any installed sibling `EIDOS_SKILL_NAMES` files in the discovered skills root using deterministic skew precedence (`invalid -> cli_too_old -> outdated -> newer -> up_to_date`).
+   * Update `src/eidos/vcs/snapshot.py` so deleted `EIDOS_SKILL_NAMES` files tracked in `skills-lock.json` and active `.claude/skills/eidos*` installations are checked consistently.
+3. **Update Documentation & Team Memory (`docs/guides/agent-plugin.md`, `docs/concepts/architectural-index.md`, `docs/concepts/explorations.md`, `docs/concepts/how-eidos-works.md`, `docs/index.md`, `README.md`, `eidos/memory/mem-run-eidos-plugin-update-after-6e84.adoc`)**:
+   * Update `docs/guides/agent-plugin.md` *(covered via `CMP-DOCS-USER-GUIDES`)* for the 5-skill catalog and `npx skills add mchawa/eidos` multi-skill usage (`--all` / `--skill`).
+   * Update `docs/concepts/architectural-index.md`, `docs/concepts/explorations.md`, and `docs/concepts/how-eidos-works.md` *(body-only; no spec mutation on `CMP-DOCS-CORE-CONCEPTS`)*, `docs/index.md` *(body-only; no spec mutation on `CMP-DOCS-GETTING-STARTED`)*, and `README.md` *(unmapped root doc; no spec mutation)*.
+   * Update `eidos/memory/mem-run-eidos-plugin-update-after-6e84.adoc` via `eidos memory update` for `skills/**` and all 5 `SKILL.md` files.
+4. **Update Living Specs & Tests (`eidos/`, `tests/test_plugin.py`, `tests/test_docs_sync.py`, `tests/test_memory.py`, `tests/test_validator.py`, `tests/test_scaffolder.py`, `tests/test_context.py`, `tests/test_monorepo_subprojects.py`)**:
+   * Update `eidos/architecture/containers/plugin.adoc`, `eidos/architecture/components/agent-onboarding.adoc`, `eidos/architecture/components/drift-detector.adoc`, `eidos/architecture/components/docs-user-guides.adoc`, `eidos/domains/agent-intelligence/capabilities/agent-adapter.adoc`, and `eidos/domains/spec-engine/capabilities/living-spec-engine.adoc`.
+   * Update conformance, word-ceiling, CLI-parity, SpecDelta reconciliation, genericity, contract-protocol, memory, monorepo, context, and multi-skill skew tests (maintaining `>= 90%` coverage per `POL-STATEMENT-TEST-COVERAGE`), then run pytest, `eidos delta verify`, `eidos delta apply`, `eidos drift --uncommitted --json`, and adversarial `git diff` review.

@@ -21,13 +21,13 @@ The index enables sub-3ms architectural queries, intelligent full-text specifica
 │  └── specs_fts (SQLite FTS5 virtual table with BM25)   │
 └───────────────┬────────────────────────┬───────────────┘
                 │                        │
-       CLI Commands               Agent Skill (eidos/)
-  eidos index repo-map             SKILL.md
-  eidos index find-symbol          references/setup.md
-  eidos context --tier anchor      references/spec.md
-  eidos index status               references/plan.md
-  eidos index search               references/ops.md
-  eidos index blast-radius         references/memory.md
+       CLI Commands               Agent Skills (skills/)
+  eidos index repo-map             eidos/SKILL.md (+ setup.md)
+  eidos index find-symbol          eidos-spec/SKILL.md
+  eidos context --tier anchor      eidos-plan/SKILL.md
+  eidos index status               eidos-ops/SKILL.md
+  eidos index search               eidos-memory/SKILL.md
+  eidos index blast-radius
 ```
 
 ---

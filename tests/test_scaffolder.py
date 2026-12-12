@@ -486,16 +486,17 @@ def test_cli_spec_lifecycle_tools(tmp_path):
 
 
 def test_all_skills_in_bundle():
-    """Verify that canonical skills/ contains the unified eidos workflow skill and its 5 progressive reference guides (CAP-AGENT-ADAPTER, DLT-2026-189)."""
-    from eidos.plugin.version import read_skill_version_metadata
+    """Verify that canonical skills/ contains all 5 Eidos workflow skills and eidos/references/setup.md (CAP-AGENT-ADAPTER, DLT-2026-225)."""
+    from eidos.plugin.version import EIDOS_SKILL_NAMES, read_skill_version_metadata
 
     skills_dir = Path("skills")
     skill_dirs = sorted(d.name for d in skills_dir.iterdir() if d.is_dir())
-    assert skill_dirs == ["eidos"]
-    ver, min_cli, err = read_skill_version_metadata(skills_dir / "eidos" / "SKILL.md")
-    assert err is None and ver is not None and min_cli is not None
+    assert skill_dirs == sorted(EIDOS_SKILL_NAMES)
+    for skill_name in EIDOS_SKILL_NAMES:
+        ver, min_cli, err = read_skill_version_metadata(skills_dir / skill_name / "SKILL.md")
+        assert err is None and ver is not None and min_cli is not None, f"{skill_name}: {err}"
     refs_dir = skills_dir / "eidos" / "references"
-    assert sorted(p.name for p in refs_dir.glob("*.md")) == ["memory.md", "ops.md", "plan.md", "setup.md", "spec.md"]
+    assert sorted(p.name for p in refs_dir.glob("*.md")) == ["setup.md"]
 
 
 def test_self_contained_eidos_gitignore(tmp_path):
@@ -912,7 +913,7 @@ def test_cli_spec_create_component_with_container(tmp_path):
 
 
 def test_engine_genericity_zero_self_references():
-    """Verify INV-ENGINE-GENERICITY: runtime (src/eidos/), portal frontend views, bundled schemas (assets/schemas/), and canonical skills (skills/eidos/) contain zero Eidos-self IDs or paths."""
+    """Verify INV-ENGINE-GENERICITY: runtime (src/eidos/), portal frontend views, bundled schemas (assets/schemas/), and canonical skills (skills/) contain zero Eidos-self IDs or paths."""
     import re
 
     forbidden = re.compile(
@@ -930,7 +931,7 @@ def test_engine_genericity_zero_self_references():
     skills_and_schemas_forbidden = re.compile(
         r"\b(POL-00\d+|INV-COMPONENT-CENTRALIZATION-MANDATE|INV-COMPONENT-CONTAINER-AFFINITY|DEC-VCS-STATIC-INVARIANT-TRACEABILITY)\b"
     )
-    scan_roots = [Path("src/eidos"), Path("skills/eidos"), Path("assets/schemas")]
+    scan_roots = [Path("src/eidos"), Path("skills"), Path("assets/schemas")]
     violations: list[str] = []
 
     for root in scan_roots:
@@ -944,7 +945,7 @@ def test_engine_genericity_zero_self_references():
             text = p.read_text(encoding="utf-8", errors="ignore")
             for m in forbidden.finditer(text):
                 violations.append(f"{p}: matched '{m.group(0)}'")
-            if root in (Path("skills/eidos"), Path("assets/schemas")):
+            if root in (Path("skills"), Path("assets/schemas")):
                 for m in skills_and_schemas_forbidden.finditer(text):
                     violations.append(f"{p}: matched '{m.group(0)}'")
 

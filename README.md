@@ -71,13 +71,13 @@ pipx install eidos-ai
 uvx --from eidos-ai eidos --help
 ```
 
-### 2. Install the Eidos Agent Skill
+### 2. Install the Eidos Agent Skills
 
-The skill works with any `agentskills.io`-compatible coding agent (Antigravity, Claude Code, Cursor, Codex, GitHub Copilot, Windsurf, Cline, Roo Code, OpenCode, Gemini CLI, and others):
+The 5 Eidos skills (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`) work with any `agentskills.io`-compatible coding agent (Antigravity, Claude Code, Cursor, Codex, GitHub Copilot, Windsurf, Cline, Roo Code, OpenCode, Gemini CLI, and others):
 
 ```bash
-npx skills add mchawa/eidos          # Node.js
-uvx npx-skills add mchawa/eidos      # Python (no Node.js required)
+npx skills add mchawa/eidos --all      # Node.js
+uvx npx-skills add mchawa/eidos --all  # Python (no Node.js required)
 ```
 
 ### 3. Initialize and verify your repository

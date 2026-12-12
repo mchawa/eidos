@@ -1092,7 +1092,7 @@ def _validate_onboarding_governance(
             else:
                 from eidos.plugin.version import (
                     _EXCLUDED_SKILL_ROOT_DIRS,
-                    EIDOS_SKILL_NAME,
+                    EIDOS_SKILL_NAMES,
                     has_eidos_skills_lock_entry,
                 )
 
@@ -1102,17 +1102,19 @@ def _validate_onboarding_governance(
                     and ob_parts[0].startswith(".")
                     and ob_parts[0] not in _EXCLUDED_SKILL_ROOT_DIRS
                     and ob_parts[1] == "skills"
-                    and ob_parts[2] == EIDOS_SKILL_NAME
+                    and ob_parts[2] in EIDOS_SKILL_NAMES
                 )
-                if is_eidos_skill and has_eidos_skills_lock_entry(eval_root):
+                if is_eidos_skill and has_eidos_skills_lock_entry(eval_root, skill_name=ob_parts[2]):
                     validation_report.schema_errors.setdefault(ob_rel, []).append(
-                        "Installed Eidos Agent Skill file was deleted while 'skills-lock.json' still tracks 'eidos'."
+                        f"Installed Eidos Agent Skill file was deleted while 'skills-lock.json' still tracks '{ob_parts[2]}'."
                     )
                     onboarding_drift = True
 
         elif low_rel == "claude.md":
+            from eidos.plugin.version import EIDOS_SKILL_NAMES
+
             had_claude = bool(old_ob and "<!-- eidos:begin claude-import" in old_ob)
-            claude_active = (eval_root / ".claude" / "skills" / "eidos").exists()
+            claude_active = any((eval_root / ".claude" / "skills" / name).exists() for name in EIDOS_SKILL_NAMES)
             eff_claude = new_ob if new_ob is not None else disk_text
             has_claude_marker = bool(
                 eff_claude

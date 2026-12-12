@@ -19,7 +19,15 @@ from eidos.core.workspace.project import _safe_resolve_or_none
 PYPI_PACKAGE_JSON_URL = "https://pypi.org/pypi/eidos-ai/json"
 PLUGIN_VERSION_FILENAME = "VERSION"
 EIDOS_SKILL_NAME = "eidos"
+EIDOS_SKILL_NAMES: tuple[str, ...] = ("eidos", "eidos-spec", "eidos-plan", "eidos-ops", "eidos-memory")
 SKILLS_LOCK_FILENAME = "skills-lock.json"
+_SKILL_STATUS_PRECEDENCE: dict[str, int] = {
+    "invalid": 4,
+    "cli_too_old": 3,
+    "outdated": 2,
+    "newer": 1,
+    "up_to_date": 0,
+}
 _EXCLUDED_SKILL_ROOT_DIRS: frozenset[str] = frozenset({".git", ".venv", ".cache"})
 _DEFAULT_URLOPEN = urllib.request.urlopen
 
@@ -293,8 +301,8 @@ def _has_symlink_segment(root: Path, rel_path: str | Path) -> bool:
     return False
 
 
-def has_eidos_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAME) -> bool:
-    """Return True strictly when non-symlink root ``skills-lock.json`` records ``skill_name``."""
+def has_eidos_skills_lock_entry(root: Path, *, skill_name: str | None = None) -> bool:
+    """Return True strictly when non-symlink root ``skills-lock.json`` records an Eidos skill (or ``skill_name``)."""
     if root.is_symlink():
         return False
     lock_path = root / SKILLS_LOCK_FILENAME
@@ -308,7 +316,11 @@ def has_eidos_skills_lock_entry(root: Path, *, skill_name: str = EIDOS_SKILL_NAM
     except (OSError, orjson.JSONDecodeError):
         return False
     skills = data.get("skills") if isinstance(data, dict) else None
-    return isinstance(skills, dict) and skill_name in skills
+    if not isinstance(skills, dict):
+        return False
+    if skill_name is not None:
+        return skill_name in skills
+    return any(name in skills for name in EIDOS_SKILL_NAMES)
 
 
 def find_installed_eidos_skill(project_dir: Path | None = None, *, resolve_git_root: bool = True) -> Path | None:
@@ -408,9 +420,91 @@ def get_installed_plugin_version(project_dir: Path | None = None) -> str | None:
     return installed_ver
 
 
+def _discover_sibling_eidos_skills(primary_skill_md: Path, root: Path) -> list[Path]:
+    """Return ``primary_skill_md`` followed by any contained installed companion ``EIDOS_SKILL_NAMES`` files."""
+    root_res = _safe_resolve_or_none(root)
+    if root_res is None:
+        return [primary_skill_md]
+    skills_root = primary_skill_md.parent.parent
+    discovered = [primary_skill_md]
+    for name in EIDOS_SKILL_NAMES:
+        if name == EIDOS_SKILL_NAME:
+            continue
+        skill_dir = skills_root / name
+        if skill_dir.is_symlink() or not skill_dir.is_dir():
+            continue
+        companion_md = skill_dir / "SKILL.md"
+        if companion_md.is_symlink() or not companion_md.is_file():
+            continue
+        md_res = _safe_resolve_or_none(companion_md)
+        if md_res is not None and md_res.is_relative_to(root_res):
+            discovered.append(companion_md)
+    return discovered
+
+
+def _evaluate_installed_skill(
+    skill_md: Path,
+    root: Path,
+    expected_version: str,
+    cli_version: str,
+) -> tuple[str, str | None, str | None, str, str]:
+    """Evaluate a single installed ``SKILL.md`` into ``(status, installed_version, min_cli_version, skill_path, status_text)``."""
+    try:
+        skill_path = skill_md.relative_to(root).as_posix()
+    except ValueError:
+        skill_path = skill_md.as_posix()
+
+    installed_version, min_cli_version, err_reason = read_skill_version_metadata(skill_md)
+    if err_reason is not None or installed_version is None:
+        return (
+            "invalid",
+            installed_version,
+            min_cli_version,
+            skill_path,
+            f"Invalid skill metadata in {skill_path}: {err_reason}",
+        )
+    if min_cli_version is not None and (
+        compare_semver(
+            _to_comparable_semver(cli_version) or cli_version,
+            _to_comparable_semver(min_cli_version) or min_cli_version,
+        )
+        < 0
+    ):
+        return (
+            "cli_too_old",
+            installed_version,
+            min_cli_version,
+            skill_path,
+            f"Installed skill requires eidos-ai >= {min_cli_version} (running {cli_version}); "
+            "run 'uv tool upgrade eidos-ai'",
+        )
+    cmp = compare_semver(installed_version, expected_version)
+    if cmp < 0:
+        return (
+            "outdated",
+            installed_version,
+            min_cli_version,
+            skill_path,
+            f"Outdated ({installed_version} < {expected_version}); "
+            "run 'npx skills update' / 'uvx npx-skills update' "
+            "(or 'npx skills add mchawa/eidos' / 'uvx npx-skills add mchawa/eidos')",
+        )
+    if cmp > 0:
+        return (
+            "newer",
+            installed_version,
+            min_cli_version,
+            skill_path,
+            f"Newer than CLI expects ({installed_version} > {expected_version}); "
+            "upgrade CLI via 'uv tool upgrade eidos-ai'",
+        )
+    return "up_to_date", installed_version, min_cli_version, skill_path, f"Up to date ({installed_version})"
+
+
 def check_plugin_version_status(project_dir: Path | None = None) -> dict[str, Any]:
     """Check bidirectional skill-to-CLI SemVer skew and optional ``metadata.min_cli_version`` compatibility.
 
+    Inspects installed ``eidos/SKILL.md`` plus any installed sibling companion skills in ``EIDOS_SKILL_NAMES``.
     Precedence: ``not_installed`` -> ``invalid`` -> ``cli_too_old`` -> ``outdated`` -> ``newer`` -> ``up_to_date``.
     """
     root = _resolve_plugin_root(project_dir=project_dir)
@@ -428,45 +522,13 @@ def check_plugin_version_status(project_dir: Path | None = None) -> dict[str, An
             "Not installed in project (run 'npx skills add mchawa/eidos' or 'uvx npx-skills add mchawa/eidos')"
         )
     else:
-        try:
-            skill_path = skill_md.relative_to(root).as_posix()
-        except ValueError:
-            skill_path = skill_md.as_posix()
-
-        installed_version, min_cli_version, err_reason = read_skill_version_metadata(skill_md)
-        if err_reason is not None or installed_version is None:
-            status = "invalid"
-            status_text = f"Invalid skill metadata in {skill_path}: {err_reason}"
-        elif min_cli_version is not None and (
-            compare_semver(
-                _to_comparable_semver(cli_version) or cli_version,
-                _to_comparable_semver(min_cli_version) or min_cli_version,
-            )
-            < 0
-        ):
-            status = "cli_too_old"
-            status_text = (
-                f"Installed skill requires eidos-ai >= {min_cli_version} (running {cli_version}); "
-                "run 'uv tool upgrade eidos-ai'"
-            )
-        else:
-            cmp = compare_semver(installed_version, expected_version)
-            if cmp < 0:
-                status = "outdated"
-                status_text = (
-                    f"Outdated ({installed_version} < {expected_version}); "
-                    "run 'npx skills update' / 'uvx npx-skills update' "
-                    "(or 'npx skills add mchawa/eidos' / 'uvx npx-skills add mchawa/eidos')"
-                )
-            elif cmp > 0:
-                status = "newer"
-                status_text = (
-                    f"Newer than CLI expects ({installed_version} > {expected_version}); "
-                    "upgrade CLI via 'uv tool upgrade eidos-ai'"
-                )
-            else:
-                status = "up_to_date"
-                status_text = f"Up to date ({installed_version})"
+        candidates = _discover_sibling_eidos_skills(skill_md, root)
+        evaluations = [_evaluate_installed_skill(cand, root, expected_version, cli_version) for cand in candidates]
+        # Preserve primary eidos/SKILL.md on ties while escalating any higher-precedence companion skew.
+        status, installed_version, min_cli_version, skill_path, status_text = max(
+            evaluations,
+            key=lambda item: _SKILL_STATUS_PRECEDENCE[item[0]],
+        )
 
     return {
         "project_dir": root,

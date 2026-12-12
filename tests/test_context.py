@@ -125,8 +125,8 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     assert "apps/ui/api.ts:1 -> GET /api/widgets" in http_dict["provenance_tags"]["CNT-BACKEND-SLICE"]["evidence"]
     assert "ast_http" in http_sl.to_markdown()
 
-    # DLT-2026-129 / DLT-2026-189: deterministic --file glob slicing across existing files, planned paths, and unmatched globs
-    skill_glob_sl = get_context_slice(files=["./skills/eidos/**/*.md"], tier="guardrails")
+    # DLT-2026-129 / DLT-2026-225: deterministic --file glob slicing across existing files, planned paths, and unmatched globs
+    skill_glob_sl = get_context_slice(files=["./skills/**/*.md"], tier="guardrails")
     assert any(c["id"] == "CNT-EIDOS-PLUGIN" for c in skill_glob_sl.components)
     assert any(i["id"] == "INV-PLUGIN-SKILL-DELTA-RECONCILIATION" for i in skill_glob_sl.invariants)
 
@@ -676,7 +676,7 @@ def test_inv_context_token_compression():
     # 6. DEC-*-heavy primary container (CNT-EIDOS-PLUGIN) compacts tail DEC-* narratives in Stage 1a before
     #    evicting 1-hop capability invariants, retaining both compact DEC-* summaries and skill invariants
     for tier, max_budget in TIER_TOKEN_BUDGETS.items():
-        plugin_sl = get_context_slice(files=["skills/eidos/**/*.md"], tier=tier)
+        plugin_sl = get_context_slice(files=["skills/**/*.md"], tier=tier)
         md_out = plugin_sl.to_markdown()
         js_out = plugin_sl.to_json()
         assert plugin_sl.token_estimate <= max_budget, (

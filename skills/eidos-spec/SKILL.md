@@ -1,6 +1,15 @@
-# Eidos Specification & Invariant Authoring (`references/spec.md`)
+---
+name: eidos-spec
+description: "Author and edit Eidos living specs (DOM-*, CAP-*, PER-*, POL-*, CNT-*, CMP-*, CTR-*, DEC-*, design/*, and INV-* test bindings) with v1 schemas, eidos spec create/schema, and Public Surface parity. Load when creating or editing living .adoc specs under eidos/ (excluding deltas/ and memory/) or binding invariants to tests."
+license: MIT
+metadata:
+  author: mchawa
+  version: "5.0.0"
+  min_cli_version: "0.41.0"
+---
+# Eidos Specification & Invariant Authoring (`eidos-spec`)
 
-This guide provides the authoring rules, CLI scaffolding commands, and v1 YAML frontmatter schemas for all **Living Specifications** in `eidos/`.
+This skill provides the authoring rules, CLI scaffolding commands, and v1 YAML frontmatter schemas for all **Living Specifications** in `eidos/`.
 
 > **Constitutional Rule**: Never create standalone Architecture Decision Records (ADRs). All architectural state, product requirements, contracts, design systems, policies, and embedded design decisions (`decisions:`) live inside `eidos/` specifications.
 

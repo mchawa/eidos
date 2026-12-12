@@ -98,16 +98,21 @@ def test_documentation_and_schemas_in_sync():
         assert cont_id, f"Container file {cont_file} missing id: frontmatter"
         assert cont_id in sys_arch_text, f"Container '{cont_id}' not registered in {sys_arch_path}"
 
-    # 4. Verify the unified eidos skill and all references/*.md guides are documented in docs/guides/agent-plugin.md
+    # 4. Verify all 5 canonical Eidos skills and references/setup.md are documented in docs/guides/agent-plugin.md
+    from eidos.plugin.version import EIDOS_SKILL_NAMES
+
     agent_plugin_doc = repo_root / "docs/guides/agent-plugin.md"
     assert agent_plugin_doc.exists(), "agent-plugin.md guide missing"
     agent_plugin_text = agent_plugin_doc.read_text(encoding="utf-8")
     skills_dir = repo_root / "skills"
-    bundled_skills = [d.name for d in skills_dir.iterdir() if d.is_dir()]
-    assert bundled_skills == ["eidos"], f"Expected single unified 'eidos' skill, found {bundled_skills}"
-    assert "`eidos`" in agent_plugin_text, f"Skill 'eidos' missing in {agent_plugin_doc}"
+    bundled_skills = sorted(d.name for d in skills_dir.iterdir() if d.is_dir())
+    assert bundled_skills == sorted(EIDOS_SKILL_NAMES), (
+        f"Expected 5 canonical Eidos skills {sorted(EIDOS_SKILL_NAMES)}, found {bundled_skills}"
+    )
+    for skill_name in bundled_skills:
+        assert f"`{skill_name}`" in agent_plugin_text, f"Skill '{skill_name}' missing in {agent_plugin_doc}"
     ref_guides = sorted(p.name for p in (skills_dir / "eidos" / "references").glob("*.md"))
-    assert ref_guides == ["memory.md", "ops.md", "plan.md", "setup.md", "spec.md"]
+    assert ref_guides == ["setup.md"]
     for ref_name in ref_guides:
         assert f"references/{ref_name}" in agent_plugin_text, (
             f"Reference 'references/{ref_name}' missing in {agent_plugin_doc}"

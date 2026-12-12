@@ -4,23 +4,23 @@ id: MEM-RUN-EIDOS-PLUGIN-UPDATE-AFTER-6E84
 title: Sync installed Agent Skills and root AGENTS.md after skill or block template edits
 category: feedback
 status: active
-summary: "Bump assets/onboarding/VERSION and skills/eidos/SKILL.md metadata.version, mirror skills/eidos/ to .agents/skills/eidos/, and refresh root AGENTS.md via eidos init --force."
+summary: "Bump assets/onboarding/VERSION and all 5 skills/*/SKILL.md metadata.version, mirror skills/ to .agents/skills/, and refresh root AGENTS.md."
 targets:
   entities:
     - CNT-EIDOS-PLUGIN
   paths:
     - assets/onboarding/**
-    - skills/eidos/**
-verified_at: "2026-12-11"
-verified_commit: e35862aae6c3ffc64554dea33c8e1f9f7ec3832e
+    - skills/**
+verified_at: "2026-12-12"
+verified_commit: 81f32c67674c6211e0200e9f5bb4f831cecff892
 ---
 = Memory: Sync installed Agent Skills and root AGENTS.md after skill or block template edits
 :toc: left
 
 == Guidance
 
-After modifying skills/eidos/** or assets/onboarding/agents-md.md, bump both assets/onboarding/VERSION and skills/eidos/SKILL.md metadata.version (SemVer 2.0.0), mirror skills/eidos/ into .agents/skills/eidos/, and run uv run eidos init --force to refresh root AGENTS.md, then run uv run pytest --no-cov tests/test_plugin.py -k 'test_bundled_plugin_package_is_valid or test_bundled_skill_size_ceilings or test_bundled_skill_cli_parity or test_skills_and_installed_plugin_parity'. CLI-only releases do not require bumping assets/onboarding/VERSION.
+After modifying skills/** or assets/onboarding/agents-md.md, bump both assets/onboarding/VERSION and metadata.version in all 5 skills/{eidos,eidos-spec,eidos-plan,eidos-ops,eidos-memory}/SKILL.md (SemVer 2.0.0), mirror skills/ into .agents/skills/ (and update skills-lock.json), refresh root AGENTS.md via project_agents_md_block (avoid running eidos init --force in an existing populated repo because --force overwrites eidos/system.adoc and recreates .gitkeep files), and run uv run pytest --no-cov tests/test_plugin.py -k 'test_bundled_plugin_package_is_valid or test_bundled_skill_size_ceilings or test_bundled_skill_cli_parity or test_skills_and_installed_plugin_parity'. CLI-only releases do not require bumping assets/onboarding/VERSION.
 
 == Why
 
-Top-level skills/eidos/ is the single canonical source of truth for npx skills add mchawa/eidos and uvx npx-skills add mchawa/eidos and is kept in parity with .agents/skills/eidos/ and assets/onboarding/VERSION.
+Top-level skills/ hosts the 5 canonical Eidos Agent Skills distributed via npx skills add mchawa/eidos and uvx npx-skills add mchawa/eidos and is kept in parity with .agents/skills/ and assets/onboarding/VERSION.

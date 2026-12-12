@@ -30,6 +30,7 @@ from eidos.plugin.managed_block import (
     upsert_managed_block,
 )
 from eidos.plugin.version import (
+    EIDOS_SKILL_NAMES,
     SKILLS_LOCK_FILENAME,
     check_plugin_version_status,
     compare_semver,
@@ -172,13 +173,13 @@ def test_plugin_naming_regex():
 
 
 def test_bundled_plugin_package_is_valid():
-    """Verify canonical top-level skills/eidos/ passes agentskills.io conformance, VERSION parity, AGENTS.md cleanliness, and removal of the plugin CLI group."""
+    """Verify canonical top-level skills/ passes agentskills.io conformance, VERSION parity, AGENTS.md cleanliness, and removal of the plugin CLI group."""
     skills_dir = Path("skills")
     assert skills_dir.exists(), "canonical skills/ directory missing"
     expected_ver = get_bundled_plugin_version()
     errors = _validate_skills_tree_conformance(skills_dir, expected_version=expected_ver)
     assert errors == [], f"Canonical skills/ conformance errors: {errors}"
-    assert sorted(d.name for d in skills_dir.iterdir() if d.is_dir()) == ["eidos"]
+    assert sorted(d.name for d in skills_dir.iterdir() if d.is_dir()) == sorted(EIDOS_SKILL_NAMES)
 
     # Root AGENTS.md and block template contain NO skill install command
     block_text = _AGENTS_MD_TEMPLATE.read_text(encoding="utf-8")
@@ -503,11 +504,52 @@ def test_doctor_and_plugin_version_detect_bidirectional_skill_skew(tmp_path, mon
         mp.setattr(eidos_pkg, "__version__", "0.41.0.dev1")
         assert check_plugin_version_status(ws)["status"] == "cli_too_old"
 
-    # (g) Read-only skills-lock.json presence detection (valid, non-eidos, invalid JSON, symlinked)
+    # (f3) Multi-skill companion skew: eidos up_to_date + skewed sibling companion skill escalates deterministically
+    _write_eidos_skill(ws, version=expected_ver, min_cli_version="0.41.0")
+    for companion in EIDOS_SKILL_NAMES[1:]:
+        _write_eidos_skill(ws, rel_dir=f".agents/skills/{companion}", version=expected_ver, min_cli_version="0.41.0")
+    st_all_ok = check_plugin_version_status(project_dir=ws)
+    assert st_all_ok["status"] == "up_to_date"
+    assert st_all_ok["skill_path"] == ".agents/skills/eidos/SKILL.md"
+
+    # Companion outdated -> escalates to outdated pointing at the skewed companion skill
+    _write_eidos_skill(ws, rel_dir=".agents/skills/eidos-plan", version="0.0.9", min_cli_version="0.41.0")
+    st_comp_out = check_plugin_version_status(project_dir=ws)
+    assert st_comp_out["status"] == "outdated"
+    assert st_comp_out["skill_path"] == ".agents/skills/eidos-plan/SKILL.md"
+    assert st_comp_out["installed_version"] == "0.0.9"
+    assert runner.invoke(app, ["doctor", "--path", str(ws), "--json"]).exit_code == 1
+
+    # Companion cli_too_old takes precedence over outdated companion
+    _write_eidos_skill(ws, rel_dir=".agents/skills/eidos-ops", version=expected_ver, min_cli_version="99.0.0")
+    st_comp_cli = check_plugin_version_status(project_dir=ws)
+    assert st_comp_cli["status"] == "cli_too_old"
+    assert st_comp_cli["skill_path"] == ".agents/skills/eidos-ops/SKILL.md"
+
+    # Companion invalid takes highest precedence
+    _write_eidos_skill(
+        ws,
+        rel_dir=".agents/skills/eidos-spec",
+        raw_frontmatter="---\nname: eidos-spec\ndescription: Missing ver\n---\nBody\n",
+    )
+    st_comp_inv = check_plugin_version_status(project_dir=ws)
+    assert st_comp_inv["status"] == "invalid"
+    assert st_comp_inv["skill_path"] == ".agents/skills/eidos-spec/SKILL.md"
+
+    # Restore companions cleanly for subsequent checks
+    for companion in EIDOS_SKILL_NAMES[1:]:
+        _write_eidos_skill(ws, rel_dir=f".agents/skills/{companion}", version=expected_ver, min_cli_version="0.41.0")
+    assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
+
+    # (g) Read-only skills-lock.json presence detection (valid, companion-only, non-eidos, invalid JSON, symlinked)
     assert has_eidos_skills_lock_entry(ws) is False
     lock_file = ws / SKILLS_LOCK_FILENAME
     lock_file.write_text('{"version": 1, "skills": {"other": {}}}\n', encoding="utf-8")
     assert has_eidos_skills_lock_entry(ws) is False
+    lock_file.write_text('{"version": 1, "skills": {"eidos-plan": {"source": "mchawa/eidos"}}}\n', encoding="utf-8")
+    assert has_eidos_skills_lock_entry(ws) is True
+    assert has_eidos_skills_lock_entry(ws, skill_name="eidos-plan") is True
+    assert has_eidos_skills_lock_entry(ws, skill_name="eidos") is False
     lock_file.write_text("{corrupt json", encoding="utf-8")
     assert has_eidos_skills_lock_entry(ws) is False
     if os.name != "nt":
@@ -557,13 +599,13 @@ def test_no_assets_in_src():
 
 
 def test_skills_and_installed_plugin_parity():
-    """Verify top-level skills/eidos/ and repo-installed .agents/skills/eidos/ stay identical."""
+    """Verify top-level skills/ and repo-installed .agents/skills/ stay identical across all 5 Eidos skills."""
     published_skills = Path("skills")
     installed_skills = Path(".agents/skills")
     assert published_skills.exists(), "top-level skills/ canonical skill directory missing"
 
     pub_skill_names = {d.name for d in published_skills.iterdir() if d.is_dir() and not d.name.startswith(".")}
-    assert pub_skill_names == {"eidos"}
+    assert pub_skill_names == set(EIDOS_SKILL_NAMES)
     pub_files = {
         p.relative_to(published_skills) for p in published_skills.rglob("*") if p.is_file() and ".eidos" not in p.parts
     }
@@ -1218,8 +1260,14 @@ def test_sdist_and_multi_root_onboarding_assets_resolution(tmp_path, monkeypatch
 _SKILLS_DIR = Path(__file__).parent.parent / "skills"
 _AGENTS_MD_TEMPLATE = Path(__file__).parent.parent / "assets" / "onboarding" / "agents-md.md"
 
-_SKILL_WORD_CEILINGS = {"eidos": 2050}
-_REFERENCE_WORD_CEILINGS = {"setup.md": 650, "spec.md": 2250, "plan.md": 1650, "ops.md": 850, "memory.md": 450}
+_SKILL_WORD_CEILINGS = {
+    "eidos": 2050,
+    "eidos-spec": 2250,
+    "eidos-plan": 1650,
+    "eidos-ops": 850,
+    "eidos-memory": 450,
+}
+_REFERENCE_WORD_CEILINGS = {"setup.md": 650}
 
 
 def _skill_frontmatter_and_body(skill_md: Path) -> tuple[dict, str]:
@@ -1230,7 +1278,7 @@ def _skill_frontmatter_and_body(skill_md: Path) -> tuple[dict, str]:
 
 
 def test_bundled_skill_size_ceilings():
-    """Verify INV-PLUGIN-SKILL-SIZE-CEILING: canonical skills/eidos/, references/*.md, description, and target-free AGENTS.md block cannot grow unchecked."""
+    """Verify INV-PLUGIN-SKILL-SIZE-CEILING: canonical skills/, eidos/references/setup.md, descriptions, and target-free AGENTS.md block cannot grow unchecked."""
     skill_dirs = sorted(d.name for d in _SKILLS_DIR.iterdir() if d.is_dir())
     assert skill_dirs == sorted(_SKILL_WORD_CEILINGS), "every canonical skill needs an explicit word ceiling"
     for name, ceiling in _SKILL_WORD_CEILINGS.items():
@@ -1608,7 +1656,7 @@ def test_agents_md_and_conditional_claude_import_projection(tmp_path):
 
 
 def test_eidos_plan_skill_blast_radius_reconciliation_rules():
-    """Verify INV-PLUGIN-SKILL-DELTA-RECONCILIATION: canonical skills/eidos/SKILL.md and skills/eidos/references/plan.md (and canonical DLT-2026-015)
+    """Verify INV-PLUGIN-SKILL-DELTA-RECONCILIATION: canonical skills/eidos/SKILL.md and skills/eidos-plan/SKILL.md (and canonical DLT-2026-015)
     enforce bottom-up Implementation Plan file/glob reconciliation, SYS-*/ARCH-* non-coverage, 1-hop parent CNT-* and
     design/* coverage, UNMODIFIED-avoidance annotations, INV-* test pairing, live CLI/workspace verification, and
     autonomous pre-presentation 5-Dimension self-review."""
@@ -1618,10 +1666,10 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
     from eidos.core.spec.parser import safe_load_yaml, split_frontmatter_and_body
     from eidos.core.spec.validator import SpecValidator
 
-    plan_body = (_SKILLS_DIR / "eidos" / "references" / "plan.md").read_text(encoding="utf-8")
+    _, plan_body = _skill_frontmatter_and_body(_SKILLS_DIR / "eidos-plan" / "SKILL.md")
     _, core_body = _skill_frontmatter_and_body(_SKILLS_DIR / "eidos" / "SKILL.md")
 
-    for label, text in (("references/plan.md", plan_body), ("eidos", core_body)):
+    for label, text in (("eidos-plan", plan_body), ("eidos", core_body)):
         assert 'eidos context -f "apps/*/Dockerfile" --tier guardrails --json' in text, label
         assert "1-hop" in text, label
         assert "SYS-*" in text and "ARCH-*" in text and "unmapped" in text, label
@@ -1639,7 +1687,7 @@ def test_eidos_plan_skill_blast_radius_reconciliation_rules():
 
     dlt_blocks = re.findall(r"```yaml\n(---\ntype: delta/mutation\nid: DLT-2026-015\n.*?)```", plan_body, flags=re.S)
     assert len(dlt_blocks) == 1, (
-        "Expected exactly one canonical DLT-2026-015 template block in eidos/references/plan.md"
+        "Expected exactly one canonical DLT-2026-015 template block in skills/eidos-plan/SKILL.md"
     )
     dlt_fm_raw, dlt_body = split_frontmatter_and_body(dlt_blocks[0])
     dlt_fm = safe_load_yaml(dlt_fm_raw)

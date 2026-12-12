@@ -75,15 +75,15 @@ Key sections in `eidos/eidos.yaml` (`eidos config schema` shows every key and `E
 
 ## 4. Install & Verify Agent Skills (`npx skills` / `uvx npx-skills`)
 
-Install and update the unified `eidos` skill (`SKILL.md` + `references/`) across your coding harnesses:
+Install and update the 5 Eidos Agent Skills (`eidos`, `eidos-spec`, `eidos-plan`, `eidos-ops`, `eidos-memory`) across your coding harnesses:
 
 ```bash
-# Install or update the unified Eidos Agent Skill (Node.js)
-npx skills add mchawa/eidos
+# Install or update the Eidos Agent Skills (Node.js)
+npx skills add mchawa/eidos --all
 npx skills update
 
 # Node-free Python alternative via uvx
-uvx npx-skills add mchawa/eidos
+uvx npx-skills add mchawa/eidos --all
 uvx npx-skills update
 ```
 
@@ -114,4 +114,4 @@ eidos doctor --json
 eidos drift --uncommitted --json
 ```
 
-* **Next step**: For greenfield spec scaffolding or 8-phase brownfield architecture extraction on an existing codebase, read [ops.md](ops.md) and [spec.md](spec.md).
+* **Next step**: For greenfield spec scaffolding or 8-phase brownfield architecture extraction on an existing codebase, load the `eidos-ops` and `eidos-spec` skills.
