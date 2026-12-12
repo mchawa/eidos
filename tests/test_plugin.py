@@ -536,14 +536,36 @@ def test_doctor_and_plugin_version_detect_bidirectional_skill_skew(tmp_path, mon
     assert st_comp_inv["status"] == "invalid"
     assert st_comp_inv["skill_path"] == ".agents/skills/eidos-spec/SKILL.md"
 
-    # Restore companions cleanly for subsequent checks
+    # Restore companions cleanly, then verify missing/symlinked companion SKILL.md is safely skipped
     for companion in EIDOS_SKILL_NAMES[1:]:
         _write_eidos_skill(ws, rel_dir=f".agents/skills/{companion}", version=expected_ver, min_cli_version="0.41.0")
     assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
 
-    # (g) Read-only skills-lock.json presence detection (valid, companion-only, non-eidos, invalid JSON, symlinked)
+    (ws / ".agents" / "skills" / "eidos-plan" / "SKILL.md").unlink()
+    assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
+    if os.name != "nt":
+        outside_comp = tmp_path / "outside_comp.md"
+        outside_comp.write_text(
+            "---\nname: eidos-plan\ndescription: Outside.\nmetadata:\n  version: 5.0.0\n---\n", encoding="utf-8"
+        )
+        (ws / ".agents" / "skills" / "eidos-plan" / "SKILL.md").symlink_to(outside_comp)
+        assert check_plugin_version_status(project_dir=ws)["status"] == "up_to_date"
+        (ws / ".agents" / "skills" / "eidos-plan" / "SKILL.md").unlink()
+    _write_eidos_skill(ws, rel_dir=".agents/skills/eidos-plan", version=expected_ver, min_cli_version="0.41.0")
+
+    # Non-relative skill_md path falls back cleanly to POSIX path in _evaluate_installed_skill
+    from eidos.plugin.version import _evaluate_installed_skill
+
+    ext_md = tmp_path / "external_skill" / "SKILL.md"
+    _write_eidos_skill(tmp_path, rel_dir="external_skill", version=expected_ver)
+    ext_eval = _evaluate_installed_skill(ext_md, ws, expected_ver, "0.42.0")
+    assert ext_eval[0] == "up_to_date" and ext_eval[3] == ext_md.as_posix()
+
+    # (g) Read-only skills-lock.json presence detection (valid, missing skills dict, companion-only, non-eidos, invalid JSON, symlinked)
     assert has_eidos_skills_lock_entry(ws) is False
     lock_file = ws / SKILLS_LOCK_FILENAME
+    lock_file.write_text('{"version": 1}\n', encoding="utf-8")
+    assert has_eidos_skills_lock_entry(ws) is False
     lock_file.write_text('{"version": 1, "skills": {"other": {}}}\n', encoding="utf-8")
     assert has_eidos_skills_lock_entry(ws) is False
     lock_file.write_text('{"version": 1, "skills": {"eidos-plan": {"source": "mchawa/eidos"}}}\n', encoding="utf-8")
