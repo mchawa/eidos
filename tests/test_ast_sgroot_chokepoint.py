@@ -185,6 +185,10 @@ def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
     ff_new = "@font-face { font-family: Inter; src: url(https://cdn.example.com/v2.woff2); }\n"
     ff_cat, _ = classify_design_changes(ff_old, ff_new, "fonts.css")
     assert ff_cat == "token"
+    q_old = ':root { --bg: url("https://cdn.example.com/a\\"b).png"); --accent: #111; }\n'
+    q_new = ':root { --bg: url("https://cdn.example.com/a\\"b).png"); --accent: #222; }\n'
+    q_cat, _ = classify_design_changes(q_old, q_new, "quoted.css")
+    assert q_cat == "token"
 
     # 5. Bug 6.4: Skipped non-TS test preceding-comment INV-* rewinding
     auth_tok = f"{inv_pfx}-AUTH-001"
@@ -192,6 +196,18 @@ def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
     sk_fns, sk_toks, _, _ = extract_test_file_cache_payload("test_auth.py", py_skipped, idx)
     assert sk_fns == {}
     assert sk_toks == []
+    java_tok = f"{inv_pfx}-AUTH-002"
+    java_skipped = (
+        "public class AuthTest {\n"
+        f"    /*\n     * {java_tok}\n     */\n"
+        "    @Disabled\n"
+        "    @Test\n"
+        "    void testDisabled() {}\n"
+        "}\n"
+    )
+    j_fns, j_toks, _, _ = extract_test_file_cache_payload("AuthTest.java", java_skipped, idx)
+    assert j_fns == {}
+    assert j_toks == []
 
     # 6. Bug 6.5: Java Spring @RequestMapping / @*Mapping intra-file consts & concat
     java_spring = (
