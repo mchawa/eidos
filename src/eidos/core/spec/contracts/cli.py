@@ -73,6 +73,20 @@ def _verify_extracted_cli_model(
     def _parse_doc_positional_placeholders(sig_expr: str, cmd_token: str) -> list[tuple[str, bool]]:
         """Extract (placeholder_name, is_required) after cmd_token, stripping [--opt ...] and --opt <val>."""
         cleaned = re.sub(r"\[-[^\]]*\]", " ", sig_expr)
+
+        def _expand_multi_optional(m: re.Match[str]) -> str:
+            inner_grp = m.group(1).strip()
+            parts = inner_grp.split()
+            if len(parts) <= 1:
+                return m.group(0)
+            expanded: list[str] = []
+            for p in parts:
+                if p.startswith("-"):
+                    continue
+                expanded.append(f"[{p}]")
+            return " ".join(expanded)
+
+        cleaned = re.sub(r"\[(?!-)([^\]]+\s+[^\]]+)\]", _expand_multi_optional, cleaned)
         toks = cleaned.strip().split()
         if cmd_token in toks:
             toks = toks[toks.index(cmd_token) + 1 :]
@@ -161,12 +175,40 @@ def _verify_extracted_cli_model(
             candidates.append(hm.group(2))
         parsed_heading_cmds: list[tuple[str, str]] = []
         for cand_expr in candidates:
-            tokens = cand_expr.strip().split()
+            cleaned_cand = re.sub(r"\[-[^\]]*\]", " ", cand_expr)
+            tokens = cleaned_cand.strip().split()
             if not tokens:
                 continue
             tok = tokens[0]
-            if len(tokens) >= 2 and tok not in commands and not tokens[1].startswith(("[", "<", "{")):
-                tok = tokens[1]
+            if len(tokens) >= 2 and tok not in commands:
+                ti = 1
+                found_sub = False
+                while ti < len(tokens):
+                    cur_t = tokens[ti]
+                    if cur_t.startswith("-"):
+                        if (
+                            "=" not in cur_t
+                            and ti + 1 < len(tokens)
+                            and not tokens[ti + 1].startswith("-")
+                            and (tokens[ti + 1].startswith("<") or tokens[ti + 1].isupper())
+                        ):
+                            ti += 2
+                            continue
+                        ti += 1
+                        continue
+                    if (
+                        cur_t.startswith("[")
+                        and cur_t.endswith("]")
+                        and cur_t[1:-1].strip().lower() in ("options", "flags", "opts")
+                    ):
+                        ti += 1
+                        continue
+                    if not cur_t.startswith(("[", "<", "{")):
+                        tok = cur_t
+                        found_sub = True
+                    break
+                if not found_sub and ti > 1:
+                    continue
             if tok.startswith(("-", "[", "<", "{")) or any(ch in tok for ch in ("*", "|", ".", "/")):
                 continue
             parsed_heading_cmds.append((tok, cand_expr))
@@ -183,7 +225,7 @@ def _verify_extracted_cli_model(
                 _verify_positional_parity(resolved_cmd, doc_pos_top, cmd_pos_args[resolved_cmd])
             elif (
                 resolved_cmd in subcommands_by_group
-                and "Sub-commands" in sec_body
+                and re.search(r"\bsub[- ]?commands\b", sec_body, re.IGNORECASE)
                 and resolved_cmd not in verified_groups
             ):
                 verified_groups.add(resolved_cmd)
@@ -193,10 +235,15 @@ def _verify_extracted_cli_model(
                         report.broken_references.append(
                             f"Contract drift in {doc.file_path.name}: CLI subcommand '{resolved_cmd} {sub_cmd}' is not documented under '{resolved_cmd}' in contract '{doc.doc_id}'"
                         )
+                    for nested_leaf_cmd in sorted(nested_subcommands_by_group.get((resolved_cmd, sub_cmd), set())):
+                        if not re.search(rf"(?<![A-Za-z0-9_-]){re.escape(nested_leaf_cmd)}(?![A-Za-z0-9_-])", sec_body):
+                            report.broken_references.append(
+                                f"Contract drift in {doc.file_path.name}: CLI subcommand '{resolved_cmd} {sub_cmd} {nested_leaf_cmd}' is not documented under '{resolved_cmd}' in contract '{doc.doc_id}'"
+                            )
                 sub_sec_m = re.search(
-                    r"\*\s+\*\*Sub-commands\*\*\s*:(.*?)(?=^\*\s+\*\*|^={2,}\s+|\Z)",
+                    r"\*\s+\*\*Sub[- ]?commands\*\*\s*:(.*?)(?=^\*\s+\*\*|^={2,}\s+|\Z)",
                     sec_body,
-                    re.MULTILINE | re.DOTALL,
+                    re.MULTILINE | re.DOTALL | re.IGNORECASE,
                 )
                 sub_bullets_text = sub_sec_m.group(1) if sub_sec_m else sec_body
                 for bullet_m in re.finditer(
@@ -368,7 +415,20 @@ def verify_cli_contract_commands_multi(
             known_root_vars.update(root_vars)
 
     mounted_on_imported_root: set[Path] = set()
+    mounted_root_results: list[
+        tuple[
+            set[str],
+            dict[str, set[str]],
+            dict[str, list[tuple[str, str | None, bool]]],
+            dict[tuple[str, ...], list[tuple[str, str | None, bool]]],
+            dict[tuple[str, str], set[str]],
+        ]
+    ] = []
     if known_root_vars:
+        from eidos.core.spec.contracts.cli_lazy import _extract_first_or_kw_arg
+        from eidos.core.spec.contracts.cli_python import _PythonCliExtractor, _scan_module_imports
+        from eidos.core.workspace.project import resolve_spec_and_repo_roots
+
         for pf, _cmds, _subs, _nested, _c_pos, _s_pos, _consumed, _rv in per_file_results:
             res_pf = pf.resolve()
             if res_pf in all_consumed:
@@ -392,9 +452,16 @@ def verify_cli_contract_commands_multi(
                     and isinstance(n_c.func.value, ast.Name)
                     and n_c.func.value.id in local_aliases
                     and n_c.func.attr == "add_typer"
-                    and n_c.args
+                    and _extract_first_or_kw_arg(n_c, "typer_instance") is not None
                 ):
                     mounted_on_imported_root.add(res_pf)
+                    _, cli_repo_root = resolve_spec_and_repo_roots(None, pf)
+                    ext = _PythonCliExtractor(pf, mod_tree, cli_repo_root, False)
+                    ext._register_typer_aliases(mod_tree)
+                    ext.sibling_module_aliases, ext.imported_symbol_modules = _scan_module_imports(mod_tree)
+                    s_res = ext._collect_commands_from_ast(mod_tree, local_aliases, mod_tree)
+                    all_consumed.update(ext.consumed_siblings)
+                    mounted_root_results.append(s_res)
                     break
 
     agg_commands: set[str] = set()
@@ -417,13 +484,24 @@ def verify_cli_contract_commands_multi(
         for sk, sv in s_pos.items():
             agg_sub_pos.setdefault(sk, sv)
 
-    # Also harvest side-effect `@imported_app.command(...)` and `imported_app.add_typer(...)` in sibling modules
+    for s_cmds, s_subs, s_c_pos, s_s_pos, s_nested in mounted_root_results:
+        agg_commands.update(s_cmds)
+        for gk, gv in s_subs.items():
+            agg_subs.setdefault(gk, set()).update(gv)
+        for nk, nv in s_nested.items():
+            agg_nested.setdefault(nk, set()).update(nv)
+        for ck, cv in s_c_pos.items():
+            agg_cmd_pos.setdefault(ck, cv)
+        for sk, sv in s_s_pos.items():
+            agg_sub_pos.setdefault(sk, sv)
+
+    # Also harvest side-effect `@imported_app.command(...)` in sibling modules
     if known_root_vars:
-        from eidos.core.spec.contracts.cli_python import _extract_typer_positional_args, _PythonCliExtractor
+        from eidos.core.spec.contracts.cli_python import _extract_typer_positional_args
 
         for pf in ordered_files:
             res_pf = pf.resolve()
-            if res_pf in all_consumed:
+            if res_pf in all_consumed or res_pf in mounted_on_imported_root:
                 continue
             try:
                 src = pf.read_text(encoding="utf-8", errors="replace")
@@ -437,25 +515,6 @@ def verify_cli_contract_commands_multi(
                         if al.name in known_root_vars:
                             local_aliases.add(al.asname or al.name)
             if not local_aliases:
-                continue
-            if res_pf in mounted_on_imported_root:
-                from eidos.core.workspace.project import resolve_spec_and_repo_roots
-
-                _, cli_repo_root = resolve_spec_and_repo_roots(pf)
-                ext = _PythonCliExtractor(pf, mod_tree, cli_repo_root, False)
-                ext._register_typer_aliases(mod_tree)
-                s_cmds, s_subs, s_c_pos, s_s_pos, s_nested = ext._collect_commands_from_ast(
-                    mod_tree, local_aliases, mod_tree
-                )
-                agg_commands.update(s_cmds)
-                for gk, gv in s_subs.items():
-                    agg_subs.setdefault(gk, set()).update(gv)
-                for nk, nv in s_nested.items():
-                    agg_nested.setdefault(nk, set()).update(nv)
-                for ck, cv in s_c_pos.items():
-                    agg_cmd_pos.setdefault(ck, cv)
-                for sk, sv in s_s_pos.items():
-                    agg_sub_pos.setdefault(sk, sv)
                 continue
             for node in ast.walk(mod_tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

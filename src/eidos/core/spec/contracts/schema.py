@@ -15,6 +15,10 @@ from eidos.core.spec.contracts.dsl_parsers import (
     parse_prisma_declarations,
     parse_sql_ddl_declarations,
 )
+from eidos.core.spec.contracts.schema_ref import (
+    decode_xml_probe_without_comments,
+    try_scan_js_regex_literal,
+)
 from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import (
     YamlError,
@@ -321,6 +325,16 @@ def strip_c_comments(
             while i < n:
                 c = text[i]
                 if not is_go and tpl_stack and tpl_stack[-1] > 0:
+                    if c == "/" and i + 1 < n and text[i + 1] == "/":
+                        nl = text.find("\n", i + 2)
+                        i = n if nl == -1 else nl
+                        continue
+                    if c == "/" and i + 1 < n and text[i + 1] == "*":
+                        end_c = text.find("*/", i + 2)
+                        nl_cnt = text[i + 2 : (n if end_c == -1 else end_c)].count("\n")
+                        out.append("\n" * nl_cnt if nl_cnt else ("" if end_c == -1 else " "))
+                        i = n if end_c == -1 else end_c + 2
+                        continue
                     if c == "\\" and i + 1 < n:
                         out.append(text[i : i + 2])
                         i += 2
@@ -369,6 +383,12 @@ def strip_c_comments(
                     out.append(c)
                     i += 1
             continue
+        if ch == "/" and not is_go and not is_rust:
+            end_rx = try_scan_js_regex_literal(text, i, out)
+            if end_rx != -1:
+                out.append(text[i:end_rx])
+                i = end_rx
+                continue
         if ch == "'":
             if is_rust:
                 m_char = re.match(r"^'(?:\\(?:'|[^'\r\n]+)|[^'\\\r\n])'", text[i:])
@@ -931,10 +951,7 @@ def verify_wsdl_contract(doc: SpecDocument, spec_file: Path, report: ValidationR
     except OSError:
         return
 
-    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
-        raw_xml_probe = raw_bytes.decode("utf-16", errors="replace")
-    else:
-        raw_xml_probe = raw_bytes.decode("utf-8", errors="replace")
+    raw_xml_probe = decode_xml_probe_without_comments(raw_bytes)
 
     if _XML_UNSAFE_DTD_RE.search(raw_xml_probe):
         report.broken_references.append(
@@ -1171,6 +1188,7 @@ def verify_sql_ddl_contract(doc: SpecDocument, spec_file: Path | list[Path], rep
         entity_label="SQL/DDL object",
         table_header_re=r"\b(?:table|view|function|procedure|model|enum|object)\b",
         backtick_prefixes=("table", "view", "function", "procedure", "model", "enum"),
+        token_pattern=r"[A-Za-z_#$][A-Za-z0-9_.$#-]*",
         case_insensitive=True,
         report=report,
     )

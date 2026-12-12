@@ -25,7 +25,7 @@ _TRPC_PROC_VERBS = frozenset({"query", "mutation", "subscription"})
 _TRPC_ROUTER_LEAF_RE = re.compile(r"^(?:[A-Za-z_$][A-Za-z0-9_$]*[Rr]outer[A-Za-z0-9_$]*|router)$")
 _TRPC_MERGE_LEAF_RE = re.compile(r"^(?:[A-Za-z_$][A-Za-z0-9_$]*[Mm]erge[Rr]outers[A-Za-z0-9_$]*|mergeRouters)$")
 
-_MCP_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./:{}-]+$")
+_MCP_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./:{}+#?&,*=-]+$")
 _JSON_RPC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./:-]+$")
 
 _MCP_PY_DECORATORS = frozenset({"tool", "resource", "prompt"})
@@ -196,6 +196,8 @@ def _walk_trpc_object_node(
     *,
     offset_delta: int = 0,
     visited_router_braces: set[int] | None = None,
+    var_router_objs: dict[str, list[Any]] | None = None,
+    seen_vars: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]]:
     """Walk a TS/JS ``object`` (or recovered ``ERROR`` pair list) returning ``(leaf_name, dotted_path)`` pairs."""
     procs: list[tuple[str, str]] = []
@@ -205,7 +207,15 @@ def _walk_trpc_object_node(
             named = _named_non_comment(child)
             if not named:
                 continue
-            for nested_obj in _extract_ts_router_objects(named[0]):
+            target_n = named[0]
+            nested_list = _extract_ts_router_objects(target_n)
+            next_seen = seen_vars
+            if not nested_list and var_router_objs and target_n.kind() == "identifier":
+                vname = target_n.text().strip()
+                if vname in var_router_objs and vname not in seen_vars:
+                    nested_list = var_router_objs[vname]
+                    next_seen = seen_vars | {vname}
+            for nested_obj in nested_list:
                 abs_brace = nested_obj.range().start.index + offset_delta
                 if visited_router_braces is not None:
                     visited_router_braces.add(abs_brace)
@@ -215,8 +225,28 @@ def _walk_trpc_object_node(
                         prefix=prefix,
                         offset_delta=offset_delta,
                         visited_router_braces=visited_router_braces,
+                        var_router_objs=var_router_objs,
+                        seen_vars=next_seen,
                     )
                 )
+        elif ck == "shorthand_property_identifier" and var_router_objs:
+            vname = child.text().strip()
+            if vname in var_router_objs and vname not in seen_vars:
+                dotted_key = f"{prefix}.{vname}" if prefix else vname
+                for nested_obj in var_router_objs[vname]:
+                    abs_brace = nested_obj.range().start.index + offset_delta
+                    if visited_router_braces is not None:
+                        visited_router_braces.add(abs_brace)
+                    procs.extend(
+                        _walk_trpc_object_node(
+                            nested_obj,
+                            prefix=dotted_key,
+                            offset_delta=offset_delta,
+                            visited_router_braces=visited_router_braces,
+                            var_router_objs=var_router_objs,
+                            seen_vars=seen_vars | {vname},
+                        )
+                    )
         elif ck == "pair":
             key_n = child.field("key")
             val_n = child.field("value")
@@ -227,6 +257,12 @@ def _walk_trpc_object_node(
                 continue
             dotted_key = f"{prefix}.{key_name}" if prefix else key_name
             nested_objs = _extract_ts_router_objects(val_n)
+            next_seen = seen_vars
+            if not nested_objs and var_router_objs and val_n.kind() == "identifier":
+                vname = val_n.text().strip()
+                if vname in var_router_objs and vname not in seen_vars:
+                    nested_objs = var_router_objs[vname]
+                    next_seen = seen_vars | {vname}
             if nested_objs:
                 for nested_obj in nested_objs:
                     abs_brace = nested_obj.range().start.index + offset_delta
@@ -238,6 +274,8 @@ def _walk_trpc_object_node(
                             prefix=dotted_key,
                             offset_delta=offset_delta,
                             visited_router_braces=visited_router_braces,
+                            var_router_objs=var_router_objs,
+                            seen_vars=next_seen,
                         )
                     )
                 continue
@@ -294,6 +332,56 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
     if root is None:
         return []
 
+    var_router_objs: dict[str, list[Any]] = {}
+    var_obj_positions: dict[str, set[int]] = {}
+    for decl in root.find_all(kind="variable_declarator"):
+        name_n = decl.field("name")
+        val_n = decl.field("value")
+        if name_n is None or val_n is None or name_n.kind() != "identifier":
+            continue
+        objs = _extract_ts_router_objects(val_n)
+        if objs:
+            vname = name_n.text().strip()
+            var_router_objs[vname] = objs
+            var_obj_positions[vname] = {o.range().start.index for o in objs}
+
+    referenced_vars: set[str] = set()
+    if var_router_objs:
+        router_obj_nodes: list[Any] = [o for objs in var_router_objs.values() for o in objs]
+        for call in root.find_all(kind="call_expression"):
+            leaf = _ts_call_leaf_name(call)
+            if _is_trpc_merge_helper_name(leaf):
+                args_n = call.field("arguments")
+                if args_n is not None:
+                    for arg in _named_non_comment(args_n):
+                        if arg.kind() == "identifier" and arg.text().strip() in var_router_objs:
+                            referenced_vars.add(arg.text().strip())
+                        else:
+                            router_obj_nodes.extend(_extract_ts_router_objects(arg))
+            elif _is_trpc_router_helper_name(leaf):
+                router_obj_nodes.extend(_extract_ts_router_objects(call))
+        seen_scan_pos: set[int] = set()
+        for obj_n in router_obj_nodes:
+            pos_id = obj_n.range().start.index
+            if pos_id in seen_scan_pos:
+                continue
+            seen_scan_pos.add(pos_id)
+            for pair in obj_n.find_all(kind="pair"):
+                vn = pair.field("value")
+                if vn is not None and vn.kind() == "identifier" and vn.text().strip() in var_router_objs:
+                    referenced_vars.add(vn.text().strip())
+            for sh in obj_n.find_all(kind="shorthand_property_identifier"):
+                if sh.text().strip() in var_router_objs:
+                    referenced_vars.add(sh.text().strip())
+            for sp in obj_n.find_all(kind="spread_element"):
+                named = _named_non_comment(sp)
+                if named and named[0].kind() == "identifier" and named[0].text().strip() in var_router_objs:
+                    referenced_vars.add(named[0].text().strip())
+
+    deferred_positions: set[int] = set()
+    for rv in referenced_vars:
+        deferred_positions.update(var_obj_positions.get(rv, set()))
+
     file_pairs: list[tuple[str, str]] = []
     visited_router_braces: set[int] = set()
 
@@ -309,21 +397,41 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
         prev_txt = prev.text().strip()
         tail_ident = prev_txt.rsplit(".", 1)[-1].rsplit("=", 1)[-1].strip()
         if _is_trpc_router_helper_name(tail_ident):
-            file_pairs.extend(_walk_trpc_object_node(err, visited_router_braces=visited_router_braces))
+            file_pairs.extend(
+                _walk_trpc_object_node(
+                    err,
+                    visited_router_braces=visited_router_braces,
+                    var_router_objs=var_router_objs,
+                )
+            )
 
     # 2. Standard router({...}) and mergeRouters(...) call expressions in pre-order
     for call in root.find_all(kind="call_expression"):
         if not _ts_call_has_closed_args(call):
             continue
         leaf = _ts_call_leaf_name(call)
-        if not (_is_trpc_router_helper_name(leaf) or _is_trpc_merge_helper_name(leaf)):
+        is_merge = _is_trpc_merge_helper_name(leaf)
+        if not (_is_trpc_router_helper_name(leaf) or is_merge):
             continue
-        for obj in _extract_ts_router_objects(call):
+        objs_to_walk = list(_extract_ts_router_objects(call))
+        if is_merge and var_router_objs:
+            args_n = call.field("arguments")
+            if args_n is not None:
+                for arg in _named_non_comment(args_n):
+                    if arg.kind() == "identifier" and arg.text().strip() in var_router_objs:
+                        objs_to_walk.extend(var_router_objs[arg.text().strip()])
+        for obj in objs_to_walk:
             pos = obj.range().start.index
-            if pos in visited_router_braces:
+            if pos in visited_router_braces or (not is_merge and pos in deferred_positions):
                 continue
             visited_router_braces.add(pos)
-            file_pairs.extend(_walk_trpc_object_node(obj, visited_router_braces=visited_router_braces))
+            file_pairs.extend(
+                _walk_trpc_object_node(
+                    obj,
+                    visited_router_braces=visited_router_braces,
+                    var_router_objs=var_router_objs,
+                )
+            )
 
     if file_pairs:
         return file_pairs
@@ -332,10 +440,12 @@ def _extract_trpc_file_procedures_ast(raw_text: str, suffix: str) -> list[tuple[
     visited_fallback: set[int] = set()
     for obj in root.find_all(kind="object"):
         pos = obj.range().start.index
-        if pos in visited_fallback:
+        if pos in visited_fallback or pos in deferred_positions:
             continue
         visited_fallback.add(pos)
-        file_pairs.extend(_walk_trpc_object_node(obj, visited_router_braces=visited_fallback))
+        file_pairs.extend(
+            _walk_trpc_object_node(obj, visited_router_braces=visited_fallback, var_router_objs=var_router_objs)
+        )
     return file_pairs
 
 
@@ -442,8 +552,18 @@ def _scan_python_handlers_stdlib_ast(
                 elif isinstance(dec, ast.Attribute) and dec.attr in py_decorators:
                     registered.append((dec.attr, node.name))
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in py_registrations and node.args:
-                val = _py_const_str_matching(node.args[0], token_re)
+            if node.func.attr in py_registrations:
+                val = _py_extract_decorator_name_ast(node, allow_uri=allow_uri, token_re=token_re)
+                if val is None:
+                    fn_arg: ast.AST | None = (
+                        node.args[0]
+                        if node.args
+                        else next((kw.value for kw in node.keywords if kw.arg in ("fn", "func", "function")), None)
+                    )
+                    if isinstance(fn_arg, ast.Name) and token_re.fullmatch(fn_arg.id):
+                        val = fn_arg.id
+                    elif isinstance(fn_arg, ast.Attribute) and token_re.fullmatch(fn_arg.attr):
+                        val = fn_arg.attr
                 if val is not None:
                     registered.append((node.func.attr, val))
         elif include_dispatch and isinstance(node, ast.Compare):
@@ -568,8 +688,17 @@ def _scan_python_handlers_sg_fallback(
         args_n = call.field("arguments")
         if args_n is None:
             continue
-        first_arg = next(iter(_named_non_comment(args_n)), None)
-        val = _py_sg_unquote_string(first_arg, token_re)
+        val = _py_sg_extract_decorator_name(args_n, allow_uri=allow_uri, token_re=token_re)
+        if val is None:
+            first_arg = next(iter(_named_non_comment(args_n)), None)
+            if first_arg is not None and first_arg.kind() == "identifier":
+                cand = first_arg.text().strip()
+                if token_re.fullmatch(cand):
+                    val = cand
+            elif first_arg is not None and first_arg.kind() == "attribute":
+                attr_n = first_arg.field("attribute")
+                if attr_n is not None and token_re.fullmatch(attr_n.text().strip()):
+                    val = attr_n.text().strip()
         if val is not None:
             registered.append((verb, val))
 
@@ -836,6 +965,6 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
         entity_label="MCP capability",
         table_header_re=r"\b(?:tool|resource|prompt|method|capability)\b",
         backtick_prefixes=("tool", "resource", "prompt"),
-        token_pattern=r"[A-Za-z0-9_./:{}-]+",
+        token_pattern=r"[A-Za-z0-9_./:{}+#?&,*=-]+",
         report=report,
     )

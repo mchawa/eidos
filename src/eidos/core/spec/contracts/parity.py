@@ -32,11 +32,27 @@ from eidos.core.spec.contracts.schema import (
     collect_protocol_source_files,
     iter_asciidoc_section_rows,
     iter_contract_interface_sections,
-    iter_section_lines_with_auth_column,
     load_contract_mapping_file,
     verify_avro_contract,
     verify_sql_ddl_contract,
     verify_wsdl_contract,
+)
+from eidos.core.spec.contracts.schema_ref import (
+    collect_composed_object_properties,
+    extract_openapi_base_prefixes,
+    resolve_schema_node,
+)
+from eidos.core.spec.contracts.schema_ref import (
+    extract_route_path_from_token as _extract_route_path_from_token,
+)
+from eidos.core.spec.contracts.schema_ref import (
+    has_bare_route_wildcard as _has_bare_route_wildcard,
+)
+from eidos.core.spec.contracts.schema_ref import (
+    is_multi_verb_backtick_match as _is_multi_verb_backtick_match,
+)
+from eidos.core.spec.contracts.schema_ref import (
+    strip_route_query_string as _strip_route_query_string,
 )
 from eidos.core.spec.contracts.source_parity import (
     extract_json_rpc_methods_from_text,
@@ -51,6 +67,7 @@ from eidos.core.spec.models import SpecDocument, ValidationReport
 from eidos.core.spec.parser import strip_asciidoc_comments
 
 _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_OPENAPI_HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
 _REST_HTTP_SOURCE_EXTS = frozenset(
     {
         ".py",
@@ -74,6 +91,10 @@ _AUTH_EXPLICIT_ALLOW_ANON_RE = re.compile(r"(?:\[\s*AllowAnonymous\s*\]|\bAllowA
 _AUTH_EXPLICIT_AUTHORIZE_RE = re.compile(
     r"(?:\[\s*Authorize(?:\s*\(([^)]*)\))?\s*\]|\b(?:Authorize|RequireAuthorization)\s*\(([^)]*)\))"
 )
+_AUTH_COL_NOT_ANON_RE = re.compile(
+    r"\b(?:no|not)\s+(?:anonymous|public|unauthenticated|allowanonymous)\b",
+    re.IGNORECASE,
+)
 _AUTH_COL_ANON_RE = re.compile(
     r"\b(?:anonymous|public|none|unauthenticated|allowanonymous|"
     r"not\s+(?:required|authenticated|protected|authorized)|"
@@ -83,89 +104,10 @@ _AUTH_COL_ANON_RE = re.compile(
 _AUTH_COL_AUTH_RE = re.compile(
     r"\b(?:authorize|authorized|authenticated|protected|required|bearer|jwt)\b", re.IGNORECASE
 )
-_EXPRESS_OPT_PARAM_RE = re.compile(r"/[:][A-Za-z_][A-Za-z0-9_]*(?:\([^/)]*\))?$")
-_REST_ROUTE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/{}:<>\[\]()\\+*?-]*")
-_OPENAPI_ROUTE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/{}:?-]*")
+_REST_PATH_COL_HEADER_RE = re.compile(r"\b(?:path|route|endpoint|uri|url)\b", re.IGNORECASE)
+_AUTH_COL_HEADER_RE = re.compile(r"\b(?:auth|authorization|authentication|access|security|permission)\b", re.IGNORECASE)
 
-
-def _has_bare_route_wildcard(raw_path: str) -> bool:
-    """Return True when ``raw_path`` contains ``*`` or ``...`` outside parameter delimiters ``{}``, ``[]``, ``()``."""
-    brace_d = bracket_d = paren_d = 0
-    n = len(raw_path)
-    i = 0
-    while i < n:
-        ch = raw_path[i]
-        if ch == "{":
-            brace_d += 1
-        elif ch == "}" and brace_d > 0:
-            brace_d -= 1
-        elif ch == "[":
-            bracket_d += 1
-        elif ch == "]" and bracket_d > 0:
-            bracket_d -= 1
-        elif ch == "(":
-            paren_d += 1
-        elif ch == ")" and paren_d > 0:
-            paren_d -= 1
-        elif brace_d == 0 and bracket_d == 0 and paren_d == 0 and (ch == "*" or raw_path[i : i + 3] == "..."):
-            return True
-        i += 1
-    return False
-
-
-def _strip_route_query_string(raw_path: str) -> str:
-    """Strip trailing ``?query`` / ``#fragment`` while preserving ASP.NET ``{id?}`` and Express ``:id?/subpath``."""
-    brace_depth = 0
-    angle_depth = 0
-    bracket_depth = 0
-    paren_depth = 0
-    n = len(raw_path)
-    for i, ch in enumerate(raw_path):
-        if ch == "{":
-            brace_depth += 1
-        elif ch == "}" and brace_depth > 0:
-            brace_depth -= 1
-        elif ch == "<":
-            angle_depth += 1
-        elif ch == ">" and angle_depth > 0:
-            angle_depth -= 1
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]" and bracket_depth > 0:
-            bracket_depth -= 1
-        elif ch == "(":
-            paren_depth += 1
-        elif ch == ")" and paren_depth > 0:
-            paren_depth -= 1
-        elif brace_depth == 0 and angle_depth == 0 and bracket_depth == 0 and paren_depth == 0:
-            if ch == "#":
-                return raw_path[:i]
-            if ch == "?":
-                is_express_opt = bool(
-                    _EXPRESS_OPT_PARAM_RE.search(raw_path[:i]) and (i + 1 == n or raw_path[i + 1] in "/?#")
-                )
-                if not is_express_opt:
-                    return raw_path[:i]
-    return raw_path
-
-
-def _is_multi_verb_backtick_match(raw_backtick: str, path_group: str) -> bool:
-    """Return True if a backtick match like `` `GET / POST` `` is a multi-verb separator rather than a ``GET /`` route."""
-    if path_group != "/":
-        return False
-    inner = raw_backtick[1:-1].strip()
-    return bool(re.fullmatch(r"[A-Za-z,\s/]+", inner)) and all(
-        w.upper() in _HTTP_VERBS for w in re.findall(r"[A-Za-z]+", inner)
-    )
-
-
-def _extract_route_path_from_token(raw_token: str, *, allow_brackets: bool = True) -> str | None:
-    """Validate a single non-whitespace route token and return its query-stripped path, or None."""
-    if not raw_token or not raw_token.startswith("/") or any(c.isspace() for c in raw_token):
-        return None
-    stripped = _strip_route_query_string(raw_token)
-    pat = _REST_ROUTE_PATH_RE if allow_brackets else _OPENAPI_ROUTE_PATH_RE
-    return stripped if pat.fullmatch(stripped) else None
+_ = _strip_route_query_string
 
 
 class ContractParityValidator:
@@ -188,37 +130,66 @@ class ContractParityValidator:
         except (OSError, SyntaxError, ValueError):
             return
 
+        def _base_leaf_name(expr: ast.expr) -> str | None:
+            if isinstance(expr, ast.Subscript):
+                expr = expr.value
+            if isinstance(expr, ast.Name):
+                return expr.id
+            if isinstance(expr, ast.Attribute):
+                return expr.attr
+            return None
+
+        classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+        proto_class_names: set[str] = set()
+        for node in classes:
+            is_direct = any(_base_leaf_name(b) in ("Protocol", "ABC") for b in node.bases) or any(
+                kw.arg == "metaclass" and _base_leaf_name(kw.value) == "ABCMeta" for kw in node.keywords
+            )
+            if is_direct:
+                proto_class_names.add(node.name)
+
+        changed = True
+        while changed:
+            changed = False
+            for node in classes:
+                if node.name in proto_class_names:
+                    continue
+                if any(_base_leaf_name(b) in proto_class_names for b in node.bases):
+                    proto_class_names.add(node.name)
+                    changed = True
+
         protocol_symbols: list[str] = []
         allowed_dunders: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                is_proto = any(
-                    (isinstance(b, ast.Name) and b.id in ("Protocol", "ABC"))
-                    or (isinstance(b, ast.Attribute) and b.attr in ("Protocol", "ABC"))
-                    or (
-                        isinstance(b, ast.Subscript)
-                        and (
-                            (isinstance(b.value, ast.Name) and b.value.id in ("Protocol", "ABC"))
-                            or (isinstance(b.value, ast.Attribute) and b.value.attr in ("Protocol", "ABC"))
-                        )
-                    )
-                    for b in node.bases
-                ) or any(
-                    kw.arg == "metaclass"
-                    and (
-                        (isinstance(kw.value, ast.Name) and kw.value.id == "ABCMeta")
-                        or (isinstance(kw.value, ast.Attribute) and kw.value.attr == "ABCMeta")
-                    )
-                    for kw in node.keywords
-                )
-                if is_proto:
-                    protocol_symbols.append(node.name)
+        class_by_name = {node.name: node for node in classes}
+        public_proto_ancestors: set[str] = set()
+        for node in classes:
+            if node.name not in proto_class_names or node.name.startswith("_"):
+                continue
+            stack = [bn for b in node.bases if (bn := _base_leaf_name(b)) is not None]
+            while stack:
+                anc_name = stack.pop()
+                if anc_name in public_proto_ancestors:
+                    continue
+                public_proto_ancestors.add(anc_name)
+                anc_node = class_by_name.get(anc_name)
+                if anc_node is not None:
+                    stack.extend(bn for b in anc_node.bases if (bn := _base_leaf_name(b)) is not None)
+        for node in classes:
+            if node.name not in proto_class_names:
+                continue
+            if node.name.startswith("_"):
+                if node.name in public_proto_ancestors:
                     for item in node.body:
-                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            if not item.name.startswith("_"):
-                                protocol_symbols.append(item.name)
-                            elif item.name.startswith("__") and item.name.endswith("__"):
-                                allowed_dunders.add(item.name)
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and not item.name.startswith("_"):
+                            allowed_dunders.add(item.name)
+                continue
+            protocol_symbols.append(node.name)
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if not item.name.startswith("_"):
+                        protocol_symbols.append(item.name)
+                    elif item.name.startswith("__") and item.name.endswith("__"):
+                        allowed_dunders.add(item.name)
 
         protocol_symbols = list(dict.fromkeys(protocol_symbols))
         body = self._strip_asciidoc_comments(doc.body or "")
@@ -249,7 +220,7 @@ class ContractParityValidator:
                             )
 
     def _verify_rest_openapi_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
-        """Verify bidirectional parity between OpenAPI specification_file paths/webhooks and documented routes in the contract."""
+        """Verify bidirectional parity between OpenAPI specification_file paths/methods/webhooks and documented routes in the contract."""
         data = load_contract_mapping_file(doc, spec_file, "OpenAPI", report)
         if data is None:
             return
@@ -261,47 +232,92 @@ class ContractParityValidator:
             return
         body = self._strip_asciidoc_comments(doc.body or "")
         if has_paths:
-            defined_routes = {str(k) for k in paths if str(k).startswith("/")}
+            base_prefixes = extract_openapi_base_prefixes(data)
+            defined_routes: set[str] = set()
+            defined_path_methods: dict[str, set[str]] = {}
+            valid_route_map: dict[str, str] = {}
+            for raw_k, raw_item in paths.items():
+                route = str(raw_k)
+                if not route.startswith("/"):
+                    continue
+                defined_routes.add(route)
+                valid_route_map[route] = route
+                resolved_item = resolve_schema_node(data, raw_item)
+                if isinstance(resolved_item, dict):
+                    methods_here = {str(mk).upper() for mk in resolved_item if str(mk).lower() in _OPENAPI_HTTP_VERBS}
+                    if methods_here:
+                        defined_path_methods[route] = methods_here
+                for bp in base_prefixes:
+                    prefixed = bp if route == "/" else f"{bp}{route}"
+                    valid_route_map.setdefault(prefixed, route)
+                    if route == "/":
+                        valid_route_map.setdefault(f"{bp}/", route)
+
+            def _is_openapi_route_documented(route: str) -> bool:
+                candidates = [route]
+                for bp in base_prefixes:
+                    candidates.append(bp if route == "/" else f"{bp}{route}")
+                    if route == "/":
+                        candidates.append(f"{bp}/")
+                for cand in candidates:
+                    if cand == "/":
+                        if re.search(
+                            r"(?:`\s*/\s*`|\|\s*/\s*(?:\||$)|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+/(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?])))",
+                            body,
+                            re.MULTILINE,
+                        ):
+                            return True
+                    elif re.search(
+                        rf"(?<![A-Za-z0-9_./:~-]){re.escape(cand)}(?=$|[\s`\"'|),;\]>?]|[:.](?=$|[\s`\"'|),;\]>?]))",
+                        body,
+                    ):
+                        return True
+                return False
+
             for route in sorted(defined_routes):
-                if not re.search(rf"(?<![A-Za-z0-9_./:~-]){re.escape(route)}(?=$|[\s`\"'|),;\]>?])", body):
+                if not _is_openapi_route_documented(route):
                     report.broken_references.append(
                         f"Contract drift in {doc.file_path.name}: OpenAPI path '{route}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
                     )
 
             sections_to_scan = self._iter_contract_interface_sections(body)
 
-            doc_route_candidates: list[str] = []
+            doc_route_candidates: list[tuple[str | None, str]] = []
             for sec_chunk in sections_to_scan:
                 for raw_line, cells, _in_delimited, _is_first_row in iter_asciidoc_section_rows(sec_chunk):
                     if cells is not None:
-                        has_verb = any(
-                            c.upper() in _HTTP_VERBS
-                            or (
-                                bool(re.fullmatch(r"[A-Za-z,\s/`*]+", c))
-                                and bool(re.findall(r"[A-Za-z]+", c))
-                                and all(w.upper() in _HTTP_VERBS for w in re.findall(r"[A-Za-z]+", c))
-                            )
-                            for c in cells
-                        )
+                        row_verbs: list[str] = []
+                        row_paths: list[str] = []
                         for cell in cells:
-                            if has_verb:
-                                stripped_p = _extract_route_path_from_token(cell, allow_brackets=False)
-                                if stripped_p is not None:
-                                    doc_route_candidates.append(stripped_p)
-                                    continue
                             m_comb = re.fullmatch(
-                                r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/\S*)",
+                                r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/\S*)",
                                 cell,
                             )
                             if m_comb:
-                                stripped_c = _extract_route_path_from_token(m_comb.group(1), allow_brackets=False)
+                                stripped_c = _extract_route_path_from_token(m_comb.group(2), allow_brackets=False)
                                 if stripped_c is not None:
-                                    doc_route_candidates.append(stripped_c)
+                                    doc_route_candidates.append((m_comb.group(1), stripped_c))
+                                    continue
+                            cell_words = re.findall(r"[A-Za-z]+", cell)
+                            if (
+                                cell_words
+                                and re.fullmatch(r"[A-Za-z,\s/`*]+", cell)
+                                and all(w.upper() in _HTTP_VERBS or w.upper() == "TRACE" for w in cell_words)
+                            ):
+                                row_verbs.extend(w.upper() for w in cell_words)
+                                continue
+                            stripped_p = _extract_route_path_from_token(cell, allow_brackets=False)
+                            if stripped_p is not None:
+                                row_paths.append(stripped_p)
+                        if row_verbs and row_paths:
+                            for rv in row_verbs:
+                                for rp in row_paths:
+                                    doc_route_candidates.append((rv, rp))
                     for m in re.finditer(
-                        r"`\s*(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s`\r\n]*)(?:\s[^`\r\n]*)?`",
+                        r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\s+(/[^\s`\r\n]*)(?:\s[^`\r\n]*)?`",
                         raw_line,
                     ):
-                        if _is_multi_verb_backtick_match(m.group(0), m.group(1)):
+                        if _is_multi_verb_backtick_match(m.group(0), m.group(2)):
                             continue
                         prefix_before = raw_line[: m.start()]
                         if cells is not None:
@@ -309,19 +325,32 @@ class ContractParityValidator:
                         clause_before = re.split(r"[.;!?]", prefix_before)[-1]
                         if _CONTRAST_CUE_RE.search(clause_before):
                             continue
-                        stripped_bt = _extract_route_path_from_token(m.group(1), allow_brackets=False)
+                        stripped_bt = _extract_route_path_from_token(m.group(2), allow_brackets=False)
                         if stripped_bt is not None:
-                            doc_route_candidates.append(stripped_bt)
+                            doc_route_candidates.append((m.group(1), stripped_bt))
 
-            seen_doc_routes: set[str] = set()
-            for doc_route in doc_route_candidates:
+            seen_missing_paths: set[str] = set()
+            seen_missing_ops: set[tuple[str, str]] = set()
+            for doc_method, doc_route in doc_route_candidates:
                 if "..." in doc_route or "*" in doc_route:
                     continue
-                if doc_route not in defined_routes and doc_route not in seen_doc_routes:
-                    seen_doc_routes.add(doc_route)
-                    report.broken_references.append(
-                        f"Contract drift in {doc.file_path.name}: documented OpenAPI path '{doc_route}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
-                    )
+                canonical_route = valid_route_map.get(doc_route)
+                if canonical_route is None:
+                    if doc_route not in seen_missing_paths:
+                        seen_missing_paths.add(doc_route)
+                        report.broken_references.append(
+                            f"Contract drift in {doc.file_path.name}: documented OpenAPI path '{doc_route}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
+                        )
+                    continue
+                if doc_method is not None:
+                    allowed_methods = defined_path_methods.get(canonical_route)
+                    if allowed_methods and doc_method not in allowed_methods:
+                        op_key = (doc_method, doc_route)
+                        if op_key not in seen_missing_ops:
+                            seen_missing_ops.add(op_key)
+                            report.broken_references.append(
+                                f"Contract drift in {doc.file_path.name}: documented OpenAPI operation '{doc_method} {doc_route}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
+                            )
 
         if has_webhooks:
             defined_webhooks = sorted(str(k) for k in webhooks)
@@ -360,6 +389,24 @@ class ContractParityValidator:
             if isinstance(sub_map, dict):
                 for v in sub_map.values():
                     ContractParityValidator._collect_json_schema_allowed_names(v, out)
+        deps = node.get("dependencies")
+        if isinstance(deps, dict):
+            for k, v in deps.items():
+                out.add(str(k))
+                if isinstance(v, dict):
+                    ContractParityValidator._collect_json_schema_allowed_names(v, out)
+                elif isinstance(v, list):
+                    for dep_name in v:
+                        if isinstance(dep_name, str) and dep_name:
+                            out.add(dep_name)
+        dep_req = node.get("dependentRequired")
+        if isinstance(dep_req, dict):
+            for k, v in dep_req.items():
+                out.add(str(k))
+                if isinstance(v, list):
+                    for dep_name in v:
+                        if isinstance(dep_name, str) and dep_name:
+                            out.add(dep_name)
         for sub_key in (
             "items",
             "prefixItems",
@@ -376,12 +423,12 @@ class ContractParityValidator:
                 ContractParityValidator._collect_json_schema_allowed_names(node[sub_key], out)
 
     def _verify_json_schema_contract(self, doc: SpecDocument, spec_file: Path, report: ValidationReport) -> None:
-        """Verify bidirectional JSON Schema parity across top-level properties, $defs/definitions, and nested sub-schema properties."""
+        """Verify bidirectional JSON Schema parity across top-level/composed properties, root $ref, $defs/definitions, and nested sub-schema properties."""
         data = load_contract_mapping_file(doc, spec_file, "JSON Schema", report)
         if data is None:
             return
-        props = data.get("properties")
-        has_props = isinstance(props, dict) and bool(props)
+        composed_props, composed_req = collect_composed_object_properties(data, data)
+        has_props = bool(composed_props)
         defs_names: list[str] = []
         for def_key in ("$defs", "definitions"):
             raw_defs = data.get(def_key)
@@ -394,11 +441,10 @@ class ContractParityValidator:
 
         body = self._strip_asciidoc_comments(doc.body or "")
         if has_props:
-            raw_req = data.get("required")
-            req_source = raw_req if (isinstance(raw_req, list) and len(raw_req) > 0) else props.keys()
-            forward_targets = list(dict.fromkeys(str(p) for p in req_source if str(p) in props))
+            req_source = composed_req if composed_req else composed_props.keys()
+            forward_targets = list(dict.fromkeys(str(p) for p in req_source if str(p) in composed_props))
             if not forward_targets:
-                forward_targets = list(dict.fromkeys(str(p) for p in props))
+                forward_targets = list(dict.fromkeys(str(p) for p in composed_props))
             entity_label = "JSON Schema property"
         else:
             forward_targets = defs_names
@@ -428,7 +474,8 @@ class ContractParityValidator:
             return
         proto = parse_proto_declarations(text)
         ordered_syms = list(dict.fromkeys([*proto.services, *proto.rpcs]))
-        defined_syms = set(ordered_syms)
+        service_set = set(proto.services)
+        rpc_set = set(proto.rpcs)
         body = self._strip_asciidoc_comments(doc.body or "")
         for sym in ordered_syms:
             if not re.search(rf"(?:`|\b){re.escape(sym)}\b", body):
@@ -437,7 +484,7 @@ class ContractParityValidator:
                 )
 
         iface_sections = self._iter_contract_interface_sections(body)
-        grpc_doc_re = re.compile(r"`\s*(?:rpc|service)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+        grpc_doc_re = re.compile(r"`\s*(rpc|service)\s+([A-Za-z_][A-Za-z0-9_.]*)")
         seen_doc_syms: set[str] = set()
         for sec_chunk in iface_sections:
             for raw_line in sec_chunk.splitlines():
@@ -446,8 +493,11 @@ class ContractParityValidator:
                     clause_before = re.split(r"[.;!?]", prefix_before)[-1]
                     if _CONTRAST_CUE_RE.search(clause_before):
                         continue
-                    doc_sym = m.group(1)
-                    if doc_sym not in defined_syms and doc_sym not in seen_doc_syms:
+                    kind = m.group(1)
+                    doc_sym = m.group(2).rstrip(".")
+                    leaf = doc_sym.rsplit(".", 1)[-1]
+                    target_set = service_set if kind == "service" else rpc_set
+                    if leaf not in target_set and doc_sym not in seen_doc_syms:
                         seen_doc_syms.add(doc_sym)
                         report.broken_references.append(
                             f"Contract drift in {doc.file_path.name}: documented gRPC symbol '{doc_sym}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
@@ -460,7 +510,7 @@ class ContractParityValidator:
                 report.broken_references.append(
                     f"Contract drift in {doc.file_path.name}: Protobuf symbol '{p_sym}' defined in '{spec_file.name}' is not documented in contract '{doc.doc_id}'"
                 )
-        proto_type_doc_re = re.compile(r"`\s*(?:message|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+        proto_type_doc_re = re.compile(r"`\s*(?:message|enum)\s+([A-Za-z_][A-Za-z0-9_.]*)")
         seen_proto_doc: set[str] = set()
         for sec_chunk in iface_sections:
             for raw_line in sec_chunk.splitlines():
@@ -469,8 +519,13 @@ class ContractParityValidator:
                     clause_before = re.split(r"[.;!?]", prefix_before)[-1]
                     if _CONTRAST_CUE_RE.search(clause_before):
                         continue
-                    doc_p_sym = pm.group(1)
-                    if doc_p_sym not in all_proto_types and doc_p_sym not in seen_proto_doc:
+                    doc_p_sym = pm.group(1).rstrip(".")
+                    leaf_p = doc_p_sym.rsplit(".", 1)[-1]
+                    if (
+                        doc_p_sym not in all_proto_types
+                        and leaf_p not in all_proto_types
+                        and doc_p_sym not in seen_proto_doc
+                    ):
                         seen_proto_doc.add(doc_p_sym)
                         report.broken_references.append(
                             f"Contract drift in {doc.file_path.name}: documented Protobuf symbol '{doc_p_sym}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
@@ -583,6 +638,8 @@ class ContractParityValidator:
             cell_explicit = _extract_explicit(auth_cell, require_auth_name=False)
             if cell_explicit is not None:
                 return cell_explicit
+            if _AUTH_COL_NOT_ANON_RE.search(auth_cell):
+                return ("authorize", (), ())
             if _AUTH_COL_ANON_RE.search(auth_cell):
                 return ("allow_anonymous", (), ())
             if _AUTH_COL_AUTH_RE.search(auth_cell):
@@ -630,8 +687,30 @@ class ContractParityValidator:
             r"`\s*(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s`\r\n]*)(?:\s[^`\r\n]*)?`"
         )
         for sec_chunk in self._iter_contract_interface_sections(body):
-            for raw_line, clean_cells, auth_cell in iter_section_lines_with_auth_column(sec_chunk, _is_route_row):
-                if clean_cells is not None:
+            auth_col_idx: int | None = None
+            path_col_idx: int | None = None
+            for raw_line, clean_cells, in_delimited, is_first_row in iter_asciidoc_section_rows(sec_chunk):
+                if clean_cells is None:
+                    auth_col_idx = None
+                    path_col_idx = None
+                    if not raw_line.strip():
+                        continue
+                else:
+                    if in_delimited and is_first_row:
+                        auth_col_idx = None
+                        path_col_idx = None
+                        if not _is_route_row(clean_cells, raw_line.strip()):
+                            for ci, hdr in enumerate(clean_cells):
+                                if auth_col_idx is None and _AUTH_COL_HEADER_RE.search(hdr):
+                                    auth_col_idx = ci
+                                if path_col_idx is None and _REST_PATH_COL_HEADER_RE.search(hdr):
+                                    path_col_idx = ci
+                            continue
+                    auth_cell = (
+                        clean_cells[auth_col_idx]
+                        if auth_col_idx is not None and auth_col_idx < len(clean_cells)
+                        else ""
+                    )
                     row_auth = self._parse_doc_auth_expectation(
                         _strip_row_contrast_clauses(raw_line.strip()), auth_cell
                     )
@@ -639,7 +718,7 @@ class ContractParityValidator:
                     row_paths: list[str] = []
                     has_wildcard_path = False
                     matched_primary = False
-                    for cell in clean_cells:
+                    for ci, cell in enumerate(clean_cells):
                         m_combined = re.fullmatch(
                             r"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/\S*)",
                             cell,
@@ -654,17 +733,18 @@ class ContractParityValidator:
                             if _has_bare_route_wildcard(raw_comb_path):
                                 matched_primary = True
                                 continue
-                        stripped_cell_p = _extract_route_path_from_token(cell)
-                        if stripped_cell_p is not None and not _has_bare_route_wildcard(stripped_cell_p):
-                            row_paths.append(stripped_cell_p)
-                            continue
-                        if (
-                            cell.startswith("/")
-                            and _has_bare_route_wildcard(cell)
-                            and not any(c.isspace() for c in cell)
-                        ):
-                            has_wildcard_path = True
-                            continue
+                        if path_col_idx is None or ci == path_col_idx:
+                            stripped_cell_p = _extract_route_path_from_token(cell)
+                            if stripped_cell_p is not None and not _has_bare_route_wildcard(stripped_cell_p):
+                                row_paths.append(stripped_cell_p)
+                                continue
+                            if (
+                                cell.startswith("/")
+                                and _has_bare_route_wildcard(cell)
+                                and not any(c.isspace() for c in cell)
+                            ):
+                                has_wildcard_path = True
+                                continue
                         cell_words = re.findall(r"[A-Za-z]+", cell)
                         if (
                             cell_words
@@ -808,10 +888,11 @@ class ContractParityValidator:
         valid_channel_tokens: set[str] = set()
 
         if isinstance(channels_raw, dict):
-            for ch_key, ch_val in channels_raw.items():
+            for ch_key, raw_ch_val in channels_raw.items():
                 key_s = str(ch_key).strip()
                 if not key_s or key_s.startswith("x-"):
                     continue
+                ch_val = resolve_schema_node(data, raw_ch_val)
                 addr_s = (
                     str(ch_val.get("address")).strip()
                     if isinstance(ch_val, dict) and isinstance(ch_val.get("address"), str) and ch_val["address"].strip()
@@ -822,17 +903,22 @@ class ContractParityValidator:
                 valid_channel_tokens.add(key_s)
                 if isinstance(ch_val, dict):
                     for verb_k in ("publish", "subscribe"):
-                        verb_obj = ch_val.get(verb_k)
+                        verb_obj = resolve_schema_node(data, ch_val.get(verb_k))
                         if isinstance(verb_obj, dict) and isinstance(verb_obj.get("operationId"), str):
                             op_id = verb_obj["operationId"].strip()
                             if op_id:
                                 defined_ops.append(op_id)
 
         if isinstance(operations_raw, dict):
-            for op_key in operations_raw:
+            for op_key, raw_op_val in operations_raw.items():
                 op_s = str(op_key).strip()
                 if op_s and not op_s.startswith("x-"):
                     defined_ops.append(op_s)
+                    op_val = resolve_schema_node(data, raw_op_val)
+                    if isinstance(op_val, dict) and isinstance(op_val.get("operationId"), str):
+                        op_id = op_val["operationId"].strip()
+                        if op_id:
+                            defined_ops.append(op_id)
 
         defined_ops = list(dict.fromkeys(defined_ops))
         if not defined_channels and not defined_ops:
@@ -904,7 +990,8 @@ class ContractParityValidator:
                 return
             raw_methods = data.get("methods")
             if isinstance(raw_methods, list):
-                for entry in raw_methods:
+                for raw_entry in raw_methods:
+                    entry = resolve_schema_node(data, raw_entry)
                     if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
                         defined_methods.append(entry["name"].strip())
                     elif isinstance(entry, str) and entry.strip():
@@ -913,7 +1000,8 @@ class ContractParityValidator:
                 defined_methods.extend(str(k).strip() for k in raw_methods if str(k).strip())
             raw_tools = data.get("tools")
             if isinstance(raw_tools, list):
-                for entry in raw_tools:
+                for raw_entry in raw_tools:
+                    entry = resolve_schema_node(data, raw_entry)
                     if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
                         defined_methods.append(entry["name"].strip())
         elif suffix in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"):

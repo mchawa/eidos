@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-_SQL_CREATE_MODIFIERS: frozenset[str] = frozenset({"GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED", "MATERIALIZED"})
-_SQL_TARGET_KINDS: frozenset[str] = frozenset({"TABLE", "VIEW", "FUNCTION", "PROCEDURE"})
+_SQL_CREATE_MODIFIERS: frozenset[str] = frozenset(
+    {"GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED", "MATERIALIZED", "FOREIGN", "RECURSIVE"}
+)
+_SQL_TARGET_KINDS: frozenset[str] = frozenset({"TABLE", "VIEW", "FUNCTION", "PROCEDURE", "PROC"})
 _GQL_ROOT_OPS: frozenset[str] = frozenset({"query", "mutation", "subscription"})
 _GQL_DEFAULT_ROOT_TYPES: dict[str, str] = {
     "query": "Query",
@@ -83,7 +85,9 @@ def _scan_escaped_quote(text: str, start: int, quote: str) -> tuple[str, int, in
     return "".join(buf), n, newlines
 
 
-def _scan_doubled_quote(text: str, start: int, quote: str, *, allow_backslash: bool = False) -> tuple[str, int, int]:
+def _scan_doubled_quote(
+    text: str, start: int, quote: str, *, allow_backslash: bool = False, smart_sql_backslash: bool = False
+) -> tuple[str, int, int]:
     """Scan a doubled-delimiter string or quoted identifier starting right after opening ``quote``."""
     n = len(text)
     i = start
@@ -93,6 +97,10 @@ def _scan_doubled_quote(text: str, start: int, quote: str, *, allow_backslash: b
         c = text[i]
         if allow_backslash and c == "\\" and i + 1 < n:
             nxt = text[i + 1]
+            if smart_sql_backslash and nxt == quote and (i + 2 >= n or text[i + 2] in (",", ")", ";", "\r", "\n")):
+                buf.append(c)
+                i += 1
+                continue
             if nxt == "\n":
                 newlines += 1
             buf.append(nxt)
@@ -167,6 +175,7 @@ def tokenize_dsl(
     dollar_quotes: bool = False,
     backtick_ident: bool = False,
     bracket_ident: bool = False,
+    nested_block_comments: bool = False,
 ) -> list[DslToken]:
     """Tokenize DSL text in a single O(n) pass, stripping comments and isolating strings and quoted identifiers."""
     tokens: list[DslToken] = []
@@ -193,15 +202,26 @@ def tokenize_dsl(
         if matched_line_comment:
             continue
 
-        # Block comments (/* ... */)
+        # Block comments (/* ... */, with optional PostgreSQL nesting)
         if block_comments and text.startswith("/*", i):
-            close = text.find("*/", i + 2)
-            if close == -1:
-                line += text.count("\n", i + 2)
-                i = n
+            if nested_block_comments:
+                depth, i = 1, i + 2
+                while i < n and depth > 0:
+                    if text.startswith("/*", i):
+                        depth, i = depth + 1, i + 2
+                    elif text.startswith("*/", i):
+                        depth, i = depth - 1, i + 2
+                    else:
+                        line += text[i] == "\n"
+                        i += 1
             else:
-                line += text.count("\n", i + 2, close)
-                i = close + 2
+                close = text.find("*/", i + 2)
+                if close == -1:
+                    line += text.count("\n", i + 2)
+                    i = n
+                else:
+                    line += text.count("\n", i + 2, close)
+                    i = close + 2
             continue
 
         # GraphQL block strings ("""...""")
@@ -248,7 +268,7 @@ def tokenize_dsl(
         if single_quotes and ch == "'":
             start_line = line
             if sql_single_quote_escape:
-                val, i, nl_cnt = _scan_doubled_quote(text, i + 1, "'")
+                val, i, nl_cnt = _scan_doubled_quote(text, i + 1, "'", allow_backslash=True, smart_sql_backslash=True)
             else:
                 val, i, nl_cnt = _scan_escaped_quote(text, i + 1, "'")
             line += nl_cnt
@@ -630,12 +650,8 @@ def parse_graphql_declarations(text: str) -> GraphqlDeclarations:
             i += 2
             if decl_kind in ("type", "interface") and i < n and _is_ident(tokens[i], "implements"):
                 i += 1
-                if i < n and _is_punct(tokens[i], "&"):
+                while i < n and (_is_ident(tokens[i]) or _is_punct(tokens[i], "&") or _is_punct(tokens[i], ",")):
                     i += 1
-                if i < n and _is_ident(tokens[i]):
-                    i += 1
-                    while i + 1 < n and _is_punct(tokens[i], "&") and _is_ident(tokens[i + 1]):
-                        i += 2
             i = _skip_gql_directives(tokens, i, n)
             if i < n and _is_punct(tokens[i], "{"):
                 block_end = _skip_balanced(tokens, i, n, "{", "}")
@@ -689,7 +705,7 @@ def parse_graphql_declarations(text: str) -> GraphqlDeclarations:
 
 
 def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
-    """Parse ``CREATE [OR REPLACE] [MODIFIERS] (TABLE|VIEW|FUNCTION|PROCEDURE) [IF NOT EXISTS] <qualified_name>``."""
+    """Parse ``CREATE [OR REPLACE|ALTER] [MODIFIERS] (TABLE|VIEW|FUNCTION|PROCEDURE|PROC) [IF NOT EXISTS] <qualified_name>``."""
     tokens = tokenize_dsl(
         text,
         line_comments=("--",),
@@ -700,93 +716,104 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
         dollar_quotes=True,
         backtick_ident=True,
         bracket_ident=True,
+        nested_block_comments=True,
     )
     results: list[tuple[str, list[str]]] = []
-    paren_depth = 0
-    stmt_start = True
-    in_privilege_stmt = False
-    priv_saw_clause = False
-    n = len(tokens)
-    i = 0
+    paren_depth = begin_depth = case_depth = 0
+    stmt_start, in_privilege_stmt, priv_saw_clause = True, False, False
+    n, i = len(tokens), 0
 
+    def _kw(idx: int, *names: str) -> bool:
+        return idx < n and tokens[idx].kind == "ident" and tokens[idx].text.upper() in names
+
+    _tx_next = (
+        "TRANSACTION", "TRAN", "WORK", "DISTRIBUTED", "IMMEDIATE", "DEFERRED", "EXCLUSIVE", "ISOLATION", "READ", "NOT"
+    )  # fmt: skip
     while i < n:
         tok = tokens[i]
-        if _is_punct(tok, "("):
-            paren_depth += 1
-            stmt_start = False
-            i += 1
-            continue
-        if _is_punct(tok, ")"):
-            paren_depth = max(0, paren_depth - 1)
-            stmt_start = False
-            i += 1
+        if _is_punct(tok, "(") or _is_punct(tok, ")"):
+            paren_depth = paren_depth + 1 if tok.text == "(" else max(0, paren_depth - 1)
+            stmt_start, i = False, i + 1
             continue
         if paren_depth == 0 and _is_punct(tok, ";"):
-            stmt_start = True
-            in_privilege_stmt = False
-            priv_saw_clause = False
-            i += 1
+            stmt_start, in_privilege_stmt, priv_saw_clause, i = True, False, False, i + 1
             continue
         if (
             paren_depth == 0
-            and tok.kind == "ident"
-            and tok.text.upper() == "GO"
+            and _kw(i, "GO")
             and (i == 0 or tokens[i - 1].line != tok.line)
             and (i + 1 == n or tokens[i + 1].line != tok.line)
         ):
-            stmt_start = True
-            in_privilege_stmt = False
-            priv_saw_clause = False
-            i += 1
+            stmt_start, begin_depth, case_depth, in_privilege_stmt, priv_saw_clause, i = True, 0, 0, False, False, i + 1
             continue
-        if paren_depth == 0 and stmt_start and tok.kind == "ident" and tok.text.upper() in ("GRANT", "REVOKE", "DENY"):
-            in_privilege_stmt = True
-            priv_saw_clause = False
-            stmt_start = False
-            i += 1
+        up = tok.text.upper() if tok.kind == "ident" else ""
+        if paren_depth == 0 and up == "CASE":
+            case_depth, stmt_start, i = case_depth + 1, False, i + 1
             continue
-        if paren_depth == 0 and in_privilege_stmt and tok.kind == "ident":
-            up = tok.text.upper()
+        if paren_depth == 0 and up == "BEGIN":
+            if not _kw(i + 1, *_tx_next) and not (i + 1 < n and _is_punct(tokens[i + 1], ";")):
+                begin_depth += 1
+            stmt_start, i = False, i + 1
+            continue
+        if paren_depth == 0 and up == "END":
+            if _kw(i + 1, "CASE"):
+                case_depth, stmt_start, i = max(0, case_depth - 1), False, i + 2
+                continue
+            if _kw(i + 1, "IF", "LOOP", "WHILE", "REPEAT"):
+                stmt_start, i = False, i + 2
+                continue
+            if case_depth > 0:
+                case_depth -= 1
+            elif begin_depth > 0:
+                begin_depth -= 1
+            stmt_start, i = False, i + 1
+            continue
+        at_line_start = i == 0 or tokens[i - 1].line != tok.line
+        if (
+            paren_depth == 0
+            and begin_depth == 0
+            and (stmt_start or at_line_start)
+            and up in ("GRANT", "REVOKE", "DENY")
+        ):
+            in_privilege_stmt, priv_saw_clause, stmt_start, i = True, False, False, i + 1
+            continue
+        if paren_depth == 0 and in_privilege_stmt and up:
             if up in ("ON", "TO", "FROM"):
                 priv_saw_clause = True
-            elif up == "CREATE" and priv_saw_clause and i > 0 and tokens[i - 1].line != tok.line:
-                in_privilege_stmt = False
-                priv_saw_clause = False
-        if paren_depth == 0 and not in_privilege_stmt and tok.kind == "ident" and tok.text.upper() == "CREATE":
-            stmt_start = False
-            j = i + 1
-            if (
-                j + 1 < n
-                and tokens[j].kind == "ident"
-                and tokens[j].text.upper() == "OR"
-                and tokens[j + 1].kind == "ident"
-                and tokens[j + 1].text.upper() in ("REPLACE", "ALTER")
-            ):
+            elif up == "CREATE" and priv_saw_clause and at_line_start:
+                in_privilege_stmt = priv_saw_clause = False
+        if paren_depth == 0 and begin_depth == 0 and not in_privilege_stmt and up == "CREATE":
+            stmt_start, j = False, i + 1
+            if _kw(j, "OR") and _kw(j + 1, "REPLACE", "ALTER"):
                 j += 2
-            while j < n and tokens[j].kind == "ident" and tokens[j].text.upper() in _SQL_CREATE_MODIFIERS:
-                j += 1
+            while j < n and tokens[j].kind == "ident":
+                mj = tokens[j].text.upper()
+                if mj in _SQL_CREATE_MODIFIERS:
+                    j += 1
+                elif (mj == "ALGORITHM" and j + 2 < n and _is_punct(tokens[j + 1], "=")) or (
+                    mj == "SQL" and j + 2 < n and _kw(j + 1, "SECURITY")
+                ):
+                    j += 3
+                elif mj == "DEFINER" and j + 2 < n and _is_punct(tokens[j + 1], "="):
+                    j += 3
+                    if j + 1 < n and _is_punct(tokens[j], "(") and _is_punct(tokens[j + 1], ")"):
+                        j += 2
+                    if j + 1 < n and _is_punct(tokens[j], "@"):
+                        j += 2
+                else:
+                    break
             if j < n and tokens[j].kind == "ident" and tokens[j].text.upper() in _SQL_TARGET_KINDS:
                 j += 1
-                if (
-                    j + 2 < n
-                    and tokens[j].kind == "ident"
-                    and tokens[j].text.upper() == "IF"
-                    and tokens[j + 1].kind == "ident"
-                    and tokens[j + 1].text.upper() == "NOT"
-                    and tokens[j + 2].kind == "ident"
-                    and tokens[j + 2].text.upper() == "EXISTS"
-                ):
+                if _kw(j, "IF") and _kw(j + 1, "NOT") and _kw(j + 2, "EXISTS"):
                     j += 3
                 if j < n and tokens[j].kind in ("ident", "quoted_ident"):
                     first_part = tokens[j].text.strip()
                     if first_part:
-                        parts = [first_part]
-                        j += 1
+                        parts, j = [first_part], j + 1
                         while (
                             j + 1 < n and _is_punct(tokens[j], ".") and tokens[j + 1].kind in ("ident", "quoted_ident")
                         ):
-                            seg = tokens[j + 1].text.strip()
-                            if seg:
+                            if seg := tokens[j + 1].text.strip():
                                 parts.append(seg)
                             j += 2
                         results.append((".".join(parts), parts))
@@ -795,7 +822,6 @@ def parse_sql_ddl_declarations(text: str) -> list[tuple[str, list[str]]]:
         if paren_depth == 0:
             stmt_start = False
         i += 1
-
     return results
 
 

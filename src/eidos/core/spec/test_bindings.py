@@ -459,7 +459,6 @@ def validate_source_and_contract_paths(
                     )
             if not missing_sp:
                 active_arch_docs.append(doc)
-                _run_surface_check(doc)
         elif doc.doc_type == "tech/contract":
             sf = model.specification_file
             if (
@@ -492,6 +491,13 @@ def validate_source_and_contract_paths(
                         _run_contract_parity(protocol, doc, resolved_sf)
 
     if active_arch_docs:
+        if eff_checks.public_surface != "off":
+            for arch_doc in active_arch_docs:
+                for raw_sp in arch_doc.model.source_paths():
+                    for cf in surface_validator._resolve_entry_code_files(raw_sp, repo_root, root_dir):
+                        surface_validator._accumulate_file_symbols(cf, repo_symbol_acc)
+            for arch_doc in active_arch_docs:
+                _run_surface_check(arch_doc)
         active_cmp_docs = [d for d in active_arch_docs if d.doc_type == "tech/component"]
         surface_validator.check_overlapping_component_source_paths(active_cmp_docs, repo_root, root_dir, report)
         if eff_checks.public_surface != "off":
