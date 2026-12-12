@@ -321,19 +321,29 @@ def normalize_cli_repo_paths(
         if _has_cli_glob_magic(clean_raw):
             from eidos.core.workspace.project import _safe_resolve_or_none, expand_brace_globs, normalize_repo_rel_path
 
-            if "{" in clean_posix and "}" in clean_posix:
-                _, escaped_brace = normalize_repo_rel_path(clean_posix)
-                if not escaped_brace:
-                    brace_variants = expand_brace_globs(clean_posix)
-                    if len(brace_variants) > 1:
-                        for sub_norm in normalize_cli_repo_paths(
-                            brace_variants,
-                            resolved_root,
-                            allow_cwd_glob_fallback=allow_cwd_glob_fallback,
+            if (
+                "{" in clean_posix
+                and "}" in clean_posix
+                and cwd_resolved != resolved_root
+                and resolved_root.is_relative_to(cwd_resolved)
+            ):
+                rel_sub = resolved_root.relative_to(cwd_resolved).as_posix()
+                static_lead = _strip_glob_prefix(clean_posix).strip("/")
+                if not (static_lead == rel_sub or static_lead.startswith(f"{rel_sub}/")):
+                    _, escaped_brace = normalize_repo_rel_path(clean_posix)
+                    if not escaped_brace:
+                        brace_variants = expand_brace_globs(clean_posix)
+                        if len(brace_variants) > 1 and any(
+                            v.replace("\\", "/").lstrip("./").startswith(f"{rel_sub}/") for v in brace_variants
                         ):
-                            if sub_norm not in normalized:
-                                normalized.append(sub_norm)
-                        continue
+                            for sub_norm in normalize_cli_repo_paths(
+                                brace_variants,
+                                resolved_root,
+                                allow_cwd_glob_fallback=allow_cwd_glob_fallback,
+                            ):
+                                if sub_norm not in normalized:
+                                    normalized.append(sub_norm)
+                            continue
 
             clean_pat = clean_posix
             was_absolute_glob = Path(clean_pat).is_absolute()

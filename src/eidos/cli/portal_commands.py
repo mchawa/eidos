@@ -87,7 +87,7 @@ def build_site_cmd(
 
     try:
         generated_dir = build_static_portal(
-            eidos_dir=ws.eidos_dir,
+            eidos_dir=ws.raw_eidos_dir if ws.eidos_dir == ws.target_dir else ws.eidos_dir,
             output_dir=eff_out_dir,
             single_file=eff_single_file,
         )

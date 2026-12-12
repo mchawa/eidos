@@ -158,7 +158,11 @@ def create_spec(
     fm: dict[str, Any]
     body: str
 
-    eidos_resolved = validate_contained_path(eidos_dir, root=None, error_cls=ValueError)
+    git_stop = next(
+        (anc for anc in eidos_dir.parents if (anc / ".git").exists() and not anc.is_symlink()),
+        None,
+    )
+    eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
 
