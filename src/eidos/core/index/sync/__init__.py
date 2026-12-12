@@ -33,6 +33,9 @@ from eidos.core.index.sync.code_graph import (
     _TEST_BINDING_MEM_CACHE as _TEST_BINDING_MEM_CACHE,
 )
 from eidos.core.index.sync.code_graph import (
+    _check_polyglot_manifests_dirty,
+)
+from eidos.core.index.sync.code_graph import (
     index_source_file as index_source_file,
 )
 from eidos.core.index.sync.code_graph import (
@@ -229,12 +232,16 @@ def _sync_index_locked(
                 "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
             ).fetchone() is not None
             composer_dirty, _ = _check_php_composer_dirty(conn, index.root, ws_exclude, repo_config=cfg)
+            manifests_dirty, _ = _check_polyglot_manifests_dirty(
+                conn, index.root.resolve(), ws_exclude, repo_config=cfg
+            )
             cc_cfg = cfg.context.cochange
             if (
                 not needs_ti
                 and not needs_fts_fast
                 and not needs_const_fast
                 and not composer_dirty
+                and not manifests_dirty
                 and is_cochange_dirty(
                     conn,
                     index.root,

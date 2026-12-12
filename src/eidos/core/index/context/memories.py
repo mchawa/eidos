@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 import re
 import sqlite3
 import subprocess
@@ -28,6 +29,7 @@ from eidos.core.workspace.project import (
     _safe_rel_parts,
     _safe_resolve_or_none,
     expand_brace_globs,
+    find_git_root,
     is_safe_git_ref,
     match_path_pattern,
     normalize_rel_path,
@@ -235,6 +237,60 @@ def _check_instant_freshness(
     return None
 
 
+def _check_instant_freshness_with_pathspecs(
+    repo_root: Path,
+    frontmatter: dict[str, Any],
+    catalog_ids: set[str],
+    effective_today: date,
+) -> tuple[tuple[str, str] | None, list[str]]:
+    """Like ``_check_instant_freshness`` but also returns resolved ``git_pathspecs`` on a single filesystem pass."""
+    expires_raw = frontmatter.get("expires_at")
+    if isinstance(expires_raw, str) and expires_raw.strip():
+        try:
+            exp_date = date.fromisoformat(expires_raw.strip()[:10])
+        except ValueError:
+            exp_date = None
+        if exp_date is not None and effective_today > exp_date:
+            return ("expired", f"expired on {exp_date.isoformat()}"), []
+
+    target_entities, raw_paths = _extract_target_lists(frontmatter)
+    missing_entities = [eid for eid in target_entities if eid not in catalog_ids]
+    if missing_entities:
+        return ("stale", f"missing target entity ID(s): {', '.join(missing_entities)}"), []
+
+    if not raw_paths:
+        return ("fresh", "no path anchors; entity anchors and TTL valid"), []
+
+    missing_paths, git_pathspecs = _check_target_paths(repo_root, raw_paths)
+    if missing_paths:
+        return ("stale", f"missing target path(s): {', '.join(missing_paths)}"), []
+
+    return None, git_pathspecs
+
+
+def _compute_git_head_cache_key(git_cwd: Path, head_sha: str) -> str:
+    """Return ``head_sha`` augmented with ``.git/shallow`` mtime/size when shallow so unshallowing invalidates cached verdicts."""
+    if not head_sha:
+        return ""
+    git_root = find_git_root(git_cwd)
+    if git_root is None:
+        return head_sha
+    git_entry = git_root / ".git"
+    git_dir = git_entry
+    if git_entry.is_file():
+        with contextlib.suppress(OSError):
+            first_ln = git_entry.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            if first_ln.lower().startswith("gitdir:"):
+                raw_gd = first_ln.split(":", 1)[1].strip()
+                git_dir = Path(raw_gd) if os.path.isabs(raw_gd) else (git_root / raw_gd).resolve()
+    shallow_file = git_dir / "shallow"
+    try:
+        st = shallow_file.stat()
+        return f"{head_sha}|shallow:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return head_sha
+
+
 def _resolve_memory_config(
     repo_root: Path,
     eidos_dir: Path | None = None,
@@ -265,6 +321,7 @@ def evaluate_memory_freshness(
     eidos_dir: Path | None = None,
     git_repo_root: Path | None = None,
     head_ref: str = "HEAD",
+    _precomputed_pathspecs: list[str] | None = None,
 ) -> tuple[str, str]:
     """Deterministically evaluate freshness for a single ``agent/memory`` entry.
 
@@ -277,14 +334,14 @@ def evaluate_memory_freshness(
         else _resolve_memory_config(repo_root, eidos_dir).memory.commit_drift_threshold
     )
     effective_today = today or date.today()
-    instant = _check_instant_freshness(repo_root, frontmatter, catalog_ids, effective_today)
-    if instant is not None:
-        return instant
-
-    _, raw_paths = _extract_target_lists(frontmatter)
-    missing_paths, git_pathspecs = _check_target_paths(repo_root, raw_paths)
-    if missing_paths:
-        return "stale", f"missing target path(s): {', '.join(missing_paths)}"
+    if _precomputed_pathspecs is not None:
+        git_pathspecs = _precomputed_pathspecs
+    else:
+        instant, git_pathspecs = _check_instant_freshness_with_pathspecs(
+            repo_root, frontmatter, catalog_ids, effective_today
+        )
+        if instant is not None:
+            return instant
 
     v_commit_raw = frontmatter.get("verified_commit")
     v_commit = str(v_commit_raw).strip() if isinstance(v_commit_raw, str) and v_commit_raw.strip() else ""
@@ -335,31 +392,37 @@ def resolve_memory_freshness_batch(
     if not memories:
         return {}
 
+    effective_db_path = (
+        db_path if db_path is not None else (_resolve_conn_db_path(conn, None) if conn is not None else None)
+    )
     effective_threshold = (
         commit_drift_threshold
         if commit_drift_threshold is not None
-        else _resolve_memory_config(repo_root, eidos_dir, conn=conn, db_path=db_path).memory.commit_drift_threshold
+        else _resolve_memory_config(
+            repo_root, eidos_dir, conn=conn, db_path=effective_db_path
+        ).memory.commit_drift_threshold
     )
     effective_today = today or date.today()
     today_iso = effective_today.isoformat()
     results: dict[str, tuple[str, str]] = {}
-    need_git_check: list[tuple[str, dict[str, Any]]] = []
+    need_git_check: list[tuple[str, dict[str, Any], list[str]]] = []
 
     for mem_id, fm in memories:
-        instant = _check_instant_freshness(repo_root, fm, catalog_ids, effective_today)
+        instant, git_pathspecs = _check_instant_freshness_with_pathspecs(repo_root, fm, catalog_ids, effective_today)
         if instant is not None:
             results[mem_id] = instant
         else:
-            need_git_check.append((mem_id, fm))
+            need_git_check.append((mem_id, fm, git_pathspecs))
 
     if not need_git_check:
         return results
 
     git_cwd = git_repo_root if git_repo_root is not None else repo_root
     head_sha = _resolve_git_head_sha(git_cwd, head_ref=head_ref)
+    cache_head_key = _compute_git_head_cache_key(git_cwd, head_sha)
     cached_rows: dict[str, tuple[str, str, str, str, str]] = {}
     if conn is not None:
-        mem_ids = [mid for mid, _ in need_git_check]
+        mem_ids = [mid for mid, _, _ in need_git_check]
         with contextlib.suppress(sqlite3.Error):
             for batch in iter_sqlite_chunks(mem_ids):
                 ph = ",".join("?" for _ in batch)
@@ -375,19 +438,19 @@ def resolve_memory_freshness_batch(
                         str(row["reason"]),
                         str(row["checked_at"]),
                     )
-    elif db_path is not None:
-        cached_rows = load_memory_freshness_cache(db_path)
+    elif effective_db_path is not None:
+        cached_rows = load_memory_freshness_cache(effective_db_path)
 
     to_upsert: list[tuple[str, str, str, str, str, str]] = []
-    for mem_id, fm in need_git_check:
+    for mem_id, fm, git_pathspecs in need_git_check:
         mem_sha = _compute_memory_digest(fm, commit_drift_threshold=effective_threshold)
         cached = cached_rows.get(mem_id)
         if (
             cached is not None
-            and cached[0] == head_sha
+            and cache_head_key
+            and cached[0] == cache_head_key
             and cached[1] == mem_sha
             and cached[4] == today_iso
-            and cached[2] != "unverifiable"
             and not cached[3].startswith("missing target")
         ):
             results[mem_id] = (cached[2], cached[3])
@@ -402,13 +465,14 @@ def resolve_memory_freshness_batch(
             eidos_dir=eidos_dir,
             git_repo_root=git_repo_root,
             head_ref=head_ref,
+            _precomputed_pathspecs=git_pathspecs,
         )
         results[mem_id] = (freshness, reason)
-        if freshness != "unverifiable":
-            to_upsert.append((mem_id, head_sha, mem_sha, freshness, reason, today_iso))
+        if cache_head_key:
+            to_upsert.append((mem_id, cache_head_key, mem_sha, freshness, reason, today_iso))
 
-    if to_upsert and db_path is not None:
-        save_memory_freshness_cache(db_path, to_upsert)
+    if to_upsert and effective_db_path is not None:
+        save_memory_freshness_cache(effective_db_path, to_upsert)
 
     return results
 

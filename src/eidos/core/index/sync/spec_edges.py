@@ -344,15 +344,21 @@ def _resolve_contained_code_file(
 ) -> tuple[Path, str] | None:
     """Resolve ``p_file`` strictly inside ``root_res`` and reject broken, escaping, nested, or excluded targets."""
     res_p = _safe_resolve_or_none(p_file)
-    if res_p is None or res_p == root_res or not res_p.is_relative_to(root_res) or not _safe_is_file(res_p):
+    if res_p is None or res_p == root_res or not _safe_is_file(res_p):
         return None
-    target_rel = res_p.relative_to(root_res).as_posix()
+    root_s = str(root_res)
+    root_pref = root_s if root_s.endswith(("/", "\\")) else root_s + os.sep
+    res_s = str(res_p)
+    if not res_s.startswith(root_pref):
+        return None
+    target_rel = res_s[len(root_pref) :].replace("\\", "/")
     if _is_under_nested_prefixes(target_rel, nested_prefixes):
         return None
     if ws_exclude and is_excluded_by_config(target_rel, ws_exclude):
         return None
-    if ".." not in p_file.parts and p_file.is_relative_to(root_res):
-        link_rel = p_file.relative_to(root_res).as_posix()
+    p_s = str(p_file)
+    if ".." not in p_file.parts and p_s.startswith(root_pref):
+        link_rel = p_s[len(root_pref) :].replace("\\", "/")
         if link_rel != target_rel:
             if _is_under_nested_prefixes(link_rel, nested_prefixes):
                 return None
@@ -548,6 +554,20 @@ def _validate_contained_spec_path(
     collapsed = _collapse_clean_rel_segments(norm_stripped)
     if not collapsed:
         return None
+    if len(expanded_items) == 1:
+        raw_parts = [seg for seg in collapsed.split("/") if seg and seg != "."]
+        static_prefix: list[str] = []
+        glob_tail: list[str] = []
+        for idx_seg, seg in enumerate(raw_parts):
+            if any(ch in seg for ch in "*?["):
+                glob_tail = raw_parts[idx_seg:]
+                break
+            static_prefix.append(seg)
+        if static_prefix:
+            abs_pref = _resolve_contained_prefix_steps(static_prefix, root_res)
+            if abs_pref is not None and abs_pref != root_res and _safe_is_dir(abs_pref):
+                canon_pref = abs_pref.relative_to(root_res).as_posix()
+                collapsed = f"{canon_pref}/{'/'.join(glob_tail)}" if glob_tail else canon_pref
     return collapsed if (strip_trailing_slash or not has_trailing_slash) else f"{collapsed}/"
 
 
@@ -681,7 +701,12 @@ def _resolve_and_prune_dangling_spec_edges(conn: sqlite3.Connection) -> None:
     )
 
 
-def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | None = None) -> None:
+def rebuild_spec_edges(
+    conn: sqlite3.Connection,
+    updated_doc_ids: set[str] | None = None,
+    *,
+    derive_imports: bool = True,
+) -> None:
     """Rebuild specification-declared relational edges from persisted entity frontmatter.
 
     When ``updated_doc_ids`` is provided on incremental single-spec edits, only non-test edges touching
@@ -1101,7 +1126,8 @@ def rebuild_spec_edges(conn: sqlite3.Connection, updated_doc_ids: set[str] | Non
             for tv in t_vals:
                 upsert_edge(conn, er["source_id"], tv, "graduated_to", "declared_spec", er["evidence"] or "")
 
-    _derive_ast_import_edges(conn)
+    if derive_imports:
+        _derive_ast_import_edges(conn)
 
 
 def index_test_bindings(

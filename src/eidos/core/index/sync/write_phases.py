@@ -17,6 +17,7 @@ from eidos.core.index.graph.storage import get_cached_spec_document, json_dumps,
 from eidos.core.index.sync.cochange import sync_git_cochange
 from eidos.core.index.sync.code_graph import (
     _CODE_EXTS,
+    _check_polyglot_manifests_dirty,
     _CodeOwnershipResolver,
     _derive_ast_import_edges,
     _upsert_file_tokens_fts,
@@ -106,6 +107,8 @@ class _SyncWriteContext:
     ownership_changed_ids: set[str] = field(default_factory=set)
     composer_changed: bool = False
     current_composer_sha: str = ""
+    manifests_changed: bool = False
+    current_manifests_sha: str = ""
 
 
 def _prune_deleted_entries(ctx: _SyncWriteContext) -> None:
@@ -154,6 +157,24 @@ def _prune_deleted_entries(ctx: _SyncWriteContext) -> None:
 def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
     """Phase 2: Partition updates, backfill missing AST constants, parse specs, and evict prior entity rows."""
     conn = ctx.conn
+    if ctx.config_changed and not ctx.force:
+        seen_spec_paths = {
+            resolved
+            for p in ctx.to_update
+            if p.suffix == ".adoc" and (resolved := _safe_resolve_or_none(p)) is not None
+        }
+        for (spec_rel,) in conn.execute(
+            "SELECT rel_path FROM indexed_files WHERE doc_type NOT IN ('code/source', 'code/test') ORDER BY rel_path;"
+        ).fetchall():
+            norm_s = str(spec_rel or "").replace("\\", "/")
+            if norm_s in ctx.deleted_rel_paths or not norm_s.lower().endswith(".adoc"):
+                continue
+            sp = Path(os.path.normpath(str(ctx.index.root / norm_s)))
+            if _safe_is_file(sp):
+                res_sp = _safe_resolve_or_none(sp)
+                if res_sp is not None and res_sp not in seen_spec_paths:
+                    ctx.to_update.append(sp)
+                    seen_spec_paths.add(res_sp)
     const_meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
     ctx.const_marker_missing = const_meta_row is None or const_meta_row[0] != "1"
     has_indexed_code_source = (
@@ -637,7 +658,7 @@ def _upsert_parsed_specs_and_invariants(ctx: _SyncWriteContext) -> None:
             if (not ctx.force and not ctx.specs_deleted and not ctx.any_doc_id_renamed and ctx.updated_spec_doc_ids)
             else None
         )
-        rebuild_spec_edges(conn, updated_doc_ids=inc_ids)
+        rebuild_spec_edges(conn, updated_doc_ids=inc_ids, derive_imports=False)
 
 
 def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
@@ -743,6 +764,10 @@ def _rebuild_graphs_and_fts_projection(ctx: _SyncWriteContext) -> None:
         conn, ctx.index.root, ctx.ws_exclude, repo_config=ctx.cfg
     )
     ctx.composer_changed = ctx.force or composer_changed_db
+    manifests_changed_db, ctx.current_manifests_sha = _check_polyglot_manifests_dirty(
+        conn, ctx.root_res, ctx.ws_exclude, nested_dir_strs=ctx.nested_dir_strs, repo_config=ctx.cfg
+    )
+    ctx.manifests_changed = ctx.force or manifests_changed_db
 
     if (
         ctx.force
@@ -753,6 +778,7 @@ def _rebuild_graphs_and_fts_projection(ctx: _SyncWriteContext) -> None:
         or ctx.code_deleted
         or ctx.config_changed
         or ctx.composer_changed
+        or ctx.manifests_changed
     ):
         _derive_ast_import_edges(conn, resolver, repo_root=ctx.index.root, repo_config=ctx.cfg)
 
@@ -857,109 +883,129 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
                     needs_unindexed_test_scan = True
                     break
 
+    should_walk_test_roots = bool(
+        ctx.force
+        or ctx.config_changed
+        or ctx.spec_updates
+        or ctx.specs_deleted
+        or needs_test_import_backfill
+        or needs_unindexed_test_scan
+    )
     candidate_test_files: dict[str, Path] = {}
-    pkg_abs_dirs = [
-        r
-        for pd in sorted(ctx.pkg_dirs)
-        if (r := _safe_resolve_or_none(ctx.index.root / pd)) is not None and r.is_relative_to(ctx.root_res)
-    ]
-    sibling_test_dirs = _discover_sibling_test_dirs(
-        ctx.index.root,
-        pkg_abs_dirs,
-        ctx.nested_dir_strs,
-        ws_exclude=ctx.ws_exclude,
-    )
-    inc_test_dirs, inc_test_files = _extract_test_include_targets(
-        ctx.index.root,
-        ctx.cfg.workspace.tests.include,
-        ctx.nested_dir_strs,
-        ctx.ws_exclude,
-        nested_prefixes=ctx.nested_prefixes,
-    )
-    test_scan_roots: list[Path] = []
-    seen_scan_roots: set[Path] = set()
-    for cand_root in [
-        *(ctx.index.root / std for std in ("tests", "test", *sorted(ctx.pkg_dirs))),
-        *(Path(sd) for sd in sibling_test_dirs),
-        *(Path(id_) for id_ in inc_test_dirs),
-    ]:
-        res_cand = _safe_resolve_or_none(cand_root)
-        if (
-            res_cand is not None
-            and res_cand.is_relative_to(ctx.root_res)
-            and res_cand not in seen_scan_roots
-            and res_cand.is_dir()
-            and res_cand not in ctx.nested_roots
-        ):
-            rel_cand = res_cand.relative_to(ctx.root_res).as_posix() if res_cand != ctx.root_res else ""
-            if _is_under_nested_prefixes(rel_cand, ctx.nested_prefixes):
-                continue
-            if ctx.ws_exclude and rel_cand and _is_dir_excluded_by_patterns(rel_cand, ctx.ws_exclude):
-                continue
-            seen_scan_roots.add(res_cand)
-            test_scan_roots.append(res_cand)
-
-    for inc_f in inc_test_files:
-        contained_inc = _resolve_contained_code_file(
-            Path(inc_f), ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
+    if should_walk_test_roots:
+        pkg_abs_dirs = [
+            r
+            for pd in sorted(ctx.pkg_dirs)
+            if (r := _safe_resolve_or_none(ctx.index.root / pd)) is not None and r.is_relative_to(ctx.root_res)
+        ]
+        sibling_test_dirs = _discover_sibling_test_dirs(
+            ctx.index.root,
+            pkg_abs_dirs,
+            ctx.nested_dir_strs,
+            ws_exclude=ctx.ws_exclude,
         )
-        if contained_inc is None:
-            continue
-        tp, rel_t = contained_inc
-        if tp.suffix.lower() in _CODE_EXTS and is_polyglot_test_file(
-            rel_t,
-            repo_root=ctx.index.root,
-            eidos_dir=ctx.index.eidos_dir,
-            package_paths=ctx.pkg_dirs,
-            repo_config=ctx.cfg,
-        ):
-            candidate_test_files.setdefault(rel_t, tp)
+        inc_test_dirs, inc_test_files = _extract_test_include_targets(
+            ctx.index.root,
+            ctx.cfg.workspace.tests.include,
+            ctx.nested_dir_strs,
+            ctx.ws_exclude,
+            nested_prefixes=ctx.nested_prefixes,
+        )
+        raw_scan_roots: list[Path] = []
+        seen_scan_roots: set[Path] = set()
+        for cand_root in [
+            *(ctx.index.root / std for std in ("tests", "test", *sorted(ctx.pkg_dirs))),
+            *(Path(sd) for sd in sibling_test_dirs),
+            *(Path(id_) for id_ in inc_test_dirs),
+        ]:
+            res_cand = _safe_resolve_or_none(cand_root)
+            if (
+                res_cand is not None
+                and res_cand.is_relative_to(ctx.root_res)
+                and res_cand not in seen_scan_roots
+                and res_cand.is_dir()
+                and res_cand not in ctx.nested_roots
+            ):
+                rel_cand = res_cand.relative_to(ctx.root_res).as_posix() if res_cand != ctx.root_res else ""
+                if _is_under_nested_prefixes(rel_cand, ctx.nested_prefixes):
+                    continue
+                if ctx.ws_exclude and rel_cand and _is_dir_excluded_by_patterns(rel_cand, ctx.ws_exclude):
+                    continue
+                seen_scan_roots.add(res_cand)
+                raw_scan_roots.append(res_cand)
 
-    for tests_dir in test_scan_roots:
-        for dirpath, dirnames, filenames in os.walk(str(tests_dir)):
-            next_tdirs: list[str] = []
-            for d in dirnames:
-                child = Path(dirpath) / d
-                if (
-                    d in STANDARD_EXCLUDED_DIRS
-                    or d.startswith(".")
-                    or (res_child := _safe_resolve_or_none(child)) is None
-                    or res_child in ctx.nested_roots
-                    or is_dotnet_bin_dir(child)
-                ):
-                    continue
-                if ctx.ws_exclude:
-                    try:
-                        rel_td = child.relative_to(ctx.root_res).as_posix()
-                    except ValueError:
-                        rel_td = d
-                    if _is_dir_excluded_by_patterns(rel_td, ctx.ws_exclude):
+        test_scan_roots: list[Path] = []
+        for sr in sorted(raw_scan_roots, key=lambda p: str(p)):
+            sr_s = str(sr)
+            if any(sr_s == str(parent) or sr_s.startswith(str(parent) + os.sep) for parent in test_scan_roots):
+                continue
+            test_scan_roots.append(sr)
+
+        for inc_f in inc_test_files:
+            contained_inc = _resolve_contained_code_file(
+                Path(inc_f), ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
+            )
+            if contained_inc is None:
+                continue
+            tp, rel_t = contained_inc
+            if tp.suffix.lower() in _CODE_EXTS and is_polyglot_test_file(
+                rel_t,
+                repo_root=ctx.index.root,
+                eidos_dir=ctx.index.eidos_dir,
+                package_paths=ctx.pkg_dirs,
+                repo_config=ctx.cfg,
+                _resolved_root=ctx.root_res,
+                _skip_fs_resolve=True,
+            ):
+                candidate_test_files.setdefault(rel_t, tp)
+
+        for tests_dir in test_scan_roots:
+            for dirpath, dirnames, filenames in os.walk(str(tests_dir)):
+                next_tdirs: list[str] = []
+                for d in dirnames:
+                    child = Path(dirpath) / d
+                    if (
+                        d in STANDARD_EXCLUDED_DIRS
+                        or d.startswith(".")
+                        or (res_child := _safe_resolve_or_none(child)) is None
+                        or res_child in ctx.nested_roots
+                        or is_dotnet_bin_dir(child)
+                    ):
                         continue
-                next_tdirs.append(d)
-            dirnames[:] = next_tdirs
-            for fn in filenames:
-                tp = Path(dirpath) / fn
-                if tp.suffix.lower() not in _CODE_EXTS:
-                    continue
-                if (
-                    _resolve_contained_code_file(
-                        tp, ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
-                    )
-                    is None
-                ):
-                    continue
-                try:
-                    rel_t = tp.relative_to(ctx.root_res).as_posix()
-                except ValueError:
-                    continue
-                if is_polyglot_test_file(
-                    rel_t,
-                    repo_root=ctx.index.root,
-                    eidos_dir=ctx.index.eidos_dir,
-                    package_paths=ctx.pkg_dirs,
-                    repo_config=ctx.cfg,
-                ):
-                    candidate_test_files.setdefault(rel_t, tp)
+                    if ctx.ws_exclude:
+                        try:
+                            rel_td = child.relative_to(ctx.root_res).as_posix()
+                        except ValueError:
+                            rel_td = d
+                        if _is_dir_excluded_by_patterns(rel_td, ctx.ws_exclude):
+                            continue
+                    next_tdirs.append(d)
+                dirnames[:] = next_tdirs
+                for fn in filenames:
+                    tp = Path(dirpath) / fn
+                    if tp.suffix.lower() not in _CODE_EXTS:
+                        continue
+                    if (
+                        _resolve_contained_code_file(
+                            tp, ctx.root_res, ws_exclude=ctx.ws_exclude, nested_prefixes=ctx.nested_prefixes
+                        )
+                        is None
+                    ):
+                        continue
+                    try:
+                        rel_t = tp.relative_to(ctx.root_res).as_posix()
+                    except ValueError:
+                        continue
+                    if is_polyglot_test_file(
+                        rel_t,
+                        repo_root=ctx.index.root,
+                        eidos_dir=ctx.index.eidos_dir,
+                        package_paths=ctx.pkg_dirs,
+                        repo_config=ctx.cfg,
+                        _resolved_root=ctx.root_res,
+                        _skip_fs_resolve=not tp.is_symlink(),
+                    ):
+                        candidate_test_files.setdefault(rel_t, tp)
 
     for (tb_sym,) in conn.execute(
         "SELECT DISTINCT symbol FROM symbol_mappings WHERE kind = 'test_binding';"
@@ -1043,6 +1089,10 @@ def _finalize_sync_metadata_and_cochange(ctx: _SyncWriteContext) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO metadata (key, value) VALUES ('php_composer_manifests_sha256', ?);",
         (ctx.current_composer_sha,),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO metadata (key, value) VALUES ('polyglot_manifests_sha256', ?);",
+        (ctx.current_manifests_sha,),
     )
 
     _resolve_and_prune_dangling_spec_edges(conn)

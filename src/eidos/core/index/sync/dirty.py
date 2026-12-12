@@ -6,7 +6,6 @@ import contextlib
 import hashlib
 import os
 import sqlite3
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,10 +19,17 @@ from eidos.core.index.graph.storage import (
 from eidos.core.index.sync.cochange import is_cochange_dirty
 from eidos.core.index.sync.code_graph import (
     _CODE_EXTS,
+    _check_polyglot_manifests_dirty,
     _CodeOwnershipResolver,
     _normalize_rel_path,
     index_source_file,
     store_code_symbols,
+)
+from eidos.core.index.sync.code_graph import (
+    _check_php_composer_dirty as _check_php_composer_dirty,
+)
+from eidos.core.index.sync.code_graph import (
+    _compute_php_composer_manifests_sha256 as _compute_php_composer_manifests_sha256,
 )
 from eidos.core.index.sync.spec_edges import (
     _declared_invariant_test_binding_files as _declared_invariant_test_binding_files,
@@ -57,6 +63,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
     is_excluded_by_config,
     is_polyglot_test_file,
+    match_path_pattern,
 )
 
 _GOVERNED_TEXT_EXTS = _CODE_EXTS | frozenset({".md", ".toml", ".json", ".yaml", ".yml"})
@@ -106,101 +113,6 @@ def _compute_repo_config_sha256(eidos_dir: Path, repo_root: Path) -> str:
         return hashlib.sha256(cfg_path.read_bytes()).hexdigest()
     except OSError:
         return ""
-
-
-def _compute_php_composer_manifests_sha256(
-    repo_root: Path,
-    php_rel_paths: Iterable[str],
-    nested_dir_strs: set[str],
-    ws_exclude: tuple[str, ...],
-) -> str:
-    """Return deterministic SHA-256 digest of all repository-contained composer.json manifests covering PHP files."""
-    php_paths = [p for p in php_rel_paths if p and p.lower().endswith(".php")]
-    if not php_paths:
-        return ""
-    root_res = repo_root.resolve()
-    nested_prefixes = tuple(
-        os.path.relpath(nd, str(root_res)).replace("\\", "/").rstrip("/") + "/"
-        for nd in nested_dir_strs
-        if os.path.normpath(nd).startswith(str(root_res) + os.sep)
-    )
-    candidate_dirs: set[Path] = set()
-    if (root_res / "composer.json").is_file():
-        candidate_dirs.add(root_res)
-    for rel_php in php_paths:
-        cur = (root_res / rel_php).parent
-        while cur != root_res and cur.is_relative_to(root_res):
-            if os.path.normpath(str(cur)) in nested_dir_strs:
-                break
-            candidate_dirs.add(cur)
-            cur = cur.parent
-
-    entries: list[tuple[str, str]] = []
-    for cdir in sorted(candidate_dirs):
-        comp_path = cdir / "composer.json"
-        if not comp_path.is_file():
-            continue
-        try:
-            comp_res = comp_path.resolve()
-            if not comp_res.is_relative_to(root_res):
-                continue
-            rel_comp = comp_res.relative_to(root_res).as_posix()
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if nested_prefixes and rel_comp.startswith(nested_prefixes):
-            continue
-        if ws_exclude and is_excluded_by_config(rel_comp, ws_exclude):
-            continue
-        try:
-            file_digest = hashlib.sha256(comp_res.read_bytes()).hexdigest()
-        except OSError:
-            continue
-        entries.append((rel_comp, file_digest))
-
-    if not entries:
-        return ""
-    hasher = hashlib.sha256()
-    for rel_comp, file_digest in sorted(entries):
-        hasher.update(f"{rel_comp}:{file_digest}\n".encode())
-    return hasher.hexdigest()
-
-
-def _check_php_composer_dirty(
-    conn: sqlite3.Connection,
-    repo_root: Path,
-    ws_exclude: tuple[str, ...],
-    *,
-    repo_config: EidosConfig | None = None,
-    php_rel_paths: Iterable[str] | None = None,
-    nested_dir_strs: set[str] | None = None,
-) -> tuple[bool, str]:
-    """Return ``(is_dirty, current_composer_sha)`` for PHP Composer manifests (short-circuiting when zero ``.php`` files exist)."""
-    php_paths = (
-        [p for p in php_rel_paths if p and p.lower().endswith(".php")]
-        if php_rel_paths is not None
-        else [
-            str(r[0])
-            for r in conn.execute(
-                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
-            ).fetchall()
-            if r[0]
-        ]
-    )
-    if not php_paths:
-        current_sha = ""
-    else:
-        eff_nested = (
-            nested_dir_strs
-            if nested_dir_strs is not None
-            else {
-                os.path.normpath(str(p)) for p in discover_nested_subproject_roots(repo_root, repo_config=repo_config)
-            }
-        )
-        current_sha = _compute_php_composer_manifests_sha256(repo_root, php_paths, eff_nested, ws_exclude)
-    meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
-    stored_sha = str(meta_row[0]) if meta_row is not None else None
-    is_dirty = (stored_sha is None and current_sha != "") or (stored_sha is not None and stored_sha != current_sha)
-    return is_dirty, current_sha
 
 
 def _evict_spec_entity_cascade(
@@ -526,8 +438,25 @@ def reconcile_code_ownership(
         for exp_s in expand_brace_globs(str(r[0]))
         if not any(ch in exp_s for ch in "*?")
     }
-    for rel_code in sorted(set(manifest) | resolver.declared_files() | spec_files):
+    declared_and_spec = resolver.declared_files() | spec_files
+    for rel_code in sorted(set(manifest) | declared_and_spec):
         if not rel_code or rel_code.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(rel_code):
+            continue
+        if (
+            rel_code in manifest
+            and rel_code not in candidates
+            and rel_code not in declared_and_spec
+            and not rel_code.startswith("src/")
+            and not resolver.owners(rel_code)
+        ):
+            _record_owner(manifest[rel_code])
+            store_code_symbols(conn, rel_code, [], [])
+            conn.execute("DELETE FROM file_tokens_fts WHERE rel_path = ?;", (rel_code,))
+            conn.execute(
+                "DELETE FROM symbol_mappings WHERE symbol = ? AND kind IN ('source_path', 'inferred_path');",
+                (rel_code,),
+            )
+            conn.execute("DELETE FROM indexed_files WHERE rel_path = ?;", (rel_code,))
             continue
         p_known = root_res / rel_code
         resolved_known = _resolve_contained_code_file(
@@ -754,7 +683,13 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     root_len = len(root_prefix)
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
     nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
-    nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
+    nested_prefixes = tuple(
+        sorted(
+            f"{str(nr)[root_len:].replace(chr(92), '/').rstrip('/')}/"
+            for nr in nested_roots
+            if str(nr).startswith(root_prefix) and nr != root_res
+        )
+    )
 
     def _rel_path(full_str: str) -> str:
         if full_str.startswith(root_prefix):
@@ -791,13 +726,19 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     tracked_code_dirs: set[str] = set()
     test_only_dirs: set[str] = set()
     explicit_code_files: list[str] = []
+    manifest_files: set[str] = set()
 
     for std_dir, is_test_dir in (("src", False), ("tests", True), ("test", True)):
         res_std = _safe_resolve_or_none(root_res / std_dir)
-        if res_std is None or res_std == root_res or not res_std.is_relative_to(root_res) or not _safe_is_dir(res_std):
+        if (
+            res_std is None
+            or res_std == root_res
+            or not str(res_std).startswith(root_prefix)
+            or not _safe_is_dir(res_std)
+        ):
             continue
         cand = os.path.normpath(str(res_std))
-        rel_std = res_std.relative_to(root_res).as_posix()
+        rel_std = _rel_path(cand)
         if cand in nested_dir_strs or (
             ws_exclude
             and (_is_dir_excluded_by_patterns(std_dir, ws_exclude) or _is_dir_excluded_by_patterns(rel_std, ws_exclude))
@@ -870,14 +811,18 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             for cand_pp in candidates_pp:
                 if _is_absolute_or_drive_path(cand_pp):
                     continue
+                cand_full = os.path.normpath(os.path.join(root_str, cand_pp))
+                if not os.path.islink(cand_full) and os.path.isfile(cand_full) and cand_full.startswith(root_prefix):
+                    explicit_code_files.append(cand_full)
+                    continue
                 cand_path = root_res / cand_pp
                 resolved_cand = _safe_resolve_or_none(cand_path)
-                if resolved_cand is None or not resolved_cand.is_relative_to(root_res) or resolved_cand == root_res:
+                if resolved_cand is None or not str(resolved_cand).startswith(root_prefix) or resolved_cand == root_res:
                     continue
                 full_pp = os.path.normpath(str(resolved_cand))
                 if full_pp in nested_dir_strs:
                     continue
-                rel_cand = resolved_cand.relative_to(root_res).as_posix()
+                rel_cand = _rel_path(full_pp)
                 if nested_prefixes and (
                     rel_cand.startswith(nested_prefixes) or f"{rel_cand}/".startswith(nested_prefixes)
                 ):
@@ -889,17 +834,6 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 else:
                     use_sym = cand_path.is_symlink() and ".." not in Path(cand_pp).parts
                     explicit_code_files.append(os.path.normpath(str(cand_path)) if use_sym else full_pp)
-
-    for raw_tb in sorted(test_binding_paths):
-        resolved_tb = _resolve_contained_code_file(
-            root_res / raw_tb.replace("\\", "/"), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
-        )
-        if resolved_tb is None:
-            continue
-        abs_tb, rel_tb = resolved_tb
-        if cfg.workspace.tests.exclude and is_excluded_by_config(rel_tb, cfg.workspace.tests.exclude):
-            continue
-        explicit_code_files.append(os.path.normpath(str(abs_tb)))
 
     for sibling_test_dir in _discover_sibling_test_dirs(
         index.root,
@@ -916,18 +850,6 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             top_code_dirs.append(d)
 
     rel_pkg_dirs = {_rel_path(d) for d in tracked_code_dirs if _rel_path(d) not in ("", ".")}
-    for inc_f in inc_files:
-        resolved_inc = _resolve_contained_code_file(
-            Path(inc_f), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
-        )
-        if resolved_inc is None:
-            continue
-        res_inc, rel_inc = resolved_inc
-        if is_polyglot_test_file(
-            rel_inc, repo_root=index.root, eidos_dir=index.eidos_dir, package_paths=rel_pkg_dirs, repo_config=cfg
-        ):
-            explicit_code_files.append(os.path.normpath(str(res_inc)))
-
     top_code_prefixes = tuple(d + os.sep for d in top_code_dirs if os.path.isdir(d))
 
     def _is_covered_by_top_code_dirs(abs_path: str) -> bool:
@@ -940,6 +862,10 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                     return True
         return False
 
+    def _is_polyglot_manifest_name(fn: str) -> bool:
+        low = fn.lower()
+        return low in ("go.mod", "cargo.toml") or low.endswith((".csproj", ".fsproj", ".vbproj"))
+
     def _scan_code_dir(dir_path: str, *, test_only: bool = False, _resolved: bool = False) -> None:
         norm_dir = os.path.normpath(dir_path)
         if norm_dir in nested_dir_strs or os.path.islink(norm_dir):
@@ -949,7 +875,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             if (
                 res_dir is None
                 or res_dir == root_res
-                or not res_dir.is_relative_to(root_res)
+                or not str(res_dir).startswith(root_prefix)
                 or os.path.normpath(str(res_dir)) != norm_dir
             ):
                 return
@@ -974,6 +900,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                             continue
                     except OSError:
                         continue
+                    if not test_only and _is_polyglot_manifest_name(name):
+                        with contextlib.suppress(OSError):
+                            if entry.is_file(follow_symlinks=False):
+                                rel_m = _rel_path(entry.path)
+                                if not (ws_exclude and is_excluded_by_config(rel_m, ws_exclude)):
+                                    manifest_files.add(entry.path)
                     if not _is_governed_source_file(name):
                         continue
                     full_file = entry.path
@@ -1003,6 +935,8 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                         eidos_dir=index.eidos_dir,
                         package_paths=rel_pkg_dirs,
                         repo_config=cfg,
+                        _resolved_root=root_res,
+                        _skip_fs_resolve=not is_sym,
                     ):
                         continue
                     if rel_code in disk_files:
@@ -1018,7 +952,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
 
     for code_dir in top_code_dirs:
         if os.path.isdir(code_dir):
-            _scan_code_dir(code_dir)
+            _scan_code_dir(code_dir, _resolved=True)
 
     top_test_only_dirs: list[str] = []
     for t_dir in sorted(test_only_dirs):
@@ -1028,9 +962,47 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             top_test_only_dirs.append(t_dir)
     for t_dir in top_test_only_dirs:
         if os.path.isdir(t_dir):
-            _scan_code_dir(t_dir, test_only=True)
+            _scan_code_dir(t_dir, test_only=True, _resolved=True)
+
+    for raw_tb in sorted(test_binding_paths):
+        norm_tb = raw_tb.replace("\\", "/").lstrip("./")
+        if norm_tb in disk_files:
+            continue
+        resolved_tb = _resolve_contained_code_file(
+            root_res / norm_tb, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+        )
+        if resolved_tb is None:
+            continue
+        abs_tb, rel_tb = resolved_tb
+        if cfg.workspace.tests.exclude and is_excluded_by_config(rel_tb, cfg.workspace.tests.exclude):
+            continue
+        explicit_code_files.append(os.path.normpath(str(abs_tb)))
+
+    for inc_f in inc_files:
+        inc_rel_quick = _rel_path(os.path.normpath(inc_f))
+        if inc_rel_quick in disk_files:
+            continue
+        resolved_inc = _resolve_contained_code_file(
+            Path(inc_f), root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
+        )
+        if resolved_inc is None:
+            continue
+        res_inc, rel_inc = resolved_inc
+        if is_polyglot_test_file(
+            rel_inc,
+            repo_root=index.root,
+            eidos_dir=index.eidos_dir,
+            package_paths=rel_pkg_dirs,
+            repo_config=cfg,
+            _resolved_root=root_res,
+            _skip_fs_resolve=True,
+        ):
+            explicit_code_files.append(os.path.normpath(str(res_inc)))
 
     for full_pp in explicit_code_files:
+        quick_rel = _rel_path(full_pp)
+        if quick_rel in disk_files:
+            continue
         p_full = Path(full_pp)
         resolved_f = _resolve_contained_code_file(
             p_full, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
@@ -1039,7 +1011,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             continue
         res_f, norm_rel = resolved_f
         use_sym = p_full.is_symlink() and ".." not in p_full.parts
-        rel_code = _rel_path(full_pp) if use_sym else norm_rel
+        rel_code = quick_rel if use_sym else norm_rel
         if rel_code in disk_files:
             continue
         norm_full = os.path.normpath(full_pp if use_sym else str(res_f))
@@ -1055,6 +1027,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             disk_files.add(rel_code)
             _check_file_str(norm_full, rel_code, stat.st_mtime)
 
+    root_glob_patterns = [
+        exp_pp.strip()
+        for raw_pp in source_mapping_paths
+        for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/"))
+        if any(ch in exp_pp for ch in "*?[") and "/" not in exp_pp.strip().split("*", 1)[0].split("?", 1)[0]
+    ]
     for rel_tracked in db_files:
         if nested_prefixes and rel_tracked.startswith(nested_prefixes):
             continue
@@ -1067,6 +1045,13 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 db_doc_types.get(rel_tracked) == "code/test"
                 and cfg.workspace.tests.exclude
                 and is_excluded_by_config(rel_tracked, cfg.workspace.tests.exclude)
+            ):
+                continue
+            # Only retain non-src db_files still matched by an active root-level glob pattern or test_binding;
+            # moved/removed non-src package_path files are pruned to match sync(force=True).
+            if db_doc_types.get(rel_tracked) == "code/source" and not (
+                rel_tracked.startswith("src/")
+                or any(match_path_pattern(rel_tracked, pat) for pat in root_glob_patterns)
             ):
                 continue
             orig_tracked_p = root_res / rel_tracked
@@ -1132,6 +1117,13 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         php_rel_paths=(p for p in disk_files if p.lower().endswith(".php")),
         nested_dir_strs=nested_dir_strs,
     )
+    manifests_changed, _ = _check_polyglot_manifests_dirty(
+        conn,
+        root_res,
+        ws_exclude,
+        manifest_paths=manifest_files,
+        nested_dir_strs=nested_dir_strs,
+    )
     cc_cfg = cfg.context.cochange
     cochange_dirty = is_cochange_dirty(
         conn,
@@ -1149,6 +1141,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         or needs_ast_constants_backfill
         or config_changed
         or composer_changed
+        or manifests_changed
         or cochange_dirty
     )
     return is_dirty, to_update, deleted

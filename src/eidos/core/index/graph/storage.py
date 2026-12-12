@@ -1211,10 +1211,10 @@ def save_mermaid_validation_cache(
 EDGE_PROVENANCE_PRECEDENCE: dict[str, int] = {
     "git_cochange": 0,
     "inferred_ownership": 1,
-    "ast_symbol": 2,
-    "ast_http": 3,
-    "ast_reference": 4,
-    "ast_import": 5,
+    "ast_http": 2,
+    "ast_reference": 3,
+    "ast_import": 4,
+    "ast_symbol": 5,
     "declared_spec": 6,
 }
 
@@ -1241,14 +1241,10 @@ VALID_CONFIDENCE_LEVELS: tuple[str, ...] = ("inferred", "derived", "observed")
 
 _PROVENANCE_RANK_SQL_EXPR = (
     "CASE {col} "
-    "WHEN 'declared_spec' THEN 6 "
-    "WHEN 'ast_import' THEN 5 "
-    "WHEN 'ast_reference' THEN 4 "
-    "WHEN 'ast_http' THEN 3 "
-    "WHEN 'ast_symbol' THEN 2 "
-    "WHEN 'inferred_ownership' THEN 1 "
-    "WHEN 'git_cochange' THEN 0 "
-    "ELSE -1 END"
+    + " ".join(
+        f"WHEN '{prov}' THEN {rank}" for prov, rank in sorted(EDGE_PROVENANCE_PRECEDENCE.items(), key=lambda kv: -kv[1])
+    )
+    + " ELSE -1 END"
 )
 
 _UPSERT_EDGE_SQL = f"""

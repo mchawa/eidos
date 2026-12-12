@@ -491,17 +491,25 @@ def is_polyglot_test_file(
     *,
     eidos_dir: Path | None = None,
     repo_config: EidosConfig | None = None,
+    _resolved_root: Path | None = None,
+    _skip_fs_resolve: bool = False,
 ) -> bool:
     """Determine whether a file path corresponds to an automated test file across polyglot languages."""
     p = Path(path)
     name = p.name
 
     effective_root = (
-        repo_root.resolve()
-        if repo_root is not None
-        else (eidos_dir.resolve().parent if eidos_dir is not None else None)
+        _resolved_root
+        if _resolved_root is not None
+        else (
+            repo_root.resolve()
+            if repo_root is not None
+            else (eidos_dir.resolve().parent if eidos_dir is not None else None)
+        )
     )
-    if effective_root is not None:
+    if _skip_fs_resolve and effective_root is not None and not p.is_absolute():
+        rel_path = p
+    elif effective_root is not None:
         candidate_p = (effective_root / p) if not p.is_absolute() else p
         target_p = _safe_resolve_or_none(candidate_p)
         if target_p is None:
