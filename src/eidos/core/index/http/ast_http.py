@@ -9,6 +9,7 @@ from typing import Any
 from eidos.core.index.ast.preprocess import (
     CodeSymbol,
     _extract_sfc_script_blocks,
+    non_comment_named_children,
 )
 from eidos.core.index.http.expr import (
     _CS_HTTP_ATTR_RE as _CS_HTTP_ATTR_RE,
@@ -18,7 +19,9 @@ from eidos.core.index.http.expr import (
     _NEXT_APP_ROUTE_RE,
     HttpEndpointMeta,
     _collect_intra_file_url_env,
+    _compose_router_prefixes,
     _enclosing_parent_at_line,
+    _eval_spring_path_node,
     _eval_url_expr,
     _eval_url_node,
     _expand_template_text,
@@ -260,12 +263,10 @@ def _collect_all_ts_string_consts(sg_root: Any, url_consts: dict[str, str]) -> d
 
 
 def _extract_py_call_pos_and_kw(args_node: Any) -> tuple[list[Any], dict[str, Any]]:
-    """Split a Python ``argument_list`` AST node into ``(positional_nodes, keyword_dict)``."""
+    """Split a Python ``argument_list`` AST node into ``(positional_nodes, keyword_dict)``, excluding comment nodes."""
     pos_args: list[Any] = []
     kw_args: dict[str, Any] = {}
-    for c in args_node.children():
-        if not c.is_named():
-            continue
+    for c in non_comment_named_children(args_node):
         if c.kind() == "keyword_argument":
             k_n = c.field("name")
             v_n = c.field("value")
@@ -286,50 +287,35 @@ def _extract_spring_mapping_path_from_node(
     if args_node is None:
         return ""
 
-    def _unpack_val(v_node: Any) -> str:
-        cur = v_node
-        if cur.kind() in ("element_value_array_initializer", "collection_literal"):
-            named = [c for c in cur.children() if c.is_named()]
-            if not named:
-                return ""
-            cur = named[0]
-        if cur.kind() == "string_literal":
-            lit, is_t = _unquote_str_token(cur.text())
-            if lit is not None:
-                return _expand_template_text(lit, consts) if is_t else lit
-        return ""
-
     if is_kotlin:
         for arg in args_node.children():
             if arg.kind() != "value_argument":
                 continue
-            named = [c for c in arg.children() if c.is_named()]
+            named = non_comment_named_children(arg)
             has_eq = any(not c.is_named() and c.text() == "=" for c in arg.children())
             if has_eq and len(named) >= 2:
                 kname = named[0].text().strip()
                 if kname not in ("value", "path"):
                     continue
-                val = _unpack_val(named[-1])
+                val = _eval_spring_path_node(named[-1], consts)
                 if val:
                     return val
             elif named:
-                val = _unpack_val(named[-1])
+                val = _eval_spring_path_node(named[-1], consts)
                 if val:
                     return val
         return ""
 
-    for child in args_node.children():
-        if not child.is_named():
-            continue
+    for child in non_comment_named_children(args_node):
         if child.kind() == "element_value_pair":
             k_n = child.field("key")
             v_n = child.field("value")
             if k_n is not None and v_n is not None and k_n.text().strip() in ("value", "path"):
-                val = _unpack_val(v_n)
+                val = _eval_spring_path_node(v_n, consts)
                 if val:
                     return val
-        elif child.kind() in ("string_literal", "element_value_array_initializer"):
-            val = _unpack_val(child)
+        else:
+            val = _eval_spring_path_node(child, consts)
             if val:
                 return val
     return ""
@@ -337,7 +323,7 @@ def _extract_spring_mapping_path_from_node(
 
 def _emit_python_http_endpoints(sg_root: Any, consts: dict[str, str], emit_node: Any) -> None:
     """Extract FastAPI/APIRouter, Flask/Blueprint, and Starlette HTTP endpoints from a Python ``SgRoot``."""
-    router_prefixes: dict[str, str] = {}
+    base_prefixes: dict[str, str] = {}
     for assign in sg_root.find_all(kind="assignment"):
         left = assign.field("left")
         right = assign.field("right")
@@ -349,30 +335,32 @@ def _emit_python_http_endpoints(sg_root: Any, consts: dict[str, str], emit_node:
             continue
         _, kw_args = _extract_py_call_pos_and_kw(args_n)
         pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
-        pref_lit = _unquote_str_token(pref_n.text())[0] if pref_n is not None else ""
+        pref_lit = _eval_url_node(pref_n, consts, {}) if pref_n is not None else ""
         r_key = re.sub(r"\s+", "", left.text())
-        router_prefixes[r_key] = pref_lit or ""
+        base_prefixes[r_key] = pref_lit or ""
         if "." in r_key:
-            router_prefixes.setdefault(r_key.rsplit(".", 1)[-1], pref_lit or "")
+            base_prefixes.setdefault(r_key.rsplit(".", 1)[-1], pref_lit or "")
 
+    include_edges: list[tuple[str, str, str]] = []
     for call in sg_root.find_all(kind="call"):
         fn = call.field("function")
         args_n = call.field("arguments")
         if fn is None or fn.kind() != "attribute" or args_n is None:
             continue
         attr_n = fn.field("attribute")
-        if attr_n is None or attr_n.text().strip() not in ("include_router", "register_blueprint"):
+        obj_n = fn.field("object")
+        if attr_n is None or obj_n is None or attr_n.text().strip() not in ("include_router", "register_blueprint"):
             continue
         pos_args, kw_args = _extract_py_call_pos_and_kw(args_n)
         r_node = kw_args.get("router") or (pos_args[0] if pos_args else None)
         pref_n = kw_args.get("prefix") or kw_args.get("url_prefix")
-        if r_node is not None and pref_n is not None:
-            rname = re.sub(r"\s+", "", r_node.text())
-            inc_lit, _ = _unquote_str_token(pref_n.text())
-            if inc_lit and rname in router_prefixes:
-                inc_p = inc_lit.rstrip("/")
-                sub_p = router_prefixes[rname].lstrip("/")
-                router_prefixes[rname] = f"{inc_p}/{sub_p}".rstrip("/") if sub_p else inc_p
+        if r_node is not None:
+            parent_name = re.sub(r"\s+", "", obj_n.text())
+            child_name = re.sub(r"\s+", "", r_node.text())
+            inc_lit = _eval_url_node(pref_n, consts, {}) if pref_n is not None else ""
+            if child_name in base_prefixes or inc_lit:
+                include_edges.append((parent_name, child_name, inc_lit or ""))
+    router_prefixes = _compose_router_prefixes(base_prefixes, include_edges)
 
     def _resolve_py_route_path(pos_args: list[Any], kw_args: dict[str, Any], prefix: str) -> tuple[str, str]:
         path_node = kw_args.get("path") or (pos_args[0] if pos_args else None)
@@ -467,7 +455,7 @@ def _emit_ts_js_http_endpoints(
         if cur is None:
             return ""
         if cur.kind() == "array":
-            items = [c for c in cur.children() if c.is_named()]
+            items = non_comment_named_children(cur)
             cur = _unwrap_ts_expr_node(items[0]) if items else None
             if cur is None:
                 return ""
@@ -511,7 +499,7 @@ def _emit_ts_js_http_endpoints(
                     sub_path = _resolve_nest_node(dargs[0]) if dargs else ""
                     emit_node(dname, _join_http_paths(ctrl_prefix, sub_path), sub_path or "/", dec)
 
-    router_mounts: dict[str, str] = {}
+    base_mounts: dict[str, str] = {}
     for decl in sg_root.find_all(kind="variable_declarator"):
         n_node, v_node = decl.field("name"), decl.field("value")
         if n_node is None or v_node is None or n_node.kind() != "identifier" or v_node.kind() != "call_expression":
@@ -522,12 +510,13 @@ def _emit_ts_js_http_endpoints(
         prop = fn.field("property")
         if prop is None or prop.text().strip() != "basePath" or "Hono" not in fn.field("object").text():
             continue
-        arg_nodes = [c for c in args_n.children() if c.is_named()]
+        arg_nodes = non_comment_named_children(args_n)
         if arg_nodes and (lit := _unquote_str_token(arg_nodes[0].text())[0]):
-            router_mounts[n_node.text().strip()] = lit
+            base_mounts[n_node.text().strip()] = lit
 
     all_calls = sg_root.find_all(kind="call_expression")
     # Pass 1: collect all app.use("/prefix", router) / app.route("/prefix", router) mounts before emitting routes.
+    mount_edges: list[tuple[str, str, str]] = []
     for call in all_calls:
         fn, args_n = call.field("function"), call.field("arguments")
         if fn is None or fn.kind() != "member_expression" or args_n is None or not _has_closing_paren(args_n):
@@ -535,11 +524,13 @@ def _emit_ts_js_http_endpoints(
         prop = fn.field("property")
         if prop is None or prop.text().strip() not in ("use", "route"):
             continue
-        arg_nodes = [c for c in args_n.children() if c.is_named() and "comment" not in c.kind()]
+        arg_nodes = non_comment_named_children(args_n)
         if len(arg_nodes) == 2 and arg_nodes[1].kind() == "identifier":
             lit, _ = _unquote_str_token(arg_nodes[0].text())
             if lit:
-                router_mounts[arg_nodes[1].text().strip()] = lit
+                parent_obj = re.sub(r"\s+", "", fn.field("object").text()) if fn.field("object") is not None else ""
+                mount_edges.append((parent_obj, arg_nodes[1].text().strip(), lit))
+    router_mounts = _compose_router_prefixes(base_mounts, mount_edges)
 
     # Pass 2: emit HTTP route handler endpoints using the complete mount map.
     for call in all_calls:
@@ -571,7 +562,7 @@ def _emit_ts_js_http_endpoints(
             or leaf_obj in _TS_NON_ROUTER_RECEIVERS
         ):
             continue
-        arg_nodes = [c for c in args_n.children() if c.is_named()]
+        arg_nodes = non_comment_named_children(args_n)
         if len(arg_nodes) < 2:
             continue
         last_arg = _unwrap_ts_expr_node(arg_nodes[-1])
@@ -603,7 +594,7 @@ def _emit_go_http_endpoints(sg_root: Any, emit_node: Any) -> None:
             fld, opnd = fn.field("field"), fn.field("operand")
             if fld is None or opnd is None or fld.text().strip() != "Group":
                 continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            arg_nodes = non_comment_named_children(args_n)
             if arg_nodes and (lit := _unquote_str_token(arg_nodes[0].text())[0]):
                 go_groups[lhs_ident.text().strip()] = _join_http_paths(go_groups.get(opnd.text().strip(), ""), lit)
 
@@ -611,7 +602,7 @@ def _emit_go_http_endpoints(sg_root: Any, emit_node: Any) -> None:
         fn, args_n = call.field("function"), call.field("arguments")
         if fn is None or args_n is None or not _has_closing_paren(args_n):
             continue
-        arg_nodes = [c for c in args_n.children() if c.is_named()]
+        arg_nodes = non_comment_named_children(args_n)
         if not arg_nodes:
             continue
         if (fn.kind() == "identifier" and fn.text().strip() == "HandleFunc") or (
@@ -681,7 +672,7 @@ def _emit_rust_or_jvm_http_endpoints(
             fld = fn.field("field")
             if fld is None or fld.text().strip() != "route":
                 continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            arg_nodes = non_comment_named_children(args_n)
             if len(arg_nodes) < 2 or not (raw_p := _unquote_str_token(arg_nodes[0].text())[0]):
                 continue
             verbs: list[str] = []
@@ -1019,7 +1010,7 @@ def _extract_polyglot_http_requests(
             ctor_txt = re.sub(r"\s+", "", ctor.text())
             if ctor_txt not in ("EventSource", "window.EventSource", "globalThis.EventSource"):
                 continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            arg_nodes = non_comment_named_children(args_n)
             if arg_nodes:
                 norm_p = _eval_url_node(arg_nodes[0], consts, helpers, "")
                 if norm_p:
@@ -1038,7 +1029,7 @@ def _extract_polyglot_http_requests(
             type_args = call.field("type_arguments")
             if type_args is not None and type_args.find(kind="ERROR") is not None:
                 continue
-            arg_nodes = [c for c in args_n.children() if c.is_named()]
+            arg_nodes = non_comment_named_children(args_n)
             if not arg_nodes:
                 continue
 

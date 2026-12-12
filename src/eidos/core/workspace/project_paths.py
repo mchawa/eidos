@@ -48,6 +48,9 @@ from eidos.core.workspace.project_globs import (
     _parse_first_brace_group as _parse_first_brace_group,
 )
 from eidos.core.workspace.project_globs import (
+    is_char_class_bracket_segment,
+)
+from eidos.core.workspace.project_globs import (
     match_path_pattern as match_path_pattern,
 )
 from eidos.core.workspace.project_globs import (
@@ -242,17 +245,25 @@ def _safe_rel_parts(path: Path, resolved_root: Path) -> tuple[str, ...] | None:
     return resolved.relative_to(resolved_root).parts
 
 
+def _is_glob_magic_segment_for_dotdot(seg: str) -> bool:
+    """Return True if ``seg`` is a wildcard, brace, or character-class glob segment (never literal ``[id]``/``[...slug]``)."""
+    return "*" in seg or "?" in seg or "{" in seg or "}" in seg or is_char_class_bracket_segment(seg)
+
+
 def normalize_repo_rel_path(
     raw_path: str | Path,
     *,
     repo_root: Path | None = None,
     reject_escaping_symlinks: bool = False,
+    preserve_contained_symlinks: bool = False,
 ) -> tuple[str, bool]:
     """Normalize a repository-relative or absolute path to clean POSIX form and report containment escapes.
 
     Returns ``(normalized_posix_rel, escaped)`` where ``escaped`` is ``True`` when the path contains NUL,
-    traverses above ``repo_root`` via ``..``, resolves outside ``repo_root``, or (when
-    ``reject_escaping_symlinks=True``) traverses an escaping or looping symlink.
+    traverses above ``repo_root`` via ``..``, collapses ``..`` across a wildcard/brace/char-class glob segment,
+    resolves outside ``repo_root``, or (when ``reject_escaping_symlinks=True``) traverses an escaping or looping
+    symlink. When ``preserve_contained_symlinks=True`` and containment checks pass, returns the contained
+    lexical repo-relative POSIX path instead of dereferencing intra-repo symlinks.
     """
     raw_str = str(raw_path or "").strip()
     if not raw_str:
@@ -303,6 +314,15 @@ def normalize_repo_rel_path(
                     elif entered_root:
                         return collapsed, True
                     scan_cur = step_res
+            if preserve_contained_symlinks:
+                norm_p = Path(os.path.normpath(str(p_obj)))
+                for base in (norm_root, root_res):
+                    if norm_p == base:
+                        return "", False
+                    if norm_p.is_relative_to(base):
+                        lex_abs_rel = norm_p.relative_to(base).as_posix()
+                        if _safe_resolve_or_none(root_res / lex_abs_rel) == p_res:
+                            return lex_abs_rel, False
             return rel, False
         if not reject_escaping_symlinks:
             norm_p = Path(os.path.normpath(str(p_obj)))
@@ -313,18 +333,20 @@ def normalize_repo_rel_path(
                     return norm_p.relative_to(base).as_posix(), False
         return collapsed, True
 
-    # Relative path: collapse repeated slashes, strip './', and lexically resolve '..'
+    # Relative path: collapse repeated slashes, strip './', and lexically resolve '..' (refusing `<glob>/..`)
     raw_segs = [seg for seg in collapsed.split("/") if seg and seg != "."]
     stack: list[str] = []
     escaped_lex = False
+    brace_depth = 0
     for seg in raw_segs:
         if seg == "..":
-            if stack:
-                stack.pop()
-            else:
+            if brace_depth > 0 or not stack or _is_glob_magic_segment_for_dotdot(stack[-1]):
                 escaped_lex = True
+            else:
+                stack.pop()
         else:
             stack.append(seg)
+        brace_depth = max(0, brace_depth + seg.count("{") - seg.count("}"))
 
     if escaped_lex:
         lex_escaped = collapsed
@@ -350,6 +372,8 @@ def normalize_repo_rel_path(
                     return lex_rel or collapsed, True
                 u_cur = step_res
             rel_out = "" if u_cur == root_res else u_cur.relative_to(root_res).as_posix()
+            if preserve_contained_symlinks and lex_rel and _safe_resolve_or_none(root_res / lex_rel) == u_cur:
+                return lex_rel, False
             return rel_out, False
 
         cur = root_res
@@ -361,6 +385,8 @@ def normalize_repo_rel_path(
             if step_res is None or (step_res != root_res and not step_res.is_relative_to(root_res)):
                 return lex_rel, True
             cur = step_res
+        if preserve_contained_symlinks:
+            return lex_rel, False
         rel_out = "" if cur == root_res else cur.relative_to(root_res).as_posix()
         return rel_out, False
 

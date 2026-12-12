@@ -385,7 +385,7 @@ def delta_audit_cmd(
     ws = resolve_cli_workspace(path, spec_target=target, strict_config=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
     target = ws.normalized_target or target
-    engine = AuditEngine(eidos_dir=eidos_dir)
+    engine = AuditEngine(repo_root=ws.repo_root, eidos_dir=eidos_dir)
     result = engine.audit_delta(target)
 
     if json_output:

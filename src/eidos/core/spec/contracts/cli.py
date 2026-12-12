@@ -82,7 +82,8 @@ def _verify_extracted_cli_model(
             t = toks[idx_t]
             if t.startswith("-"):
                 if (
-                    idx_t + 1 < len(toks)
+                    "=" not in t
+                    and idx_t + 1 < len(toks)
                     and not toks[idx_t + 1].startswith("-")
                     and (toks[idx_t + 1].startswith("<") or toks[idx_t + 1].isupper())
                 ):

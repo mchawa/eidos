@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import orjson
-from ast_grep_py import SgRoot
 
 from eidos.core.index.ast.php import extract_php_test_spans
 from eidos.core.index.ast.preprocess import (
@@ -22,6 +21,7 @@ from eidos.core.index.ast.preprocess import (
     _extract_sg_node_name,
     _has_csharp_xunit_skip_attr,
     _strip_commented_out_code_blocks,
+    parse_sg_root,
 )
 
 
@@ -319,7 +319,7 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
         work_block = _strip_commented_out_code_blocks(block_text, block_path)
         parse_block = _blank_cpp_export_macros(work_block) if sg_lang in ("c", "cpp") else work_block
         try:
-            root = SgRoot(parse_block, sg_lang)
+            root = parse_sg_root(parse_block, sg_lang)
             node = root.root()
         except (RuntimeError, ValueError):
             continue
@@ -622,7 +622,9 @@ def _has_function_level_fixture(
 
 
 _TS_JS_TEST_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"})
-_TS_SCAN_HINT_RE = re.compile(r"\b(?:describe|xdescribe|fdescribe|xcontext|xit|xtest)\b|\.\s*(?:skip|todo|fixme)\b")
+_TS_SCAN_HINT_RE = re.compile(
+    r"\b(?:describe|xdescribe|fdescribe|context|xcontext|suite|xit|xtest)\b|\.\s*(?:skip|todo|fixme)\b"
+)
 _TS_CALL_HEAD_NAMES = frozenset(
     {
         "test",
@@ -651,14 +653,14 @@ def _parse_ts_sg_root(content: str) -> Any | None:
     if not content:
         return None
     try:
-        tsx_root = SgRoot(content, "tsx").root()
+        tsx_root = parse_sg_root(content, "tsx").root()
     except (RuntimeError, ValueError):
         return None
     tsx_errs = tsx_root.find_all(kind="ERROR")
     if not tsx_errs:
         return tsx_root
     try:
-        ts_root = SgRoot(content, "typescript").root()
+        ts_root = parse_sg_root(content, "typescript").root()
     except (RuntimeError, ValueError):
         return tsx_root
     return ts_root if len(ts_root.find_all(kind="ERROR")) < len(tsx_errs) else tsx_root
@@ -1008,7 +1010,7 @@ def extract_test_file_cache_payload(
             if sg_lang and sg_lang != "php":
                 try:
                     ts_lines = token_source.splitlines()
-                    ts_root = SgRoot(token_source, sg_lang).root()
+                    ts_root = parse_sg_root(token_source, sg_lang).root()
                     skip_kinds = (
                         "function_definition",
                         "function_declaration",
@@ -1051,6 +1053,26 @@ def extract_test_file_cache_payload(
                                 for d in dec_list
                             ):
                                 s_idx = max(0, min(dec_start - 1, nd.range().start.line))
+                                p_idx = s_idx - 1
+                                in_blk = False
+                                while p_idx >= 0:
+                                    st = ts_lines[p_idx].strip()
+                                    if in_blk:
+                                        s_idx = p_idx
+                                        if "/*" in st:
+                                            in_blk = False
+                                        p_idx -= 1
+                                        continue
+                                    if st.endswith("*/") and ("/*" not in st or st.rfind("/*") > st.rfind("*/")):
+                                        s_idx = p_idx
+                                        in_blk = True
+                                        p_idx -= 1
+                                        continue
+                                    if st.startswith(("#", "//", "/*", "*", "*/")) and not st.startswith("#["):
+                                        s_idx = p_idx
+                                        p_idx -= 1
+                                    else:
+                                        break
                                 e_idx = min(len(ts_lines) - 1, nd.range().end.line)
                                 blank_line_idxs.update(range(s_idx, e_idx + 1))
                     if blank_line_idxs:

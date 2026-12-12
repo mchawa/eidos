@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.ast.lexers import _sg_parse_root_safe
+from eidos.core.index.ast.lexers import _sg_parse_root_safe, is_rust_cfg_test_attr
 
 _RUST_CFG_TEST_SIMPLE_RE = re.compile(r"\bcfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)")
 _RUST_SELF_VIS_RE = re.compile(r"^pub\s*\(\s*(?:in\s+)?self\s*\)$")
@@ -306,11 +306,7 @@ def _is_rust_plain_pub_visibility_node(vis_node: Any) -> bool:
 
 def _is_rust_cfg_test_attr_text(attr_text: str) -> bool:
     """Return True if a Rust attribute snippet enables ``cfg(test)`` (excluding ``not(test)``)."""
-    scrubbed = re.sub(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\r\n]*', '""', attr_text, flags=re.DOTALL)
-    if "cfg" not in scrubbed or "test" not in scrubbed:
-        return False
-    cleaned = re.sub(r"\bnot\s*\([^()]*\)", "", scrubbed)
-    return bool(_RUST_CFG_TEST_SIMPLE_RE.search(cleaned))
+    return is_rust_cfg_test_attr(attr_text)
 
 
 def _has_rust_cfg_test_attr(target: Any) -> bool:

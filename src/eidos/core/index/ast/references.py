@@ -6,8 +6,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
 from eidos.core.index.ast.php import extract_php_references
 from eidos.core.index.ast.preprocess import (
     _C_CONTROL_KEYWORDS,
@@ -19,7 +17,9 @@ from eidos.core.index.ast.preprocess import (
     _extract_sfc_script_blocks,
     _extract_sg_node_name,
     _strip_nested_angle_brackets,
+    _strip_nested_square_brackets,
     is_valid_reference_name,
+    parse_sg_root,
 )
 
 
@@ -45,7 +45,8 @@ def enclosing_caller_symbol(node: Any, lang: str = "") -> str:
             if lang == "go" and k == "method_declaration" and not cls_name:
                 recv = anc.field("receiver")
                 if recv is not None:
-                    m = re.search(r"\*?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\)", recv.text())
+                    recv_clean = _strip_nested_square_brackets(recv.text())
+                    m = re.search(r"\*?([A-Za-z_][A-Za-z0-9_]*)\s*\)", recv_clean)
                     if m:
                         cls_name = m.group(1)
             elif lang == "cpp" and k == "function_definition" and not cls_name:
@@ -220,7 +221,7 @@ def extract_sg_references_from_block(
         return []
     parse_block = _blank_cpp_export_macros(block_text) if sg_lang in ("c", "cpp") else block_text
     try:
-        root = SgRoot(parse_block, sg_lang).root()
+        root = parse_sg_root(parse_block, sg_lang).root()
     except (RuntimeError, ValueError):
         return []
 

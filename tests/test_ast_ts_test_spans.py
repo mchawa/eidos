@@ -162,13 +162,13 @@ def test_ts_test_spans_sgroot_error_fallback(monkeypatch) -> None:
     def _boom(_src: str, _lang: str):
         raise RuntimeError("sg failure")
 
-    monkeypatch.setattr(ts_mod, "SgRoot", _boom)
+    monkeypatch.setattr(ts_mod, "parse_sg_root", _boom)
     assert _parse_ts_sg_root('test.skip("a", () => {})') is None
     sample = 'test.skip("a", () => {})'
     assert scan_and_strip_ts_calls(sample) == (sample, set(), set())
 
     # Fallback when tsx produces ERROR nodes and typescript raises RuntimeError
-    real_sg = ts_mod.__dict__["SgRoot"]
+    real_sg = ts_mod.__dict__["parse_sg_root"]
     from ast_grep_py import SgRoot as RealSgRoot
 
     def _tsx_only(src: str, lang: str):
@@ -177,7 +177,7 @@ def test_ts_test_spans_sgroot_error_fallback(monkeypatch) -> None:
         return RealSgRoot(src, lang)
 
     assert real_sg is _boom
-    monkeypatch.setattr(ts_mod, "SgRoot", _tsx_only)
+    monkeypatch.setattr(ts_mod, "parse_sg_root", _tsx_only)
     assert _parse_ts_sg_root("const x = <number>y; test.skip('a', () => {});") is not None
 
 

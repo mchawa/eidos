@@ -7,12 +7,11 @@ import inspect
 import re
 from typing import Any
 
-from ast_grep_py import SgRoot
-
 from eidos.core.index.ast.lexers import (
     _apply_blank_spans,
     _collect_sg_comment_spans,
     _sg_parse_root_safe,
+    parse_sg_root,
 )
 
 _KOTLIN_BODY_CHILD_KINDS = frozenset({"class_body", "function_body", "enum_class_body"})
@@ -69,6 +68,22 @@ def _strip_comments_in_slice(text: str, lang: str, *, root_node: Any = None, lim
         if spans:
             return _apply_blank_spans(text, spans)
     return text
+
+
+def _strip_nested_square_brackets(text: str) -> str:
+    """Strip balanced ``[...]`` generic parameter lists (e.g. Go ``Store[[]byte]`` -> ``Store``)."""
+    if "[" not in text:
+        return text
+    out: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth > 0:
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
 
 
 def _find_sg_decl_body_node(node: Any, lang: str) -> Any | None:
@@ -566,7 +581,7 @@ def classify_python_module_constant_or_type(
 
 def _parse_python_ast(source: str) -> ast.Module:
     """Parse Python source into an AST, normalizing PEP 695/696 type aliases and type parameters on Python >=3.11."""
-    root = SgRoot(source, "python").root()
+    root = parse_sg_root(source, "python").root()
     edits: list[tuple[int, int, str]] = []
     for ta in root.find_all(kind="type_alias_statement"):
         left = ta.field("left")

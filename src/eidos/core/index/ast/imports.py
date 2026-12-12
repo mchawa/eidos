@@ -10,12 +10,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
 from eidos.core.index.ast.preprocess import (
     CodeSymbol,
     TestFunctionBinding,
     _extract_sfc_script_blocks,
+    is_rust_cfg_test_attr,
+    parse_sg_root,
 )
 
 
@@ -55,7 +55,7 @@ class BaseAstIndexer(ABC):
 
         with contextlib.suppress(RuntimeError, ValueError):
             if suffix == ".py":
-                py_root = SgRoot(content, "python").root()
+                py_root = parse_sg_root(content, "python").root()
                 for imp_node in py_root.find_all(kind="import_statement"):
                     for ch in imp_node.children():
                         if ch.kind() == "dotted_name":
@@ -92,7 +92,7 @@ class BaseAstIndexer(ABC):
                 )
                 blocks = _extract_sfc_script_blocks(content) if suffix in (".vue", ".svelte") else [(content, 0)]
                 for block_text, _ in blocks:
-                    ts_root = SgRoot(block_text, ts_lang).root()
+                    ts_root = parse_sg_root(block_text, ts_lang).root()
                     for stmt in ts_root.find_all(kind="import_statement") + ts_root.find_all(kind="export_statement"):
                         src = stmt.field("source")
                         if src is not None:
@@ -135,7 +135,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix == ".go":
-                go_root = SgRoot(content, "go").root()
+                go_root = parse_sg_root(content, "go").root()
                 for spec in go_root.find_all(kind="import_spec"):
                     path_node = spec.field("path")
                     if path_node is not None:
@@ -143,47 +143,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix == ".rs":
-                rs_root = SgRoot(content, "rust").root()
-
-                def _is_rust_cfg_test_attr(attr_text: str) -> bool:
-                    scrubbed = re.sub(
-                        r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\r\n]*',
-                        '""',
-                        attr_text,
-                        flags=re.DOTALL,
-                    )
-                    for m_cfg in re.finditer(r"\bcfg\s*\(", scrubbed):
-                        cfg_depth = 1
-                        end_cfg = m_cfg.end()
-                        while end_cfg < len(scrubbed) and cfg_depth > 0:
-                            if scrubbed[end_cfg] == "(":
-                                cfg_depth += 1
-                            elif scrubbed[end_cfg] == ")":
-                                cfg_depth -= 1
-                            end_cfg += 1
-                        no_str = scrubbed[m_cfg.end() : max(m_cfg.end(), end_cfg - 1)]
-                        out_chars: list[str] = []
-                        idx_c = 0
-                        n_c = len(no_str)
-                        while idx_c < n_c:
-                            if (idx_c == 0 or (not no_str[idx_c - 1].isalnum() and no_str[idx_c - 1] != "_")) and (
-                                m_not := re.match(r"not\s*\(", no_str[idx_c:])
-                            ):
-                                depth = 1
-                                j = idx_c + m_not.end()
-                                while j < n_c and depth > 0:
-                                    if no_str[j] == "(":
-                                        depth += 1
-                                    elif no_str[j] == ")":
-                                        depth -= 1
-                                    j += 1
-                                idx_c = j
-                                continue
-                            out_chars.append(no_str[idx_c])
-                            idx_c += 1
-                        if re.search(r"\btest\b", "".join(out_chars)):
-                            return True
-                    return False
+                rs_root = parse_sg_root(content, "rust").root()
 
                 def _emit_rust_use(raw_path: str, mod_stack: list[str]) -> None:
                     clean_path = raw_path.lstrip(":").strip().rstrip(":")
@@ -255,13 +215,13 @@ class BaseAstIndexer(ABC):
 
                 def _walk_rust_items(container: Any, mod_stack: list[str]) -> None:
                     for ch in container.children():
-                        if ch.kind() == "inner_attribute_item" and _is_rust_cfg_test_attr(ch.text()):
+                        if ch.kind() == "inner_attribute_item" and is_rust_cfg_test_attr(ch.text()):
                             return
                     pending_cfg_test = False
                     for ch in container.children():
                         ck = ch.kind()
                         if ck == "attribute_item":
-                            if _is_rust_cfg_test_attr(ch.text()):
+                            if is_rust_cfg_test_attr(ch.text()):
                                 pending_cfg_test = True
                             continue
                         if ck in ("line_comment", "block_comment", "inner_attribute_item"):
@@ -292,7 +252,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix == ".java":
-                java_root = SgRoot(content, "java").root()
+                java_root = parse_sg_root(content, "java").root()
                 for idecl in java_root.find_all(kind="import_declaration"):
                     has_wildcard = any(ch.kind() == "asterisk" for ch in idecl.children())
                     target = next(
@@ -308,7 +268,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix in (".kt", ".kts"):
-                kt_root = SgRoot(content, "kotlin").root()
+                kt_root = parse_sg_root(content, "kotlin").root()
                 for ihdr in kt_root.find_all(kind="import_header"):
                     txt = re.sub(r"/\*.*?\*/", "", ihdr.text(), flags=re.DOTALL)
                     txt = re.sub(r"//[^\r\n]*", "", txt).strip()
@@ -319,7 +279,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix in (".c", ".cpp", ".h", ".hpp"):
-                cpp_root = SgRoot(content, "cpp").root()
+                cpp_root = parse_sg_root(content, "cpp").root()
                 for inc in cpp_root.find_all(kind="preproc_include"):
                     path_node = inc.field("path")
                     if path_node is not None:
@@ -327,7 +287,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix == ".cs":
-                cs_root = SgRoot(content, "csharp").root()
+                cs_root = parse_sg_root(content, "csharp").root()
                 for udir in cs_root.find_all(kind="using_directive"):
                     targets = [
                         ch.text().strip()
@@ -344,7 +304,7 @@ class BaseAstIndexer(ABC):
                 return imports
 
             if suffix == ".rb":
-                rb_root = SgRoot(content, "ruby").root()
+                rb_root = parse_sg_root(content, "ruby").root()
                 for call in rb_root.find_all(kind="call"):
                     m_field = call.field("method")
                     method_name = m_field.text().strip() if m_field is not None else ""
@@ -373,7 +333,7 @@ class BaseAstIndexer(ABC):
                 return extract_php_imports(p, content)
 
             if suffix == ".swift":
-                sw_root = SgRoot(content, "swift").root()
+                sw_root = parse_sg_root(content, "swift").root()
                 for idecl in sw_root.find_all(kind="import_declaration"):
                     target = next(
                         (
@@ -419,7 +379,7 @@ class BaseAstIndexer(ABC):
 
         if suffix == ".cs":
             try:
-                cs_root = SgRoot(content, "csharp").root()
+                cs_root = parse_sg_root(content, "csharp").root()
                 for fns in cs_root.find_all(kind="file_scoped_namespace_declaration"):
                     nf = fns.field("name")
                     if nf is not None:
@@ -441,7 +401,7 @@ class BaseAstIndexer(ABC):
 
         if suffix == ".java":
             try:
-                java_root = SgRoot(content, "java").root()
+                java_root = parse_sg_root(content, "java").root()
                 for pkg in java_root.find_all(kind="package_declaration"):
                     target = next(
                         (
@@ -458,7 +418,7 @@ class BaseAstIndexer(ABC):
             return namespaces
 
         try:
-            kt_root = SgRoot(content, "kotlin").root()
+            kt_root = parse_sg_root(content, "kotlin").root()
             for pkg in kt_root.find_all(kind="package_header"):
                 target = next(
                     (ch.text().strip() for ch in pkg.children() if ch.kind() in ("identifier", "simple_identifier")),

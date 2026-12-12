@@ -73,28 +73,10 @@ _AVRO_BUILTIN_KEYWORDS: frozenset[str] = frozenset(
 
 
 def strip_fenced_code_blocks(text: str) -> str:
-    """Strip fenced code blocks matching exact opening delimiter length (``-{4,}`` or `` `{3,} ``)."""
-    if not text or ("----" not in text and "```" not in text):
-        return text
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    idx = 0
-    total = len(lines)
-    while idx < total:
-        raw_line = lines[idx]
-        line_no_nl = raw_line.rstrip("\r\n")
-        m_fence = _DASH_FENCE_RE.match(line_no_nl) or _TICK_FENCE_RE.match(line_no_nl)
-        if m_fence:
-            fence = m_fence.group(1)
-            close_idx = idx + 1
-            while close_idx < total and lines[close_idx].strip() != fence:
-                close_idx += 1
-            if close_idx < total:
-                idx = close_idx + 1
-                continue
-        out.append(raw_line)
-        idx += 1
-    return "".join(out)
+    """Strip AsciiDoc verbatim (``----``, ``....``, ``++++``) and fenced code (`` ``` ``, ``~~~``) blocks via ``CMP-SPEC-PARSER``."""
+    from eidos.core.spec.parser import strip_asciidoc_fenced_blocks
+
+    return strip_asciidoc_fenced_blocks(text)
 
 
 def _match_rust_raw_string_end(text: str, idx: int) -> int:
@@ -921,7 +903,7 @@ def check_forward_and_reverse_symbols(
                     cand = raw_cell.split("(", 1)[0].strip().strip("`*")
                     if cell_re.fullmatch(cand):
                         _record_if_phantom(cand)
-                    continue
+                        continue
             else:
                 target_col_idx = None
 

@@ -310,7 +310,7 @@ def validate(
     )
     raw_eidos = cli_ws.raw_eidos_dir
     config_repo_root = cli_ws.config_repo_root
-    display_eidos = cli_ws.eidos_dir
+    display_eidos = cli_ws.target_dir
     repo_cfg = cli_ws.config
     val_cfg_errors = list(cli_ws.config_errors)
     effective_fail_on_warnings = bool(

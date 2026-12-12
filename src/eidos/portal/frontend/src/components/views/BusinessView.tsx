@@ -20,6 +20,11 @@ import { DrawerSpecDocumentSection, OpenInReaderButton } from "@/components/ui/S
 import { getSpecPathById } from "@/lib/specChunks";
 import { requestSpecNavigation, resolveRelativeSpecPath } from "@/lib/specNav";
 import {
+  findEntityById,
+  useSelectedEntity,
+  type TaggedSelection,
+} from "@/lib/useSelectedEntity";
+import {
   formatDisplayTitle,
   formatHumanProse,
   formatSeverity,
@@ -145,8 +150,54 @@ export function BusinessView({
   const { domains, capabilities, personas, policies, invariants } = data;
   const labelIndex = useEntityLabels();
 
-  const [selectedEntity, setSelectedEntity] =
-    React.useState<SelectedBusinessEntity | null>(null);
+  const resolveSelectedBusiness = React.useCallback(
+    (sel: TaggedSelection<SelectedBusinessEntity["type"]>): SelectedBusinessEntity | null => {
+      switch (sel.kind) {
+        case "policy": {
+          const item = findEntityById(policies, sel.id);
+          return item ? { type: "policy", item } : null;
+        }
+        case "domain": {
+          const item = findEntityById(domains, sel.id);
+          return item ? { type: "domain", item } : null;
+        }
+        case "capability": {
+          const item = findEntityById(capabilities, sel.id);
+          return item ? { type: "capability", item } : null;
+        }
+        case "persona": {
+          const item = findEntityById(personas, sel.id);
+          return item ? { type: "persona", item } : null;
+        }
+        case "invariant": {
+          const item = findEntityById(invariants, sel.id);
+          return item ? { type: "invariant", item } : null;
+        }
+      }
+    },
+    [policies, domains, capabilities, personas, invariants],
+  );
+
+  const {
+    selected: selectedEntity,
+    select: selectBusinessById,
+    clear: clearBusinessSelection,
+  } = useSelectedEntity<SelectedBusinessEntity["type"], SelectedBusinessEntity>(
+    resolveSelectedBusiness,
+    onClearSelected,
+  );
+
+  const setSelectedEntity = React.useCallback(
+    (next: SelectedBusinessEntity | null) => {
+      if (!next) {
+        clearBusinessSelection(false);
+        return;
+      }
+      selectBusinessById(next.type, next.item.id);
+    },
+    [selectBusinessById, clearBusinessSelection],
+  );
+
   const [filterCategory, setFilterCategory] = React.useState<
     "all" | "policies" | "domains" | "personas" | "invariants"
   >("all");
@@ -160,41 +211,37 @@ export function BusinessView({
     }
     const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
     if (lastConsumedBusinessKeyRef.current === key) return;
-    const targetUpper = initialSelectedId.toUpperCase();
-    const matchById = <T extends { id: string }>(items?: T[]): T | undefined =>
-      (items || []).find((x) => x.id === initialSelectedId) ??
-      (items || []).find((x) => Boolean(x.id) && x.id.toUpperCase() === targetUpper);
-    const pol = matchById(policies);
+    const pol = findEntityById(policies, initialSelectedId);
     if (pol) {
       lastConsumedBusinessKeyRef.current = key;
-      setSelectedEntity({ type: "policy", item: pol });
+      selectBusinessById("policy", pol.id);
       return;
     }
-    const dom = matchById(domains);
+    const dom = findEntityById(domains, initialSelectedId);
     if (dom) {
       lastConsumedBusinessKeyRef.current = key;
-      setSelectedEntity({ type: "domain", item: dom });
+      selectBusinessById("domain", dom.id);
       return;
     }
-    const cap = matchById(capabilities);
+    const cap = findEntityById(capabilities, initialSelectedId);
     if (cap) {
       lastConsumedBusinessKeyRef.current = key;
-      setSelectedEntity({ type: "capability", item: cap });
+      selectBusinessById("capability", cap.id);
       return;
     }
-    const per = matchById(personas);
+    const per = findEntityById(personas, initialSelectedId);
     if (per) {
       lastConsumedBusinessKeyRef.current = key;
-      setSelectedEntity({ type: "persona", item: per });
+      selectBusinessById("persona", per.id);
       return;
     }
-    const inv = matchById(invariants);
+    const inv = findEntityById(invariants, initialSelectedId);
     if (inv) {
       lastConsumedBusinessKeyRef.current = key;
-      setSelectedEntity({ type: "invariant", item: inv });
+      selectBusinessById("invariant", inv.id);
       return;
     }
-  }, [initialSelectedId, initialSelectedNonce, policies, domains, capabilities, personas, invariants]);
+  }, [initialSelectedId, initialSelectedNonce, policies, domains, capabilities, personas, invariants, selectBusinessById]);
 
   // Quick lookup maps for cross-entity references
   const domainsById = React.useMemo(() => {

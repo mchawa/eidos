@@ -363,7 +363,7 @@ def doctor_cmd(
         from eidos.core.workspace.project import resolve_workspace_context
 
         doc_ws = resolve_workspace_context(
-            eidos_dir=raw_eidos,
+            eidos_dir=eidos_dir,
             repo_root=config_repo_root,
             repo_config=repo_cfg,
             compute_nested_prefixes=False,

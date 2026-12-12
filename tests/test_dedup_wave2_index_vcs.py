@@ -1020,7 +1020,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
         raise RuntimeError("simulated tree-sitter failure")
 
     with monkeypatch.context() as mp:
-        mp.setattr("eidos.core.index.ast.preprocess.SgRoot", _broken_sg_root)
+        mp.setattr("eidos.core.index.ast.preprocess.parse_sg_root", _broken_sg_root)
         assert collect_ast_non_comment_idents("x = 1\n", ".py") == set()
         fallback_consumers = find_untouched_consumers(
             idx=php_idx,

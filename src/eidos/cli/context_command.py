@@ -48,7 +48,7 @@ def resolve_cli_target_files_and_workspace(
     normalized_files = (
         normalize_cli_repo_paths(split_files, ws.repo_root, allow_cwd_glob_fallback=True) if split_files else None
     )
-    return ws.raw_eidos_dir, ws.repo_root, normalized_files
+    return ws.eidos_dir, ws.repo_root, normalized_files
 
 
 def context_cmd(

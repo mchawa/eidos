@@ -6,8 +6,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ast_grep_py import SgRoot
-
 from eidos.core.index.ast.lexers import (
     _BLOCK_COMMENT_CODE_RE as _BLOCK_COMMENT_CODE_RE,
 )
@@ -62,6 +60,18 @@ from eidos.core.index.ast.lexers import (
 from eidos.core.index.ast.lexers import (
     blank_comments_outside_strings as blank_comments_outside_strings,
 )
+from eidos.core.index.ast.lexers import (
+    is_comment_node as is_comment_node,
+)
+from eidos.core.index.ast.lexers import (
+    is_rust_cfg_test_attr as is_rust_cfg_test_attr,
+)
+from eidos.core.index.ast.lexers import (
+    non_comment_named_children as non_comment_named_children,
+)
+from eidos.core.index.ast.lexers import (
+    parse_sg_root as parse_sg_root,
+)
 from eidos.core.index.ast.signatures import (
     _C_CONTROL_KEYWORDS as _C_CONTROL_KEYWORDS,
 )
@@ -100,6 +110,9 @@ from eidos.core.index.ast.signatures import (
 )
 from eidos.core.index.ast.signatures import (
     _strip_nested_angle_brackets as _strip_nested_angle_brackets,
+)
+from eidos.core.index.ast.signatures import (
+    _strip_nested_square_brackets as _strip_nested_square_brackets,
 )
 from eidos.core.index.ast.signatures import (
     classify_python_module_constant_or_type as classify_python_module_constant_or_type,
@@ -483,7 +496,7 @@ def _collect_ast_non_comment_idents_optional(content: str, ext: str) -> set[str]
     parsed_any = False
     for blk in blocks:
         try:
-            root_node = SgRoot(blk, sg_lang).root()
+            root_node = parse_sg_root(blk, sg_lang).root()
         except (RuntimeError, ValueError):
             continue
         parsed_any = True

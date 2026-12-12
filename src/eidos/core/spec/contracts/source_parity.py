@@ -454,10 +454,14 @@ def _extract_code_interface_symbols_ast(path: Path, raw_text: str) -> list[tuple
         return entries
 
     if low.endswith(".rs"):
+        from eidos.core.index.ast.preprocess import is_rust_test_or_private_mod_item
+
         root = _sg_parse_root(raw_text, "rust")
         if root is None:
             return entries
         for decl in root.find_all(kind="trait_item"):
+            if is_rust_test_or_private_mod_item(decl):
+                continue
             vis = next((c for c in decl.children() if c.kind() == "visibility_modifier"), None)
             if vis is None or vis.text().strip() != "pub":
                 continue

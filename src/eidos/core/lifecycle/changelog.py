@@ -172,12 +172,10 @@ class ChangelogGenerator:
         if repo_root is not None:
             self.root = Path(repo_root).resolve()
         elif eidos_dir is not None:
-            edir_res = Path(eidos_dir).resolve()
-            self.root = (
-                edir_res.parent
-                if (edir_res.name == "eidos" or (edir_res / "deltas").exists() or (edir_res / "system.adoc").exists())
-                else Path.cwd().resolve()
-            )
+            from eidos.core.workspace.project import resolve_spec_and_repo_roots
+
+            _, resolved_repo = resolve_spec_and_repo_roots(Path(eidos_dir))
+            self.root = resolved_repo
         else:
             self.root = Path.cwd().resolve()
         self.eidos_dir = Path(eidos_dir).resolve() if eidos_dir else (self.root / "eidos").resolve()
