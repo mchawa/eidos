@@ -6,9 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
-from eidos.core.index.ast.preprocess import CodeSymbol
+from eidos.core.index.ast.preprocess import CodeSymbol, parse_sg_root
 
 _PHP_CLASS_KINDS = frozenset(
     {
@@ -87,7 +85,7 @@ _PHP_TEST_ATTR_FQN = "phpunit\\framework\\attributes\\test"
 def _php_root(content: str) -> Any:
     """Parse PHP source with normalized line endings so line coordinates stay consistent on CRLF input."""
     normalized = content.replace("\r\n", "\n").replace("\r", "\n")
-    return SgRoot(normalized, "php").root()
+    return parse_sg_root(normalized, "php").root()
 
 
 def _php_name(node: Any) -> str:
@@ -863,7 +861,7 @@ def extract_php_references(
     if max_refs <= 0:
         return []
     try:
-        root = SgRoot(content, "php").root()
+        root = parse_sg_root(content, "php").root()
     except (RuntimeError, ValueError):
         return []
 

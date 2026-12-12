@@ -113,8 +113,9 @@ _SKIP_RUST_USE_NAMES: frozenset[str] = frozenset({"", "_", "*", "self", "super",
 
 def _is_comment_node(node: Any) -> bool:
     """Return True for any Tree-sitter comment node kind (comment, line_comment, block_comment, multiline_comment)."""
-    kind = node.kind()
-    return kind == "comment" or kind.endswith("_comment")
+    from eidos.core.index.ast.preprocess import is_comment_node
+
+    return is_comment_node(node)
 
 
 def _extract_python_ast_base_name(base_node: ast.AST) -> str | None:
@@ -129,7 +130,9 @@ def _extract_python_ast_base_name(base_node: ast.AST) -> str | None:
 
 
 def _non_comment_named_children(node: Any) -> list[Any]:
-    return [c for c in node.children() if c.is_named() and not _is_comment_node(c)]
+    from eidos.core.index.ast.preprocess import non_comment_named_children
+
+    return non_comment_named_children(node)
 
 
 def _extract_type_leaf(node: Any) -> str | None:

@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from eidos.core.index.ast.preprocess import CodeSymbol
+from eidos.core.index.ast.preprocess import CodeSymbol, non_comment_named_children
 from eidos.core.index.http.expr import (
     _CS_HTTP_ATTR_RE,
     HttpEndpointMeta,
@@ -119,7 +119,7 @@ def _cs_attr_name_and_args(attr_node: Any) -> tuple[str, list[tuple[str | None, 
     for arg in arg_list.children():
         if arg.kind() != "attribute_argument":
             continue
-        named_children = [c for c in arg.children() if c.is_named()]
+        named_children = non_comment_named_children(arg)
         has_eq_or_colon = any(not c.is_named() and c.text() in ("=", ":") for c in arg.children())
         if has_eq_or_colon and len(named_children) >= 2:
             args_out.append((named_children[0].text().strip(), named_children[-1]))
@@ -221,7 +221,7 @@ def _cs_type_simple_name(type_node: Any) -> str:
             if name_n is not None:
                 cur = name_n
                 continue
-            named = [c for c in cur.children() if c.is_named()]
+            named = non_comment_named_children(cur)
             if named:
                 cur = named[-1]
                 continue
@@ -230,7 +230,7 @@ def _cs_type_simple_name(type_node: Any) -> str:
             if t_n is not None:
                 cur = t_n
                 continue
-            named = [c for c in cur.children() if c.is_named()]
+            named = non_comment_named_children(cur)
             if named:
                 cur = named[0]
                 continue
@@ -244,8 +244,8 @@ def _extract_cs_base_names_from_decl(decl_node: Any) -> tuple[str, ...]:
     if base_list is None:
         return ()
     bases: list[str] = []
-    for child in base_list.children():
-        if not child.is_named() or child.kind() == "argument_list":
+    for child in non_comment_named_children(base_list):
+        if child.kind() == "argument_list":
             continue
         bname = _cs_type_simple_name(child)
         if bname:
@@ -390,7 +390,7 @@ def _cs_invocation_member_and_args(inv_node: Any) -> tuple[Any | None, str, list
     arg_vals: list[Any] = []
     for arg in args_list.children():
         if arg.kind() == "argument":
-            named = [c for c in arg.children() if c.is_named()]
+            named = non_comment_named_children(arg)
             if named:
                 arg_vals.append(named[-1])
     return obj_node, mname, arg_vals
@@ -826,7 +826,7 @@ def _ts_class_decorators(cls_node: Any) -> list[Any]:
 
 def _ts_decorator_call_info(dec_node: Any) -> tuple[str, list[Any] | None]:
     """Return ``(decorator_name, arg_nodes_or_None)`` for a TS/JS ``decorator`` AST node."""
-    named = [c for c in dec_node.children() if c.is_named()]
+    named = non_comment_named_children(dec_node)
     if not named:
         return "", None
     expr = named[0]
@@ -840,7 +840,7 @@ def _ts_decorator_call_info(dec_node: Any) -> tuple[str, list[Any] | None]:
         if not any(not c.is_named() and c.text() == ")" for c in args_n.children()):
             return "", None
         name = fn.text().rsplit(".", 1)[-1].strip()
-        return name, [c for c in args_n.children() if c.is_named()]
+        return name, non_comment_named_children(args_n)
     if expr.kind() in ("identifier", "member_expression"):
         return expr.text().rsplit(".", 1)[-1].strip(), None
     return "", None
@@ -853,12 +853,8 @@ def _ts_class_method_decorator_groups(cls_node: Any) -> list[tuple[Any, list[Any
         return []
     groups: list[tuple[Any, list[Any]]] = []
     pending: list[Any] = []
-    for child in body.children():
-        if not child.is_named():
-            continue
+    for child in non_comment_named_children(body):
         k = child.kind()
-        if k == "comment":
-            continue
         if k == "decorator":
             pending.append(child)
         elif k in ("method_definition", "abstract_method_signature"):
@@ -1013,9 +1009,7 @@ def _extract_fastapi_auth_deps_from_node(node: Any | None, *, require_auth_name:
             continue
         pos_args: list[Any] = []
         kw_args: dict[str, Any] = {}
-        for c in args_n.children():
-            if not c.is_named():
-                continue
+        for c in non_comment_named_children(args_n):
             if c.kind() == "keyword_argument":
                 k_n = c.field("name")
                 v_n = c.field("value")
@@ -1117,9 +1111,7 @@ def _enrich_fastapi_endpoint_auth(
         parent_obj = re.sub(r"\s+", "", obj_n.text())
         rname = ""
         pos_first: str = ""
-        for c in args_n.children():
-            if not c.is_named():
-                continue
+        for c in non_comment_named_children(args_n):
             if c.kind() == "keyword_argument":
                 k_n = c.field("name")
                 v_n = c.field("value")

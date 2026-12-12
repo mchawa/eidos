@@ -371,6 +371,10 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
     "eidos.core.index.ast.preprocess": {
         "eidos.core.index.ast.lexers": (
             "blank_comments_outside_strings",
+            "parse_sg_root",
+            "is_comment_node",
+            "non_comment_named_children",
+            "is_rust_cfg_test_attr",
             "_blank_cpp_export_macros",
             "_blank_disabled_preproc_blocks",
             "_extract_sfc_script_blocks",
@@ -515,6 +519,10 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "SymbolReference",
         "MAX_REFS_PER_FILE",
         "blank_comments_outside_strings",
+        "parse_sg_root",
+        "is_comment_node",
+        "non_comment_named_children",
+        "is_rust_cfg_test_attr",
         "matches_bound_test_symbol",
         "collect_ast_non_comment_idents",
         "is_valid_reference_name",

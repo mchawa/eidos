@@ -6,11 +6,14 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from ast_grep_py import SgRoot
-
+from eidos.core.index.ast.lexers import (
+    _normalize_cs_empty_raw_strings as _ast_normalize_cs_empty_raw_strings,
+)
 from eidos.core.index.ast.preprocess import (
     CodeSymbol,
     blank_comments_outside_strings,
+    non_comment_named_children,
+    parse_sg_root,
 )
 
 _HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
@@ -60,66 +63,22 @@ def _sg_lang_for_suffix(suffix: str) -> str | None:
 
 
 def _normalize_cs_empty_raw_strings(content: str) -> str:
-    """Replace empty C# 3-quote raw strings (``\"\"\"\"\"\"``) with same-length ``\"\"    `` without touching real 6-quote raw literals."""
-    if '""""""' not in content:
-        return content
-    out: list[str] = []
-    i = 0
-    n = len(content)
-    while i < n:
-        if content[i] == '"' and content.startswith('""""""', i) and (i == 0 or content[i - 1] != '"'):
-            run_end = i + 6
-            while run_end < n and content[run_end] == '"':
-                run_end += 1
-            if run_end - i == 6:
-                # Look for a matching 6-quote closing delimiter (distinguishing real 6-quote raw strings from empty 3-quote)
-                search = run_end
-                matched_close = -1
-                while search < n:
-                    cand = content.find('""""""', search)
-                    if cand == -1:
-                        break
-                    c_end = cand + 6
-                    while c_end < n and content[c_end] == '"':
-                        c_end += 1
-                    if c_end - cand == 6:
-                        matched_close = c_end
-                        break
-                    search = c_end
-                if matched_close != -1:
-                    between = content[run_end:matched_close]
-                    between_stripped = between.lstrip()
-                    is_expr_continuation = between_stripped.startswith(
-                        (";", ",", ")", "]", "}", "+", "?", "=", "!", ".", ":", "&", "|")
-                    )
-                    is_valid_multiline = ("\n" not in between) or (
-                        between.split("\n", 1)[0].strip() == "" and between.rsplit("\n", 1)[-1].strip() == ""
-                    )
-                    if not is_expr_continuation and is_valid_multiline:
-                        out.append(content[i:matched_close])
-                        i = matched_close
-                        continue
-                out.append('""    ')
-                i = run_end
-                continue
-        out.append(content[i])
-        i += 1
-    return "".join(out)
+    """Replace empty C# 3-quote raw strings (``\"\"\"\"\"\"``) with same-length ``\"\"    `` via canonical ast/lexers.py helper."""
+    return _ast_normalize_cs_empty_raw_strings(content)
 
 
 _SUPPORTED_SG_LANGS: frozenset[str] = frozenset(_SUFFIX_TO_SG_LANG.values())
 
 
 def _parse_sg_root(content: str, suffix_or_lang: str) -> Any | None:
-    """Parse ``content`` via ``ast_grep_py.SgRoot`` for a file suffix or grammar name, returning root ``SgNode`` or None."""
+    """Parse ``content`` via canonical ``parse_sg_root`` for a file suffix or grammar name, returning root ``SgNode`` or None."""
     if not content:
         return None
     lang = _SUFFIX_TO_SG_LANG.get(suffix_or_lang.lower(), suffix_or_lang)
     if lang not in _SUPPORTED_SG_LANGS:
         return None
-    parse_content = _normalize_cs_empty_raw_strings(content) if lang == "csharp" else content
     try:
-        return SgRoot(parse_content, lang).root()
+        return parse_sg_root(content, lang).root()
     except (RuntimeError, ValueError):
         return None
 
@@ -384,17 +343,17 @@ def _unwrap_ts_expr_node(node: Any) -> Any:
     while cur is not None:
         k = cur.kind()
         if k == "parenthesized_expression":
-            named = [c for c in cur.children() if c.is_named()]
+            named = non_comment_named_children(cur)
             if len(named) == 1:
                 cur = named[0]
                 continue
         elif k in ("as_expression", "satisfies_expression", "non_null_expression"):
-            named = [c for c in cur.children() if c.is_named()]
+            named = non_comment_named_children(cur)
             if named:
                 cur = named[0]
                 continue
         elif k == "type_assertion":
-            named = [c for c in cur.children() if c.is_named()]
+            named = non_comment_named_children(cur)
             if len(named) >= 2:
                 cur = named[-1]
                 continue
@@ -431,10 +390,10 @@ def _extract_ts_http_method(raw_meth: str) -> str:
     root = _parse_sg_root(f"({t});", "typescript")
     if root is None or root.find(kind="ERROR") is not None:
         return ""
-    stmts = [c for c in root.children() if c.is_named()]
+    stmts = non_comment_named_children(root)
     if len(stmts) != 1 or stmts[0].kind() != "expression_statement":
         return ""
-    exprs = [c for c in stmts[0].children() if c.is_named()]
+    exprs = non_comment_named_children(stmts[0])
     if len(exprs) != 1:
         return ""
     return _extract_ts_http_method_from_node(exprs[0])
@@ -564,7 +523,7 @@ def _eval_url_node(
             and args_node is not None
         ):
             param_name, tmpl = helpers[fn_node.text()]
-            arg_nodes = [c for c in args_node.children() if c.is_named()]
+            arg_nodes = non_comment_named_children(args_node)
             if not arg_nodes:
                 return ""
             first_node = arg_nodes[0]
@@ -636,10 +595,10 @@ def _eval_url_expr(
         root = _parse_sg_root(wrapped, lang)
         if root is None or root.find(kind="ERROR") is not None:
             continue
-        stmts = [c for c in root.children() if c.is_named()]
+        stmts = non_comment_named_children(root)
         if len(stmts) != 1 or stmts[0].kind() != "expression_statement":
             continue
-        exprs = [c for c in stmts[0].children() if c.is_named()]
+        exprs = non_comment_named_children(stmts[0])
         if len(exprs) == 1:
             return _eval_url_node(exprs[0], consts, helpers, base_prefix)
     return ""
@@ -732,7 +691,7 @@ def _resolve_ts_factory_chain(
     for idx, (_, meth, args_node) in enumerate(chain):
         if idx > 0 and meth != "extend":
             return False, ""
-        arg_nodes = [c for c in args_node.children() if c.is_named()]
+        arg_nodes = non_comment_named_children(args_node)
         if arg_nodes:
             first_arg = _unwrap_ts_expr_node(arg_nodes[0])
             if first_arg is not None and first_arg.kind() == "object":
@@ -771,7 +730,7 @@ def _collect_intra_file_url_env(
                 raw_assigns.append((left.text().strip(), right.text().strip()))
     elif low_suffix in (".cs", ".csx", ".java"):
         for decl in sg_root.find_all(kind="variable_declarator"):
-            named = [c for c in decl.children() if c.is_named()]
+            named = non_comment_named_children(decl)
             name_node = decl.field("name") or (named[0] if named and named[0].kind() == "identifier" else None)
             val_node = decl.field("value") or (named[-1] if len(named) >= 2 else None)
             if name_node is not None and val_node is not None and name_node.range() != val_node.range():
@@ -818,7 +777,7 @@ def _collect_intra_file_url_env(
             body = fn.field("body")
             if fn_name is None or params is None or body is None:
                 continue
-            param_nodes = [c for c in params.children() if c.is_named()]
+            param_nodes = non_comment_named_children(params)
             if len(param_nodes) != 1:
                 continue
             p0 = param_nodes[0]
@@ -831,9 +790,9 @@ def _collect_intra_file_url_env(
                 param_name = ""
             if not param_name:
                 continue
-            body_stmts = [c for c in body.children() if c.is_named()]
+            body_stmts = non_comment_named_children(body)
             if len(body_stmts) == 1 and body_stmts[0].kind() == "return_statement":
-                ret_vals = [c for c in body_stmts[0].children() if c.is_named()]
+                ret_vals = non_comment_named_children(body_stmts[0])
                 if len(ret_vals) == 1 and ret_vals[0].kind() == "string":
                     lit, _ = _unquote_str_token(ret_vals[0].text())
                     if lit:
@@ -863,7 +822,7 @@ def _collect_intra_file_url_env(
                 if base_v is not None:
                     clients[left.text().strip()] = base_v
         for as_pat in sg_root.find_all(kind="as_pattern"):
-            named = [c for c in as_pat.children() if c.is_named()]
+            named = non_comment_named_children(as_pat)
             if len(named) >= 2 and named[0].kind() == "call":
                 base_v = _extract_py_client_base(named[0])
                 if base_v is not None:
@@ -877,7 +836,7 @@ def _collect_intra_file_url_env(
                 return ""
             if params_node.kind() == "identifier":
                 return params_node.text().strip()
-            p_list = [c for c in params_node.children() if c.is_named()]
+            p_list = non_comment_named_children(params_node)
             if len(p_list) != 1:
                 return ""
             p0 = p_list[0]
@@ -896,9 +855,9 @@ def _collect_intra_file_url_env(
                 lit, _ = _unquote_str_token(body_node.text())
                 return lit
             if body_node.kind() == "statement_block":
-                stmts = [c for c in body_node.children() if c.is_named()]
+                stmts = non_comment_named_children(body_node)
                 if len(stmts) == 1 and stmts[0].kind() == "return_statement":
-                    ret_vals = [c for c in stmts[0].children() if c.is_named()]
+                    ret_vals = non_comment_named_children(stmts[0])
                     if len(ret_vals) == 1 and ret_vals[0].kind() == "template_string":
                         lit, _ = _unquote_str_token(ret_vals[0].text())
                         return lit
@@ -1005,3 +964,77 @@ def _enclosing_parent_at_line(symbols: list[CodeSymbol], line_no: int) -> str | 
         ):
             best = s
     return best.name if best is not None else None
+
+
+def _eval_spring_path_node(v_node: Any, consts: dict[str, str]) -> str:
+    """Resolve a Java/Kotlin Spring ``@*Mapping`` path AST node (literals, arrays, intra-file consts, and ``+`` concat)."""
+    cur = v_node
+    while cur is not None and cur.kind() in (
+        "parenthesized_expression",
+        "element_value_array_initializer",
+        "collection_literal",
+    ):
+        named = non_comment_named_children(cur)
+        if not named:
+            return ""
+        cur = named[0]
+    if cur is None:
+        return ""
+    k = cur.kind()
+    if k == "string_literal":
+        lit, is_t = _unquote_str_token(cur.text())
+        if lit is not None:
+            return _expand_template_text(lit, consts) if is_t else lit
+        return ""
+    if k in ("binary_expression", "additive_expression"):
+        plus_parts = _flatten_ast_plus_operands(cur)
+        if plus_parts:
+            resolved_parts = [_eval_spring_path_node(p, consts) for p in plus_parts]
+            if any(resolved_parts):
+                return "".join(resolved_parts)
+        return ""
+    if k in ("identifier", "simple_identifier", "field_access", "navigation_expression"):
+        raw = cur.text().strip()
+        if raw in consts:
+            return consts[raw]
+        leaf = raw.rsplit(".", 1)[-1].strip()
+        if leaf in consts:
+            return consts[leaf]
+    return ""
+
+
+def _compose_router_prefixes(
+    base_prefixes: dict[str, str],
+    edges: list[tuple[str, str, str]],
+) -> dict[str, str]:
+    """Compose transitive parent -> child router prefixes (FastAPI include_router, Hono basePath + route, Express use)."""
+    resolved: dict[str, str] = dict(base_prefixes)
+    if not edges:
+        return resolved
+    incoming: dict[str, list[tuple[str, str]]] = {}
+    all_nodes: set[str] = set(base_prefixes.keys())
+    for parent, child, mount_pref in edges:
+        incoming.setdefault(child, []).append((parent, mount_pref))
+        all_nodes.add(child)
+        if parent:
+            all_nodes.add(parent)
+
+    def _effective(name: str, seen: set[str]) -> str:
+        own = base_prefixes.get(name, "")
+        parents = incoming.get(name)
+        if not parents or name in seen:
+            return own
+        seen.add(name)
+        parent, mount_pref = parents[-1]
+        p_pref = _effective(parent, seen) if parent else ""
+        seen.discard(name)
+        prefix = _join_http_paths(p_pref, mount_pref) if (p_pref and mount_pref) else (p_pref or mount_pref)
+        if prefix and own:
+            return _join_http_paths(prefix, own)
+        return prefix or own
+
+    for node_name in all_nodes:
+        eff = _effective(node_name, set())
+        if eff or node_name in resolved:
+            resolved[node_name] = eff
+    return resolved

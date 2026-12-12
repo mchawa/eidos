@@ -65,7 +65,7 @@ def test_inv_treesitter_http_and_contract_extractors(tmp_path: Path) -> None:
     http_main_src = (REPO_ROOT / "src/eidos/core/index/http/ast_http.py").read_text(encoding="utf-8")
     scp_src = (REPO_ROOT / "src/eidos/core/spec/contracts/source_parity.py").read_text(encoding="utf-8")
 
-    assert "from ast_grep_py import SgRoot" in http_expr_src
+    assert "from ast_grep_py import SgRoot" in http_expr_src or "parse_sg_root" in http_expr_src
     assert "_parse_sg_root" in http_fw_src
     assert "_parse_sg_root" in http_main_src
     assert "from ast_grep_py import SgRoot" in scp_src
