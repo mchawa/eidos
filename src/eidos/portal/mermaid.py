@@ -949,28 +949,41 @@ def _decode_mermaid_entities(text: str) -> str:
     return cur
 
 
+_MERMAID_EDGE_OP_RE = re.compile(r"^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)")
+
+
 def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     """Return True when a Mermaid statement is a `click` directive using JS callbacks or unsafe URI schemes."""
     s = stmt.strip()
-    if not re.match(r"^click\b", s, flags=re.IGNORECASE):
+    m_click = re.match(r"^click\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)\s+([\s\S]+)$", s, flags=re.IGNORECASE)
+    if not m_click:
         return False
-    decoded = _decode_mermaid_entities(s)
-    compact = re.sub(r"[\x00-\x20]+", "", decoded)
+    node_id = m_click.group(1)
+    rest = m_click.group(2).strip()
+    # Exclude valid diagram edges where a node/participant/entity happens to be named `click`
+    if "--" in node_id or _MERMAID_EDGE_OP_RE.match(rest):
+        return False
+    # 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
+    unquoted_rest = re.sub(r'"[^"]*"|\'[^\']*\'', " ", rest)
+    if re.search(r"\bcall\b", unquoted_rest, flags=re.IGNORECASE):
+        return True
+    # 2. Strip control-char / entity-obfuscated dangerous URL schemes
+    decoded = _decode_mermaid_entities(rest)
+    compact = re.sub(r"[\x00-\x20\x7f]+", "", decoded)
     if re.search(r"(?:javascript|data|vbscript)\s*:", decoded, flags=re.IGNORECASE) or re.search(
         r"(?:javascript|data|vbscript):", compact, flags=re.IGNORECASE
     ):
         return True
-    if re.match(r"^click\s+\S+\s+call\b", s, flags=re.IGNORECASE):
-        return True
+    # 3. Allow safe http/https/relative href directives; strip callback-without-`call` directives
     m = re.match(
-        r'^click\s+\S+\s+(?:href\s+)?(["\'])(.*?)\1(?:\s+(["\'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$',
-        s,
+        r'^(?:href\s+)?(["\'])(.*?)\1(?:\s+(["\'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$',
+        rest,
         flags=re.IGNORECASE,
     )
     if not m:
         return True
     raw_url = _decode_mermaid_entities(m.group(2))
-    normalized_url = re.sub(r"[\x00-\x20]+", "", raw_url)
+    normalized_url = re.sub(r"[\x00-\x20\x7f]+", "", raw_url)
     scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", normalized_url)
     return bool(scheme_match and scheme_match.group(1).lower() not in ("http", "https"))
 
