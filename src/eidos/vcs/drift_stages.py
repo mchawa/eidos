@@ -295,13 +295,14 @@ def _collect_active_delta_targets(
                     norm_low = norm_p.lower()
                     declared_delta_paths.add(norm_low)
                     pref_low = ctx.eidos_rel_prefix.lower().strip("/")
-                    eidos_rel_low = (
-                        norm_low[len(pref_low) + 1 :] if pref_low and norm_low.startswith(f"{pref_low}/") else norm_low
+                    eidos_rel = (
+                        norm_p[len(pref_low) + 1 :] if pref_low and norm_low.startswith(f"{pref_low}/") else norm_p
                     )
+                    eidos_rel_low = eidos_rel.lower()
                     declared_delta_paths.add(eidos_rel_low)
                     found_target_doc = False
                     if ctx.effective_uncommitted:
-                        for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel_low):
+                        for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
                             if cand_p.is_file() and cand_p.suffix.lower() == ".adoc":
                                 t_doc, _, _ = get_cached_spec_document(cand_p)
                                 if t_doc is not None and t_doc.doc_id:
@@ -309,7 +310,7 @@ def _collect_active_delta_targets(
                                     found_target_doc = True
                                 break
                     else:
-                        rel_cands = [norm_p] if norm_p == eidos_rel_low else [norm_p, eidos_rel_low]
+                        rel_cands = [norm_p] if norm_p == eidos_rel else [norm_p, eidos_rel]
                         for rel_cand in rel_cands:
                             _, new_tc = ctx.fetch_versions(rel_cand)
                             if new_tc is not None:
@@ -319,7 +320,7 @@ def _collect_active_delta_targets(
                                     found_target_doc = True
                                     break
                         if not found_target_doc:
-                            for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel_low):
+                            for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
                                 if cand_p.is_file() and cand_p.suffix.lower() == ".adoc":
                                     t_doc, _, _ = get_cached_spec_document(cand_p)
                                     if t_doc is not None and t_doc.doc_id:

@@ -927,20 +927,15 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
     return "\n".join(lines)
 
 
-_UNSAFE_MERMAID_CLICK_STMT_RE = re.compile(
-    r"^\s*click\b.*(?:\bcall\b|(?:javascript|data|vbscript)\s*:)",
-    flags=re.IGNORECASE,
-)
-
-
 def _decode_mermaid_entities(text: str) -> str:
     """Iteratively decode HTML entities and Mermaid's native `#<dec>;` / `#x<hex>;` / `#<name>;` entities."""
     cur = text
     for _ in range(5):
+        unescaped = html.unescape(cur)
         expanded = re.sub(
             r"(?<!&)#([0-9]+|[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);",
             lambda m: f"&#{m.group(1)};" if re.fullmatch(r"[0-9]+|[xX][0-9a-fA-F]+", m.group(1)) else f"&{m.group(1)};",
-            cur,
+            unescaped,
         )
         nxt = html.unescape(expanded)
         if nxt == cur:
@@ -950,18 +945,21 @@ def _decode_mermaid_entities(text: str) -> str:
 
 
 _MERMAID_EDGE_OP_RE = re.compile(r"^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)")
+_MERMAID_EDGE_TOKEN_RE = re.compile(
+    r"^(?:<?(?:--+|=+|-\.+-?|~+)[>ox]?|[ox<*]--+[>ox]?|\.\.[>|]|<\|--|--\|>|->>?|-->>?|-x|-\)|[|}o][|}o]--[o{|][o{|]|<--?>?|:)$"
+)
 
 
 def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     """Return True when a Mermaid statement is a `click` directive using JS callbacks or unsafe URI schemes."""
     s = stmt.strip()
-    m_click = re.match(r"^click\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)\s+([\s\S]+)$", s, flags=re.IGNORECASE)
+    m_click = re.match(r"^click\s+(\S+)\s+([\s\S]+)$", s, flags=re.IGNORECASE)
     if not m_click:
         return False
     node_id = m_click.group(1)
     rest = m_click.group(2).strip()
     # Exclude valid diagram edges where a node/participant/entity happens to be named `click`
-    if "--" in node_id or _MERMAID_EDGE_OP_RE.match(rest):
+    if _MERMAID_EDGE_TOKEN_RE.match(node_id) or _MERMAID_EDGE_OP_RE.match(rest):
         return False
     # 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
     unquoted_rest = re.sub(r'"[^"]*"|\'[^\']*\'', " ", rest)
@@ -969,7 +967,7 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
         return True
     # 2. Strip control-char / entity-obfuscated dangerous URL schemes
     decoded = _decode_mermaid_entities(rest)
-    compact = re.sub(r"[\x00-\x20\x7f]+", "", decoded)
+    compact = re.sub(r"[\x00-\x20\x7f\ufffd]+", "", decoded)
     if re.search(r"(?:javascript|data|vbscript)\s*:", decoded, flags=re.IGNORECASE) or re.search(
         r"(?:javascript|data|vbscript):", compact, flags=re.IGNORECASE
     ):
@@ -983,7 +981,7 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     if not m:
         return True
     raw_url = _decode_mermaid_entities(m.group(2))
-    normalized_url = re.sub(r"[\x00-\x20\x7f]+", "", raw_url)
+    normalized_url = re.sub(r"[\x00-\x20\x7f\ufffd]+", "", raw_url)
     scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", normalized_url)
     return bool(scheme_match and scheme_match.group(1).lower() not in ("http", "https"))
 

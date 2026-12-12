@@ -358,3 +358,84 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
     sql_syms = {name for name, _ in parse_sql_ddl_declarations(tsql)}
     assert "dbo.usp_SyncOrders" in sql_syms or "usp_SyncOrders" in sql_syms
     assert "dbo.v_ActiveOrders" in sql_syms or "v_ActiveOrders" in sql_syms
+
+
+def test_track2_symlink_containment_and_glob_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Track 2 fixes: scaffolder nested-.git escape & relative mount anchor, bounce-symlink preservation, glob contained-symlinks, absolute glob '..', and monorepo dot-prefix/abs brace globs."""
+    from eidos.cli._shared import normalize_cli_repo_paths
+    from eidos.core.index.context.globs import _expand_single_context_file_pattern
+    from eidos.core.lifecycle.scaffolder import create_spec
+    from eidos.core.workspace.project_paths import normalize_repo_rel_path
+
+    # 1. Scaffolder blocks symlink escape into nested external .git repo, while allowing relative mount-symlink paths
+    repo = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    (repo / ".git").mkdir(parents=True)
+    (outside / "victim_repo" / ".git").mkdir(parents=True)
+    (outside / "victim_repo" / "eidos" / "architecture" / "components").mkdir(parents=True)
+    (repo / "sym_out").symlink_to(outside)
+    with pytest.raises(ValueError, match=r"symlink|escapes"):
+        create_spec(repo / "sym_out" / "victim_repo" / "eidos", "component", "CMP-X", "X")
+
+    real_mount = tmp_path / "real_mount"
+    mount_repo = real_mount / "mrepo"
+    (mount_repo / ".git").mkdir(parents=True)
+    (mount_repo / "a" / "b").mkdir(parents=True)
+    (mount_repo / "a" / "other" / "eidos" / "architecture" / "components").mkdir(parents=True)
+    mnt_link = tmp_path / "mnt_link"
+    mnt_link.symlink_to(real_mount)
+    monkeypatch.chdir(mnt_link / "mrepo" / "a" / "b")
+    created_rel = create_spec(Path("../other/eidos"), "component", "CMP-REL", "Rel")
+    assert created_rel.is_file()
+
+    # 2. normalize_cli_repo_paths never dereferences escaping bounce-symlinks (both CWD==root and subproject)
+    (repo / "real").mkdir()
+    (repo / "real" / "secret.py").write_text("x = 1\n", encoding="utf-8")
+    (outside / "bounce.py").symlink_to(repo / "real" / "secret.py")
+    (repo / "escape_dir").symlink_to(outside)
+    monkeypatch.chdir(repo)
+    assert normalize_cli_repo_paths(["escape_dir/bounce.py"], repo) == ["escape_dir/bounce.py"]
+    nested_dir = repo / "nested"
+    nested_dir.mkdir()
+    monkeypatch.chdir(nested_dir)
+    assert normalize_cli_repo_paths(["../escape_dir/bounce.py"], repo) == ["../escape_dir/bounce.py"]
+    monkeypatch.chdir(repo)
+
+    # 3. context/globs preserves contained intra-repo symlinks and rejects escaping bounce-symlinks
+    (repo / "real_pkg").mkdir()
+    (repo / "real_pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "alias_pkg").mkdir()
+    (repo / "alias_pkg" / "link.py").symlink_to(repo / "real_pkg" / "mod.py")
+    r_res = repo.resolve()
+    assert _expand_single_context_file_pattern(r_res, None, "alias_pkg/*.py", existing_only=True) == [
+        "alias_pkg/link.py"
+    ]
+    assert _expand_single_context_file_pattern(r_res, None, "alias_pkg/link.py", existing_only=True) == [
+        "alias_pkg/link.py"
+    ]
+    assert _expand_single_context_file_pattern(r_res, None, "escape_dir/*.py", existing_only=True) == []
+    assert _expand_single_context_file_pattern(r_res, None, "escape_dir/bounce.py", existing_only=True) == []
+
+    # 4. Absolute glob '..' refusal (and valid non-glob '..' normalization) in normalize_repo_rel_path
+    assert normalize_repo_rel_path(f"{r_res}/src/*/../README.md", repo_root=r_res)[1] is True
+    assert normalize_repo_rel_path(f"{r_res}/{{src/eidos,tests}}/..", repo_root=r_res)[1] is True
+    assert normalize_repo_rel_path(f"{r_res}/src/[0-9]/../README.md", repo_root=r_res)[1] is True
+    assert normalize_repo_rel_path(f"{r_res}/src/sub/../README.md", repo_root=r_res) == ("src/README.md", False)
+
+    # 5. Monorepo brace-glob prefix stripping for dot-prefixed subprojects, ./ prefixes, and absolute brace globs
+    dot_sub = repo / ".services" / "billing"
+    (dot_sub / "src").mkdir(parents=True)
+    (dot_sub / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (dot_sub / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    assert normalize_cli_repo_paths(["{.services/billing/src/a.py,./.services/billing/src/b.py}"], dot_sub) == [
+        "src/a.py",
+        "src/b.py",
+    ]
+    abs_sub = repo / "services" / "billing"
+    (abs_sub / "src").mkdir(parents=True)
+    (abs_sub / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (abs_sub / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    assert normalize_cli_repo_paths(
+        [f"{r_res.as_posix()}/{{services/billing/src/a.py,services/billing/src/b.py}}"],
+        abs_sub,
+    ) == ["src/a.py", "src/b.py"]

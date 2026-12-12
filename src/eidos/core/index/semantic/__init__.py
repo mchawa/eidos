@@ -1,7 +1,7 @@
 """Opt-in local Harrier-OSS-v1-0.6B ONNX semantic embedding engine and Hybrid RRF fusion (CMP-SEMANTIC-EMBEDDING-ENGINE).
 
 Graduated from EXP-2026-009 via DLT-2026-115-HYBRID-SEMANTIC-8B5F (DEC-INDEX-HYBRID-SEMANTIC-RRF) and
-simplified under DLT-2026-226 (DEC-INDEX-FOREGROUND-AND-INLINE-SEMANTIC-SYNC):
+simplified under DLT-2026-230 (DEC-INDEX-FOREGROUND-AND-INLINE-SEMANTIC-SYNC):
 - Uses onnxruntime + tokenizers + numpy when installed via ``eidos-ai[semantic]`` with 0.0ms overhead when absent.
 - Enforces right-padding (``direction="right"``, ``pad_id=151643``, ``<|endoftext|>``) for in-graph ``sentence_embedding`` pooling.
 - Formats queries with the canonical pre-trained ``sts_query`` instruction prefix (``Instruct: Retrieve semantically similar text\\nQuery: ``).
@@ -396,6 +396,7 @@ def query_semantic_embeddings(
     include_types: Sequence[str] | set[str] | None = None,
     exclude_types: Sequence[str] | set[str] = (),
     tau_min: float = HYBRID_RRF_TAU_MIN,
+    model_id: str | None = HARRIER_MODEL_ID,
 ) -> list[dict[str, Any]]:
     """Scan ``spec_embeddings`` in SQLite via NumPy BLAS (or stdlib fallback) and return top cosine matches."""
     q_blob = query_embedding if isinstance(query_embedding, (bytes, bytearray)) else pack_embedding_f32(query_embedding)
@@ -404,6 +405,9 @@ def query_semantic_embeddings(
 
     type_clauses: list[str] = ["e.type NOT IN ('delta/mutation', 'product/exploration')"]
     type_params: list[str] = []
+    if model_id is not None:
+        type_clauses.append("s.model_id = ?")
+        type_params.append(model_id)
     if include_types is not None:
         inc = list(include_types)
         if not inc:

@@ -68,7 +68,7 @@ def test_inv_treesitter_http_and_contract_extractors(tmp_path: Path) -> None:
     assert "from ast_grep_py import SgRoot" in http_expr_src or "parse_sg_root" in http_expr_src
     assert "_parse_sg_root" in http_fw_src
     assert "_parse_sg_root" in http_main_src
-    assert "from ast_grep_py import SgRoot" in scp_src
+    assert "from ast_grep_py import SgRoot" in scp_src or "parse_sg_root" in scp_src
     for src_text in (http_expr_src, http_fw_src, http_main_src):
         assert len(src_text.splitlines()) < 1200
 

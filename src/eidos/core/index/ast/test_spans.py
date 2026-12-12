@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 from typing import Any
@@ -1025,6 +1026,7 @@ def extract_test_file_cache_payload(
                         "class",
                     )
                     blank_line_idxs: set[int] = set()
+                    standalone_comment_by_end: dict[int, int] | None = None
                     for sk in skip_kinds:
                         try:
                             sk_nodes = ts_root.find_all(kind=sk)
@@ -1053,26 +1055,34 @@ def extract_test_file_cache_payload(
                                 for d in dec_list
                             ):
                                 s_idx = max(0, min(dec_start - 1, nd.range().start.line))
-                                p_idx = s_idx - 1
-                                in_blk = False
-                                while p_idx >= 0:
-                                    st = ts_lines[p_idx].strip()
-                                    if in_blk:
-                                        s_idx = p_idx
-                                        if "/*" in st:
-                                            in_blk = False
-                                        p_idx -= 1
-                                        continue
-                                    if st.endswith("*/") and ("/*" not in st or st.rfind("/*") > st.rfind("*/")):
-                                        s_idx = p_idx
-                                        in_blk = True
-                                        p_idx -= 1
-                                        continue
-                                    if st.startswith(("#", "//", "/*", "*", "*/")) and not st.startswith("#["):
-                                        s_idx = p_idx
-                                        p_idx -= 1
-                                    else:
-                                        break
+                                if standalone_comment_by_end is None:
+                                    standalone_comment_by_end = {}
+                                    for c_kind in (
+                                        "comment",
+                                        "line_comment",
+                                        "block_comment",
+                                        "multiline_comment",
+                                        "documentation_comment",
+                                    ):
+                                        with contextlib.suppress(RuntimeError, ValueError):
+                                            for c_nd in ts_root.find_all(kind=c_kind):
+                                                c_rng = c_nd.range()
+                                                c_sl, c_el = c_rng.start.line, c_rng.end.line
+                                                eff_el = c_el - 1 if (c_rng.end.column == 0 and c_el > c_sl) else c_el
+                                                if (
+                                                    0 <= c_sl <= eff_el < len(ts_lines)
+                                                    and ts_lines[c_sl][: c_rng.start.column].strip() == ""
+                                                    and (
+                                                        c_rng.end.column == 0
+                                                        or ts_lines[eff_el][c_rng.end.column :].strip() == ""
+                                                    )
+                                                ):
+                                                    prev_best = standalone_comment_by_end.get(eff_el)
+                                                    standalone_comment_by_end[eff_el] = (
+                                                        c_sl if prev_best is None else min(prev_best, c_sl)
+                                                    )
+                                while s_idx > 0 and (s_idx - 1) in standalone_comment_by_end:
+                                    s_idx = standalone_comment_by_end[s_idx - 1]
                                 e_idx = min(len(ts_lines) - 1, nd.range().end.line)
                                 blank_line_idxs.update(range(s_idx, e_idx + 1))
                     if blank_line_idxs:

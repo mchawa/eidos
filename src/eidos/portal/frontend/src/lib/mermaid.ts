@@ -88,33 +88,54 @@ function splitMermaidStatements(line: string): string[] {
   return parts;
 }
 
-function decodeMermaidEntitiesAndStripControls(raw: string): string {
-  const decoded = raw
-    .replace(/&#x([0-9a-fA-F]+);?/gi, (_, hex: string) => {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
-    })
-    .replace(/&?#([0-9]+);?/g, (_, dec: string) => {
-      const cp = Number.parseInt(dec, 10);
-      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
-    })
-    .replace(/&colon;?/gi, ":")
-    .replace(/&(?:tab|newline);?/gi, "");
-  return decoded.replace(/[\u0000-\u0020\u007F]+/g, "");
+const MERMAID_EDGE_OP_RE = /^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)/;
+const MERMAID_EDGE_TOKEN_RE =
+  /^(?:<?(?:--+|=+|-\.+-?|~+)[>ox]?|[ox<*]--+[>ox]?|\.\.[>|]|<\|--|--\|>|->>?|-->>?|-x|-\)|[|}o][|}o]--[o{|][o{|]|<--?>?|:)$/;
+
+function decodeMermaidEntities(raw: string): string {
+  let cur = raw;
+  for (let pass = 0; pass < 5; pass++) {
+    const afterHtml = cur
+      .replace(/&#x([0-9a-fA-F]+);?/gi, (_, hex: string) => {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&#([0-9]+);?/g, (_, dec: string) => {
+        const cp = Number.parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&colon;?/gi, ":")
+      .replace(/&num;?/gi, "#")
+      .replace(/&amp;?/gi, "&")
+      .replace(/&(?:tab|newline);?/gi, "");
+    const next = afterHtml
+      .replace(/(?<!&)#x([0-9a-fA-F]+);/gi, (_, hex: string) => {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/(?<!&)#([0-9]+);/g, (_, dec: string) => {
+        const cp = Number.parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/(?<!&)#colon;/gi, ":")
+      .replace(/(?<!&)#num;/gi, "#")
+      .replace(/(?<!&)#amp;/gi, "&")
+      .replace(/(?<!&)#(?:tab|newline);/gi, "");
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
 }
 
-function isUnsafeMermaidClickStatement(stmt: string): boolean {
-  const match = stmt.match(/^\s*click\s+([A-Za-z0-9_][A-Za-z0-9_.-]*)\s+([\s\S]+)$/i);
+export function isUnsafeMermaidClickStatement(stmt: string): boolean {
+  const match = stmt.trim().match(/^click\s+(\S+)\s+([\s\S]+)$/i);
   if (!match) {
     return false;
   }
   const nodeId = match[1];
   const rest = match[2].trim();
   // Exclude valid diagram edges where a node/participant/entity happens to be named `click`
-  if (
-    nodeId.includes("--") ||
-    /^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)/.test(rest)
-  ) {
+  if (MERMAID_EDGE_TOKEN_RE.test(nodeId) || MERMAID_EDGE_OP_RE.test(rest)) {
     return false;
   }
   // 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
@@ -123,15 +144,22 @@ function isUnsafeMermaidClickStatement(stmt: string): boolean {
     return true;
   }
   // 2. Strip control-char / entity-obfuscated dangerous URL schemes
-  const normalizedRest = decodeMermaidEntitiesAndStripControls(rest);
-  if (/(?:javascript|data|vbscript):/i.test(normalizedRest)) {
+  const decodedRest = decodeMermaidEntities(rest);
+  const compactRest = decodedRest.replace(/[\u0000-\u0020\u007F]+/g, "");
+  if (/(?:javascript|data|vbscript)\s*:/i.test(decodedRest) || /(?:javascript|data|vbscript):/i.test(compactRest)) {
     return true;
   }
-  // 3. Strip callback-without-`call` directives (`click A callbackName ["tooltip"]`)
-  if (!/^(?:href\b|["'])/i.test(rest)) {
+  // 3. Allow only safe http/https/relative href directives; strip callbacks and non-HTTP(S) schemes
+  const hrefMatch = rest.match(
+    /^(?:href\s+)?(["'])(.*?)\1(?:\s+(["'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$/i
+  );
+  if (!hrefMatch) {
     return true;
   }
-  return false;
+  const rawUrl = decodeMermaidEntities(hrefMatch[2]);
+  const normalizedUrl = rawUrl.replace(/[\u0000-\u0020\u007F]+/g, "");
+  const schemeMatch = normalizedUrl.match(/^([A-Za-z][A-Za-z0-9+.-]*):/);
+  return Boolean(schemeMatch && !/^(?:http|https)$/i.test(schemeMatch[1]));
 }
 
 export function sanitizeMermaidCode(rawCode: string): string {

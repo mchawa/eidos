@@ -154,7 +154,7 @@ def _query_embeddable_freshness_counts(
 def is_semantic_index_complete(
     conn: sqlite3.Connection | None,
     *,
-    model_id: str | None = None,
+    model_id: str | None = HARRIER_MODEL_ID,
 ) -> bool:
     """Return True iff ``spec_embeddings`` meets data-derived coverage thresholds without any mutable flag."""
     if conn is None:
@@ -246,7 +246,7 @@ def get_semantic_index_status(
         state = "not_provisioned"
     elif sync_in_progress:
         state = "syncing"
-    elif embedded_count <= 0:
+    elif embedded_count <= 0 or total_sliceable <= 0:
         state = "not_synced"
     elif not is_complete:
         state = "incomplete"
@@ -642,16 +642,16 @@ def _refresh_stale_embeddings_for_query(
         has_any = conn.execute("SELECT 1 FROM spec_embeddings LIMIT 1;").fetchone() is not None
         if not has_any:
             return 0
+        total_emb, _covered, fresh_cnt = _query_embeddable_freshness_counts(conn, model_id=HARRIER_MODEL_ID)
+        stale_count = max(0, total_emb - fresh_cnt)
+        if stale_count <= 0:
+            return 0
         resolved_eidos = Path(eidos_dir).resolve()
         if max_stale is None:
             _, _, effective_max = _resolve_semantic_config_settings(resolved_eidos)
         else:
             effective_max = max(0, int(max_stale))
-        if effective_max <= 0:
-            return 0
-        total_emb, _covered, fresh_cnt = _query_embeddable_freshness_counts(conn, model_id=HARRIER_MODEL_ID)
-        stale_count = max(0, total_emb - fresh_cnt)
-        if not (1 <= stale_count <= effective_max):
+        if effective_max <= 0 or stale_count > effective_max:
             return 0
         if (_is_locked_fn or _is_semantic_sync_locked_by_other)(resolved_eidos):
             return 0

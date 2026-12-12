@@ -257,11 +257,13 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
     unit_b[1] = 1.0
     blob_a = pack_embedding_f32(unit_a)
     blob_b = pack_embedding_f32(unit_b)
+    from eidos.core.index.semantic import HARRIER_MODEL_ID
+
     for row in conn.execute("SELECT id, type FROM entities WHERE id IN (SELECT entity_id FROM specs_fts);").fetchall():
         blob = blob_a if row["id"] in (mem1_id, res_dup["id"], "POL-CORE-ZERO-AI") else blob_b
         conn.execute(
-            "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, 'sha', 'mock', ?);",
-            (row["id"], blob),
+            "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, 'sha', ?, ?);",
+            (row["id"], HARRIER_MODEL_ID, blob),
         )
     conn.commit()
 

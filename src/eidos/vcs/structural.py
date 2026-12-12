@@ -19,7 +19,7 @@ import orjson
 
 from eidos.core.index.graph.storage import json_dumps
 from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
-from eidos.core.workspace.project import has_brace_glob, match_path_pattern
+from eidos.core.workspace.project import has_brace_glob, match_path_pattern, normalize_rel_path
 from eidos.vcs.diff import _get_file_versions
 
 _logger = logging.getLogger(__name__)
@@ -890,7 +890,7 @@ def _collect_1hop_spec_targets(
                 spec_f = ndata["specification_file"]
                 for sf in spec_f if isinstance(spec_f, list) else [spec_f]:
                     if isinstance(sf, str) and sf.strip():
-                        allowed_paths.add(sf.strip().replace("\\", "/").lower())
+                        allowed_paths.add(normalize_rel_path(sf).lower())
 
     allowed_paths = {p for p in allowed_paths if not _is_system_level_spec(p, system_spec_paths)}
     return allowed_paths, allowed_ids

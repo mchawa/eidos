@@ -19,6 +19,7 @@ export interface MermaidDiagramProps {
   wheelZoom?: "always" | "modifier";
   emptyBehavior?: "fallback" | "error";
   hideErrorFallback?: boolean;
+  resetFullscreenSignal?: number;
   onRenderError?: (message: string | null) => void;
 }
 
@@ -43,6 +44,7 @@ export function MermaidDiagram({
   wheelZoom = "always",
   emptyBehavior = "fallback",
   hideErrorFallback = false,
+  resetFullscreenSignal,
   onRenderError,
 }: MermaidDiagramProps) {
   const {
@@ -79,6 +81,10 @@ export function MermaidDiagram({
   const isDark = useDarkMode(darkMode);
   const onRenderErrorRef = React.useRef(onRenderError);
   onRenderErrorRef.current = onRenderError;
+
+  React.useEffect(() => {
+    setIsFullscreen(false);
+  }, [id, resetFullscreenSignal]);
 
   React.useEffect(() => {
     return () => {

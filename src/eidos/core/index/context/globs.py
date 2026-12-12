@@ -13,6 +13,7 @@ from eidos.core.workspace.project import (
     _safe_is_file,
     _safe_rel_parts,
     _safe_resolve_or_none,
+    normalize_repo_rel_path,
 )
 from eidos.core.workspace.project import (
     _glob_with_py312_recursive_star as _glob_with_py312_recursive_star,
@@ -203,21 +204,38 @@ def _expand_single_context_file_pattern(
     existing_matches: list[str] = []
     has_wildcard = _has_wildcard_glob(pat)
     has_char_class = any(_is_char_class_bracket_segment(seg) for seg in norm_segs)
+
+    def _contained_glob_rel(cand: Path) -> str | None:
+        norm_c, escaped_c = normalize_repo_rel_path(
+            cand,
+            repo_root=resolved_root,
+            reject_escaping_symlinks=True,
+            preserve_contained_symlinks=True,
+        )
+        if escaped_c or not norm_c:
+            return None
+        lex_parts = norm_c.split("/")
+        if any(part in _GLOB_EXCLUDED_DIRS for part in lex_parts):
+            return None
+        res_parts = _safe_rel_parts(cand, resolved_root)
+        if res_parts is None or any(part in _GLOB_EXCLUDED_DIRS for part in res_parts):
+            return None
+        return norm_c
+
     if not has_wildcard:
         literal_cand = resolved_root / pat
         if _safe_is_file(literal_cand):
-            rel_parts = _safe_rel_parts(literal_cand, resolved_root)
-            if rel_parts is not None and not any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
-                existing_matches.append("/".join(rel_parts))
+            rel_match = _contained_glob_rel(literal_cand)
+            if rel_match is not None:
+                existing_matches.append(rel_match)
     if not existing_matches and (has_wildcard or has_char_class):
         glob_candidates, _ = _glob_with_literal_brackets(resolved_root, pat)
         for candidate in glob_candidates:
             if not _safe_is_file(candidate):
                 continue
-            rel_parts = _safe_rel_parts(candidate, resolved_root)
-            if rel_parts is None or any(part in _GLOB_EXCLUDED_DIRS for part in rel_parts):
-                continue
-            existing_matches.append("/".join(rel_parts))
+            rel_match = _contained_glob_rel(candidate)
+            if rel_match is not None:
+                existing_matches.append(rel_match)
 
     if existing_matches or existing_only:
         return sorted(dict.fromkeys(existing_matches))

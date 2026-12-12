@@ -7,15 +7,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ast_grep_py import SgRoot
-
+from eidos.core.index.ast.preprocess import parse_sg_root
 from eidos.core.spec.contracts.cli import (
     verify_cli_contract_commands,
     verify_cli_contract_commands_multi,
 )
 from eidos.core.spec.contracts.schema import (
     CONTRAST_CUE_RE,
-    _match_triple_or_raw_quote_end,
     check_forward_and_reverse_symbols,
     collect_protocol_source_files,
     format_spec_target_label,
@@ -46,35 +44,11 @@ def _camel_to_kebab(name: str) -> str:
     return re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1-\2", s1).lower()
 
 
-def _normalize_cs_empty_raw_strings(raw_text: str) -> str:
-    """Replace empty C# 3-quote raw strings with same-length ``""    `` to avoid tree-sitter-c-sharp's 6-quote bug."""
-    if '""""""' not in raw_text:
-        return raw_text
-    out: list[str] = []
-    i = 0
-    n = len(raw_text)
-    while i < n:
-        if raw_text[i] == '"' and raw_text.startswith('""""""', i) and (i == 0 or raw_text[i - 1] != '"'):
-            end = _match_triple_or_raw_quote_end(raw_text, i, is_raw_triple=True, allow_multi_quote_raw=True)
-            if end == i + 6:
-                out.append('""    ')
-                i = end
-                continue
-            if end > i + 6:
-                out.append(raw_text[i:end])
-                i = end
-                continue
-        out.append(raw_text[i])
-        i += 1
-    return "".join(out)
-
-
 def _sg_parse_cli_root(raw_text: str, lang: str) -> Any | None:
     if not raw_text or lang not in _SUPPORTED_CLI_SG_LANGS:
         return None
-    parse_text = _normalize_cs_empty_raw_strings(raw_text) if lang == "csharp" else raw_text
     try:
-        return SgRoot(parse_text, lang).root()
+        return parse_sg_root(raw_text, lang).root()
     except (RuntimeError, ValueError):
         return None
 
@@ -251,6 +225,20 @@ def _in_rust_cfg_test_scope(node: Any) -> bool:
     """Return True if ``node`` or any enclosing Rust item/module carries ``#[cfg(test)]`` or ``#![cfg(test)]``."""
     from eidos.core.index.ast.preprocess import _has_rust_cfg_test_attr, _is_rust_cfg_test_attr_text
 
+    if node.kind() == "attribute_item":
+        nxt = node.next()
+        while nxt is not None:
+            nk = nxt.kind()
+            if nk in ("line_comment", "block_comment"):
+                nxt = nxt.next()
+                continue
+            if nk == "attribute_item":
+                if _is_rust_cfg_test_attr_text(nxt.text()):
+                    return True
+                nxt = nxt.next()
+                continue
+            break
+
     cur = node
     while cur is not None:
         if _has_rust_cfg_test_attr(cur):
@@ -337,7 +325,7 @@ def _extract_rust_clap_cli_ast(raw_text: str) -> tuple[list[str], list[str]]:
         if body is None:
             continue
         for ch in body.children():
-            if ch.kind() != "enum_variant":
+            if ch.kind() != "enum_variant" or _in_rust_cfg_test_scope(ch):
                 continue
             v_name = ch.field("name") or next((c for c in ch.children() if c.kind() == "identifier"), None)
             if v_name is not None and v_name.text().strip():

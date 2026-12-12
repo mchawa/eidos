@@ -1361,11 +1361,13 @@ def test_m18_l3_eval_small_window_and_semantic_misaligned_blob(tmp_path: Path) -
         # L3: Misaligned byte buffers return [] cleanly; aligned <f4 buffer returns exact cosine match
         econn = idx_eval._get_connection()
         valid_blob = pack_embedding_f32([1.0, 0.0, 0.0, 0.0])
+        from eidos.core.index.semantic import HARRIER_MODEL_ID
+
         with _immediate_write_transaction(econn):
             econn.execute(
                 "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) "
-                "VALUES ('CNT-BILLING', 'sha', 'test-model', ?);",
-                (valid_blob,),
+                "VALUES ('CNT-BILLING', 'sha', ?, ?);",
+                (HARRIER_MODEL_ID, valid_blob),
             )
         assert query_semantic_embeddings(econn, b"") == []
         assert query_semantic_embeddings(econn, b"\x01\x02\x03") == []

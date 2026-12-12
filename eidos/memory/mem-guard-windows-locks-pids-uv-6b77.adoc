@@ -26,4 +26,4 @@ Never place stdlib-only unit assertions inside pytest.importorskip()-gated tests
 
 == Why
 
-Caught by windows-latest and Python 3.15 CI runs on a4a0ee5 (Python 3.15 diff-line coverage drop, Windows WinError 33 on offset-0 locks, and stale post-crash PID recycling sticking semantic_sync.lock status); reconciled under DLT-2026-226 after detached background semantic workers were removed and blocking Windows advisory locks switched to LK_NBLCK retry.
+Caught by windows-latest and Python 3.15 CI runs on a4a0ee5 (Python 3.15 diff-line coverage drop, Windows WinError 33 on offset-0 locks, and stale post-crash PID recycling sticking semantic_sync.lock status); reconciled under DLT-2026-230 after detached background semantic workers were removed and blocking Windows advisory locks switched to LK_NBLCK retry.

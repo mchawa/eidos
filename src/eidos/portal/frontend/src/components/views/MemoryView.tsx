@@ -142,6 +142,13 @@ export function MemoryView({
     );
   }, [rawMemories, selectedMemId]);
 
+  React.useEffect(() => {
+    if (selectedMemId && !selectedMem) {
+      setSelectedMemId(null);
+      onClearSelected?.();
+    }
+  }, [selectedMemId, selectedMem, onClearSelected]);
+
   const openMemory = React.useCallback(
     (memId: string) => {
       setSelectedMemId(memId);

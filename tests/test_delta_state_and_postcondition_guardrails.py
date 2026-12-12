@@ -152,3 +152,93 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     assert ok_reopen is True
     ok_promote, msg_promote, _, _ = set_delta_status(ed, "DLT-2026-001-REJ-AAAA", "applied")
     assert ok_promote is True, msg_promote
+
+
+def test_track2_delta_target_and_postcondition_edge_cases() -> None:
+    """Verify resolve_delta_target_path ('.', '', '../', 'eidos/', unprefixed '..') and dotted [] / empty-string prose postconditions."""
+    from eidos.core.lifecycle.delta_verifier import _evaluate_declarative_postcondition, resolve_delta_target_path
+
+    # 1. resolve_delta_target_path edge cases
+    assert (
+        resolve_delta_target_path("../architecture/components/foo.adoc", "deltas/dlt-1.adoc", eidos_rel_prefix=".")
+        == "architecture/components/foo.adoc"
+    )
+    assert (
+        resolve_delta_target_path("architecture/components/foo.adoc", "deltas/dlt-1.adoc", eidos_rel_prefix=".")
+        == "architecture/components/foo.adoc"
+    )
+    assert (
+        resolve_delta_target_path("../architecture/components/foo.adoc", "dlt-1.adoc", eidos_rel_prefix="")
+        == "architecture/components/foo.adoc"
+    )
+    assert resolve_delta_target_path("../", "eidos/deltas/dlt-1.adoc", eidos_rel_prefix="eidos") is None
+    assert resolve_delta_target_path("eidos/", "eidos/deltas/dlt-1.adoc", eidos_rel_prefix="eidos") is None
+    assert (
+        resolve_delta_target_path(
+            "architecture/components/../../eidos/architecture/foo.adoc",
+            "eidos/deltas/dlt-1.adoc",
+            eidos_rel_prefix="eidos",
+        )
+        == "eidos/eidos/architecture/foo.adoc"
+    )
+
+    # 2. Dotted list-projection with [] and null on empty list vs non-dotted / nested empty lists
+    empty_fm = {"type": "tech/component", "id": "CMP-A", "title": "A", "decisions": [], "description": "Real prose"}
+    specs_empty = {"CMP-A": (Path("cmp-a.adoc"), "tech/component", empty_fm)}
+    assert (
+        _evaluate_declarative_postcondition({"expect": {"frontmatter": {"decisions.id": []}}}, "CMP-A", specs_empty, {})
+        is True
+    )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.deprecated_field": None}}}, "CMP-A", specs_empty, {}
+        )
+        is True
+    )
+    assert (
+        _evaluate_declarative_postcondition({"expect": {"frontmatter": {"decisions": None}}}, "CMP-A", specs_empty, {})
+        is False
+    )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.id": ["DEC-1"]}}}, "CMP-A", specs_empty, {}
+        )
+        is False
+    )
+
+    # 3. Vacuous empty-string prose expectations fail against non-empty prose
+    assert (
+        _evaluate_declarative_postcondition({"expect": {"frontmatter": {"description": ""}}}, "CMP-A", specs_empty, {})
+        is False
+    )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"description": [""]}}}, "CMP-A", specs_empty, {}
+        )
+        is False
+    )
+    nonempty_fm = {
+        "type": "tech/component",
+        "id": "CMP-A",
+        "title": "A",
+        "decisions": [{"id": "DEC-1", "decision": "Use X", "rationale": "Real rationale", "tags": []}],
+    }
+    specs_nonempty = {"CMP-A": (Path("cmp-a.adoc"), "tech/component", nonempty_fm)}
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.tags": None}}}, "CMP-A", specs_nonempty, {}
+        )
+        is False
+    )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.rationale": [""]}}}, "CMP-A", specs_nonempty, {}
+        )
+        is False
+    )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.rationale": ""}}}, "CMP-A", specs_nonempty, {}
+        )
+        is False
+    )

@@ -509,24 +509,26 @@ def resolve_delta_target_path(
         return None
 
     pref = normalize_rel_path(eidos_rel_prefix).strip("/")
+    if pref == ".":
+        pref = ""
     pref_low = pref.lower()
 
     if raw_posix.startswith(("./", "../")):
         delta_posix = normalize_rel_path(str(delta_rel_path or "").replace("\\", "/"))
         base_dir = posixpath.dirname(delta_posix) if delta_posix else (f"{pref}/deltas" if pref else "deltas")
-        if pref and base_dir:
+        if not base_dir:
+            base_dir = f"{pref}/deltas" if pref else "deltas"
+        elif pref:
             base_low = base_dir.lower()
             if base_low != pref_low and not base_low.startswith(f"{pref_low}/"):
                 base_dir = f"{pref}/{base_dir}"
-        elif pref and not base_dir:
-            base_dir = f"{pref}/deltas"
         joined = posixpath.normpath(posixpath.join(base_dir, raw_posix))
         if joined in ("", ".", "..") or joined.startswith("../"):
             return None
         norm = normalize_rel_path(joined)
         if pref:
             norm_low = norm.lower()
-            if norm_low != pref_low and not norm_low.startswith(f"{pref_low}/"):
+            if not norm_low.startswith(f"{pref_low}/"):
                 return None
         return norm
 
@@ -538,10 +540,11 @@ def resolve_delta_target_path(
     norm = normalize_rel_path(norm_collapsed)
     if pref:
         norm_low = norm.lower()
-        in_pref = norm_low == pref_low or norm_low.startswith(f"{pref_low}/")
-        if had_pref and not in_pref:
-            return None
-        return norm if in_pref else f"{pref}/{norm}"
+        if had_pref:
+            if not norm_low.startswith(f"{pref_low}/"):
+                return None
+            return norm
+        return f"{pref}/{norm}"
     return norm
 
 
@@ -691,6 +694,8 @@ def _resolve_frontmatter_path(target_dict: dict[str, Any], key_path: str) -> tup
                 return False, None
             current = current[seg]
         elif isinstance(current, list):
+            if not current:
+                return False, []
             projected: list[Any] = []
             found_any = False
             for elem in current:
@@ -864,12 +869,17 @@ def _evaluate_declarative_postcondition(
                     return False
                 continue
             if not found_key:
+                if isinstance(actual, list) and isinstance(exp_v, list) and not exp_v:
+                    continue
                 if diagnostics is not None:
                     diagnostics.append(f"frontmatter.{k} expected {exp_v!r}, got None")
                 return False
             if isinstance(exp_v, str) and isinstance(actual, str):
                 if is_prose:
-                    if exp_v not in actual and actual != exp_v:
+                    matched_prose = (
+                        (actual.strip() == "") if not exp_v.strip() else (exp_v in actual or actual == exp_v)
+                    )
+                    if not matched_prose:
                         if diagnostics is not None:
                             diagnostics.append(f"frontmatter.{k} expected '{exp_v}', got '{actual}'")
                         return False
@@ -889,7 +899,10 @@ def _evaluate_declarative_postcondition(
                     for item in exp_v
                     if item not in actual
                     and not (
-                        is_prose and isinstance(item, str) and any(isinstance(a, str) and item in a for a in actual)
+                        is_prose
+                        and isinstance(item, str)
+                        and bool(item.strip())
+                        and any(isinstance(a, str) and item in a for a in actual)
                     )
                 ]
                 if missing_items:
@@ -898,7 +911,10 @@ def _evaluate_declarative_postcondition(
                     return False
             elif isinstance(actual, list) and not isinstance(exp_v, list):
                 matched_in_list = exp_v in actual or (
-                    is_prose and isinstance(exp_v, str) and any(isinstance(a, str) and exp_v in a for a in actual)
+                    is_prose
+                    and isinstance(exp_v, str)
+                    and bool(exp_v.strip())
+                    and any(isinstance(a, str) and exp_v in a for a in actual)
                 )
                 if not matched_in_list:
                     if diagnostics is not None:
@@ -910,7 +926,11 @@ def _evaluate_declarative_postcondition(
                     for item in exp_v
                     if not (
                         isinstance(item, str)
-                        and ((item in actual or actual == item) if is_prose else actual.strip() == item.strip())
+                        and (
+                            ((actual.strip() == "") if not item.strip() else (item in actual or actual == item))
+                            if is_prose
+                            else actual.strip() == item.strip()
+                        )
                     )
                 ]
                 if missing_items:

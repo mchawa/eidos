@@ -7,8 +7,7 @@ import contextlib
 import re
 from typing import Any
 
-from ast_grep_py import SgRoot
-
+from eidos.core.index.ast.preprocess import parse_sg_root
 from eidos.core.index.ast.visibility import _is_rust_test_or_private_mod_item
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -373,7 +372,7 @@ def extract_polyglot_base_classes(source: str, suffix: str) -> dict[str, set[str
         return bases_by_class
 
     with contextlib.suppress(RuntimeError, ValueError):
-        root = SgRoot(source, sg_lang).root()
+        root = parse_sg_root(source, sg_lang).root()
         php_file_namespaces: list[tuple[tuple[int, int], str]] = []
         php_use_aliases_by_scope: dict[tuple[str, int, int], dict[str, str]] = {}
         if sg_lang == "php":
@@ -597,7 +596,7 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
             else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
         )
         with contextlib.suppress(RuntimeError, ValueError):
-            root = SgRoot(source, sg_lang).root()
+            root = parse_sg_root(source, sg_lang).root()
             for exp in root.find_all(kind="export_statement"):
                 for ch in exp.children():
                     if _is_comment_node(ch):
@@ -659,7 +658,7 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
             return pub_reexports, cmp_reexports
 
         with contextlib.suppress(RuntimeError, ValueError):
-            rs_root = SgRoot(source, "rust").root()
+            rs_root = parse_sg_root(source, "rust").root()
             for udecl in rs_root.find_all(kind="use_declaration"):
                 if _is_rust_test_or_private_mod_item(udecl):
                     continue

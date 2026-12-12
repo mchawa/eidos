@@ -230,7 +230,7 @@ decisions:
         reason_rejected: "Setting max_inline_refresh: 0 would disable Hybrid RRF across an entire 100-spec repository after 1 new spec is added and would diverge from eval_harness.py and memory/overlaps.py."
       - option: "Keep a mutable metadata completion flag alongside SQL coverage checks"
         reason_rejected: "A global mutable flag is poisoned by Ctrl+C or concurrent 1-spec updates and can falsely mark stale snapshots complete if specs change mid-sync."
-    graduated_from: DLT-2026-226-SIMPLIFY-SEMANTIC-EMBEDDING-SYNC-3E77
+    graduated_from: DLT-2026-230-SIMPLIFY-SEMANTIC-EMBEDDING-SYNC-3E77
 ---
 = Container: Architectural Knowledge Graph & Retrieval Index (C4 Level 2 Container)
 :toc: left

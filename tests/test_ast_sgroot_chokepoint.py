@@ -62,19 +62,19 @@ def _find_raw_is_named_child_comprehensions(py_file: Path) -> list[int]:
 
 def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
     """Verify INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL: single SgRoot chokepoint, comment-safe HTTP child scans, and all 13 AST/HTTP/diff regressions."""
-    # 1. Static Python AST guardrail: single SgRoot(...) call site in src/eidos/core/index/ (inside parse_sg_root)
-    index_dir = REPO_ROOT / "src/eidos/core/index"
+    # 1. Static Python AST guardrail: single SgRoot(...) call site across ALL of src/eidos/ (inside parse_sg_root)
+    src_dir = REPO_ROOT / "src/eidos"
     all_sgroot_calls: list[tuple[str, int, str]] = []
-    for py_file in sorted(index_dir.rglob("*.py")):
+    for py_file in sorted(src_dir.rglob("*.py")):
         rel = py_file.relative_to(REPO_ROOT).as_posix()
         for lineno, fn_name in _find_direct_sgroot_calls(py_file):
             all_sgroot_calls.append((rel, lineno, fn_name))
-    assert len(all_sgroot_calls) == 1, f"Expected exactly 1 SgRoot() call site in core/index/, got: {all_sgroot_calls}"
+    assert len(all_sgroot_calls) == 1, f"Expected exactly 1 SgRoot() call site in src/eidos/, got: {all_sgroot_calls}"
     assert all_sgroot_calls[0][0] == "src/eidos/core/index/ast/lexers.py"
     assert all_sgroot_calls[0][2] == "parse_sg_root"
 
     # Static AST guardrail: zero raw [c for c in ... if c.is_named()] comprehensions in core/index/http/
-    http_dir = index_dir / "http"
+    http_dir = src_dir / "core/index/http"
     for py_file in sorted(http_dir.rglob("*.py")):
         raw_hits = _find_raw_is_named_child_comprehensions(py_file)
         assert not raw_hits, f"Comment-unsafe is_named() list comprehension in {py_file.name} at lines {raw_hits}"
@@ -93,6 +93,8 @@ def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
     assert [c.text() for c in non_comment_named_children(args_node)] == ["1", "2"]
     assert is_rust_cfg_test_attr("#[cfg(test)]") is True
     assert is_rust_cfg_test_attr("#[cfg(all(any(unix, windows), test))]") is True
+    assert is_rust_cfg_test_attr("#[cfg(any(test, all(unix, test)))]") is True
+    assert is_rust_cfg_test_attr("#[cfg(any(unix, test))]") is False
     assert is_rust_cfg_test_attr("#[cfg(not(test))]") is False
     assert is_rust_cfg_test_attr('#[cfg(feature = "test")]') is False
 
@@ -335,3 +337,179 @@ def test_inv_ast_sgroot_chokepoint_guardrail() -> None:
     assert changed_cls is True
     changed_fn, _ = has_structural_changes("export function run() {}", "export default function run() {}", "svc.ts")
     assert changed_fn is True
+
+
+def test_track1_ast_http_rust_css_hardening_regressions() -> None:
+    """Verify post-merge Track 1 fixes across C# raw strings, skipped-test AST comments, Spring/Hono/FastAPI, Rust cfg, CSS url(), and nested classes."""
+    from eidos.core.spec.contracts.source_cli import _extract_rust_clap_arg_flags, _extract_rust_clap_cli_ast
+    from eidos.core.spec.surface_ast import extract_polyglot_base_classes
+
+    idx = AstGrepIndexer()
+    inv_pfx = "INV"
+
+    # 1. C# 11 empty raw string normalizer guards (unclosed EOL, multiline false close, same-line operators)
+    cs_unclosed_eol = 'public class Svc {\n    public string A() =>\n        """"""\n        ?? "fallback";\n    public void RealMethod() {}\n}\n'
+    assert {"Svc", "A", "RealMethod"}.issubset({s.name for s in idx.extract_symbols(Path("Svc.cs"), cs_unclosed_eol)})
+
+    cs_two_eol = (
+        'public class Svc {\n    public string A() =>\n        """"""\n        + "x";\n'
+        '    [HttpGet("/api/orders")]\n    public void GetOrders() {}\n'
+        '    public string B() => """""";\n}\n'
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("Svc.cs"), cs_two_eol)] == ["GET /api/orders"]
+    assert {"Svc", "A", "GetOrders", "B"}.issubset({s.name for s in idx.extract_symbols(Path("Svc.cs"), cs_two_eol)})
+
+    cs_same_line_ops = (
+        'public class Svc { public bool Check(string a, string b) => a == """""" && HelperCall(b) == """"""; }\n'
+    )
+    assert any(r.referenced_symbol == "HelperCall" for r in idx.extract_references(Path("Svc.cs"), cs_same_line_ops))
+
+    # surface_ast routes through parse_sg_root for C# """"""
+    cs_base = 'public class Holder { public string Empty = """"""; }\npublic class Child : BaseService, IWorker {}\n'
+    assert extract_polyglot_base_classes(cs_base, ".cs").get("Child") == {"BaseService", "IWorker"}
+
+    # 2. Skipped-test comment rewinding uses AST comment nodes (never blanks file on // ... */ or # ... */)
+    f_tok, h_tok = f"{inv_pfx}-FILE-001", f"{inv_pfx}-HELPER-002"
+    java_src = (
+        f"// Module enforces {f_tok}\n"
+        "class MyTests {\n"
+        f'    static final String TAG = "{h_tok}";\n'
+        "    // note about closing */\n"
+        "    @Disabled\n"
+        "    @Test\n"
+        "    void testSkipped() {}\n"
+        "}\n"
+    )
+    _, j_toks, _, _ = extract_test_file_cache_payload("MyTests.java", java_src, idx)
+    assert f_tok in j_toks and h_tok in j_toks
+
+    py_src = f'"""Covers {f_tok}"""\nimport pytest\n# comment mentioning */\n@pytest.mark.skip(reason="wip")\ndef test_skipped():\n    pass\n'
+    _, py_toks, _, _ = extract_test_file_cache_payload("test_a.py", py_src, idx)
+    assert f_tok in py_toks
+
+    # 3. Kotlin Spring additive_expression & Java Spring relative/concatenated constants + fail-closed unknown const
+    kt_spring = (
+        'const val API_BASE = "/api/v1"\n'
+        "@RequestMapping(API_BASE)\n"
+        "class OrderController {\n"
+        '    @PostMapping("/create" + "/batch")\n'
+        '    fun create() = "ok"\n'
+        "}\n"
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("OrderController.kt"), kt_spring)] == [
+        "POST /api/v1/create/batch"
+    ]
+
+    java_spring = (
+        "public class OrdersController {\n"
+        '    private static final String API_BASE = "/api/v1";\n'
+        '    private static final String ORDERS_BASE = API_BASE + "/orders";\n'
+        '    private static final String VERSION = "v2";\n'
+        '    private static final String REL_SUB = "items";\n'
+        "    @GetMapping(ORDERS_BASE) public void listOrders() {}\n"
+        '    @GetMapping("/api/" + VERSION + "/health") public void health() {}\n'
+        "    @GetMapping(REL_SUB) public void listItems() {}\n"
+        "    @GetMapping(UNKNOWN_EXT_CONST) public void unknown() {}\n"
+        "}\n"
+    )
+    java_eps = [e.name for e in idx.extract_http_endpoints(Path("OrdersController.java"), java_spring)]
+    assert java_eps == ["GET /api/v1/orders", "GET /api/v2/health", "GET /items"]
+
+    # 4. Rust #[cfg(any(unix, test))] stays public + Clap cfg(test) after #[arg(long)] and on enum_variant
+    rs_any = "#[cfg(any(unix, test))]\npub fn unix_prod_api() {}\n"
+    assert [(s.name, s.is_public) for s in idx.extract_symbols(Path("lib.rs"), rs_any)] == [("unix_prod_api", True)]
+
+    assert is_rust_cfg_test_attr("#[cfg(/* c */ test)]") is True
+    assert is_rust_cfg_test_attr("#[cfg(\n    // only tests\n    test\n)]") is True
+    assert is_rust_cfg_test_attr("#[cfg(all(unix, /* c */ test))]") is True
+    assert is_rust_cfg_test_attr("#[cfg(all())]") is False
+    assert is_rust_cfg_test_attr("#[cfg(test") is False
+
+    rs_clap = (
+        "#[derive(Parser)]\nstruct Cli {\n"
+        "    #[arg(long)]\n    // comment between attrs\n    #[allow(dead_code)]\n    #[cfg(test)]\n"
+        "    test_after_arg: bool,\n"
+        "    #[arg(long)]\n    prod_flag: bool,\n}\n"
+        "#[derive(Subcommand)]\nenum Commands {\n    Run,\n    #[cfg(test)]\n    TestOnlyCmd,\n}\n"
+    )
+    assert _extract_rust_clap_arg_flags(rs_clap) == ["--prod-flag"]
+    clap_cmds, clap_flags = _extract_rust_clap_cli_ast(rs_clap)
+    assert clap_cmds == ["run"] and clap_flags == ["--prod-flag"]
+
+    # 4b. AST skipped-test comment rewinding: Rust /// doc comments & active code after leading /* ... */
+    rs_doc_tok, j_keep_tok = f"{inv_pfx}-RS-DOC", f"{inv_pfx}-KEEP-1"
+    rs_doc_skip = f"/// Covers {rs_doc_tok}\n#[ignore]\n#[test]\nfn test_ignored() {{}}\n"
+    _, rs_doc_toks, _, _ = extract_test_file_cache_payload("t.rs", rs_doc_skip, idx)
+    assert rs_doc_toks == []
+    java_active_cmt = (
+        f'class T {{\n    /* note */ static final String TAG = "{j_keep_tok}";\n'
+        "    @Disabled\n    @Test\n    void t() {}\n}\n"
+    )
+    _, j_active_toks, _, _ = extract_test_file_cache_payload("T.java", java_active_cmt, idx)
+    assert j_active_toks == [j_keep_tok]
+
+    # 5. Hono fluent chaining, multi-hop FastAPI factory routers, and Kotlin Spring const aliases
+    hono_chained = (
+        'const app = new Hono().basePath("/api");\n'
+        "const users = new Hono();\nconst orders = new Hono();\n"
+        'users.get("/:id", h);\norders.get("/", h);\n'
+        'app.route("/users", users).route("/orders", orders);\n'
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("hono.ts"), hono_chained)] == [
+        "GET /api/users/{*}",
+        "GET /api/orders",
+    ]
+    hono_var_bp = (
+        "const app = new Hono();\n"
+        'const api = app.basePath("/api");\n'
+        'const v1 = api.basePath("/v1");\n'
+        'v1.get("/users", h);\n'
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("hono2.ts"), hono_var_bp)] == ["GET /api/v1/users"]
+    hono_dbl_bp = 'const api = new Hono().basePath("/api").basePath("/v1");\napi.get("/users", h);\n'
+    assert [e.name for e in idx.extract_http_endpoints(Path("hono3.ts"), hono_dbl_bp)] == ["GET /api/v1/users"]
+    hono_inline = 'const users = new Hono();\nusers.get("/:id", h);\nconst app = new Hono().basePath("/api").route("/users", users);\n'
+    assert [e.name for e in idx.extract_http_endpoints(Path("hono4.ts"), hono_inline)] == ["GET /api/users/{*}"]
+
+    fa_factory = (
+        'v1 = APIRouter(prefix="/api/v1")\n'
+        "mid = make_mid()\n"
+        "leaf = make_leaf()\n"
+        '@leaf.get("/items")\ndef list_items(): return []\n'
+        "mid.include_router(leaf)\n"
+        "v1.include_router(mid)\n"
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("fa.py"), fa_factory)] == ["GET /api/v1/items"]
+
+    kt_alias = (
+        'const val API_BASE = "/api/v1"\n'
+        "const val ALIAS_BASE = API_BASE\n"
+        "@RestController\n@RequestMapping(ALIAS_BASE)\nclass AliasCtrl {\n"
+        '    @GetMapping("/d")\n    fun d() = "ok"\n}\n'
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("AliasCtrl.kt"), kt_alias)] == ["GET /api/v1/d"]
+
+    # 6. TS/JS HTTP calls after // comment ending with '.'
+    ts_comment_dot = '// Register users endpoint.\napp.get("/api/users", listUsers);\n// Fetch current users.\nfetch("/api/users");\n'
+    assert [e.name for e in idx.extract_http_endpoints(Path("r.ts"), ts_comment_dot)] == ["GET /api/users"]
+    assert [r.name for r in idx.extract_http_requests(Path("c.ts"), ts_comment_dot)] == ["GET /api/users"]
+
+    # 7. CSS url(...) unquoted backslash escapes, /* ... */ comments, and /* inside unquoted URLs
+    css_esc_old = ":root { --bg: url(https://cdn.example.com/it\\'s.png); --accent: /* a */ blue; }\n"
+    css_esc_new = ":root { --bg: url(https://cdn.example.com/it\\'s.png); --accent: /* b */ blue; }\n"
+    assert classify_design_changes(css_esc_old, css_esc_new, "theme.css")[0] == "body_only"
+    css_cmt_old = ':root { --bg: url(/* old */ "https://cdn.example.com/a.png"); }\n'
+    css_cmt_new = ':root { --bg: url(/* new */ "https://cdn.example.com/a.png"); }\n'
+    assert classify_design_changes(css_cmt_old, css_cmt_new, "theme.css")[0] == "body_only"
+    css_url_star_old = ":root { --bg: url(https://example.com/a/*b); --accent: red; }\n"
+    css_url_star_new = ":root { --bg: url(https://example.com/a/*b); --accent: blue; }\n"
+    assert classify_design_changes(css_url_star_old, css_url_star_new, "theme.css")[0] == "token"
+
+    # 8. Same-named nested class visibility scoped by AST span
+    java_same_inner = (
+        "public class PubOuter {\n    public static class Inner { public void pubMethod() {} }\n}\n"
+        "public class Holder {\n    private static class PrivOuter {\n"
+        "        public static class Inner { public void privMethod() {} }\n    }\n}\n"
+    )
+    j_vis = {s.name: s.is_public for s in idx.extract_symbols(Path("A.java"), java_same_inner)}
+    assert j_vis["pubMethod"] is True and j_vis["privMethod"] is False
