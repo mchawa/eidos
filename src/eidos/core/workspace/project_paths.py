@@ -295,8 +295,6 @@ def normalize_repo_rel_path(
         abs_stack: list[str] = []
         abs_brace_depth = 0
         for part in p_obj.parts[1 if p_obj.anchor else 0 :]:
-            if part in ("", "."):
-                continue
             if part == "..":
                 if abs_brace_depth > 0 or not abs_stack or _is_glob_magic_segment_for_dotdot(abs_stack[-1]):
                     return collapsed, True

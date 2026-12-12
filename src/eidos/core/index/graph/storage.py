@@ -595,7 +595,7 @@ def _unlink_cache_files(db_path: Path) -> None:
                 candidate.unlink()
 
 
-_TEST_BINDING_CACHE_VERSION = "4"
+_TEST_BINDING_CACHE_VERSION = "5"
 _CODE_SYMBOL_CACHE_VERSION = "6"
 
 

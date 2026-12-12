@@ -419,9 +419,16 @@ def test_track1_ast_http_rust_css_hardening_regressions() -> None:
     rs_any = "#[cfg(any(unix, test))]\npub fn unix_prod_api() {}\n"
     assert [(s.name, s.is_public) for s in idx.extract_symbols(Path("lib.rs"), rs_any)] == [("unix_prod_api", True)]
 
+    assert is_rust_cfg_test_attr("#[cfg(/* c */ test)]") is True
+    assert is_rust_cfg_test_attr("#[cfg(\n    // only tests\n    test\n)]") is True
+    assert is_rust_cfg_test_attr("#[cfg(all(unix, /* c */ test))]") is True
+    assert is_rust_cfg_test_attr("#[cfg(all())]") is False
+    assert is_rust_cfg_test_attr("#[cfg(test") is False
+
     rs_clap = (
         "#[derive(Parser)]\nstruct Cli {\n"
-        "    #[arg(long)]\n    #[cfg(test)]\n    test_after_arg: bool,\n"
+        "    #[arg(long)]\n    // comment between attrs\n    #[allow(dead_code)]\n    #[cfg(test)]\n"
+        "    test_after_arg: bool,\n"
         "    #[arg(long)]\n    prod_flag: bool,\n}\n"
         "#[derive(Subcommand)]\nenum Commands {\n    Run,\n    #[cfg(test)]\n    TestOnlyCmd,\n}\n"
     )
@@ -429,7 +436,19 @@ def test_track1_ast_http_rust_css_hardening_regressions() -> None:
     clap_cmds, clap_flags = _extract_rust_clap_cli_ast(rs_clap)
     assert clap_cmds == ["run"] and clap_flags == ["--prod-flag"]
 
-    # 5. Hono fluent chaining & FastAPI factory child router
+    # 4b. AST skipped-test comment rewinding: Rust /// doc comments & active code after leading /* ... */
+    rs_doc_tok, j_keep_tok = f"{inv_pfx}-RS-DOC", f"{inv_pfx}-KEEP-1"
+    rs_doc_skip = f"/// Covers {rs_doc_tok}\n#[ignore]\n#[test]\nfn test_ignored() {{}}\n"
+    _, rs_doc_toks, _, _ = extract_test_file_cache_payload("t.rs", rs_doc_skip, idx)
+    assert rs_doc_toks == []
+    java_active_cmt = (
+        f'class T {{\n    /* note */ static final String TAG = "{j_keep_tok}";\n'
+        "    @Disabled\n    @Test\n    void t() {}\n}\n"
+    )
+    _, j_active_toks, _, _ = extract_test_file_cache_payload("T.java", java_active_cmt, idx)
+    assert j_active_toks == [j_keep_tok]
+
+    # 5. Hono fluent chaining, multi-hop FastAPI factory routers, and Kotlin Spring const aliases
     hono_chained = (
         'const app = new Hono().basePath("/api");\n'
         "const users = new Hono();\nconst orders = new Hono();\n"
@@ -454,24 +473,37 @@ def test_track1_ast_http_rust_css_hardening_regressions() -> None:
 
     fa_factory = (
         'v1 = APIRouter(prefix="/api/v1")\n'
-        "sub = make_router()\n"
-        '@sub.get("/items")\ndef list_items(): return []\n'
-        "v1.include_router(sub)\n"
+        "mid = make_mid()\n"
+        "leaf = make_leaf()\n"
+        '@leaf.get("/items")\ndef list_items(): return []\n'
+        "mid.include_router(leaf)\n"
+        "v1.include_router(mid)\n"
     )
     assert [e.name for e in idx.extract_http_endpoints(Path("fa.py"), fa_factory)] == ["GET /api/v1/items"]
+
+    kt_alias = (
+        'const val API_BASE = "/api/v1"\n'
+        "const val ALIAS_BASE = API_BASE\n"
+        "@RestController\n@RequestMapping(ALIAS_BASE)\nclass AliasCtrl {\n"
+        '    @GetMapping("/d")\n    fun d() = "ok"\n}\n'
+    )
+    assert [e.name for e in idx.extract_http_endpoints(Path("AliasCtrl.kt"), kt_alias)] == ["GET /api/v1/d"]
 
     # 6. TS/JS HTTP calls after // comment ending with '.'
     ts_comment_dot = '// Register users endpoint.\napp.get("/api/users", listUsers);\n// Fetch current users.\nfetch("/api/users");\n'
     assert [e.name for e in idx.extract_http_endpoints(Path("r.ts"), ts_comment_dot)] == ["GET /api/users"]
     assert [r.name for r in idx.extract_http_requests(Path("c.ts"), ts_comment_dot)] == ["GET /api/users"]
 
-    # 7. CSS url(...) unquoted backslash escapes & /* ... */ comments inside url(...)
+    # 7. CSS url(...) unquoted backslash escapes, /* ... */ comments, and /* inside unquoted URLs
     css_esc_old = ":root { --bg: url(https://cdn.example.com/it\\'s.png); --accent: /* a */ blue; }\n"
     css_esc_new = ":root { --bg: url(https://cdn.example.com/it\\'s.png); --accent: /* b */ blue; }\n"
     assert classify_design_changes(css_esc_old, css_esc_new, "theme.css")[0] == "body_only"
     css_cmt_old = ':root { --bg: url(/* old */ "https://cdn.example.com/a.png"); }\n'
     css_cmt_new = ':root { --bg: url(/* new */ "https://cdn.example.com/a.png"); }\n'
     assert classify_design_changes(css_cmt_old, css_cmt_new, "theme.css")[0] == "body_only"
+    css_url_star_old = ":root { --bg: url(https://example.com/a/*b); --accent: red; }\n"
+    css_url_star_new = ":root { --bg: url(https://example.com/a/*b); --accent: blue; }\n"
+    assert classify_design_changes(css_url_star_old, css_url_star_new, "theme.css")[0] == "token"
 
     # 8. Same-named nested class visibility scoped by AST span
     java_same_inner = (

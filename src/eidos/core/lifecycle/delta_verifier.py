@@ -695,7 +695,7 @@ def _resolve_frontmatter_path(target_dict: dict[str, Any], key_path: str) -> tup
             current = current[seg]
         elif isinstance(current, list):
             if not current:
-                return True, []
+                return False, []
             projected: list[Any] = []
             found_any = False
             for elem in current:
@@ -869,6 +869,8 @@ def _evaluate_declarative_postcondition(
                     return False
                 continue
             if not found_key:
+                if isinstance(actual, list) and isinstance(exp_v, list) and not exp_v:
+                    continue
                 if diagnostics is not None:
                     diagnostics.append(f"frontmatter.{k} expected {exp_v!r}, got None")
                 return False

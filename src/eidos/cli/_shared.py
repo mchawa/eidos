@@ -447,8 +447,6 @@ def normalize_cli_repo_paths(
             normalized.append(clean_pat)
             continue
 
-        from eidos.core.workspace.project import _safe_resolve_or_none, normalize_repo_rel_path
-
         if p_f.is_absolute():
             norm_abs, escaped_abs = normalize_repo_rel_path(
                 p_f,

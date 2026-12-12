@@ -382,7 +382,7 @@ def _emit_python_http_endpoints(sg_root: Any, consts: dict[str, str], emit_node:
             parent_name = re.sub(r"\s+", "", obj_n.text())
             child_name = re.sub(r"\s+", "", r_node.text())
             inc_lit = _eval_url_node(pref_n, consts, {}) if pref_n is not None else ""
-            if parent_name in base_prefixes or child_name in base_prefixes or inc_lit:
+            if parent_name and child_name:
                 include_edges.append((parent_name, child_name, inc_lit or ""))
     router_prefixes = _compose_router_prefixes(base_prefixes, include_edges)
 

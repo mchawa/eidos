@@ -967,7 +967,7 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
         return True
     # 2. Strip control-char / entity-obfuscated dangerous URL schemes
     decoded = _decode_mermaid_entities(rest)
-    compact = re.sub(r"[\x00-\x20\x7f]+", "", decoded)
+    compact = re.sub(r"[\x00-\x20\x7f\ufffd]+", "", decoded)
     if re.search(r"(?:javascript|data|vbscript)\s*:", decoded, flags=re.IGNORECASE) or re.search(
         r"(?:javascript|data|vbscript):", compact, flags=re.IGNORECASE
     ):
@@ -981,7 +981,7 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
     if not m:
         return True
     raw_url = _decode_mermaid_entities(m.group(2))
-    normalized_url = re.sub(r"[\x00-\x20\x7f]+", "", raw_url)
+    normalized_url = re.sub(r"[\x00-\x20\x7f\ufffd]+", "", raw_url)
     scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", normalized_url)
     return bool(scheme_match and scheme_match.group(1).lower() not in ("http", "https"))
 

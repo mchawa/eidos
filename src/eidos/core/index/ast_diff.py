@@ -850,6 +850,7 @@ def _strip_css_and_preproc_comments(content: str, *, allow_line_comments: bool =
             out.append(content[i : i + 4])
             i += 4
             url_q: str | None = None
+            saw_unquoted_url = False
             while i < n:
                 uch = content[i]
                 if url_q is not None:
@@ -863,10 +864,11 @@ def _strip_css_and_preproc_comments(content: str, *, allow_line_comments: bool =
                     i += 1
                     continue
                 if uch == "\\" and i + 1 < n:
+                    saw_unquoted_url = True
                     out.append(content[i : i + 2])
                     i += 2
                     continue
-                if uch == "/" and i + 1 < n and content[i + 1] == "*":
+                if not saw_unquoted_url and uch == "/" and i + 1 < n and content[i + 1] == "*":
                     end_c = content.find("*/", i + 2)
                     i = (end_c + 2) if end_c != -1 else n
                     out.append(" ")
@@ -876,6 +878,8 @@ def _strip_css_and_preproc_comments(content: str, *, allow_line_comments: bool =
                     out.append(uch)
                     i += 1
                     continue
+                if not uch.isspace() and uch != ")":
+                    saw_unquoted_url = True
                 out.append(uch)
                 i += 1
                 if uch == ")":

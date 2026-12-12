@@ -474,12 +474,16 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
             r_stale.exit_code == 0 and "STALE" in stale_flat and "refreshes inline on next semantic query" in stale_flat
         )
 
-        # Re-sync and verify model_id mismatch alone marks row stale
+        # Re-sync and verify foreign model_id is excluded from active-model completeness (< 85% on tiny fixture -> incomplete)
         sem_mod.sync_spec_embeddings(conn, iso_eidos, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
         with conn:
             conn.execute("UPDATE spec_embeddings SET model_id = 'other/model' WHERE entity_id = 'CNT-STAT-A';")
         st_model = iso_idx.get_index_status()["semantic"]
-        assert st_model["state"] == "stale" and st_model["stale_or_missing_entities"] == 1
+        assert (
+            st_model["state"] == "incomplete"
+            and st_model["is_complete"] is False
+            and st_model["stale_or_missing_entities"] == 1
+        )
 
         # Verify > max_inline_refresh stale hint in Rich output directs to foreground sync
         orig_get_sem = sem_mod.get_semantic_index_status

@@ -105,6 +105,7 @@ function decodeMermaidEntities(raw: string): string {
         return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
       })
       .replace(/&colon;?/gi, ":")
+      .replace(/&num;?/gi, "#")
       .replace(/&amp;?/gi, "&")
       .replace(/&(?:tab|newline);?/gi, "");
     const next = afterHtml
@@ -117,6 +118,7 @@ function decodeMermaidEntities(raw: string): string {
         return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
       })
       .replace(/(?<!&)#colon;/gi, ":")
+      .replace(/(?<!&)#num;/gi, "#")
       .replace(/(?<!&)#amp;/gi, "&")
       .replace(/(?<!&)#(?:tab|newline);/gi, "");
     if (next === cur) break;

@@ -182,12 +182,22 @@ def test_track2_delta_target_and_postcondition_edge_cases() -> None:
         == "eidos/eidos/architecture/foo.adoc"
     )
 
-    # 2. Dotted list-projection with [] succeeds when list is empty and fails when non-empty
+    # 2. Dotted list-projection with [] and null on empty list vs non-dotted / nested empty lists
     empty_fm = {"type": "tech/component", "id": "CMP-A", "title": "A", "decisions": [], "description": "Real prose"}
     specs_empty = {"CMP-A": (Path("cmp-a.adoc"), "tech/component", empty_fm)}
     assert (
         _evaluate_declarative_postcondition({"expect": {"frontmatter": {"decisions.id": []}}}, "CMP-A", specs_empty, {})
         is True
+    )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.deprecated_field": None}}}, "CMP-A", specs_empty, {}
+        )
+        is True
+    )
+    assert (
+        _evaluate_declarative_postcondition({"expect": {"frontmatter": {"decisions": None}}}, "CMP-A", specs_empty, {})
+        is False
     )
     assert (
         _evaluate_declarative_postcondition(
@@ -201,13 +211,25 @@ def test_track2_delta_target_and_postcondition_edge_cases() -> None:
         _evaluate_declarative_postcondition({"expect": {"frontmatter": {"description": ""}}}, "CMP-A", specs_empty, {})
         is False
     )
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"description": [""]}}}, "CMP-A", specs_empty, {}
+        )
+        is False
+    )
     nonempty_fm = {
         "type": "tech/component",
         "id": "CMP-A",
         "title": "A",
-        "decisions": [{"id": "DEC-1", "decision": "Use X", "rationale": "Real rationale"}],
+        "decisions": [{"id": "DEC-1", "decision": "Use X", "rationale": "Real rationale", "tags": []}],
     }
     specs_nonempty = {"CMP-A": (Path("cmp-a.adoc"), "tech/component", nonempty_fm)}
+    assert (
+        _evaluate_declarative_postcondition(
+            {"expect": {"frontmatter": {"decisions.tags": None}}}, "CMP-A", specs_nonempty, {}
+        )
+        is False
+    )
     assert (
         _evaluate_declarative_postcondition(
             {"expect": {"frontmatter": {"decisions.rationale": [""]}}}, "CMP-A", specs_nonempty, {}

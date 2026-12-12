@@ -395,6 +395,11 @@ def test_track2_symlink_containment_and_glob_regressions(tmp_path: Path, monkeyp
     (repo / "escape_dir").symlink_to(outside)
     monkeypatch.chdir(repo)
     assert normalize_cli_repo_paths(["escape_dir/bounce.py"], repo) == ["escape_dir/bounce.py"]
+    nested_dir = repo / "nested"
+    nested_dir.mkdir()
+    monkeypatch.chdir(nested_dir)
+    assert normalize_cli_repo_paths(["../escape_dir/bounce.py"], repo) == ["../escape_dir/bounce.py"]
+    monkeypatch.chdir(repo)
 
     # 3. context/globs preserves contained intra-repo symlinks and rejects escaping bounce-symlinks
     (repo / "real_pkg").mkdir()
@@ -411,17 +416,18 @@ def test_track2_symlink_containment_and_glob_regressions(tmp_path: Path, monkeyp
     assert _expand_single_context_file_pattern(r_res, None, "escape_dir/*.py", existing_only=True) == []
     assert _expand_single_context_file_pattern(r_res, None, "escape_dir/bounce.py", existing_only=True) == []
 
-    # 4. Absolute glob '..' refusal in normalize_repo_rel_path
+    # 4. Absolute glob '..' refusal (and valid non-glob '..' normalization) in normalize_repo_rel_path
     assert normalize_repo_rel_path(f"{r_res}/src/*/../README.md", repo_root=r_res)[1] is True
     assert normalize_repo_rel_path(f"{r_res}/{{src/eidos,tests}}/..", repo_root=r_res)[1] is True
     assert normalize_repo_rel_path(f"{r_res}/src/[0-9]/../README.md", repo_root=r_res)[1] is True
+    assert normalize_repo_rel_path(f"{r_res}/src/sub/../README.md", repo_root=r_res) == ("src/README.md", False)
 
-    # 5. Monorepo brace-glob prefix stripping for dot-prefixed subprojects and absolute brace globs
+    # 5. Monorepo brace-glob prefix stripping for dot-prefixed subprojects, ./ prefixes, and absolute brace globs
     dot_sub = repo / ".services" / "billing"
     (dot_sub / "src").mkdir(parents=True)
     (dot_sub / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
     (dot_sub / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
-    assert normalize_cli_repo_paths(["{.services/billing/src/a.py,.services/billing/src/b.py}"], dot_sub) == [
+    assert normalize_cli_repo_paths(["{.services/billing/src/a.py,./.services/billing/src/b.py}"], dot_sub) == [
         "src/a.py",
         "src/b.py",
     ]

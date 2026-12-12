@@ -981,8 +981,6 @@ def _eval_spring_path_node_opt(v_node: Any, consts: dict[str, str]) -> str | Non
         if not named:
             return None
         cur = named[0]
-    if cur is None:
-        return None
     k = cur.kind()
     if k == "string_literal":
         lit, is_t = _unquote_str_token(cur.text())
@@ -1022,7 +1020,18 @@ def _collect_spring_string_consts(sg_root: Any, base_consts: dict[str, str], *, 
                 continue
             ident = vd.find(kind="simple_identifier")
             val_node = next(
-                (c for c in prop.children() if c.kind() in ("string_literal", "additive_expression")),
+                (
+                    c
+                    for c in prop.children()
+                    if c.kind()
+                    in (
+                        "string_literal",
+                        "additive_expression",
+                        "simple_identifier",
+                        "navigation_expression",
+                        "parenthesized_expression",
+                    )
+                ),
                 None,
             )
             if ident is not None and val_node is not None:

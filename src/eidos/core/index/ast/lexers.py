@@ -374,7 +374,7 @@ def is_rust_cfg_test_attr(attr_text: str) -> bool:
         return False
     scrubbed = re.sub(
         r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\r\n]*',
-        '""',
+        lambda m: '""' if m.group(0).startswith(('"', "r")) else " ",
         attr_text,
         flags=re.DOTALL,
     )
