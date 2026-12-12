@@ -14,16 +14,16 @@ targets:
     - src/eidos/core/index/graph/storage.py
     - tests/test_semantic_index.py
     - tests/test_index_lock_contention.py
-verified_at: "2026-12-05"
-verified_commit: 45f71cffe328c152a4eb23f03b94f2b6e389ae45
+verified_at: "2026-12-12"
+verified_commit: a118e65bcb9c35071ca3a4d111d777385f5f139c
 ---
 = Memory: Guard Windows locks/PIDs/uv trampoline and optional-dep test coverage
 :toc: left
 
 == Guidance
 
-Never place stdlib-only unit assertions inside pytest.importorskip()-gated tests (Python 3.15 lacks optional onnxruntime wheels, skipping those tests and failing diff-line coverage). On Windows: never call os.kill(pid, 0) (signal 0 is CTRL_C_EVENT; use Win32 OpenProcess+GetExitCodeProcess via _is_pid_alive); lock msvcrt.locking at byte offset 4096 so offset-0 metadata stays readable without WinError 33; and account for uv venv trampoline launchers where Popen.pid differs from the child Python os.getpid() and fd 2 may remain open during log unlink (accept 0-byte truncated logs).
+Never place stdlib-only unit assertions inside pytest.importorskip()-gated tests (Python 3.15 lacks optional onnxruntime wheels, skipping those tests and failing diff-line coverage). On semantic_sync.lock, never fall back to bare _is_pid_alive(lockfile_pid) after an OS advisory lock probe succeeds: on POSIX flock(LOCK_SH|LOCK_NB) succeeding proves no worker is active (stale post-crash PIDs get recycled by unrelated live processes and stick status at SYNCING); on Windows only honor a timestamped 'handoff <pid> <ts>' marker within its grace window. On Windows: never call os.kill(pid, 0) (signal 0 is CTRL_C_EVENT; use Win32 OpenProcess+GetExitCodeProcess via _is_pid_alive); lock msvcrt.locking at byte offset 4096 so offset-0 metadata stays readable without WinError 33; and account for uv venv trampoline launchers where Popen.pid differs from the child Python os.getpid() and fd 2 may remain open during log unlink (accept 0-byte truncated logs).
 
 == Why
 
-Caught by windows-latest and Python 3.15 CI runs on a4a0ee5: Windows uv trampoline caused PID mismatch and WinError 32 on unlink, while placing _is_pid_alive assertions inside the onnxruntime-gated test dropped Python 3.15 diff-line coverage to 64.29%.
+Caught by windows-latest and Python 3.15 CI runs on a4a0ee5 (Windows uv trampoline PID mismatch, WinError 32 on unlink, and Python 3.15 diff-line coverage drop) and by stale post-crash PID recycling in semantic_sync.lock causing permanent false-positive SYNCING status.

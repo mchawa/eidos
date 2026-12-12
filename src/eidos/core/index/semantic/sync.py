@@ -53,6 +53,8 @@ SEMANTIC_SYNC_LOG_NAME = "semantic_sync.log"
 _SEMANTIC_MAX_INCREMENTAL_GAP = 10
 _SEMANTIC_MIN_COMPLETE_RATIO = 0.85
 _WIN_SEMANTIC_LOCK_OFFSET = 4096
+_WIN_HANDOFF_PREFIX = "handoff"
+_WIN_HANDOFF_GRACE_SECONDS = 30.0
 _is_conn_read_only = is_conn_read_only
 
 
@@ -297,7 +299,7 @@ def _try_acquire_semantic_worker_lock(lock_path: Path) -> int | None:
         with contextlib.suppress(OSError):
             os.close(fd)
         return None
-    if os.name == "nt" and _is_lockfile_pid_alive(lock_path):  # pragma: no cover
+    if os.name == "nt" and _is_windows_handoff_active(lock_path):  # pragma: no cover
         # Another freshly spawned Windows worker is still in the parent->child startup handoff window.
         _release_os_file_lock(fd, clear_payload=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
         with contextlib.suppress(OSError):
@@ -352,6 +354,24 @@ def _is_lockfile_pid_alive(lock_path: Path) -> bool:
         return False
 
 
+def _is_windows_handoff_active(lock_path: Path, *, now: float | None = None) -> bool:
+    """Return True iff ``lock_path`` holds an unexpired Windows startup handoff marker for a live non-self PID."""
+    try:
+        parts = lock_path.read_text(encoding="utf-8").strip().split()
+        if len(parts) != 3 or parts[0] != _WIN_HANDOFF_PREFIX:
+            return False
+        pid_val = int(parts[1])
+        ts_val = float(parts[2])
+    except (ValueError, OSError):
+        return False
+    if pid_val <= 0 or pid_val == os.getpid():
+        return False
+    current_time = time.time() if now is None else now
+    if not (abs(current_time - ts_val) <= _WIN_HANDOFF_GRACE_SECONDS):
+        return False
+    return _is_pid_alive(pid_val)
+
+
 def _release_semantic_worker_lock(fd: int, lock_path: Path) -> None:
     """Release ``semantic_sync.lock`` cleanly on failed worker startup without unlinking the shared lockfile."""
     _ = lock_path
@@ -371,13 +391,13 @@ def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
         probe_fd: int | None = None
         try:
             probe_fd = os.open(str(lock_path), os.O_RDONLY)
-            fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            return False
         except BlockingIOError:
             return True
         except OSError as exc:
-            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                return True
+            return exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
         finally:
             if probe_fd is not None:
                 with contextlib.suppress(OSError):
@@ -390,18 +410,12 @@ def _is_semantic_sync_locked_by_other(eidos_dir: Path) -> bool:
                 return True
             _release_os_file_lock(probe_fd, clear_payload=False, win_offset=_WIN_SEMANTIC_LOCK_OFFSET)
         except OSError:
-            pass
+            return False
         finally:
             if probe_fd is not None:
                 with contextlib.suppress(OSError):
                     os.close(probe_fd)
-    try:
-        pid_val = int(lock_path.read_text(encoding="utf-8").strip())
-        if pid_val <= 0 or pid_val == os.getpid():
-            return False
-        return _is_pid_alive(pid_val)
-    except (ValueError, OSError):
-        return False
+        return _is_windows_handoff_active(lock_path)
 
 
 @contextlib.contextmanager
@@ -766,6 +780,8 @@ def _run_detached_semantic_worker(
     try:
         if lock_fd is not None and os.name != "nt":
             active_lock_fd = lock_fd
+            with contextlib.suppress(OSError):
+                os.set_inheritable(active_lock_fd, False)
             _write_lock_payload(active_lock_fd, f"{os.getpid()}\n".encode())
         else:
             resolved_lock.parent.mkdir(parents=True, exist_ok=True)
@@ -897,7 +913,7 @@ def _spawn_detached_semantic_worker(
             if os.name == "nt":  # pragma: no cover
                 child_pid = getattr(proc, "pid", None)
                 if isinstance(child_pid, int) and child_pid > 0:
-                    _write_lock_payload(lock_fd, f"{child_pid}\n".encode())
+                    _write_lock_payload(lock_fd, f"{_WIN_HANDOFF_PREFIX} {child_pid} {time.time():.3f}\n".encode())
             _reap_detached_worker_process(proc)
         finally:
             if log_file is not None:

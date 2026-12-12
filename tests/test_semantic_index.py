@@ -670,8 +670,9 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
     assert _is_semantic_sync_locked_by_other(eidos_dir) is False
     lock_path.write_text("not-a-pid", encoding="utf-8")
     assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+    # Stale recycled live PID in an unlocked lockfile must NOT report as actively syncing
     lock_path.write_text(str(os.getppid()), encoding="utf-8")
-    assert _is_semantic_sync_locked_by_other(eidos_dir) is True
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
     lock_path.unlink()
 
     # 5. setup_semantic_model + _semantic_cli_progress(mode="setup") and (mode="sync", total=0)
@@ -852,9 +853,12 @@ def test_semantic_engine_setup_onnx_protobuf_and_auto_refresh_coverage(tmp_path:
         # Mark one row stale and test _refresh_stale_embeddings_for_query + _spawn_detached_semantic_worker subprocess
         conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale' WHERE entity_id = 'CNT-SEM';")
         conn.commit()
-        lock_path.write_text(str(os.getppid()), encoding="utf-8")
-        assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 0
-        lock_path.unlink()
+        held_refresh_fd = sem_mod._try_acquire_semantic_worker_lock(lock_path)
+        assert held_refresh_fd is not None
+        try:
+            assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 0
+        finally:
+            sem_mod._release_semantic_worker_lock(held_refresh_fd, lock_path)
         assert _refresh_stale_embeddings_for_query(conn, eidos_dir) == 1
 
         conn.execute("UPDATE spec_embeddings SET content_sha256 = 'stale' WHERE entity_id = 'CNT-SEM';")
@@ -1915,3 +1919,159 @@ def test_pid_alive_and_lockfile_pid_helpers(tmp_path: Path) -> None:
 
     probe_lock.unlink(missing_ok=True)
     assert _is_lockfile_pid_alive(probe_lock) is False
+
+
+def test_stale_recycled_pid_in_unlocked_semantic_lock_does_not_report_syncing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unlocked semantic_sync.lock containing a stale recycled live PID must not stick status at SYNCING."""
+    import sqlite3
+    import struct
+    import time
+
+    import eidos.core.index.semantic as sem_mod
+    import eidos.core.index.semantic.sync as sem_sync
+    from eidos.core.index.graph.storage import ensure_cache_schema
+    from eidos.core.index.semantic import (
+        _is_semantic_sync_locked_by_other,
+        _release_semantic_worker_lock,
+        _semantic_sync_lock,
+        _try_acquire_semantic_worker_lock,
+        get_semantic_index_status,
+        resolve_semantic_model_dir,
+    )
+
+    eidos_dir = tmp_path / "eidos"
+    cache_dir = eidos_dir / ".cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = cache_dir / "semantic_sync.lock"
+    log_path = cache_dir / "semantic_sync.log"
+
+    # 1. Simulate a crashed/OOM-killed worker whose PID was later recycled by an unrelated live process (os.getppid())
+    other_live_pid = os.getppid()
+    assert other_live_pid > 0 and other_live_pid != os.getpid()
+    lock_path.write_text(f"{other_live_pid}\n", encoding="utf-8")
+    log_path.write_text("RuntimeError: worker killed\n", encoding="utf-8")
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    # End-to-end get_semantic_index_status must report incomplete (NOT syncing) and surface last_sync_error
+    model_dir = resolve_semantic_model_dir(eidos_dir)
+    (model_dir / "onnx").mkdir(parents=True, exist_ok=True)
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"q")
+    (model_dir / "onnx" / "model_quantized.onnx_data").write_bytes(b"qd")
+    monkeypatch.setattr(
+        sem_mod,
+        "is_semantic_runtime_available",
+        lambda: {"onnxruntime": True, "tokenizers": True, "numpy": True, "available": True},
+    )
+    monkeypatch.setattr(sem_mod, "resolve_semantic_model_dir", lambda _d: model_dir)
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        ensure_cache_schema(conn)
+        # Insert 12 specs, embed only 1 -> incomplete (>10 missing) with stale lockfile PID
+        for i in range(12):
+            eid = f"CMP-STALE-{i:02d}"
+            conn.execute(
+                "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) "
+                "VALUES (?, 'tech/component', ?, 'active', 'DOM-TEST', 'eidos/a.adoc', '{}');",
+                (eid, f"Component {i}"),
+            )
+            conn.execute(
+                "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, keywords, symbols) "
+                "VALUES (?, ?, '', 'body', '', '');",
+                (eid, f"Component {i}"),
+            )
+        conn.execute(
+            "INSERT INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, ?, ?, ?);",
+            ("CMP-STALE-00", "old", sem_mod.HARRIER_MODEL_ID, struct.pack("<4f", 1.0, 0.0, 0.0, 0.0)),
+        )
+        conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
+        conn.commit()
+
+        st = get_semantic_index_status(conn, eidos_dir)
+        assert st["sync_in_progress"] is False
+        assert st["state"] == "incomplete", st
+        assert st["last_sync_error"] == "RuntimeError: worker killed"
+    finally:
+        conn.close()
+
+    # 2. Active OS lock held by _try_acquire_semantic_worker_lock or _semantic_sync_lock MUST still report True
+    held_fd = _try_acquire_semantic_worker_lock(lock_path)
+    assert held_fd is not None
+    try:
+        assert _is_semantic_sync_locked_by_other(eidos_dir) is True
+    finally:
+        _release_semantic_worker_lock(held_fd, lock_path)
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    with _semantic_sync_lock(eidos_dir):
+        assert _is_semantic_sync_locked_by_other(eidos_dir) is True
+    assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+    # 3. Windows startup handoff marker helper: bounded grace window and rejects bare stale post-crash PIDs
+    now = time.time()
+    lock_path.write_text(f"handoff {other_live_pid} {now:.3f}\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now + 1.0) is True
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now + 120.0) is False
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now - 120.0) is False
+
+    lock_path.write_text(f"{other_live_pid}\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    lock_path.write_text(f"handoff {os.getpid()} {now:.3f}\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    lock_path.write_text(f"handoff 999999999 {now:.3f}\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    lock_path.write_text("handoff bad_pid bad_ts\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    lock_path.write_text(f"handoff {other_live_pid} nan\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    lock_path.write_text(f"handoff {other_live_pid} inf\n", encoding="utf-8")
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    lock_path.unlink(missing_ok=True)
+    assert sem_sync._is_windows_handoff_active(lock_path, now=now) is False
+
+    # 4. POSIX detached worker clears FD_CLOEXEC / inheritable flag on inherited lock_fd and handles OSError probes
+    if os.name != "nt":
+        import errno
+        import fcntl
+
+        lock_path.write_text(f"{other_live_pid}\n", encoding="utf-8")
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                fcntl,
+                "flock",
+                lambda *_a: (_ for _ in ()).throw(OSError(errno.EAGAIN, "temporarily unavailable")),
+            )
+            assert _is_semantic_sync_locked_by_other(eidos_dir) is True
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                fcntl,
+                "flock",
+                lambda *_a: (_ for _ in ()).throw(OSError(errno.EOPNOTSUPP, "unsupported")),
+            )
+            assert _is_semantic_sync_locked_by_other(eidos_dir) is False
+
+        db_path = cache_dir / "index.db"
+        sqlite3.connect(str(db_path)).close()
+        inheritable_fd = _try_acquire_semantic_worker_lock(lock_path)
+        assert inheritable_fd is not None
+        os.set_inheritable(inheritable_fd, True)
+        seen_inheritable: list[bool] = []
+
+        def _check_sync(*_args: object, **_kwargs: object) -> dict[str, object]:
+            seen_inheritable.append(os.get_inheritable(inheritable_fd))
+            return {}
+
+        sem_sync._run_detached_semantic_worker(
+            db_path, eidos_dir, lock_path, lock_fd=inheritable_fd, _sync_fn=_check_sync
+        )
+        assert seen_inheritable == [False]
+        assert _is_semantic_sync_locked_by_other(eidos_dir) is False
