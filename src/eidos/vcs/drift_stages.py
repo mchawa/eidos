@@ -295,7 +295,9 @@ def _collect_active_delta_targets(
                     norm_low = norm_p.lower()
                     declared_delta_paths.add(norm_low)
                     pref_low = ctx.eidos_rel_prefix.lower().strip("/")
-                    eidos_rel_low = norm_low[len(pref_low) + 1 :] if pref_low and norm_low.startswith(f"{pref_low}/") else norm_low
+                    eidos_rel_low = (
+                        norm_low[len(pref_low) + 1 :] if pref_low and norm_low.startswith(f"{pref_low}/") else norm_low
+                    )
                     declared_delta_paths.add(eidos_rel_low)
                     found_target_doc = False
                     if ctx.effective_uncommitted:
@@ -992,7 +994,9 @@ def _find_ready_to_apply_deltas(
                 resolved_rel = resolve_delta_target_path(raw_t, d_rel, eidos_rel_prefix=ctx.eidos_rel_prefix)
                 if resolved_rel is not None:
                     res_low = resolved_rel.lower()
-                    eidos_rel = res_low[len(pref_low) + 1 :] if pref_low and res_low.startswith(f"{pref_low}/") else res_low
+                    eidos_rel = (
+                        res_low[len(pref_low) + 1 :] if pref_low and res_low.startswith(f"{pref_low}/") else res_low
+                    )
                     if res_low in touched_spec_keys or eidos_rel in touched_spec_keys:
                         overlaps = True
                         break

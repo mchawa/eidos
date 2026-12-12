@@ -65,7 +65,9 @@ def test_inv_drift_fixed_point_and_delta_target_parity(tmp_path: Path) -> None:
         def resolve_symbol_or_path(self, cf: str) -> list[dict]:
             return []
 
-        def get_k_hop_neighborhood(self, seed_id: str, max_depth: int = 1, min_confidence: str = "derived") -> list[dict]:
+        def get_k_hop_neighborhood(
+            self, seed_id: str, max_depth: int = 1, min_confidence: str = "derived"
+        ) -> list[dict]:
             assert seed_id == "CMP-API"
             return [
                 {
