@@ -957,16 +957,13 @@ class ContractParityValidator:
                         method_col_idx = None
                     if method_col_idx is not None and method_col_idx < len(cells):
                         cand = cells[method_col_idx].strip().split("(", 1)[0].strip().strip("`*")
-                        if (
-                            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_./:-]*", cand)
-                            and cand not in defined_set
-                            and cand not in seen_phantom
-                        ):
-                            seen_phantom.add(cand)
-                            report.broken_references.append(
-                                f"Contract drift in {doc.file_path.name}: documented JSON-RPC method '{cand}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
-                            )
-                        continue
+                        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_./:-]*", cand):
+                            if cand not in defined_set and cand not in seen_phantom:
+                                seen_phantom.add(cand)
+                                report.broken_references.append(
+                                    f"Contract drift in {doc.file_path.name}: documented JSON-RPC method '{cand}' in contract '{doc.doc_id}' does not exist in '{spec_file.name}'"
+                                )
+                            continue
                 else:
                     method_col_idx = None
 
