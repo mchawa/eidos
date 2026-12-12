@@ -2407,9 +2407,8 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
     cs_file.write_text("public class PartyService { public int Ping() => 1; }\n", encoding="utf-8")
     assert _compute_eidos_mtime_snapshot(eidos_dir) != snap_base
 
-    # 2. Verify get_portal_data synchronizes dirty index structurally without triggering semantic workers
+    # 2. Verify get_portal_data synchronizes dirty index structurally without triggering semantic encoding
     sync_calls: list[dict[str, object]] = []
-    sem_spawns: list[int] = []
     if gi._INDEX_INSTANCE is not None:
         gi._INDEX_INSTANCE.close()
         gi._INDEX_INSTANCE = None
@@ -2421,14 +2420,10 @@ def test_portal_server_disconnect_resilience_gzip_lock_isolation_and_dotnet_snap
         return orig_sync(*args, **kwargs)
 
     monkeypatch.setattr(arch_idx, "sync", _spy_sync)
-    monkeypatch.setattr(
-        "eidos.core.index.semantic._spawn_detached_semantic_worker",
-        lambda *_a, **_kw: sem_spawns.append(1),
-    )
     arch_idx._last_synced_check = 0.0
     portal_payload = get_portal_data(eidos_dir)
     assert portal_payload["overview"]["total_specs"] >= 2
-    assert sync_calls and sem_spawns == []
+    assert sync_calls
 
     # 3. Direct disconnect & error handling unit checks on EidosPortalHandler
     h = EidosPortalHandler.__new__(EidosPortalHandler)

@@ -229,7 +229,6 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
 
 
 _DOCTOR_SEMANTIC_BADGES: dict[str, str] = {
-    "worker_error": "[bold yellow]WARN[/bold yellow]",
     "ready": "[bold green]PASS[/bold green]",
     "syncing": "[bold cyan]SYNCING[/bold cyan]",
     "stale": "[bold yellow]WARN[/bold yellow]",
@@ -242,42 +241,30 @@ _DOCTOR_SEMANTIC_BADGES: dict[str, str] = {
 
 
 def _check_semantic_index(sem_info: dict[str, Any] | None, repo_root: Path) -> dict[str, Any]:
-    """Report non-blocking advisory health summary of the optional semantic embedding index and worker log."""
+    """Report non-blocking advisory health summary of the optional semantic embedding index."""
+    _ = repo_root
     if not isinstance(sem_info, dict):
         return {
             "ok": True,
             "status": "unavailable",
             "state": None,
-            "last_sync_error": None,
-            "last_sync_error_log": None,
             "detail": "Index not initialized",
         }
     state = str(sem_info.get("state") or "unknown")
     fresh = int(sem_info.get("fresh_entities") or 0)
     total_emb = int(sem_info.get("total_embeddable_entities") or 0)
     stale = int(sem_info.get("stale_or_missing_entities") or 0)
-    last_err = sem_info.get("last_sync_error")
-    log_raw = sem_info.get("last_sync_error_log")
-    if last_err:
-        log_display = ""
-        if log_raw:
-            lp = Path(str(log_raw))
-            log_display = str(lp.relative_to(repo_root)) if lp.is_relative_to(repo_root) else str(lp)
-        loc_hint = f" (see {log_display}; run 'eidos index semantic sync')" if log_display else ""
-        return {
-            "ok": True,
-            "status": "worker_error",
-            "state": state,
-            "last_sync_error": str(last_err),
-            "last_sync_error_log": str(log_raw) if log_raw else None,
-            "detail": f"Background worker failed: {last_err}{loc_hint}",
-        }
+    raw_max_inline = sem_info.get("max_inline_refresh")
+    max_inline = int(raw_max_inline) if raw_max_inline is not None else 10
+    stale_hint = (
+        "refreshes inline on next semantic query or 'eidos index semantic sync'"
+        if max_inline > 0 and stale <= max_inline
+        else "run 'eidos index semantic sync'"
+    )
     details = {
         "ready": f"READY ({fresh}/{total_emb} fresh)",
         "syncing": f"SYNCING ({fresh}/{total_emb} fresh, {stale} pending)",
-        "stale": (
-            f"STALE ({fresh}/{total_emb} fresh, {stale} stale — refreshes on next query or 'eidos index semantic sync')"
-        ),
+        "stale": f"STALE ({fresh}/{total_emb} fresh, {stale} stale — {stale_hint})",
         "incomplete": f"INCOMPLETE ({fresh}/{total_emb} fresh — run 'eidos index semantic sync')",
         "not_synced": f"Model ready (0/{total_emb} embedded — run 'eidos index semantic sync')",
         "not_provisioned": "Runtime installed — run 'eidos index semantic setup'",
@@ -288,8 +275,6 @@ def _check_semantic_index(sem_info: dict[str, Any] | None, repo_root: Path) -> d
         "ok": True,
         "status": state,
         "state": state,
-        "last_sync_error": None,
-        "last_sync_error_log": None,
         "detail": details.get(state, state),
     }
 

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import errno
 import gc
 import http.client
 import os
 import sqlite3
 import subprocess
-import sys
 import warnings
 from pathlib import Path
 
@@ -27,7 +25,6 @@ from eidos.core.index.graph.storage import (
     _write_lock_payload,
     open_cache_connection,
 )
-from eidos.core.index.semantic import sync as sem_sync
 from eidos.core.index.sync import sync_index
 from eidos.core.lifecycle.archiver import _rewrite_adoc_path_ref
 from eidos.core.lifecycle.audit import AuditEngine
@@ -437,7 +434,7 @@ def test_scope3_external_eidos_dir_sync_clean(tmp_path: Path) -> None:
 def test_scope3_storage_locks_connection_cleanup_and_semantic_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify lock payload truncation/fallback, open_cache_connection cleanup, _is_pid_alive EPERM, and POSIX reaping."""
+    """Verify lock payload truncation/fallback and open_cache_connection cleanup on non-DatabaseError."""
     # Lock payload truncation & fallback padding when os.ftruncate fails
     lock_file = tmp_path / "test.lock"
     fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o666)
@@ -473,24 +470,6 @@ def test_scope3_storage_locks_connection_cleanup_and_semantic_worker(
             open_cache_connection(db_path, allow_ddl=True)
         gc.collect()
     assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
-
-    # _is_pid_alive treats POSIX EPERM / PermissionError as alive, ESRCH as dead
-    if os.name != "nt":
-        with monkeypatch.context() as mp:
-            mp.setattr(
-                os, "kill", lambda *_a: (_ for _ in ()).throw(PermissionError(errno.EPERM, "Operation not permitted"))
-            )
-            assert sem_sync._is_pid_alive(1) is True
-        with monkeypatch.context() as mp:
-            mp.setattr(
-                os, "kill", lambda *_a: (_ for _ in ()).throw(ProcessLookupError(errno.ESRCH, "No such process"))
-            )
-            assert sem_sync._is_pid_alive(999999) is False
-
-        # _reap_detached_worker_process reaps exited subprocess without leaving zombie/ResourceWarning
-        proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
-        sem_sync._reap_detached_worker_process(proc)
-        assert proc.wait(timeout=10) == 0
 
 
 def test_scope3_affected_tests_and_fts_find_symbol(tmp_path: Path) -> None:

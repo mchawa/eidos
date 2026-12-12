@@ -148,7 +148,7 @@ def test_parallel_sync_lock_and_cli_no_semantic_json(tmp_path: Path, monkeypatch
         assert clean_data["semantic_enabled"] is False
         assert clean_data["semantic"] == {"status": "skipped", "reason": "disabled_by_flag"}
 
-        # Force rebuild with default semantic + --json triggers foreground semantic sync ONCE without background spawn;
+        # Force rebuild with default semantic + --json triggers foreground semantic sync ONCE with zero detached ONNX workers;
         # sync_index itself never spawns semantic workers and does not accept auto_semantic.
         import inspect
 
@@ -156,12 +156,7 @@ def test_parallel_sync_lock_and_cli_no_semantic_json(tmp_path: Path, monkeypatch
 
         assert "auto_semantic" not in inspect.signature(ArchitecturalIndex.sync).parameters
         assert "auto_semantic" not in inspect.signature(sync_index).parameters
-        spawn_calls: list[int] = []
         sync_sem_calls: list[bool] = []
-        monkeypatch.setattr(
-            "eidos.core.index.semantic._spawn_detached_semantic_worker",
-            lambda *_a, **_kw: spawn_calls.append(1),
-        )
         monkeypatch.setattr(
             ArchitecturalIndex,
             "get_semantic_status",
@@ -184,7 +179,6 @@ def test_parallel_sync_lock_and_cli_no_semantic_json(tmp_path: Path, monkeypatch
         assert sem_data["semantic_enabled"] is True
         assert sem_data["semantic"]["status"] == "synchronized"
         assert sem_data["semantic"]["encoded_entities"] == 3
-        assert spawn_calls == []
         assert len(sync_sem_calls) == 1
 
         # Foreground semantic error is surfaced cleanly in --json without failing sync exit code

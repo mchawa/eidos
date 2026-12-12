@@ -1392,7 +1392,7 @@ def test_bug_15_semantic_variant_selection_and_locked_completion_writes(
     )
     assert status_fp32["active_variant"] == "onnx/model.onnx"
 
-    # 3. sync_spec_embeddings keeps _semantic_sync_lock held across completion writes AND log clear,
+    # 3. sync_spec_embeddings keeps _semantic_sync_lock held across encoding and orphan pruning,
     #    including when to_encode is empty (fresh index).
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
     try:
@@ -1403,22 +1403,15 @@ def test_bug_15_semantic_variant_selection_and_locked_completion_writes(
         lock_held = False
 
         @contextlib.contextmanager
-        def _spy_lock(_ed: Path):
+        def _spy_lock(_ed: Path, *, non_blocking: bool = False):
             nonlocal lock_held
             lock_held = True
             lock_events.append("enter")
             try:
-                yield
+                yield True
             finally:
                 lock_events.append("exit")
                 lock_held = False
-
-        orig_clear = sem_sync._clear_semantic_worker_log
-
-        def _spy_clear(ed: Path, *, truncate_stderr: bool = False) -> None:
-            assert lock_held, "_clear_semantic_worker_log was called outside _semantic_sync_lock!"
-            lock_events.append("clear_log")
-            orig_clear(ed, truncate_stderr=truncate_stderr)
 
         class _FakeEngine:
             def encode_texts(self, texts: list[str], is_query: bool = False) -> list[bytes]:
@@ -1427,19 +1420,19 @@ def test_bug_15_semantic_variant_selection_and_locked_completion_writes(
                 return [b"\x00" * (1024 * 4) for _ in texts]
 
         monkeypatch.setattr(sem_sync, "_semantic_sync_lock", _spy_lock)
-        monkeypatch.setattr(sem_sync, "_clear_semantic_worker_log", _spy_clear)
 
         # First sync: non-empty to_encode
         r1 = sem_sync.sync_spec_embeddings(conn, eidos_dir, force=False, _get_engine_fn=lambda _d: _FakeEngine())
         assert r1["encoded_entities"] > 0
         assert lock_events[0] == "enter"
-        assert lock_events[-2:] == ["clear_log", "exit"]
+        assert "encode" in lock_events
+        assert lock_events[-1] == "exit"
 
-        # Second sync: to_encode is EMPTY — MUST still acquire lock across completion writes and log clear
+        # Second sync: to_encode is EMPTY — MUST still acquire lock across orphan prune check
         lock_events.clear()
         r2 = sem_sync.sync_spec_embeddings(conn, eidos_dir, force=False, _get_engine_fn=lambda _d: _FakeEngine())
         assert r2["encoded_entities"] == 0
-        assert lock_events == ["enter", "clear_log", "exit"]
+        assert lock_events == ["enter", "exit"]
     finally:
         sem_model._SESSION_CACHE.clear()
         idx.close()

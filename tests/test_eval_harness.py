@@ -284,7 +284,6 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
             "VALUES (?, ?, ?, ?);",
             (eid, f"sha-{eid}", "test-model", _pack(vec)),
         )
-    conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '1');")
     conn.commit()
 
     encode_calls: list[str] = []

@@ -1,18 +1,19 @@
 """Opt-in local Harrier-OSS-v1-0.6B ONNX semantic embedding engine and Hybrid RRF fusion (CMP-SEMANTIC-EMBEDDING-ENGINE).
 
-Graduated from EXP-2026-009 via DLT-2026-115-HYBRID-SEMANTIC-8B5F (DEC-INDEX-HYBRID-SEMANTIC-RRF):
+Graduated from EXP-2026-009 via DLT-2026-115-HYBRID-SEMANTIC-8B5F (DEC-INDEX-HYBRID-SEMANTIC-RRF) and
+simplified under DLT-2026-226 (DEC-INDEX-FOREGROUND-AND-INLINE-SEMANTIC-SYNC):
 - Uses onnxruntime + tokenizers + numpy when installed via ``eidos-ai[semantic]`` with 0.0ms overhead when absent.
 - Enforces right-padding (``direction="right"``, ``pad_id=151643``, ``<|endoftext|>``) for in-graph ``sentence_embedding`` pooling.
 - Formats queries with the canonical pre-trained ``sts_query`` instruction prefix (``Instruct: Retrieve semantically similar text\\nQuery: ``).
 - Persists content-addressed 1,024-dim float32 vectors in ``spec_embeddings`` keyed by spec-only ``content_sha256``
-  (isolated from post-sync AST ``code_symbols`` so source-code edits incur 0.0ms re-embedding overhead).
+  (matching persisted ``entities.embed_sha256`` and isolated from AST ``code_symbols``).
 - Executes sub-millisecond SQLite BLOB + NumPy BLAS cosine similarity scans and gated Reciprocal Rank Fusion (RRF)
   with explicit entity ID pinning (+1.0), multi-term AND boost (+0.25), k0=20, w_lex=1.0, w_sem=0.50, and tau_min=0.50.
 
 Internal pipeline stages are organized acyclically under ``DEC-ARCH-MODULAR-COMPONENT-COHESION``:
-- ``semantic_model.py``: ONNX artifact provisioning, protobuf GQA pruning, session cache, and query encoding.
-- ``semantic_sync.py``: index status telemetry, lockfile coordination, batch sync, and detached worker lifecycle.
-- ``semantic.py``: backwards-compatible facade, CLI progress reporter, cosine scan, and Hybrid RRF fusion.
+- ``semantic/model.py``: ONNX artifact provisioning, protobuf GQA pruning, session cache, digest helper, and query encoding.
+- ``semantic/sync.py``: data-derived completeness, status telemetry, OS advisory lock, batch sync, and inline query refresh.
+- ``semantic/__init__.py``: backwards-compatible facade, CLI progress reporter, cosine scan, and Hybrid RRF fusion.
 """
 
 from __future__ import annotations
@@ -128,6 +129,9 @@ from eidos.core.index.semantic.model import (
     _strip_unused_gqa_outputs as _strip_unused_gqa_outputs,
 )
 from eidos.core.index.semantic.model import (
+    build_spec_embedding_doc_and_sha256 as build_spec_embedding_doc_and_sha256,
+)
+from eidos.core.index.semantic.model import (
     compute_spec_embedding_sha256 as compute_spec_embedding_sha256,
 )
 from eidos.core.index.semantic.model import (
@@ -137,9 +141,7 @@ from eidos.core.index.semantic.model import (
     format_spec_embedding_document as format_spec_embedding_document,
 )
 from eidos.core.index.semantic.sync import (
-    _SEMANTIC_MAX_INCREMENTAL_GAP,
-    _is_semantic_sync_locked_by_other,
-    is_semantic_index_complete,
+    _SEMANTIC_MAX_MISSING_GAP as _SEMANTIC_MAX_MISSING_GAP,
 )
 from eidos.core.index.semantic.sync import (
     _SEMANTIC_MIN_COMPLETE_RATIO as _SEMANTIC_MIN_COMPLETE_RATIO,
@@ -148,47 +150,30 @@ from eidos.core.index.semantic.sync import (
     _WIN_SEMANTIC_LOCK_OFFSET as _WIN_SEMANTIC_LOCK_OFFSET,
 )
 from eidos.core.index.semantic.sync import (
-    SEMANTIC_SYNC_COMPLETE_KEY as SEMANTIC_SYNC_COMPLETE_KEY,
-)
-from eidos.core.index.semantic.sync import (
-    SEMANTIC_SYNC_LOG_NAME as SEMANTIC_SYNC_LOG_NAME,
+    DEFAULT_SEMANTIC_MAX_INLINE_REFRESH as DEFAULT_SEMANTIC_MAX_INLINE_REFRESH,
 )
 from eidos.core.index.semantic.sync import (
     _build_semantic_sync_batches as _build_semantic_sync_batches,
 )
 from eidos.core.index.semantic.sync import (
-    _clear_semantic_worker_log as _clear_semantic_worker_log,
-)
-from eidos.core.index.semantic.sync import (
     _collect_embeddable_spec_records as _collect_embeddable_spec_records,
 )
 from eidos.core.index.semantic.sync import (
-    _get_semantic_worker_log_path as _get_semantic_worker_log_path,
+    _collect_pending_spec_records as _collect_pending_spec_records,
 )
 from eidos.core.index.semantic.sync import (
     _is_conn_read_only as _is_conn_read_only,
 )
 from eidos.core.index.semantic.sync import (
-    _is_lockfile_pid_alive as _is_lockfile_pid_alive,
+    _is_semantic_sync_locked_by_other,
+    is_semantic_index_complete,
 )
 from eidos.core.index.semantic.sync import (
-    _is_pid_alive as _is_pid_alive,
-)
-from eidos.core.index.semantic.sync import (
-    _nullcontext as _nullcontext,
-)
-from eidos.core.index.semantic.sync import (
-    _release_semantic_worker_lock as _release_semantic_worker_lock,
+    _query_embeddable_freshness_counts as _query_embeddable_freshness_counts,
 )
 from eidos.core.index.semantic.sync import (
     _semantic_sync_lock as _semantic_sync_lock,
 )
-from eidos.core.index.semantic.sync import (
-    _try_acquire_semantic_worker_lock as _try_acquire_semantic_worker_lock,
-)
-
-_ACTIVE_PROGRESS_CALLBACK: Callable[[dict[str, Any]], None] | None = None
-_SUPPRESS_AUTO_SEMANTIC_REFRESH: int = 0
 
 
 def get_semantic_engine(eidos_dir: Path) -> SemanticEmbeddingEngine | None:
@@ -215,6 +200,8 @@ def setup_semantic_model(
     force: bool = False,
     base_url: str | None = None,
     expected_manifest: dict[str, tuple[int | None, str]] | None = None,
+    *,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Download Harrier-OSS-v1-0.6B ONNX artifacts into ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
     return _semantic_model.setup_semantic_model(
@@ -223,17 +210,8 @@ def setup_semantic_model(
         force=force,
         base_url=base_url,
         expected_manifest=expected_manifest,
-        _progress_cb=_ACTIVE_PROGRESS_CALLBACK,
+        progress_cb=progress_cb,
         _resolve_model_dir_fn=resolve_semantic_model_dir,
-    )
-
-
-def _read_last_semantic_worker_error(eidos_dir: Path, *, sync_in_progress: bool | None = None) -> str | None:
-    """Return a concise single-line summary of the last detached worker stderr failure, or ``None`` if clean/running."""
-    return _semantic_sync._read_last_semantic_worker_error(
-        eidos_dir,
-        sync_in_progress=sync_in_progress,
-        _is_locked_fn=_is_semantic_sync_locked_by_other,
     )
 
 
@@ -257,9 +235,11 @@ def sync_spec_embeddings(
     encode_fn: Callable[[list[str]], list[bytes]] | None = None,
     model_id: str = HARRIER_MODEL_ID,
     *,
-    _holds_worker_lock: bool = False,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    _non_blocking_lock: bool = False,
+    _max_pending: int | None = None,
 ) -> dict[str, Any]:
-    """Synchronize ``spec_embeddings`` using spec-only ``content_sha256`` caching and length-sorted dynamic batching."""
+    """Synchronize ``spec_embeddings`` using persisted ``embed_sha256`` caching and length-sorted dynamic batching."""
     return _semantic_sync.sync_spec_embeddings(
         conn,
         eidos_dir,
@@ -267,45 +247,19 @@ def sync_spec_embeddings(
         batch_size=batch_size,
         encode_fn=encode_fn,
         model_id=model_id,
-        _holds_worker_lock=_holds_worker_lock,
+        progress_cb=progress_cb,
         _get_engine_fn=get_semantic_engine,
-        _progress_cb=_ACTIVE_PROGRESS_CALLBACK,
-    )
-
-
-def _passes_detached_worker_preflight(conn: sqlite3.Connection, resolved_eidos: Path) -> bool:
-    """Shared O(1) preflight gate before spawning a detached background semantic sync worker."""
-    return _semantic_sync._passes_detached_worker_preflight(
-        conn,
-        resolved_eidos,
-        _suppress_refresh=_SUPPRESS_AUTO_SEMANTIC_REFRESH,
-        _runtime_available_fn=is_semantic_runtime_available,
-        _is_locked_fn=_is_semantic_sync_locked_by_other,
-    )
-
-
-def _maybe_trigger_semantic_catchup_for_query(
-    conn: sqlite3.Connection,
-    eidos_dir: Path | None,
-    *,
-    _skip_staleness_check: bool = False,
-) -> None:
-    """Trigger a non-blocking background semantic sync when a populated index is incomplete or >max_stale behind."""
-    _semantic_sync._maybe_trigger_semantic_catchup_for_query(
-        conn,
-        eidos_dir,
-        _skip_staleness_check=_skip_staleness_check,
-        _preflight_fn=_passes_detached_worker_preflight,
-        _spawn_fn=_spawn_detached_semantic_worker,
+        _non_blocking_lock=_non_blocking_lock,
+        _max_pending=_max_pending,
     )
 
 
 def _refresh_stale_embeddings_for_query(
     conn: sqlite3.Connection,
     eidos_dir: Path | None,
-    max_stale: int = _SEMANTIC_MAX_INCREMENTAL_GAP,
+    max_stale: int | None = None,
 ) -> int:
-    """Incrementally re-embed up to ``max_stale`` (default 10) modified specifications before a semantic query."""
+    """Incrementally re-embed up to ``max_inline_refresh`` modified/missing specs before a semantic query."""
     return _semantic_sync._refresh_stale_embeddings_for_query(
         conn,
         eidos_dir,
@@ -313,52 +267,11 @@ def _refresh_stale_embeddings_for_query(
         _is_locked_fn=_is_semantic_sync_locked_by_other,
         _get_engine_fn=get_semantic_engine,
         _sync_fn=sync_spec_embeddings,
-        _catchup_fn=_maybe_trigger_semantic_catchup_for_query,
-    )
-
-
-def _run_detached_semantic_worker(
-    db_path: str | Path,
-    eidos_dir: str | Path,
-    lock_path: str | Path,
-    lock_fd: int | None = None,
-    *,
-    _exit_on_error: bool = False,
-) -> None:
-    """Execute detached background semantic embedding synchronization while holding ``semantic_sync.lock``."""
-    _semantic_sync._run_detached_semantic_worker(
-        db_path,
-        eidos_dir,
-        lock_path,
-        lock_fd=lock_fd,
-        _exit_on_error=_exit_on_error,
-        _sync_fn=sync_spec_embeddings,
-    )
-
-
-def _spawn_detached_semantic_worker(
-    conn: sqlite3.Connection,
-    eidos_dir: Path,
-    db_path: Path,
-    *,
-    _skip_staleness_check: bool = False,
-    _preflight_checked: bool = False,
-) -> None:
-    """Spawn a lock-deduplicated detached background worker to catch up ``spec_embeddings`` on query-time drift."""
-    _semantic_sync._spawn_detached_semantic_worker(
-        conn,
-        eidos_dir,
-        db_path,
-        _skip_staleness_check=_skip_staleness_check,
-        _preflight_checked=_preflight_checked,
-        _preflight_fn=_passes_detached_worker_preflight,
-        _resolve_model_dir_fn=resolve_semantic_model_dir,
-        _is_complete_fn=is_semantic_index_complete,
     )
 
 
 class _semantic_cli_progress:
-    """Rich progress bar context manager for ``eidos index semantic setup`` and ``eidos index semantic sync``."""
+    """Rich progress bar context manager exposing an explicit ``callback`` for semantic setup and sync."""
 
     def __init__(self, console: Any, mode: str, enabled: bool = True) -> None:
         self.console = console
@@ -366,14 +279,13 @@ class _semantic_cli_progress:
         self.enabled = enabled
         self._progress: Any = None
         self._task_id: Any = None
-        self._prev_cb: Callable[[dict[str, Any]], None] | None = None
+
+    @property
+    def callback(self) -> Callable[[dict[str, Any]], None] | None:
+        """Return the event callback when enabled, or ``None`` when progress rendering is suppressed."""
+        return self._on_event if self.enabled else None
 
     def __enter__(self) -> _semantic_cli_progress:
-        global _ACTIVE_PROGRESS_CALLBACK, _SUPPRESS_AUTO_SEMANTIC_REFRESH
-        _SUPPRESS_AUTO_SEMANTIC_REFRESH += 1
-        self._prev_cb = _ACTIVE_PROGRESS_CALLBACK
-        if self.enabled:
-            _ACTIVE_PROGRESS_CALLBACK = self._on_event
         return self
 
     def _ensure_progress_started(self, event: dict[str, Any]) -> None:
@@ -471,9 +383,6 @@ class _semantic_cli_progress:
                 )
 
     def __exit__(self, *_: Any) -> None:
-        global _ACTIVE_PROGRESS_CALLBACK, _SUPPRESS_AUTO_SEMANTIC_REFRESH
-        _SUPPRESS_AUTO_SEMANTIC_REFRESH = max(0, _SUPPRESS_AUTO_SEMANTIC_REFRESH - 1)
-        _ACTIVE_PROGRESS_CALLBACK = self._prev_cb
         if self._progress is not None:
             self._progress.stop()
             self._progress = None

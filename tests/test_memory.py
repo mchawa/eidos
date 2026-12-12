@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from eidos.cli.main import app
 from eidos.core.index.graph.graph_index import get_architectural_index
-from eidos.core.index.semantic import SEMANTIC_SYNC_COMPLETE_KEY, pack_embedding_f32
+from eidos.core.index.semantic import pack_embedding_f32
 from eidos.core.lifecycle.initializer import init_repository
 from eidos.core.lifecycle.memory import (
     add_memory,
@@ -263,10 +263,6 @@ def test_memory_lifecycle_sanitizer_overlap_and_promotion(tmp_path: Path, monkey
             "INSERT OR REPLACE INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES (?, 'sha', 'mock', ?);",
             (row["id"], blob),
         )
-    conn.execute(
-        "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, '1');",
-        (SEMANTIC_SYNC_COMPLETE_KEY,),
-    )
     conn.commit()
 
     class _FakeEngine:

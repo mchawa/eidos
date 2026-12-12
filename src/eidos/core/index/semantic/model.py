@@ -162,6 +162,36 @@ def compute_spec_embedding_sha256(
     return hashlib.sha256(doc_text.encode("utf-8")).hexdigest()
 
 
+def build_spec_embedding_doc_and_sha256(
+    entity_id: str,
+    entity_type: str,
+    title: str,
+    domain: str = "",
+    jtbd_or_rule: str = "",
+    body_text: str = "",
+) -> tuple[str, str]:
+    """Construct the canonical spec-only embedding text and SHA-256 digest (shared by structural and semantic sync)."""
+    from eidos.core.index.graph.fts_query import compound_identifier_subtokens
+
+    entity_id_s = str(entity_id or "")
+    entity_type_s = str(entity_type or "")
+    title_s = str(title or "")
+    domain_s = str(domain or "")
+    jtbd_s = str(jtbd_or_rule or "")
+    body_s = str(body_text or "")
+    spec_symbols = compound_identifier_subtokens(f"{title_s} {jtbd_s} {body_s}").strip()
+    doc_text = format_spec_embedding_document(
+        entity_id=entity_id_s,
+        entity_type=entity_type_s,
+        title=title_s,
+        domain=domain_s,
+        jtbd_or_rule=jtbd_s,
+        body_text=body_s,
+        spec_symbols=spec_symbols,
+    )
+    return doc_text, hashlib.sha256(doc_text.encode("utf-8")).hexdigest()
+
+
 def pack_embedding_f32(values: Sequence[float] | Any) -> bytes:
     """Pack a sequence of floats into an L2-normalized little-endian float32 BLOB."""
     floats = [float(x) for x in values]
@@ -587,7 +617,7 @@ def setup_semantic_model(
     base_url: str | None = None,
     expected_manifest: dict[str, tuple[int | None, str]] | None = None,
     *,
-    _progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
     _resolve_model_dir_fn: Callable[[Path], Path] | None = None,
 ) -> dict[str, Any]:
     """Download Harrier-OSS-v1-0.6B ONNX artifacts into ``eidos/.cache/models/harrier-oss-v1-0.6b/``."""
@@ -637,7 +667,6 @@ def setup_semantic_model(
     rel_files = (*_METADATA_FILES, *_VARIANT_FILES[norm_variant])
     downloaded: list[str] = []
     skipped: list[str] = []
-    progress_cb = _progress_cb
 
     for idx, rel_path in enumerate(rel_files, start=1):
         dest = model_dir / rel_path

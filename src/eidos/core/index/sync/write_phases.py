@@ -322,19 +322,29 @@ def _upsert_spec_invariants(
             "has_test_coverage": False,
             "matching_tests": [],
         }
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO entities
-            (id, type, title, status, domain, file_path, data_json)
-            VALUES (?, 'invariant', ?, 'active', ?, ?, ?);
-            """,
-            (iid, rule, domain, rel_p, json_dumps(inv_data)),
-        )
-
         test_str = str(test or "")
         rule_str = str(rule or "")
         test_func = test_str.split("::", 1)[1] if "::" in test_str else ""
         inv_synonyms = expand_architectural_synonyms(rule_str)
+        from eidos.core.index.semantic.model import build_spec_embedding_doc_and_sha256
+
+        _, inv_embed_sha = build_spec_embedding_doc_and_sha256(
+            entity_id=iid,
+            entity_type="invariant",
+            title=rule_str,
+            domain=domain or "",
+            jtbd_or_rule=rule_str,
+            body_text=str(title or ""),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO entities
+            (id, type, title, status, domain, file_path, data_json, embed_sha256)
+            VALUES (?, 'invariant', ?, 'active', ?, ?, ?, ?);
+            """,
+            (iid, rule, domain, rel_p, json_dumps(inv_data), inv_embed_sha),
+        )
+
         conn.execute("DELETE FROM specs_fts WHERE entity_id = ?", (iid,))
         conn.execute(
             """
@@ -492,13 +502,43 @@ def _upsert_parsed_specs_and_invariants(ctx: _SyncWriteContext) -> None:
         source_path = pkg_list[0] if pkg_list else ""
         container_type = model.container_type or ""
 
+        jtbd_or_rule, body_clean, keywords, symbols = _build_spec_fts_fields(
+            doc_id=doc_id,
+            doc_type=doc_type,
+            title=title,
+            domain=domain,
+            container_type=container_type,
+            source_path=source_path,
+            fm=fm,
+            model=model,
+            doc_body=doc.body or "",
+        )
+        norm_rel_slash = f"/{rel_p.lstrip('/')}"
+        is_archived_delta = doc_type == "delta/mutation" and "/deltas/archive/" in norm_rel_slash
+        is_inactive_memory = doc_type == "agent/memory" and (
+            str(status).strip().lower() != "active" or "/memory/archive/" in norm_rel_slash
+        )
+        is_fts_indexed = not is_archived_delta and not is_inactive_memory
+        embed_sha = ""
+        if is_fts_indexed and doc_type not in ("delta/mutation", "product/exploration"):
+            from eidos.core.index.semantic.model import build_spec_embedding_doc_and_sha256
+
+            _, embed_sha = build_spec_embedding_doc_and_sha256(
+                entity_id=doc_id,
+                entity_type=doc_type,
+                title=title,
+                domain=domain or "",
+                jtbd_or_rule=jtbd_or_rule,
+                body_text=body_clean,
+            )
+
         conn.execute(
             """
             INSERT INTO entities
-            (id, type, title, status, domain, file_path, data_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?);
+            (id, type, title, status, domain, file_path, data_json, embed_sha256)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
             """,
-            (doc_id, doc_type, title, status, domain, rel_p, json_dumps(fm)),
+            (doc_id, doc_type, title, status, domain, rel_p, json_dumps(fm), embed_sha),
         )
 
         if doc_type == "tech/contract":
@@ -572,23 +612,7 @@ def _upsert_parsed_specs_and_invariants(ctx: _SyncWriteContext) -> None:
 
         restore_code_mappings(conn, doc_id)
 
-        jtbd_or_rule, body_clean, keywords, symbols = _build_spec_fts_fields(
-            doc_id=doc_id,
-            doc_type=doc_type,
-            title=title,
-            domain=domain,
-            container_type=container_type,
-            source_path=source_path,
-            fm=fm,
-            model=model,
-            doc_body=doc.body or "",
-        )
-        norm_rel_slash = f"/{rel_p.lstrip('/')}"
-        is_archived_delta = doc_type == "delta/mutation" and "/deltas/archive/" in norm_rel_slash
-        is_inactive_memory = doc_type == "agent/memory" and (
-            str(status).strip().lower() != "active" or "/memory/archive/" in norm_rel_slash
-        )
-        if not is_archived_delta and not is_inactive_memory:
+        if is_fts_indexed:
             ctx.fresh_base_symbols[doc_id] = symbols
             conn.execute(
                 """

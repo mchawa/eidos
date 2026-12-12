@@ -263,17 +263,11 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
             "_CUSTOM_ENCODE_FNS",
         ),
         "eidos.core.index.semantic.sync": (
-            "SEMANTIC_SYNC_COMPLETE_KEY",
-            "SEMANTIC_SYNC_LOG_NAME",
             "is_semantic_index_complete",
             "get_semantic_index_status",
             "sync_spec_embeddings",
             "_is_semantic_sync_locked_by_other",
-            "_passes_detached_worker_preflight",
-            "_maybe_trigger_semantic_catchup_for_query",
             "_refresh_stale_embeddings_for_query",
-            "_run_detached_semantic_worker",
-            "_spawn_detached_semantic_worker",
         ),
     },
     "eidos.core.workspace.project": {
@@ -424,14 +418,9 @@ WRAPPED_FACADE_HOOKS: dict[tuple[str, str], str] = {
     ("eidos.core.index.semantic", "get_semantic_engine"): "eidos.core.index.semantic.model",
     ("eidos.core.index.semantic", "encode_semantic_query"): "eidos.core.index.semantic.model",
     ("eidos.core.index.semantic", "setup_semantic_model"): "eidos.core.index.semantic.model",
-    ("eidos.core.index.semantic", "_read_last_semantic_worker_error"): "eidos.core.index.semantic.sync",
     ("eidos.core.index.semantic", "get_semantic_index_status"): "eidos.core.index.semantic.sync",
     ("eidos.core.index.semantic", "sync_spec_embeddings"): "eidos.core.index.semantic.sync",
-    ("eidos.core.index.semantic", "_passes_detached_worker_preflight"): "eidos.core.index.semantic.sync",
-    ("eidos.core.index.semantic", "_maybe_trigger_semantic_catchup_for_query"): "eidos.core.index.semantic.sync",
     ("eidos.core.index.semantic", "_refresh_stale_embeddings_for_query"): "eidos.core.index.semantic.sync",
-    ("eidos.core.index.semantic", "_run_detached_semantic_worker"): "eidos.core.index.semantic.sync",
-    ("eidos.core.index.semantic", "_spawn_detached_semantic_worker"): "eidos.core.index.semantic.sync",
     ("eidos.core.index.ast.indexer", "extract_test_file_cache_payload"): "eidos.core.index.ast.test_spans",
 }
 
@@ -795,22 +784,13 @@ def test_decomposed_core_pipeline_facades_and_acyclic_imports() -> None:
 
 def test_facade_monkeypatch_propagation_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify monkeypatching primary facade attributes propagates cleanly into extracted submodules."""
-    import sqlite3
 
     import eidos.core.index.ast.indexer as ast_idx_mod
     import eidos.core.index.semantic as sem_mod
-    from eidos.core.index.graph.storage import ensure_cache_schema
 
     # 1. semantic.py -> semantic_model.py / semantic_sync.py forwarding hooks
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / ".cache").mkdir(parents=True)
-    log_path = sem_mod._get_semantic_worker_log_path(eidos_dir)
-    log_path.write_text("worker error line\n", encoding="utf-8")
-
-    monkeypatch.setattr(sem_mod, "_is_semantic_sync_locked_by_other", lambda _d: True)
-    assert sem_mod._read_last_semantic_worker_error(eidos_dir) is None
-    monkeypatch.setattr(sem_mod, "_is_semantic_sync_locked_by_other", lambda _d: False)
-    assert sem_mod._read_last_semantic_worker_error(eidos_dir) == "worker error line"
 
     custom_model_dir = tmp_path / "custom_model"
     monkeypatch.setattr(
@@ -822,19 +802,7 @@ def test_facade_monkeypatch_propagation_hooks(tmp_path: Path, monkeypatch: pytes
     st = sem_mod.get_semantic_index_status(None, eidos_dir)
     assert st["model_dir"] == str(custom_model_dir)
     assert st["state"] == "not_provisioned"
-
-    conn = sqlite3.connect(":memory:")
-    ensure_cache_schema(conn)
-    conn.execute(
-        "INSERT INTO spec_embeddings (entity_id, content_sha256, model_id, embedding) VALUES ('E1', 's', 'm', X'0000803f');"
-    )
-    conn.commit()
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(sem_mod, "_SUPPRESS_AUTO_SEMANTIC_REFRESH", 1)
-    assert sem_mod._passes_detached_worker_preflight(conn, eidos_dir) is False
-    monkeypatch.setattr(sem_mod, "_SUPPRESS_AUTO_SEMANTIC_REFRESH", 0)
-    assert sem_mod._passes_detached_worker_preflight(conn, eidos_dir) is True
-    conn.close()
+    assert st["max_inline_refresh"] == 10
 
     # 2. ast_indexer.py -> ast_test_spans.py default indexer forwarding
     called: list[bool] = []
@@ -892,7 +860,6 @@ def test_memory_overlaps_edge_cases_and_fallback(tmp_path: Path, monkeypatch) ->
             "INSERT INTO specs_fts (entity_id, title, jtbd_or_rule, body_text, symbols) VALUES (?, ?, ?, ?, '');",
             (mid, title, title, title),
         )
-    conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '1');")
     conn.commit()
 
     # Partial embeddings (< expected_count) cause _load_normalized_spec_embeddings to return None.

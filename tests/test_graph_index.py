@@ -452,6 +452,7 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         sem_mod.sync_spec_embeddings(conn, iso_eidos, force=True, encode_fn=lambda texts: [unit_vec for _ in texts])
         st_ready = iso_idx.get_index_status()["semantic"]
         assert st_ready["state"] == "ready" and st_ready["is_complete"] is True
+        assert st_ready["max_inline_refresh"] == 10
         assert (
             st_ready["stale_or_missing_entities"] == 0
             and st_ready["fresh_entities"] == st_ready["total_embeddable_entities"]
@@ -460,6 +461,7 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         assert r_ready.exit_code == 0 and "READY" in r_ready.stdout
         r_json = runner.invoke(app, ["index", "status", "-p", str(iso_eidos), "--json"])
         assert r_json.exit_code == 0 and orjson.loads(r_json.stdout)["semantic"]["state"] == "ready"
+        assert orjson.loads(r_json.stdout)["semantic"]["max_inline_refresh"] == 10
 
         # 7. stale (complete index with 1 stale row <= 10, model_id mismatch, and > 10 stale hint)
         with conn:
@@ -468,7 +470,9 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         assert st_stale["state"] == "stale" and st_stale["stale_or_missing_entities"] == 1
         r_stale = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
         stale_flat = " ".join(r_stale.stdout.replace("│", " ").split())
-        assert r_stale.exit_code == 0 and "STALE" in stale_flat and "refreshes on next semantic query" in stale_flat
+        assert (
+            r_stale.exit_code == 0 and "STALE" in stale_flat and "refreshes inline on next semantic query" in stale_flat
+        )
 
         # Re-sync and verify model_id mismatch alone marks row stale
         sem_mod.sync_spec_embeddings(conn, iso_eidos, force=False, encode_fn=lambda texts: [unit_vec for _ in texts])
@@ -477,7 +481,7 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         st_model = iso_idx.get_index_status()["semantic"]
         assert st_model["state"] == "stale" and st_model["stale_or_missing_entities"] == 1
 
-        # Verify > 10 stale hint in Rich output
+        # Verify > max_inline_refresh stale hint in Rich output directs to foreground sync
         orig_get_sem = sem_mod.get_semantic_index_status
         monkeypatch.setattr(
             sem_mod,
@@ -489,13 +493,13 @@ def test_index_status_ast_telemetry(temp_index, tmp_path, monkeypatch):
         assert (
             r_stale_many.exit_code == 0
             and "STALE" in stale_many_flat
-            and "background catch-up on next query" in stale_many_flat
+            and "run 'eidos index semantic sync'" in stale_many_flat
         )
         monkeypatch.setattr(sem_mod, "get_semantic_index_status", orig_get_sem)
 
-        # 8. incomplete (semantic_sync_complete = '0')
+        # 8. incomplete (partial coverage below 85% threshold)
         with conn:
-            conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('semantic_sync_complete', '0');")
+            conn.execute("DELETE FROM spec_embeddings WHERE entity_id != 'CNT-STAT-A';")
         st_inc = iso_idx.get_index_status()["semantic"]
         assert st_inc["state"] == "incomplete" and st_inc["is_complete"] is False
         r_inc = runner.invoke(app, ["index", "status", "-p", str(iso_eidos)])
@@ -1598,7 +1602,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
     db_path = eidos_dir / ".cache" / "index.db"
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         ver = conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0]
-        assert ver == SCHEMA_VERSION == "2.26.0"
+        assert ver == SCHEMA_VERSION == "2.27.0"
         val_rows_before = conn.execute("SELECT COUNT(*) FROM spec_validation_cache;").fetchone()[0]
         assert val_rows_before == 1
 
@@ -2649,7 +2653,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.26.0"
+    assert SCHEMA_VERSION == "2.27.0"
     assert set(AstGrepIndexer.LANGUAGE_MAP.keys()) | {".proto", ".adoc"} <= _FILE_QUERY_EXTS
 
     # 1. Verify _ENTITY_ID_TOKEN_RE recognizes SYS-*, ARCH-*, PER-*, and underscore IDs
@@ -2824,7 +2828,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
     from eidos.portal.generator import get_portal_data
 
-    assert SCHEMA_VERSION == "2.26.0"
+    assert SCHEMA_VERSION == "2.27.0"
     assert _build_spec_catalog_with_invariants(tmp_path / "nonexistent_eidos") == ({}, {})
 
     init_repository(tmp_path, title="dlt-104-repo")
@@ -2960,7 +2964,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('schema_version', '2.11.0');")
         conn.commit()
         ensure_cache_schema(conn)
-        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.26.0"
+        assert conn.execute("SELECT value FROM metadata WHERE key = 'schema_version';").fetchone()[0] == "2.27.0"
 
         idx.sync(force=True)
 
@@ -3675,7 +3679,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
     from eidos.core.lifecycle.scaffolder import create_spec
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
-    assert SCHEMA_VERSION == "2.26.0"
+    assert SCHEMA_VERSION == "2.27.0"
     assert provenance_to_confidence("declared_spec") == "observed"
     assert provenance_to_confidence("ast_symbol") == "observed"
     assert provenance_to_confidence("ast_import") == "derived"
@@ -3861,7 +3865,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         st_res = cli.invoke(app, ["index", "status", "--path", str(eidos_dir), "--json"])
         assert st_res.exit_code == 0
         st_data = orjson.loads(st_res.stdout)
-        assert st_data["schema_version"] == "2.26.0"
+        assert st_data["schema_version"] == "2.27.0"
         assert st_data["edge_counts_by_provenance"]["declared_spec"] >= 1
         assert st_data["edge_counts_by_provenance"]["ast_http"] >= 1
         st_rich = cli.invoke(app, ["index", "status", "--path", str(eidos_dir)])
@@ -4239,7 +4243,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     )
     from eidos.core.lifecycle.initializer import init_repository
 
-    assert SCHEMA_VERSION == "2.26.0"
+    assert SCHEMA_VERSION == "2.27.0"
     assert len(_MANAGED_TABLES) == 19
     assert "symbol_references" in _MANAGED_TABLES
     assert "memory_freshness_cache" in _MANAGED_TABLES
@@ -4803,10 +4807,8 @@ def test_repo_map_ranks_by_code_couplings_centrality_and_degrades_gracefully(tmp
 
 def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, monkeypatch, caplog) -> None:
     """Verify narrowed exception handlers log structured diagnostics instead of silently swallowing errors."""
-    import builtins
     import logging
     import sqlite3
-    import sys
 
     from eidos.core.index import semantic as sem_mod
     from eidos.core.lifecycle import audit as audit_mod
@@ -4837,30 +4839,7 @@ def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, mo
         monkeypatch.setattr(sem_mod, "get_semantic_engine", lambda _d: _BoomEngine())
         assert sem_mod.encode_semantic_query("billing", eidos_dir) is None
 
-        # 2. semantic.py: _clear_semantic_worker_log truncates active stderr when stderr IS semantic_sync.log
-        log_path = sem_mod._get_semantic_worker_log_path(eidos_dir)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text("warning noise\n", encoding="utf-8")
-        with open(log_path, "r+", encoding="utf-8") as fake_err:
-            monkeypatch.setattr(sys, "stderr", fake_err)
-            sem_mod._clear_semantic_worker_log(eidos_dir, truncate_stderr=True)
-        assert not log_path.exists()
-
-        # 3. semantic.py: _read_last_semantic_worker_error handles OSError cleanly
-        log_path.write_text("boom\n", encoding="utf-8")
-        orig_open = builtins.open
-
-        def _deny_log_open(file, *args, **kwargs):
-            if Path(file) == log_path:
-                raise OSError("denied")
-            return orig_open(file, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "open", _deny_log_open)
-        assert sem_mod._read_last_semantic_worker_error(eidos_dir, sync_in_progress=False) is None
-        monkeypatch.setattr(builtins, "open", orig_open)
-        log_path.unlink(missing_ok=True)
-
-        # 4. semantic.py: config OSError in get_semantic_index_status & _maybe_trigger_semantic_catchup_for_query
+        # 2. semantic.py: config OSError in get_semantic_index_status & _refresh_stale_embeddings_for_query
         from eidos.core.workspace import config as cfg_mod
 
         def _boom_cfg(*args, **kwargs):
@@ -4869,13 +4848,12 @@ def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, mo
         monkeypatch.setattr(cfg_mod, "load_repo_config_with_errors", _boom_cfg)
         st = sem_mod.get_semantic_index_status(None, eidos_dir)
         assert st["enabled"] is True
+        assert st["max_inline_refresh"] == 10
 
         idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
         try:
             idx.sync(force=True)
             conn = idx._get_connection()
-            monkeypatch.setattr(sem_mod, "_passes_detached_worker_preflight", lambda _c, _d: True)
-            sem_mod._maybe_trigger_semantic_catchup_for_query(conn, eidos_dir)
 
             # _refresh_stale_embeddings_for_query degrades cleanly on sqlite3.Error
             class _BadConn:
@@ -4885,12 +4863,6 @@ def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, mo
                     return conn.execute(sql, *args, **kwargs)
 
             assert sem_mod._refresh_stale_embeddings_for_query(_BadConn(), eidos_dir) == 0
-
-            # _run_detached_semantic_worker clears log on successful sync
-            monkeypatch.setattr(sem_mod, "sync_spec_embeddings", lambda *a, **kw: {"encoded_entities": 0})
-            log_path.write_text("stale err\n", encoding="utf-8")
-            sem_mod._run_detached_semantic_worker(idx.db_path, eidos_dir, eidos_dir / ".cache" / "w.lock", None)
-            assert not log_path.exists()
         finally:
             idx.close()
         monkeypatch.undo()
@@ -5039,7 +5011,7 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
     try:
         idx.sync(force=True)
         conn = idx._get_connection()
-        assert SCHEMA_VERSION == "2.26.0"
+        assert SCHEMA_VERSION == "2.27.0"
 
         deps = {
             (r["source_id"], r["target_id"], r["provenance"])

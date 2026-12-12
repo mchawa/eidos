@@ -187,6 +187,11 @@ properties:
               - type: "null"
             default: null
             description: "Optional HTTP(S) mirror base URL for downloading pinned SHA-256 ONNX model artifacts."
+          max_inline_refresh:
+            type: integer
+            minimum: 0
+            default: 10
+            description: "Maximum number of stale or missing specifications refreshed inline synchronously during a semantic query (0 disables query-time inline refresh)."
       cochange:
         type: object
         additionalProperties: false
