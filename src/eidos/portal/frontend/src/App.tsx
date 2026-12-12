@@ -288,8 +288,11 @@ export function App() {
     []
   );
 
-  const clearSelectionForTab = React.useCallback((tab: TabKey) => {
+  const clearSelectionForTab = React.useCallback((tab: TabKey, syncHash = true) => {
     setSelection((prev) => (prev?.tab === tab ? null : prev));
+    if (syncHash && window.location.hash.startsWith(`#/${tab}/`)) {
+      window.history.replaceState(null, "", `#/${tab}`);
+    }
   }, []);
 
   const routeToEntity = React.useCallback(
@@ -1006,12 +1009,7 @@ export function App() {
                 initialSelectedId={selection?.tab === "memory" ? selection.id : undefined}
                 initialSelectedNonce={selection?.tab === "memory" ? selection.nonce : undefined}
                 onSelectMemory={(id) => selectEntityOnTab("memory", id)}
-                onClearSelected={() => {
-                  clearSelectionForTab("memory");
-                  if (window.location.hash.startsWith("#/memory/")) {
-                    window.history.replaceState(null, "", "#/memory");
-                  }
-                }}
+                onClearSelected={() => clearSelectionForTab("memory")}
               />
             )}
             {activeTab === "catalog" && (
@@ -1019,7 +1017,7 @@ export function App() {
                 data={data}
                 focusSpecId={selection?.tab === "catalog" ? selection.id : undefined}
                 focusNonce={selection?.tab === "catalog" ? selection.nonce : undefined}
-                onFocusHandled={() => clearSelectionForTab("catalog")}
+                onFocusHandled={() => clearSelectionForTab("catalog", false)}
               />
             )}
             {activeTab === "business" && (

@@ -137,6 +137,7 @@ function FlowCard({
   minHeight,
   expandedHeight,
   darkMode,
+  resetFullscreenSignal,
   onOpenFullscreen,
 }: {
   flow: SpecFlow;
@@ -149,6 +150,7 @@ function FlowCard({
   minHeight: string;
   expandedHeight: string;
   darkMode?: boolean;
+  resetFullscreenSignal?: number;
   onOpenFullscreen: (flow: SpecFlow) => void;
 }) {
   const flowTitle = formatDisplayTitle(flow.title, flow.id);
@@ -201,6 +203,7 @@ function FlowCard({
             darkMode={darkMode}
             minHeight={minHeight}
             expandedHeight={expandedHeight}
+            resetFullscreenSignal={resetFullscreenSignal}
           />
         </div>
       )}
@@ -1422,6 +1425,7 @@ export function DesignView({
                     darkMode={darkMode}
                     minHeight="320px"
                     expandedHeight="560px"
+                    resetFullscreenSignal={initialSelectedNonce}
                   />
                 </div>
               )}
@@ -1499,6 +1503,7 @@ export function DesignView({
                       minHeight="280px"
                       expandedHeight="520px"
                       darkMode={darkMode}
+                      resetFullscreenSignal={initialSelectedNonce}
                       onOpenFullscreen={openFlowFullscreen}
                     />
                   ))
@@ -1535,6 +1540,7 @@ export function DesignView({
                       minHeight="360px"
                       expandedHeight="600px"
                       darkMode={darkMode}
+                      resetFullscreenSignal={initialSelectedNonce}
                       onOpenFullscreen={openFlowFullscreen}
                     />
                   ))

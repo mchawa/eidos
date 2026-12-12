@@ -14,7 +14,17 @@ BUNDLE_GZ = REPO_ROOT / "assets" / "portal" / "bundle.html.gz"
 
 def test_inv_portal_live_selection_and_mermaid_click_parity() -> None:
     """INV-PORTAL-LIVE-SELECTION-AND-MERMAID-CLICK-PARITY: verifies backend Mermaid click parity, useSelectedEntity adoption, and air-gapped bundle bounds."""
-    # 1. Backend Mermaid click sanitizer preserves valid click / click-* diagram nodes & edges
+    # 1. Shared Python/TS Mermaid click sanitizer test-vector corpus (safe & unsafe)
+    import json
+
+    vectors_path = REPO_ROOT / "tests" / "fixtures" / "mermaid_click_vectors.json"
+    assert vectors_path.is_file(), f"Missing shared Mermaid click vector fixture: {vectors_path}"
+    vectors = json.loads(vectors_path.read_text(encoding="utf-8"))
+    for stmt in vectors["safe"]:
+        assert _is_unsafe_mermaid_click_statement(stmt) is False, f"Falsely flagged safe vector: {stmt}"
+    for stmt in vectors["unsafe"]:
+        assert _is_unsafe_mermaid_click_statement(stmt) is True, f"Failed to strip unsafe vector: {stmt}"
+
     safe_statements = [
         "click --> submitted",
         "click-handler --> api",

@@ -130,7 +130,10 @@ export function ArchitectureView({
       setFocusedSubComponentId(null);
       onClearSelectedComponent?.();
     }
-    if (inspectedContractId && !inspectedContract) setInspectedContractId(null);
+    if (inspectedContractId && !inspectedContract) {
+      setInspectedContractId(null);
+      onClearSelectedComponent?.();
+    }
   }, [inspectedComponentId, inspectedComponent, inspectedContractId, inspectedContract, onClearSelectedComponent]);
   const [blastTargetId, setBlastTargetId] = React.useState<string>("");
   const [heatmapEnabled, setHeatmapEnabled] = React.useState<boolean>(false);
