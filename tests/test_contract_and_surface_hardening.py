@@ -830,7 +830,7 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
     assert is_multi_verb_backtick_match("`GET / TRACE`", "/")
 
     # Finding #12: public method inherited from private _InternalBase(ABC) allowed in reverse check
-    pyp_f = tmp_path / "inh_proto.py"
+    pyp_f = tmp_path / "inherited_proto.py"
     pyp_f.write_text(
         "from abc import ABC\nclass _InternalBase(ABC):\n    def shared_op(self) -> None: ...\nclass PublicSvc(_InternalBase):\n    def own_op(self) -> None: ...\n",
         encoding="utf-8",
@@ -842,7 +842,7 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
             "CTR-PYP2",
             "python_protocol",
             "= Proto\n\n== Interface\n* `PublicSvc`\n* `def own_op(self)`\n* `def shared_op(self)`\n",
-            spec_file="inh_proto.py",
+            spec_file="inherited_proto.py",
         ),
         pyp_f,
         rep_pyp2,
