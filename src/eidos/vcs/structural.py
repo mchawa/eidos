@@ -886,10 +886,11 @@ def _collect_1hop_spec_targets(
             nfp = n.get("file_path")
             if nfp:
                 allowed_paths.add(str(nfp).replace("\\", "/").lower())
-            for pkey in ("file_path", "path"):
-                pval = ndata.get(pkey)
-                if pval:
-                    allowed_paths.add(str(pval).replace("\\", "/").lower())
+            if ntype == "tech/contract" and ndata.get("specification_file"):
+                spec_f = ndata["specification_file"]
+                for sf in spec_f if isinstance(spec_f, list) else [spec_f]:
+                    if isinstance(sf, str) and sf.strip():
+                        allowed_paths.add(sf.strip().replace("\\", "/").lower())
 
     allowed_paths = {p for p in allowed_paths if not _is_system_level_spec(p, system_spec_paths)}
     return allowed_paths, allowed_ids
@@ -1161,32 +1162,36 @@ def _collect_design_subgraph(
 
     systems = {i for i in ids if by_id[i].get("type") == "design/system"}
     clients = {i for i in ids if by_id[i].get("type") == "design/client"}
-    for e in design_entities:
-        eid = e.get("id")
-        if not eid or eid in sub_ids:
-            continue
-        etype = e.get("type")
-        fp = str(e.get("file_path") or "").replace("\\", "/")
-        fp_low = fp.lower()
-        member = False
-        if etype == "design/ui-component":
-            ds_ref = _resolve_design_ref(e.get("design_system"), fp)
-            impl_ref = _resolve_design_ref(e.get("implements"), fp)
-            member = ds_ref in systems or impl_ref in sub_ids
-        elif etype in ("design/screen", "design/flow"):
-            if eid.lower() in client_owned_refs or (
-                fp_low and any(fp_low == r or fp_low.endswith("/" + r) for r in client_owned_refs)
-            ):
-                member = True
-            elif etype == "design/flow" and e.get("flow_type") != "cross_client":
-                step_clients = [
-                    _resolve_design_ref(s.get("client"), fp) or str(s.get("client")).strip()
-                    for s in (e.get("steps") or [])
-                    if isinstance(s, dict) and isinstance(s.get("client"), str) and str(s.get("client")).strip()
-                ]
-                member = bool(step_clients) and all(c in clients for c in step_clients)
-        if member:
-            sub_ids.add(eid)
-            if fp_low:
-                paths.add(fp_low)
+    changed = True
+    while changed:
+        changed = False
+        for e in design_entities:
+            eid = e.get("id")
+            if not eid or eid in sub_ids:
+                continue
+            etype = e.get("type")
+            fp = str(e.get("file_path") or "").replace("\\", "/")
+            fp_low = fp.lower()
+            member = False
+            if etype == "design/ui-component":
+                ds_ref = _resolve_design_ref(e.get("design_system"), fp)
+                impl_ref = _resolve_design_ref(e.get("implements"), fp)
+                member = ds_ref in systems or impl_ref in sub_ids
+            elif etype in ("design/screen", "design/flow"):
+                if eid.lower() in client_owned_refs or (
+                    fp_low and any(fp_low == r or fp_low.endswith("/" + r) for r in client_owned_refs)
+                ):
+                    member = True
+                elif etype == "design/flow" and e.get("flow_type") != "cross_client":
+                    step_clients = [
+                        _resolve_design_ref(s.get("client"), fp) or str(s.get("client")).strip()
+                        for s in (e.get("steps") or [])
+                        if isinstance(s, dict) and isinstance(s.get("client"), str) and str(s.get("client")).strip()
+                    ]
+                    member = bool(step_clients) and all(c in clients for c in step_clients)
+            if member:
+                sub_ids.add(eid)
+                if fp_low:
+                    paths.add(fp_low)
+                changed = True
     return paths, sub_ids
