@@ -1035,14 +1035,15 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                 and is_excluded_by_config(rel_tracked, cfg.workspace.tests.exclude)
             ):
                 continue
-            # Only retain non-src db_files still matched by an active root-level glob pattern or test_binding;
-            # moved/removed non-src package_path files are pruned to match sync(force=True).
+            orig_tracked_p = root_res / rel_tracked
+            # Only retain non-src db_files still matched by an active root-level glob pattern, tracked symlink,
+            # or test_binding; moved/removed non-src package_path files are pruned to match sync(force=True).
             if db_doc_types.get(rel_tracked) == "code/source" and not (
                 rel_tracked.startswith("src/")
+                or orig_tracked_p.is_symlink()
                 or any(match_path_pattern(rel_tracked, pat) for pat in root_glob_patterns)
             ):
                 continue
-            orig_tracked_p = root_res / rel_tracked
             if (
                 _resolve_contained_code_file(
                     orig_tracked_p, root_res, ws_exclude=ws_exclude, nested_prefixes=nested_prefixes
