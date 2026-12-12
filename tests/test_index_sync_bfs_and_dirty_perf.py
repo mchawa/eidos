@@ -371,9 +371,10 @@ def test_stage2_index_sync_edge_cases(tmp_path: Path, monkeypatch: pytest.Monkey
     (edge_repo / "sym_dir").symlink_to(edge_repo / "real_dir")
     (edge_repo / "pkg_a").mkdir()
     (edge_repo / "pkg_a" / "mod.py").write_text("def br_fn() -> int:\n    return 2\n", encoding="utf-8")
+    inv_dot_id = "INV-" + "DOT-TEST"
     (edge_repo / ".tests").mkdir()
     (edge_repo / ".tests" / "test_dot.py").write_text(
-        "# INV-DOT-TEST\ndef test_dot_inv() -> None:\n    assert True\n", encoding="utf-8"
+        f"# {inv_dot_id}\ndef test_dot_inv() -> None:\n    assert True\n", encoding="utf-8"
     )
     cmp_path = create_spec(edge_repo / "eidos", "component", "CMP-EDGE", title="Edge Component")
     cmp_txt = cmp_path.read_text(encoding="utf-8")
@@ -386,7 +387,7 @@ def test_stage2_index_sync_edge_cases(tmp_path: Path, monkeypatch: pytest.Monkey
     cap_txt = cap_path.read_text(encoding="utf-8")
     cap_txt = cap_txt.replace(
         "status: draft",
-        "status: active\ninvariants:\n  - id: INV-DOT-TEST\n    rule: Dot test dir retained.\n    test_binding: ./.tests/test_dot.py::test_dot_inv",
+        f"status: active\ninvariants:\n  - id: {inv_dot_id}\n    rule: Dot test dir retained.\n    test_binding: ./.tests/test_dot.py::test_dot_inv",
     )
     cap_path.write_text(cap_txt, encoding="utf-8")
     edge_idx = ArchitecturalIndex(
@@ -419,7 +420,7 @@ def test_stage2_index_sync_edge_cases(tmp_path: Path, monkeypatch: pytest.Monkey
         # Code-only edit to a test file must still re-index its symbols in Phase 6 without full walk
         dot_test = edge_repo / ".tests" / "test_dot.py"
         dot_test.write_text(
-            "# INV-DOT-TEST\ndef test_dot_inv() -> None:\n    assert True\n\ndef test_dot_added() -> None:\n    assert True\n",
+            f"# {inv_dot_id}\ndef test_dot_inv() -> None:\n    assert True\n\ndef test_dot_added() -> None:\n    assert True\n",
             encoding="utf-8",
         )
         os.utime(dot_test, (dot_test.stat().st_atime + 2.0, dot_test.stat().st_mtime + 2.0))
