@@ -118,6 +118,54 @@ DECOMPOSED_FACADE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "eidos.core.spec.test_bindings",
         ),
     ),
+    (
+        "CMP-LIFECYCLE-SCAFFOLDER",
+        "eidos.core.lifecycle.scaffolder",
+        (
+            "eidos.core.lifecycle.spec_schema_info",
+            "eidos.core.lifecycle.blueprint_discovery",
+        ),
+    ),
+    (
+        "CMP-PORTAL-GENERATOR",
+        "eidos.portal.generator",
+        (
+            "eidos.portal.explorations",
+            "eidos.portal.design_payload",
+        ),
+    ),
+    (
+        "CMP-REPO-CONFIG",
+        "eidos.core.workspace.config",
+        (
+            "eidos.core.workspace.config_models",
+            "eidos.core.workspace.config_validation",
+        ),
+    ),
+    (
+        "CMP-DELTA-ENGINE",
+        "eidos.core.lifecycle.delta_verifier",
+        (
+            "eidos.core.lifecycle.delta_baseline",
+            "eidos.core.lifecycle.delta_expectations",
+        ),
+    ),
+    (
+        "CMP-INCREMENTAL-SYNC-ENGINE",
+        "eidos.core.index.sync.code_graph",
+        (
+            "eidos.core.index.sync.polyglot_manifests",
+            "eidos.core.index.sync.polyglot_imports",
+        ),
+    ),
+    (
+        "CMP-ARCHITECTURE-BOUNDARY-VALIDATOR",
+        "eidos.core.spec.surface_validator",
+        (
+            "eidos.core.spec.surface_extract",
+            "eidos.core.spec.surface_ast",
+        ),
+    ),
 )
 
 DECOMPOSED_GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -411,6 +459,96 @@ FACADE_EXPORT_CONTRACTS: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "eidos.core.spec.test_bindings": ("TEST_SYMBOL_CACHE",),
     },
+    "eidos.core.lifecycle.scaffolder": {
+        "eidos.core.lifecycle.spec_schema_info": (
+            "get_spec_schema_info",
+            "_extract_id_prefix",
+            "_example_id_for_prefix",
+        ),
+        "eidos.core.lifecycle.blueprint_discovery": (
+            "discover_repository_blueprint",
+            "_scan_live_specs_by_id",
+            "_detect_contract_protocol",
+        ),
+    },
+    "eidos.portal.generator": {
+        "eidos.portal.explorations": (
+            "_resolve_portal_roots",
+            "_extract_exploration_summary",
+            "_extract_exploration_fields",
+            "_parse_exit_criteria_section",
+        ),
+        "eidos.portal.design_payload": ("_extract_design_systems",),
+    },
+    "eidos.core.workspace.config": {
+        "eidos.core.workspace.config_models": (
+            "CONFIG_FILENAME",
+            "CONFIG_SCHEMA_VERSION",
+            "DEFAULT_CONFIG",
+            "STARTER_CONFIG_YAML",
+            "EidosConfig",
+            "ConfigValidationError",
+        ),
+        "eidos.core.workspace.config_validation": (
+            "find_config_file",
+            "parse_first_brace_group",
+            "has_brace_glob",
+            "expand_brace_globs",
+            "validate_config_data",
+            "validate_config_file",
+            "get_config_schema_info",
+            "_read_and_validate_config_file",
+        ),
+    },
+    "eidos.core.lifecycle.delta_verifier": {
+        "eidos.core.lifecycle.delta_baseline": (
+            "MutationVerificationItem",
+            "DeltaVerificationReport",
+            "normalize_delta_mutation",
+            "resolve_delta_target_path",
+            "_resolve_git_baseline_sha",
+            "_resolve_target_path_and_id",
+        ),
+        "eidos.core.lifecycle.delta_expectations": (
+            "_resolve_frontmatter_path",
+            "_evaluate_declarative_postcondition",
+            "_verify_modify_target_digest",
+        ),
+    },
+    "eidos.core.index.sync.code_graph": {
+        "eidos.core.index.sync.polyglot_manifests": (
+            "discover_go_module_roots",
+            "discover_rust_crate_map",
+            "discover_php_composer_context",
+            "build_php_composer_context_from_db",
+            "_compute_php_composer_manifests_sha256",
+            "_check_polyglot_manifests_dirty",
+            "_check_php_composer_dirty",
+        ),
+        "eidos.core.index.sync.polyglot_imports": (
+            "PolyglotImportContext",
+            "build_module_to_file_map",
+            "build_polyglot_import_context",
+            "build_reverse_test_import_map",
+            "load_component_to_container_map",
+            "resolve_unindexed_file_owners",
+            "resolve_import_target_file",
+            "resolve_import_target_files",
+        ),
+    },
+    "eidos.core.spec.surface_validator": {
+        "eidos.core.spec.surface_extract": (
+            "resolve_all_source_paths",
+            "resolve_source_path",
+            "_iter_public_surface_code_files",
+            "_iter_public_surface_candidate_spans",
+        ),
+        "eidos.core.spec.surface_ast": (
+            "extract_polyglot_base_classes",
+            "extract_polyglot_reexport_names",
+            "extract_polyglot_reexport_names_by_scope",
+        ),
+    },
 }
 
 # Facade functions that intentionally wrap submodules to forward module-level monkeypatch hooks.
@@ -526,6 +664,41 @@ FACADE_PRIMARY_SURFACE: dict[str, tuple[str, ...]] = {
         "is_entity_id",
         "_extract_prefixes_from_schema",
         "_DYNAMIC_ENTITY_ID_PREFIXES",
+    ),
+    "eidos.core.lifecycle.scaffolder": (
+        "create_spec",
+        "get_spec_schema_info",
+        "discover_repository_blueprint",
+    ),
+    "eidos.portal.generator": (
+        "get_portal_data",
+        "build_validation_summary",
+    ),
+    "eidos.core.workspace.config": (
+        "load_repo_config",
+        "load_repo_config_with_errors",
+        "load_repo_config_with_sources",
+        "init_config_file",
+        "get_config_schema_info",
+        "find_config_file",
+    ),
+    "eidos.core.lifecycle.delta_verifier": (
+        "verify_delta_mutations",
+        "is_delta_ready_to_apply",
+        "detect_delta_conflicts",
+        "resolve_delta_target_path",
+    ),
+    "eidos.core.index.sync.code_graph": (
+        "load_component_to_container_map",
+        "resolve_unindexed_file_owners",
+        "index_source_file",
+        "_derive_ast_import_edges",
+    ),
+    "eidos.core.spec.surface_validator": (
+        "PublicSurfaceValidator",
+        "PUBLIC_SURFACE_EXTRACTOR_VERSION",
+        "resolve_all_source_paths",
+        "resolve_source_path",
     ),
 }
 

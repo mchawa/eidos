@@ -1,40 +1,74 @@
 """Unified data generator synthesizing living specifications into the Web Portal data model."""
 
-import re
 import time
 from pathlib import Path
 from typing import Any
 
-import orjson
-
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import (
     extract_asciidoc_section_summary,
-    scan_asciidoc_h2_sections,
-    strip_asciidoc_comments,
 )
 from eidos.core.spec.validator import SpecValidator
-from eidos.core.workspace.project import _safe_is_file, _safe_resolve_or_none, load_project, resolve_spec_and_repo_roots
+from eidos.core.workspace.project import _safe_resolve_or_none, load_project
+from eidos.portal.design_payload import _extract_design_systems as _extract_design_systems
+from eidos.portal.explorations import (
+    _ADOC_ATTR_BLOCK_RE as _ADOC_ATTR_BLOCK_RE,
+)
+from eidos.portal.explorations import (
+    _ADOC_DELIM_BLOCK_RE as _ADOC_DELIM_BLOCK_RE,
+)
+from eidos.portal.explorations import (
+    _ANY_ADOC_HEADING_RE as _ANY_ADOC_HEADING_RE,
+)
+from eidos.portal.explorations import (
+    _MD_CODE_FENCE_RE as _MD_CODE_FENCE_RE,
+)
+from eidos.portal.explorations import (
+    _add_unique as _add_unique,
+)
+from eidos.portal.explorations import (
+    _extract_exploration_fields as _extract_exploration_fields,
+)
+from eidos.portal.explorations import (
+    _extract_exploration_summary as _extract_exploration_summary,
+)
+from eidos.portal.explorations import (
+    _extract_subsection_summary as _extract_subsection_summary,
+)
+from eidos.portal.explorations import (
+    _first_subsection_paragraph as _first_subsection_paragraph,
+)
+from eidos.portal.explorations import (
+    _parse_exit_criteria_section as _parse_exit_criteria_section,
+)
+from eidos.portal.explorations import (
+    _resolve_portal_roots as _resolve_portal_roots,
+)
+from eidos.portal.explorations import (
+    _scan_any_heading_sections as _scan_any_heading_sections,
+)
+from eidos.portal.explorations import (
+    _strip_fenced_blocks as _strip_fenced_blocks,
+)
 from eidos.portal.mermaid import (
     GENERIC_TIERS as GENERIC_TIERS,
 )
 from eidos.portal.mermaid import (
     _classify_container_tier,
-    _extract_or_generate_flow_mermaid,
     _generate_c4_component_mermaid,
     _generate_c4_containers_mermaid,
     _generate_c4_context_mermaid,
-    _generate_screen_state_mermaid,
     _humanize_token,
+)
+from eidos.portal.mermaid import (
+    _extract_or_generate_flow_mermaid as _extract_or_generate_flow_mermaid,
+)
+from eidos.portal.mermaid import (
+    _generate_screen_state_mermaid as _generate_screen_state_mermaid,
 )
 from eidos.portal.mermaid import (
     _sanitize_mermaid_block as _sanitize_mermaid_block,
 )
-
-_ADOC_DELIM_BLOCK_RE = re.compile(r"^(?:-{4,}|\.{4,}|\+{4,}|={4,}|\*{4,}|_{4,})$")
-_MD_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
-_ANY_ADOC_HEADING_RE = re.compile(r"^==+[ \t]+(.+?)[ \t]*$")
-_ADOC_ATTR_BLOCK_RE = re.compile(r"^\[[^\]]+\]$")
 
 _INVARIANT_DOC_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "product/policy": ("policy", "governance", "Policy invariant rule."),
@@ -47,52 +81,6 @@ _DEFAULT_INVARIANT_META: tuple[str, str, str] = (
     "architecture",
     "Container operational invariant.",
 )
-
-
-def _add_unique(lst: list[str], item: str) -> None:
-    """Append ``item`` to ``lst`` when non-empty and not already present."""
-    if item and item not in lst:
-        lst.append(item)
-
-
-def _strip_fenced_blocks(text: str) -> str:
-    """Remove delimited AsciiDoc code/literal/passthrough blocks and Markdown code fences."""
-    if not text:
-        return ""
-    raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    total = len(raw_lines)
-    out: list[str] = []
-    in_fence_char: str | None = None
-    in_fence_len = 0
-    in_adoc_delim: str | None = None
-    for idx, line in enumerate(raw_lines):
-        stripped = line.strip()
-        if in_fence_char is not None:
-            if re.fullmatch(rf"{re.escape(in_fence_char)}{{{in_fence_len},}}", stripped):
-                in_fence_char = None
-            continue
-        if in_adoc_delim is not None:
-            if stripped == in_adoc_delim:
-                in_adoc_delim = None
-            continue
-        m_fence = _MD_CODE_FENCE_RE.match(stripped)
-        if m_fence:
-            fence_marker = m_fence.group(1)
-            ch = fence_marker[0]
-            flen = len(fence_marker)
-            if not (ch == "`" and "`" in stripped[flen:]):
-                close_re = re.compile(rf"{re.escape(ch)}{{{flen},}}")
-                if any(close_re.fullmatch(raw_lines[scan].strip()) for scan in range(idx + 1, total)):
-                    in_fence_char = ch
-                    in_fence_len = flen
-                    continue
-        if _ADOC_DELIM_BLOCK_RE.match(stripped) and any(
-            raw_lines[scan].strip() == stripped for scan in range(idx + 1, total)
-        ):
-            in_adoc_delim = stripped
-            continue
-        out.append(line)
-    return "\n".join(out)
 
 
 def build_validation_summary(report: ValidationReport, repo_root_resolved: Path) -> dict[str, Any]:
@@ -112,24 +100,6 @@ def build_validation_summary(report: ValidationReport, repo_root_resolved: Path)
     }
 
 
-def _resolve_portal_roots(eidos_dir: Path) -> tuple[Path, Path]:
-    """Resolve canonical ``(spec_root, repo_root)`` for standard, subdirectory, or custom ``-p`` spec paths."""
-    raw_resolved = eidos_dir.resolve()
-    spec_root, repo_root = resolve_spec_and_repo_roots(raw_resolved)
-    eidos_path = spec_root.resolve() if spec_root.exists() else raw_resolved
-    if eidos_path.name == "eidos":
-        return eidos_path, eidos_path.parent.resolve()
-    repo_root_resolved = repo_root.resolve()
-    if repo_root_resolved == eidos_path.parent and not (
-        (repo_root_resolved / ".git").exists() or (repo_root_resolved / "src").is_dir()
-    ):
-        for anc in eidos_path.parents:
-            if (anc / ".git").exists() or (anc / "src").is_dir() or (anc / "pyproject.toml").is_file():
-                repo_root_resolved = anc.resolve()
-                break
-    return eidos_path, repo_root_resolved
-
-
 def _to_repo_rel_posix(raw_path: str | Path, repo_root_resolved: Path) -> str:
     """Normalize a path to a repository-relative POSIX string when inside repo_root."""
     p = Path(raw_path)
@@ -144,284 +114,6 @@ def _to_repo_rel_posix(raw_path: str | Path, repo_root_resolved: Path) -> str:
     while posix_str.startswith("./"):
         posix_str = posix_str[2:]
     return posix_str
-
-
-def _scan_any_heading_sections(prose_body: str) -> list[tuple[str, str]]:
-    """Split comment- and fence-stripped AsciiDoc prose at any H2+ (``^==+[ \\t]+``) heading."""
-    if not prose_body:
-        return []
-    sections: list[tuple[str, list[str]]] = []
-    for line in prose_body.splitlines():
-        m_head = _ANY_ADOC_HEADING_RE.match(line)
-        if m_head:
-            sections.append((m_head.group(1).strip(), []))
-            continue
-        if sections:
-            sections[-1][1].append(line)
-    return [(heading, "\n".join(buf).strip()) for heading, buf in sections]
-
-
-def _first_subsection_paragraph(section_text: str) -> str:
-    """Extract the first prose paragraph or bullet from a comment- and fence-stripped subsection."""
-    para: list[str] = []
-    in_table = False
-    for raw_line in section_text.splitlines():
-        stripped = raw_line.strip()
-        if stripped == "|===":
-            if para:
-                break
-            in_table = not in_table
-            continue
-        if in_table:
-            continue
-        if not stripped:
-            if para:
-                break
-            continue
-        if _ADOC_ATTR_BLOCK_RE.match(stripped) or stripped.startswith("//"):
-            continue
-        if stripped.startswith("="):
-            if para:
-                break
-            continue
-        para.append(stripped)
-    if not para:
-        return ""
-    if len(para) == 1:
-        para[0] = re.sub(r"^\*+[ \t]+", "", para[0]).strip()
-    return " ".join(" ".join(para).split())
-
-
-def _extract_subsection_summary(prose_body: str, heading_pattern: str) -> str:
-    """Extract the first prose paragraph of the first H2+ subsection matching ``heading_pattern``."""
-    if not prose_body:
-        return ""
-    heading_re = re.compile(rf"(?:{heading_pattern})", re.IGNORECASE)
-    for heading, content in _scan_any_heading_sections(prose_body):
-        if heading and heading_re.search(heading) and content.strip():
-            summary = _first_subsection_paragraph(content)
-            if summary:
-                return summary
-    return ""
-
-
-def _extract_exploration_summary(
-    body: str,
-    primary_heading_pattern: str,
-    fallback_heading_pattern: str,
-    bullet_label: str,
-) -> str:
-    """Extract an Exploration summary from H2 sections/inline bullets with an H3+ subsection fallback."""
-    raw = extract_asciidoc_section_summary(
-        body,
-        primary_heading_pattern,
-        bullet_label_pattern=bullet_label,
-    ) or extract_asciidoc_section_summary(body, fallback_heading_pattern)
-    if not raw:
-        prose_body = _strip_fenced_blocks(strip_asciidoc_comments(body or ""))
-        raw = _extract_subsection_summary(prose_body, primary_heading_pattern) or _extract_subsection_summary(
-            prose_body, fallback_heading_pattern
-        )
-    return re.sub(
-        rf"^\*?[ \t]*\*{{1,2}}{re.escape(bullet_label)}:?\*{{1,2}}:?[ \t]*",
-        "",
-        raw,
-        flags=re.IGNORECASE,
-    ).strip()
-
-
-def _parse_exit_criteria_section(sec_body: str) -> list[str]:
-    """Parse bulleted or prose exit criteria items from a fence-stripped section body."""
-    if not sec_body or not sec_body.strip():
-        return []
-    criteria_items: list[str] = []
-    in_table = False
-    for line in sec_body.splitlines():
-        stripped = line.strip()
-        if stripped == "|===":
-            in_table = not in_table
-            continue
-        if in_table or not stripped or stripped.startswith(("//", "----", "[", "|", "=")):
-            continue
-        if re.match(r"^\*?[ \t]*\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE):
-            continue
-        m_bul = re.match(r"^(?:\*+|[-.]|\d+\.)[ \t]+(.+)$", stripped)
-        if m_bul:
-            val = re.sub(r"^\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*", "", m_bul.group(1), flags=re.IGNORECASE).strip()
-            if val and not re.match(r"^\*{1,2}Hypothesis:?\*{1,2}:?", val, re.IGNORECASE):
-                criteria_items.append(" ".join(val.split()))
-    if not criteria_items:
-        in_table = False
-        for line in sec_body.splitlines():
-            stripped = line.strip()
-            if stripped == "|===":
-                in_table = not in_table
-                continue
-            if (
-                not in_table
-                and stripped
-                and not stripped.startswith(("//", "----", "[", "|", "="))
-                and not re.match(r"^\*?[ \t]*\*{1,2}Hypothesis:?\*{1,2}:?", stripped, re.IGNORECASE)
-            ):
-                criteria_items.append(" ".join(stripped.split()))
-    return criteria_items
-
-
-def _extract_exploration_fields(
-    fm: dict[str, Any],
-    body: str,
-    decision_dict: dict[str, Any],
-    outcome: str,
-    resulting_deltas: list[str],
-    findings: str,
-) -> tuple[dict[str, Any] | list[str], str, str]:
-    """Extract structured exit_criteria, refined findings, and recommendation from an exploration spec."""
-    clean_body = strip_asciidoc_comments(body or "")
-    prose_body = _strip_fenced_blocks(clean_body)
-    h2_sections, _ = scan_asciidoc_h2_sections(clean_body)
-    any_sections: list[tuple[str, str]] | None = None
-
-    def _get_any_sections() -> list[tuple[str, str]]:
-        nonlocal any_sections
-        if any_sections is None:
-            any_sections = _scan_any_heading_sections(prose_body)
-        return any_sections
-
-    # 1. Exit criteria: frontmatter takes precedence when populated, else parse body sections/bullets
-    exit_criteria: dict[str, Any] | list[str] = []
-    raw_ec = fm.get("exit_criteria")
-    if isinstance(raw_ec, dict) and raw_ec:
-        exit_criteria = {str(k): v for k, v in raw_ec.items() if v is not None and str(v).strip()}
-    elif isinstance(raw_ec, list) and raw_ec:
-        exit_criteria = [str(item).strip() for item in raw_ec if str(item).strip()]
-    elif isinstance(raw_ec, str) and raw_ec.strip():
-        exit_criteria = [raw_ec.strip()]
-
-    if not exit_criteria:
-        criteria_items: list[str] = []
-        # Inline bullet or unbulleted bold header form: `* *Exit Criteria*: ...`, `**Exit Criteria**:`, etc.
-        m_inline_ec = re.search(
-            r"^[ \t]*((?:\*+|[-])[ \t]+)?\*{1,2}Exit Criteria:?\*{1,2}:?[ \t]*(.*)",
-            prose_body,
-            re.MULTILINE | re.IGNORECASE,
-        )
-        if m_inline_ec:
-            header_was_bulleted = bool(m_inline_ec.group(1))
-            inline_head = " ".join(m_inline_ec.group(2).split()).strip()
-            rem = prose_body[m_inline_ec.end() :]
-            if rem.startswith("\n"):
-                rem = rem[1:]
-            for line in rem.splitlines():
-                if not line.strip():
-                    if not header_was_bulleted and not inline_head and not criteria_items:
-                        continue
-                    break
-                if header_was_bulleted:
-                    m_sub = re.match(r"^(?:[ \t]*\*{2,}|[ \t]+[-*])[ \t]+(.+)$", line)
-                else:
-                    if re.match(r"^[ \t]*[-*][ \t]+\*{1,2}[^*]+(?::\*{1,2}|\*{1,2}[ \t]*:)", line):
-                        break
-                    m_sub = re.match(r"^[ \t]*(?:\*+|[-])[ \t]+(.+)$", line)
-                if not m_sub:
-                    break
-                cleaned = " ".join(m_sub.group(1).split()).strip()
-                if cleaned:
-                    criteria_items.append(cleaned)
-            if inline_head and not criteria_items:
-                criteria_items.append(inline_head)
-
-        if not criteria_items:
-            # Section form: H2 `== ... Exit Criteria ...` first, then fence/comment-safe H3+ `=== ...` fallback
-            for heading, content in h2_sections:
-                if heading and re.search(r"Exit Criteria", heading, re.IGNORECASE):
-                    criteria_items = _parse_exit_criteria_section(_strip_fenced_blocks(content))
-                    if criteria_items:
-                        break
-            if not criteria_items:
-                for heading, content in _get_any_sections():
-                    if heading and re.search(r"Exit Criteria", heading, re.IGNORECASE):
-                        criteria_items = _parse_exit_criteria_section(content)
-                        if criteria_items:
-                            break
-        exit_criteria = criteria_items
-
-    # 2. Outcome & Learnings section enrichment (populates findings and recommendation)
-    outcome_heading_re = re.compile(
-        r"(?:Outcome[ \t]*(?:&|and)[ \t]*Learnings|Outcome|Learnings|Recommendation)",
-        re.IGNORECASE,
-    )
-    outcome_sec_content = next(
-        (
-            _strip_fenced_blocks(content)
-            for heading, content in h2_sections
-            if heading and outcome_heading_re.search(heading) and _strip_fenced_blocks(content).strip()
-        ),
-        "",
-    )
-    if not outcome_sec_content:
-        outcome_sec_content = next(
-            (
-                content
-                for heading, content in _get_any_sections()
-                if heading and outcome_heading_re.search(heading) and content.strip()
-            ),
-            "",
-        )
-    outcome_prose_lines: list[str] = []
-    explicit_rec = str(decision_dict.get("recommendation") or fm.get("recommendation") or "").strip()
-
-    if not explicit_rec:
-        m_rec_inline = re.search(
-            r"^[ \t]*(?:(?:\*+|[-])[ \t]+)?\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*([^\n]+)",
-            prose_body,
-            re.MULTILINE | re.IGNORECASE,
-        )
-        if m_rec_inline:
-            explicit_rec = " ".join(m_rec_inline.group(1).split()).strip()
-
-    if outcome_sec_content:
-        in_table = False
-        for line in outcome_sec_content.splitlines():
-            stripped = line.strip()
-            if stripped == "|===":
-                in_table = not in_table
-                continue
-            if in_table or not stripped or stripped.startswith(("//", "----", "[", "|", "=")):
-                continue
-            cleaned = re.sub(r"^(?:\*+|[-.]|\d+\.)[ \t]+", "", stripped).strip()
-            if re.match(r"^\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?", cleaned, re.IGNORECASE):
-                rec_val = re.sub(
-                    r"^\*{1,2}(?:Recommendation|Decision):?\*{1,2}:?[ \t]*", "", cleaned, flags=re.IGNORECASE
-                ).strip()
-                if rec_val and not explicit_rec:
-                    explicit_rec = " ".join(rec_val.split())
-                continue
-            cleaned = re.sub(
-                r"^\*{1,2}(?:Findings|Learnings|Outcome):?\*{1,2}:?[ \t]*", "", cleaned, flags=re.IGNORECASE
-            ).strip()
-            if cleaned:
-                outcome_prose_lines.append(" ".join(cleaned.split()))
-
-    refined_findings = findings
-    if not refined_findings and outcome_prose_lines:
-        refined_findings = outcome_prose_lines[0]
-
-    recommendation = explicit_rec
-    if not recommendation:
-        if outcome and resulting_deltas:
-            delta_str = ", ".join(resulting_deltas)
-            summary_tail = f" ({outcome_prose_lines[0]})" if outcome_prose_lines else ""
-            recommendation = f"{outcome.capitalize()} — graduated into {delta_str}{summary_tail}".strip()
-        elif outcome and outcome_prose_lines:
-            recommendation = f"{outcome.capitalize()}: {outcome_prose_lines[0]}"
-        elif outcome_prose_lines:
-            recommendation = outcome_prose_lines[0]
-        elif resulting_deltas:
-            recommendation = f"Graduated into {', '.join(resulting_deltas)}"
-        elif outcome:
-            recommendation = f"Outcome: {outcome}"
-
-    return exit_criteria, refined_findings, recommendation
 
 
 def _build_portal_architecture_payload(
@@ -1187,297 +879,4 @@ def get_portal_data(eidos_dir: Path) -> dict[str, Any]:
             "c4_containers": c4_containers_mermaid,
             "c4_components": c4_components_mermaid,
         },
-    }
-
-
-def _extract_design_systems(
-    eidos_path: Path,
-    specs_by_type: dict[str, list[dict[str, Any]]],
-    resolve_ref: Any = None,
-    conn: Any = None,
-    repo_root: Path | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    """Scan and parse multi-design systems, W3C tokens.json, UI components, clients, flows, and screens."""
-
-    def _res(val: Any, source_file_path: str | None = None) -> str:
-        if resolve_ref is not None:
-            try:
-                return str(resolve_ref(val, source_file_path=source_file_path))
-            except TypeError:
-                return str(resolve_ref(val))
-        return str(val or "").strip()
-
-    # Reverse-map capabilities and clients from persisted knowledge graph edges
-    clt_to_caps: dict[str, list[str]] = {}
-    scr_to_caps: dict[str, list[str]] = {}
-    flw_to_caps: dict[str, list[str]] = {}
-    scr_to_client: dict[str, str] = {}
-    flw_to_clients: dict[str, list[str]] = {}
-    if conn is not None:
-        for src_id, dst_id, rel_type in conn.execute(
-            "SELECT source_id, target_id, rel_type FROM edges WHERE rel_type IN ('delivered_by', 'has_screen', 'has_flow');"
-        ).fetchall():
-            src = str(src_id or "").strip()
-            target = str(dst_id or "").strip()
-            if rel_type == "delivered_by":
-                if target.startswith("CLT-"):
-                    _add_unique(clt_to_caps.setdefault(target, []), src)
-                elif target.startswith("SCR-"):
-                    _add_unique(scr_to_caps.setdefault(target, []), src)
-                elif target.startswith("FLOW-"):
-                    _add_unique(flw_to_caps.setdefault(target, []), src)
-            elif rel_type == "has_screen" and src.startswith("CLT-"):
-                scr_to_client.setdefault(target, src)
-            elif rel_type == "has_flow" and src.startswith("CLT-"):
-                _add_unique(flw_to_clients.setdefault(target, []), src)
-
-    systems: list[dict[str, Any]] = []
-    design_specs = specs_by_type.get("design/system", [])
-    repo_root_resolved = repo_root.resolve() if repo_root is not None else _resolve_portal_roots(eidos_path)[1]
-
-    for ds in design_specs:
-        fm = ds["frontmatter"]
-        sys_id = ds["id"]
-        ds_rel_path = ds.get("path", "")
-        ds_file_path: Path | None = (repo_root_resolved / ds_rel_path) if ds_rel_path else None
-        sys_dir = (
-            ds_file_path.parent
-            if (ds_file_path is not None and ds_file_path.exists())
-            else (eidos_path / "design" / "systems" / sys_id.lower().replace("ds-", ""))
-        )
-        tok_cfg = fm.get("tokens") if isinstance(fm.get("tokens"), dict) else {}
-        manifest_ref = tok_cfg.get("manifest")
-        tokens_file: Path | None = None
-        tokens_warning: str | None = None
-        if isinstance(manifest_ref, str) and manifest_ref.strip():
-            cand_rel = manifest_ref.strip()
-            cand_path = Path(cand_rel)
-            candidates = (
-                (cand_path,)
-                if cand_path.is_absolute()
-                else (
-                    sys_dir / cand_rel,
-                    repo_root_resolved / cand_rel,
-                    eidos_path / cand_rel,
-                )
-            )
-            rejected_outside = False
-            for candidate in candidates:
-                cand_resolved = _safe_resolve_or_none(candidate)
-                if cand_resolved is None:
-                    continue
-                if not cand_resolved.is_relative_to(repo_root_resolved):
-                    rejected_outside = True
-                    continue
-                if _safe_is_file(cand_resolved):
-                    tokens_file = cand_resolved
-                    break
-            if tokens_file is None and rejected_outside:
-                tokens_warning = f"Blocked tokens.manifest '{cand_rel}': path resolves outside repository root."
-        else:
-            default_tokens = sys_dir / "tokens.json"
-            default_resolved = _safe_resolve_or_none(default_tokens)
-            if default_resolved is not None:
-                if not default_resolved.is_relative_to(repo_root_resolved):
-                    tokens_warning = "Blocked default tokens.json: path resolves outside repository root."
-                elif _safe_is_file(default_resolved):
-                    tokens_file = default_resolved
-
-        tokens_data: dict[str, Any] = {}
-        if tokens_file is not None and tokens_file.is_file():
-            try:
-                parsed_tok = orjson.loads(tokens_file.read_text(encoding="utf-8"))
-                tokens_data = parsed_tok if isinstance(parsed_tok, dict) else {}
-            except (orjson.JSONDecodeError, ValueError, OSError):
-                tokens_data = {}
-
-        raw_extends = fm.get("extends")
-        resolved_extends = (
-            _res(raw_extends, source_file_path=ds_rel_path or None)
-            if isinstance(raw_extends, str) and raw_extends.strip()
-            else raw_extends
-        )
-        raw_brand = fm.get("brand_name")
-        brand_name = raw_brand.strip() if isinstance(raw_brand, str) and raw_brand.strip() else ds["title"]
-        sys_entry: dict[str, Any] = {
-            "id": sys_id,
-            "title": ds["title"],
-            "client": "core",
-            "brand_name": brand_name,
-            "extends": resolved_extends,
-            "tokens": tokens_data,
-        }
-        if tokens_warning:
-            sys_entry["tokens_warning"] = tokens_warning
-        systems.append(sys_entry)
-
-    default_ds_id = systems[0]["id"] if systems else "DS-001"
-
-    # Clients (and map client -> design_system)
-    clt_to_ds: dict[str, str] = {}
-    ds_to_client: dict[str, str] = {}
-
-    clients: list[dict[str, Any]] = []
-    for clt in specs_by_type.get("design/client", []):
-        fm = clt["frontmatter"]
-        clt_id = clt["id"]
-        clt_path = str(clt.get("path") or "") or None
-        ds_ref = _res(fm.get("design_system", default_ds_id), source_file_path=clt_path) or default_ds_id
-        clt_to_ds[clt_id] = ds_ref
-        ds_to_client.setdefault(ds_ref, clt_id)
-
-        raw_clt_screens = fm.get("screens", []) or []
-        resolved_clt_screens = [
-            (_res(ref, source_file_path=clt_path) or str(ref).strip()) if isinstance(ref, str) else ref
-            for ref in (raw_clt_screens if isinstance(raw_clt_screens, list) else [])
-        ]
-        raw_clt_flows = fm.get("flows", []) or []
-        resolved_clt_flows = [
-            (_res(ref, source_file_path=clt_path) or str(ref).strip()) if isinstance(ref, str) else ref
-            for ref in (raw_clt_flows if isinstance(raw_clt_flows, list) else [])
-        ]
-
-        clients.append(
-            {
-                "id": clt_id,
-                "title": clt["title"],
-                "platform": fm.get("platform", "web"),
-                "design_system": ds_ref,
-                "container": _res(fm.get("container", "N/A"), source_file_path=clt_path) or "N/A",
-                "capabilities": clt_to_caps.get(clt_id, []),
-                "screens": resolved_clt_screens,
-                "flows": resolved_clt_flows,
-                "body": clt["body"],
-            }
-        )
-
-    for sys_item in systems:
-        if sys_item["id"] in ds_to_client:
-            sys_item["client"] = ds_to_client[sys_item["id"]]
-
-    clients_by_id: dict[str, str] = {c["id"]: str(c.get("title") or c["id"]) for c in clients if c.get("id")}
-    screens_by_id: dict[str, str] = {}
-    screen_stem_counts: dict[str, int] = {}
-    screen_stem_titles: dict[str, str] = {}
-    for scr in specs_by_type.get("design/screen", []):
-        stitle = str(scr.get("title") or scr["id"])
-        screens_by_id[scr["id"]] = stitle
-        spath = str(scr.get("path") or "").replace("\\", "/")
-        while spath.startswith("./"):
-            spath = spath[2:]
-        if spath:
-            screens_by_id[spath] = stitle
-            if spath.startswith("eidos/"):
-                screens_by_id[spath[6:]] = stitle
-            stem = Path(spath).stem
-            if stem:
-                screen_stem_counts[stem] = screen_stem_counts.get(stem, 0) + 1
-                screen_stem_titles[stem] = stitle
-    for stem, cnt in screen_stem_counts.items():
-        if cnt == 1 and stem not in screens_by_id:
-            screens_by_id[stem] = screen_stem_titles[stem]
-
-    # Flows
-    flows: list[dict[str, Any]] = []
-    for fl in specs_by_type.get("design/flow", []):
-        fm = fl["frontmatter"]
-        fl_id = fl["id"]
-        fl_path = str(fl.get("path") or "") or None
-        flow_type = fm.get("flow_type", "client_internal")
-        raw_steps = fm.get("steps", [])
-        steps: list[Any] = []
-        for st in raw_steps if isinstance(raw_steps, list) else []:
-            if isinstance(st, dict):
-                st_copy = dict(st)
-                raw_scr = st_copy.get("screen")
-                if isinstance(raw_scr, str) and raw_scr.strip():
-                    st_copy["screen"] = _res(raw_scr, source_file_path=fl_path) or raw_scr.strip()
-                raw_clt = st_copy.get("client")
-                if isinstance(raw_clt, str) and raw_clt.strip():
-                    st_copy["client"] = _res(raw_clt, source_file_path=fl_path) or raw_clt.strip()
-                steps.append(st_copy)
-        body = fl.get("body", "")
-        mermaid_steps = [s for s in steps if isinstance(s, dict)]
-        mermaid = _extract_or_generate_flow_mermaid(
-            fl_id,
-            flow_type,
-            mermaid_steps,
-            body,
-            clients_by_id=clients_by_id,
-            screens_by_id=screens_by_id,
-        )
-        derived_clients = list(flw_to_clients.get(fl_id, []))
-        flows.append(
-            {
-                "id": fl_id,
-                "title": fl["title"],
-                "status": fm.get("status", "active"),
-                "flow_type": flow_type,
-                "client": derived_clients[0] if derived_clients else None,
-                "clients": derived_clients,
-                "capabilities": flw_to_caps.get(fl_id, []),
-                "steps": steps,
-                "mermaid": mermaid,
-                "body": body,
-            }
-        )
-
-    # UI Components
-    ui_components: list[dict[str, Any]] = []
-    for uic in specs_by_type.get("design/ui-component", []):
-        fm = uic["frontmatter"]
-        uic_path = str(uic.get("path") or "") or None
-        raw_variants = fm.get("variants")
-        raw_states = fm.get("states")
-        raw_uic_invs = fm.get("invariants")
-        ui_components.append(
-            {
-                "id": uic["id"],
-                "title": uic["title"],
-                "design_system": _res(fm.get("design_system", default_ds_id), source_file_path=uic_path)
-                or default_ds_id,
-                "category": fm.get("category", "layouts"),
-                "status": fm.get("status", "active"),
-                "variants": raw_variants if isinstance(raw_variants, list) else [],
-                "states": raw_states if isinstance(raw_states, list) else [],
-                "invariants": [x for x in raw_uic_invs if isinstance(x, dict)]
-                if isinstance(raw_uic_invs, list)
-                else [],
-                "body": uic["body"],
-            }
-        )
-
-    # Screens and state machines
-    screens: list[dict[str, Any]] = []
-    for scr in specs_by_type.get("design/screen", []):
-        fm = scr["frontmatter"]
-        scr_id = scr["id"]
-        raw_states = fm.get("states", [])
-        states = raw_states if isinstance(raw_states, list) else []
-        raw_slots = fm.get("slots")
-        slots = raw_slots if isinstance(raw_slots, dict) else {}
-        mermaid_state = _generate_screen_state_mermaid(scr_id, states, [])
-        owning_client = scr_to_client.get(scr_id, "N/A")
-        screens.append(
-            {
-                "id": scr_id,
-                "title": scr["title"],
-                "route": fm.get("route", "/"),
-                "client": owning_client,
-                "system_ref": clt_to_ds.get(owning_client, default_ds_id),
-                "states": states,
-                "slots": slots,
-                "capabilities": scr_to_caps.get(scr_id, []),
-                "mermaid": mermaid_state,
-                "body": scr.get("body", ""),
-                "path": scr.get("path", ""),
-            }
-        )
-
-    return {
-        "systems": systems,
-        "ui_components": ui_components,
-        "screens": screens,
-        "clients": clients,
-        "flows": flows,
     }
