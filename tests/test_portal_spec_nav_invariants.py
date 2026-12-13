@@ -17,7 +17,11 @@ SIZE_BUDGET_BYTES = 5 * 1024 * 1024
 def test_inv_portal_canonical_spec_path_resolution() -> None:
     """Verify INV-PORTAL-CANONICAL-SPEC-PATH-RESOLUTION: single-source specNav.ts resolution, CatalogView dedup, fast-check devOnly, and <=5 MiB bundle."""
     spec_nav = (FRONTEND_DIR / "src" / "lib" / "specNav.ts").read_text(encoding="utf-8")
-    catalog_view = (FRONTEND_DIR / "src" / "components" / "views" / "CatalogView.tsx").read_text(encoding="utf-8")
+    views_dir = FRONTEND_DIR / "src" / "components" / "views"
+    catalog_view = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [views_dir / "CatalogView.tsx", *sorted((views_dir / "catalog").glob("*.ts*"))]
+    )
     pkg_json = json.loads((FRONTEND_DIR / "package.json").read_text(encoding="utf-8"))
     prop_test = FRONTEND_DIR / "tests" / "property-spec-nav.test.ts"
 
@@ -25,7 +29,7 @@ def test_inv_portal_canonical_spec_path_resolution() -> None:
     assert "export function resolveRelativeSpecPath(" in spec_nav
     assert "export function specPathSegmentsMatchResolved(" in spec_nav
 
-    # 2. CatalogView.tsx delegates to specNav.ts and defines zero duplicate private path resolvers
+    # 2. CatalogView.tsx (and views/catalog/*) delegates to specNav.ts and defines zero duplicate private path resolvers
     assert "resolveRelativeSpecPath" in catalog_view
     assert "specPathSegmentsMatchResolved" in catalog_view
     assert re.search(r"\bfunction\s+resolveRelativeSpecPath\b", catalog_view) is None
