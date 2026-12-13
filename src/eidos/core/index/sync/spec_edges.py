@@ -853,7 +853,8 @@ def rebuild_spec_edges(
                     exp_fm = orjson.loads(exp_entry[1])
                     exp_fp = _normalize_rel_path(str(exp_entry[0] or exp_eid))
                     if isinstance(exp_fm, dict) and isinstance(exp_fm.get("decision"), dict):
-                        for dlt_ref in exp_fm["decision"].get("resulting_deltas", []) or []:
+                        raw_res_deltas = exp_fm["decision"].get("resulting_deltas")
+                        for dlt_ref in raw_res_deltas if isinstance(raw_res_deltas, list) else []:
                             dlt_id = _resolve_ref(dlt_ref, source_file_path=exp_fp)
                             if dlt_id and dlt_id in non_inv_id_set:
                                 scope_set.add(dlt_id)
@@ -914,6 +915,9 @@ def rebuild_spec_edges(
     ]
     archived_delta_targets: dict[str, set[str]] = {}
 
+    def _as_list(raw: Any) -> list[Any]:
+        return raw if isinstance(raw, list) else []
+
     for row in rows:
         doc_id = row["id"]
         doc_type = row["type"]
@@ -929,7 +933,7 @@ def rebuild_spec_edges(
         if domain:
             upsert_edge(conn, doc_id, domain, "realizes", "declared_spec", f"{spec_fp}:domain")
 
-        for dec in fm.get("decisions", []) or []:
+        for dec in _as_list(fm.get("decisions")):
             if isinstance(dec, dict) and dec.get("graduated_from"):
                 grad_id = _resolve_ref(dec["graduated_from"], source_file_path=spec_fp)
                 if grad_id:
@@ -938,7 +942,7 @@ def rebuild_spec_edges(
         if doc_type == "tech/architecture":
             c4_ctx = fm.get("c4_context")
             if isinstance(c4_ctx, dict):
-                for actor_ref in c4_ctx.get("actors", []) or []:
+                for actor_ref in _as_list(c4_ctx.get("actors")):
                     actor_id = _resolve_ref(actor_ref, source_file_path=spec_fp)
                     if actor_id:
                         upsert_edge(
@@ -952,7 +956,7 @@ def rebuild_spec_edges(
         if doc_type == "product/exploration":
             exp_dec = fm.get("decision")
             if isinstance(exp_dec, dict):
-                for dlt_ref in exp_dec.get("resulting_deltas", []) or []:
+                for dlt_ref in _as_list(exp_dec.get("resulting_deltas")):
                     dlt_id = _resolve_ref(dlt_ref, source_file_path=spec_fp)
                     if dlt_id:
                         upsert_edge(
@@ -966,11 +970,11 @@ def rebuild_spec_edges(
 
         contracts = fm.get("contracts", {})
         if isinstance(contracts, dict):
-            for prov in contracts.get("provides", []) or []:
+            for prov in _as_list(contracts.get("provides")):
                 prov_id = _resolve_ref(prov, source_file_path=spec_fp)
                 if prov_id:
                     upsert_edge(conn, doc_id, prov_id, "provides", "declared_spec", f"{spec_fp}:contracts.provides")
-            for req in contracts.get("consumes") or []:
+            for req in _as_list(contracts.get("consumes")):
                 req_id = _resolve_ref(req, source_file_path=spec_fp)
                 if req_id:
                     upsert_edge(conn, doc_id, req_id, "consumes", "declared_spec", f"{spec_fp}:contracts.consumes")
@@ -988,17 +992,17 @@ def rebuild_spec_edges(
                 upsert_edge(conn, doc_id, cnt_ref, "implemented_by", "declared_spec", f"{spec_fp}:container")
             if ds_ref:
                 upsert_edge(conn, doc_id, ds_ref, "styled_by", "declared_spec", f"{spec_fp}:design_system")
-            for scr_ref in fm.get("screens", []) or []:
+            for scr_ref in _as_list(fm.get("screens")):
                 scr_id = _resolve_ref(scr_ref, source_file_path=spec_fp)
                 if scr_id:
                     upsert_edge(conn, doc_id, scr_id, "has_screen", "declared_spec", f"{spec_fp}:screens")
-            for flw_ref in fm.get("flows", []) or []:
+            for flw_ref in _as_list(fm.get("flows")):
                 flw_id = _resolve_ref(flw_ref, source_file_path=spec_fp)
                 if flw_id:
                     upsert_edge(conn, doc_id, flw_id, "has_flow", "declared_spec", f"{spec_fp}:flows")
 
         if doc_type == "design/system":
-            for clt_ref in fm.get("clients", []) or []:
+            for clt_ref in _as_list(fm.get("clients")):
                 clt_id = _resolve_ref(clt_ref, source_file_path=spec_fp)
                 if clt_id:
                     upsert_edge(conn, clt_id, doc_id, "styled_by", "declared_spec", f"{spec_fp}:clients")
@@ -1013,7 +1017,7 @@ def rebuild_spec_edges(
                 upsert_edge(conn, doc_id, ds_ref, "styled_by", "declared_spec", f"{spec_fp}:design_system")
 
         if doc_type == "design/flow":
-            for step in fm.get("steps", []) or []:
+            for step in _as_list(fm.get("steps")):
                 if not isinstance(step, dict):
                     continue
                 step_clt = _resolve_ref(step.get("client"), source_file_path=spec_fp)
@@ -1025,11 +1029,11 @@ def rebuild_spec_edges(
 
         biz = fm.get("business", {})
         if isinstance(biz, dict):
-            for pol in biz.get("policies", []) or []:
+            for pol in _as_list(biz.get("policies")):
                 pol_ref = _resolve_ref(pol, source_file_path=spec_fp)
                 if pol_ref:
                     upsert_edge(conn, doc_id, pol_ref, "governed_by", "declared_spec", f"{spec_fp}:business.policies")
-            for per in biz.get("personas", []) or []:
+            for per in _as_list(biz.get("personas")):
                 per_ref = _resolve_ref(per, source_file_path=spec_fp)
                 if per_ref:
                     upsert_edge(
@@ -1039,7 +1043,7 @@ def rebuild_spec_edges(
         exp = fm.get("experience", {})
         if isinstance(exp, dict):
             for exp_key in ("clients", "design_systems", "screens", "flows", "ui_components"):
-                for exp_ref in exp.get(exp_key, []) or []:
+                for exp_ref in _as_list(exp.get(exp_key)):
                     exp_id = _resolve_ref(exp_ref, source_file_path=spec_fp)
                     if exp_id:
                         upsert_edge(
@@ -1047,18 +1051,18 @@ def rebuild_spec_edges(
                         )
 
         tech = fm.get("technical", {})
-        invariants = list(fm.get("invariants", []) or [])
+        invariants = list(_as_list(fm.get("invariants")))
         if isinstance(tech, dict):
-            raw_ctrs = tech.get("contracts")
-            ctr_list = raw_ctrs if isinstance(raw_ctrs, list) else []
             tech_targets = (
-                list(tech.get("containers", []) or []) + list(tech.get("components", []) or []) + list(ctr_list)
+                list(_as_list(tech.get("containers")))
+                + list(_as_list(tech.get("components")))
+                + list(_as_list(tech.get("contracts")))
             )
             for comp_ref in tech_targets:
                 target_id = _resolve_ref(comp_ref, source_file_path=spec_fp)
                 if target_id:
                     upsert_edge(conn, doc_id, target_id, "implements", "declared_spec", f"{spec_fp}:technical")
-            invariants.extend(tech.get("invariants", []) or [])
+            invariants.extend(_as_list(tech.get("invariants")))
 
         if doc_type == "tech/component":
             cnt_id = _resolve_ref(fm.get("container"), source_file_path=spec_fp)
@@ -1069,7 +1073,7 @@ def rebuild_spec_edges(
         if doc_type == "delta/mutation":
             row_fp = f"/{str(row['file_path'] or '').replace(chr(92), '/').lstrip('/')}"
             is_archived_delta_edge = "/deltas/archive/" in row_fp
-            for m in fm.get("mutations", []) or []:
+            for m in _as_list(fm.get("mutations")):
                 if not isinstance(m, dict):
                     continue
                 v = m.get("target")
@@ -1111,8 +1115,8 @@ def rebuild_spec_edges(
 
         for inv in invariants:
             iid = inv.get("id") if isinstance(inv, dict) else None
-            if iid:
-                upsert_edge(conn, doc_id, iid, "asserts", "declared_spec", f"{spec_fp}:invariants")
+            if isinstance(iid, str) and iid.strip():
+                upsert_edge(conn, doc_id, iid.strip(), "asserts", "declared_spec", f"{spec_fp}:invariants")
 
     for e_src, e_dst, e_ev in conn.execute(
         """

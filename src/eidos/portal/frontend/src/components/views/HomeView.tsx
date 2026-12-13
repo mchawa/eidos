@@ -900,7 +900,7 @@ export function HomeView({
                         type="button"
                         onClick={() => {
                           setDiagnosticsOpen(false);
-                          requestSpecNavigation(normPath);
+                          requestSpecNavigation(normPath, { mode: "reader" });
                         }}
                         className="font-semibold text-rose-400 hover:underline cursor-pointer text-left"
                       >

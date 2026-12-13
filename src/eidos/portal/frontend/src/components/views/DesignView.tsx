@@ -63,11 +63,14 @@ function FlowStepsList({
   accent?: "primary" | "purple";
   outcomePrefix?: string;
 }) {
+  const safeSteps = Array.isArray(steps)
+    ? steps.filter((st): st is SpecFlowStep => Boolean(st && typeof st === "object"))
+    : [];
   if (variant === "ordered") {
     return (
       <ol className="divide-y divide-border/50">
-        {steps.map((st) => (
-          <li key={st.step} className="py-2.5 first:pt-0 flex items-start gap-2.5 text-xs">
+        {safeSteps.map((st, idx) => (
+          <li key={st.step ?? idx} className="py-2.5 first:pt-0 flex items-start gap-2.5 text-xs">
             <span className="h-5 w-5 rounded-full bg-primary/15 text-primary font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
               {st.step}
             </span>
@@ -91,9 +94,9 @@ function FlowStepsList({
 
   return (
     <div className="space-y-1.5">
-      {steps.map((st) => (
+      {safeSteps.map((st, idx) => (
         <div
-          key={st.step}
+          key={st.step ?? idx}
           className="flex items-start gap-2 text-xs p-2 rounded-lg bg-muted/20 border border-border/50"
         >
           <span
@@ -1167,8 +1170,8 @@ export function DesignView({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {ui_components.map((comp) => {
-              const normalizedVariants = (comp.variants || []).map(normalizeNamedItem);
-              const normalizedStates = (comp.states || []).map(normalizeNamedItem);
+              const normalizedVariants = (Array.isArray(comp.variants) ? comp.variants : []).map(normalizeNamedItem);
+              const normalizedStates = (Array.isArray(comp.states) ? comp.states : []).map(normalizeNamedItem);
               const currentVariant =
                 selectedVariantByComp[comp.id] ||
                 normalizedVariants[0]?.name ||
@@ -1187,7 +1190,7 @@ export function DesignView({
                         <Badge variant="outline" className="text-[10px]">
                           {humanizeToken(comp.category || comp.component_type || "Component")}
                         </Badge>
-                        {comp.invariants && comp.invariants.length > 0 && (
+                        {Array.isArray(comp.invariants) && comp.invariants.length > 0 && (
                           <Badge variant="secondary" className="text-[10px]">
                             {comp.invariants.length} {comp.invariants.length === 1 ? "rule" : "rules"}
                           </Badge>
@@ -1268,7 +1271,8 @@ export function DesignView({
 
                   {/* Verification Footer */}
                   <div className="pt-2 border-t border-border/60 flex items-center justify-between text-[10px]">
-                    {comp.invariants?.some(
+                    {Array.isArray(comp.invariants) &&
+                    comp.invariants.some(
                       (inv) => typeof inv?.test_binding === "string" && hasRealTestBinding(inv.test_binding)
                     ) ? (
                       <span className="text-emerald-500 font-medium">
@@ -1379,7 +1383,10 @@ export function DesignView({
               </div>
 
               {/* Layout Regions & Components */}
-              {activeScreen.slots && Object.keys(activeScreen.slots).length > 0 && (
+              {activeScreen.slots &&
+                typeof activeScreen.slots === "object" &&
+                !Array.isArray(activeScreen.slots) &&
+                Object.keys(activeScreen.slots).length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-border/60">
                   <span className="text-[11px] font-bold text-foreground uppercase tracking-wider block">
                     Layout Regions &amp; Components

@@ -89,8 +89,7 @@ class ViewErrorBoundary extends React.Component<
   }
 }
 
-function hydratePortalData(raw: PortalData): PortalData {
-  registerSpecChunks(raw.specs || []);
+export function projectPortalData(raw: PortalData): PortalData {
   const bodyById = new Map<string, string>();
   (raw.specs || []).forEach((s) => {
     if (s.id && typeof s.body === "string" && s.body.length > 0) {
@@ -149,6 +148,51 @@ function hydratePortalData(raw: PortalData): PortalData {
     ui_components: withBody(raw.ui_components || []),
     deltas: hydratedDeltas,
   };
+}
+
+export function isEntityInTabCollection(
+  data: PortalData | null,
+  tab: TabKey,
+  entityId: string
+): boolean {
+  if (!data || tab === "catalog" || tab === "home") return true;
+  const upper = entityId.trim().toUpperCase();
+  if (!upper) return false;
+  const hasId = (list?: ReadonlyArray<{ id?: string }>): boolean =>
+    Boolean(list?.some((item) => item?.id && item.id.toUpperCase() === upper));
+
+  switch (tab) {
+    case "architecture":
+      return (
+        hasId(data.components) ||
+        (data.components || []).some((c) => hasId(c.internal_components)) ||
+        hasId(data.contracts)
+      );
+    case "deltas":
+      return Object.values(data.deltas || {}).some((list) => Array.isArray(list) && hasId(list));
+    case "explorations":
+      return hasId(data.explorations);
+    case "memory":
+      return hasId(data.memories);
+    case "business":
+      return (
+        hasId(data.domains) ||
+        hasId(data.capabilities) ||
+        hasId(data.policies) ||
+        hasId(data.personas) ||
+        hasId(data.invariants)
+      );
+    case "design":
+      return (
+        hasId(data.design_systems) ||
+        hasId(data.clients) ||
+        hasId(data.screens) ||
+        hasId(data.ui_components) ||
+        hasId(data.flows)
+      );
+    default:
+      return true;
+  }
 }
 
 export function parseRouteHash(hash: string): { tab: TabKey; entityId?: string } | null {
@@ -233,10 +277,18 @@ function safeSetStorage(key: string, value: string): void {
   }
 }
 
+let lastRegisteredInitialPayload: PortalData | null = null;
+
 export function App() {
   const isStaticBundle = Boolean(window.__EIDOS_DATA__);
   const [data, setData] = React.useState<PortalData | null>(() => {
-    return window.__EIDOS_DATA__ ? hydratePortalData(window.__EIDOS_DATA__) : null;
+    const rawInitial = window.__EIDOS_DATA__;
+    if (!rawInitial) return null;
+    if (rawInitial !== lastRegisteredInitialPayload) {
+      lastRegisteredInitialPayload = rawInitial;
+      registerSpecChunks(rawInitial.specs || []);
+    }
+    return projectPortalData(rawInitial);
   });
 
   const [activeTab, setActiveTabState] = React.useState<TabKey>(() => {
@@ -317,17 +369,34 @@ export function App() {
             matchedDec?.source_type === "persona"
               ? "business"
               : resolveTabForEntityId(ownerId);
+          if (
+            ownerTab !== "catalog" &&
+            data &&
+            !isEntityInTabCollection(data, ownerTab, ownerId) &&
+            resolveSpecTarget(data.specs, ownerId)
+          ) {
+            selectEntityOnTab("catalog", ownerId);
+            return;
+          }
           selectEntityOnTab(ownerTab, ownerId);
           return;
         }
       }
 
-      selectEntityOnTab(
-        preferredTab && preferredTab !== "catalog" ? preferredTab : resolveTabForEntityId(id),
-        id
-      );
+      const targetTab =
+        preferredTab && preferredTab !== "catalog" ? preferredTab : resolveTabForEntityId(id);
+      if (
+        targetTab !== "catalog" &&
+        data &&
+        !isEntityInTabCollection(data, targetTab, id) &&
+        hasStandaloneSpec
+      ) {
+        selectEntityOnTab("catalog", id);
+        return;
+      }
+      selectEntityOnTab(targetTab, id);
     },
-    [data?.decisions, data?.specs, selectEntityOnTab]
+    [data, selectEntityOnTab]
   );
 
   // Sync URL hash (#/<tab>/<entity-id>) on initial load and hashchange (DEC-PORTAL-HASH-ROUTING)
@@ -341,6 +410,19 @@ export function App() {
     window.addEventListener("hashchange", applyHash);
     return () => window.removeEventListener("hashchange", applyHash);
   }, [selectEntityOnTab]);
+
+  // Reconcile direct URL deep-links (e.g. #/architecture/CMP-ORPHAN) to Catalog Docs Reader
+  // when the referenced spec exists in data.specs but is absent from the typed tab collection.
+  React.useEffect(() => {
+    if (!data || !selection) return;
+    if (selection.tab === "catalog" || selection.tab === "home") return;
+    if (
+      !isEntityInTabCollection(data, selection.tab, selection.id) &&
+      resolveSpecTarget(data.specs, selection.id)
+    ) {
+      selectEntityOnTab("catalog", selection.id);
+    }
+  }, [data, selection, selectEntityOnTab]);
 
   // Sync theme to <html> element
   React.useEffect(() => {
@@ -384,7 +466,8 @@ export function App() {
             if (cancelled) return;
             if (payload && typeof payload === "object" && payload.overview) {
               initialLoadFailedRef.current = false;
-              setData(hydratePortalData(payload));
+              registerSpecChunks(payload.specs || []);
+              setData(projectPortalData(payload));
             } else {
               initialLoadFailedRef.current = true;
               scheduleRetry();
@@ -434,7 +517,7 @@ export function App() {
             ? { ...(nextSpecs[idx].frontmatter || {}), ...loaded.frontmatter }
             : nextSpecs[idx].frontmatter,
         };
-        return hydratePortalData({ ...prev, specs: nextSpecs });
+        return projectPortalData({ ...prev, specs: nextSpecs });
       });
     });
   }, [isStaticBundle, selection?.id, selection?.nonce]);
@@ -482,7 +565,8 @@ export function App() {
             if (!cancelled && mySeq === reloadSeq && payload && typeof payload === "object" && payload.overview) {
               lastSig = sig;
               initialLoadFailedRef.current = false;
-              setData(hydratePortalData(payload));
+              registerSpecChunks(payload.specs || []);
+              setData(projectPortalData(payload));
               setLiveSyncActive(true);
             }
           })

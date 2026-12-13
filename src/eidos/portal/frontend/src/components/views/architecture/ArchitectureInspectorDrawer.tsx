@@ -274,7 +274,7 @@ export function ArchitectureInspectorDrawer({
                             />
                           </div>
                         )}
-                        {sub.invariants && sub.invariants.length > 0 && (
+                        {Array.isArray(sub.invariants) && sub.invariants.length > 0 && (
                           <div className="pt-1.5 border-t border-border/50 space-y-1">
                             <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1">
                               <ShieldCheck className="h-3 w-3" />
@@ -300,7 +300,7 @@ export function ArchitectureInspectorDrawer({
                             ))}
                           </div>
                         )}
-                        {sub.decisions && sub.decisions.length > 0 && (
+                        {Array.isArray(sub.decisions) && sub.decisions.length > 0 && (
                           <div className="pt-1.5 border-t border-border/50 space-y-1">
                             <span className="text-[10px] font-bold text-amber-500 uppercase tracking-wider flex items-center gap-1">
                               <Sparkles className="h-3 w-3" />
@@ -340,7 +340,7 @@ export function ArchitectureInspectorDrawer({
               />
 
               {/* Container Rules */}
-              {inspectedComponent.invariants && inspectedComponent.invariants.length > 0 && (
+              {Array.isArray(inspectedComponent.invariants) && inspectedComponent.invariants.length > 0 && (
                 <div className="space-y-2">
                   <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
                     <ShieldCheck className="h-4 w-4 text-emerald-400" />
@@ -502,7 +502,6 @@ export function ArchitectureInspectorDrawer({
                     labelIndex={labelIndex}
                     tone="emerald"
                     onInspectContract={(ctrObj) => {
-                      onCloseInspector();
                       onInspectContract(ctrObj);
                     }}
                   />
@@ -513,7 +512,6 @@ export function ArchitectureInspectorDrawer({
                     labelIndex={labelIndex}
                     tone="blue"
                     onInspectContract={(ctrObj) => {
-                      onCloseInspector();
                       onInspectContract(ctrObj);
                     }}
                   />
@@ -521,7 +519,7 @@ export function ArchitectureInspectorDrawer({
               </div>
 
               {/* Architectural Decisions */}
-              {inspectedComponent.decisions && inspectedComponent.decisions.length > 0 && (
+              {Array.isArray(inspectedComponent.decisions) && inspectedComponent.decisions.length > 0 && (
                 <div className="space-y-2">
                   <h4 className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
                     <Sparkles className="h-4 w-4 text-amber-500" />
@@ -544,12 +542,15 @@ export function ArchitectureInspectorDrawer({
                             Why: {dec.rationale}
                           </p>
                         )}
-                        {dec.rejected_alternatives && dec.rejected_alternatives.length > 0 && (
+                        {Array.isArray(dec.rejected_alternatives) && dec.rejected_alternatives.length > 0 && (
                           <div className="pt-1 text-[10px] text-muted-foreground">
                             <span className="font-semibold text-rose-400">
                               Alternatives Considered:{" "}
                             </span>
-                            {dec.rejected_alternatives.map((ra) => ra.option).join(", ")}
+                            {dec.rejected_alternatives
+                              .map((ra) => (typeof ra === "string" ? ra : ra?.option))
+                              .filter(Boolean)
+                              .join(", ")}
                           </div>
                         )}
                       </div>

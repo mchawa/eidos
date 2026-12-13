@@ -121,6 +121,12 @@ export function ArchitectureView({
     [data.contracts, inspectedContractId]
   );
   const setInspectedContract = React.useCallback((ctr: SpecContract | null) => {
+    if (ctr) {
+      setInspectorOpen(false);
+      setInspectedComponentId(null);
+      setFocusedSubComponentId(null);
+      setExpandedSubSpecIds({});
+    }
     setInspectedContractId(ctr ? ctr.id : null);
   }, []);
 
@@ -210,9 +216,6 @@ export function ArchitectureView({
         (data.contracts || []).find((ct) => ct.id === entityId) ??
         (data.contracts || []).find((ct) => ct.id.toLowerCase() === lower);
       if (ctrMatch) {
-        setInspectorOpen(false);
-        setInspectedComponentId(null);
-        setFocusedSubComponentId(null);
         setInspectedContract(ctrMatch);
         return true;
       }
