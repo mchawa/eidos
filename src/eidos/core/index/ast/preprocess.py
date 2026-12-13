@@ -468,9 +468,14 @@ def matches_bound_test_symbol(candidate_name: str, bound_func_part: str, rel_fil
     bound = (bound_func_part or "").strip()
     if not cand or not bound:
         return False
+    ext = _normalize_ext(rel_file)
+    if ext == ".py" and bound.endswith("]") and "[" in bound:
+        bracket_idx = bound.find("[")
+        if bracket_idx > 0:
+            bound = bound[:bracket_idx]
     if cand == bound:
         return True
-    if _normalize_ext(rel_file) == ".php":
+    if ext == ".php":
         return False
     if "::" not in bound and ("." not in bound or " " in bound):
         if " " in cand:

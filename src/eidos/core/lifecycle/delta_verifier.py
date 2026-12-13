@@ -834,11 +834,13 @@ def _evaluate_declarative_postcondition(
             if isinstance(parsed_fm, dict):
                 target_dict = parsed_fm
 
-        parsed_body = ""
+        uncommented_body = ""
         if raw_text:
             fm_dict, extracted_body, fm_err = extract_frontmatter(raw_text)
-            parsed_body = extracted_body if (fm_dict is not None and fm_err is None) else raw_text
-        uncommented_body = _strip_spec_comments(parsed_body) if parsed_body else ""
+            if fm_dict is not None and fm_err is None:
+                uncommented_body = strip_asciidoc_comments(extracted_body) if extracted_body else ""
+            else:
+                uncommented_body = _strip_spec_comments(raw_text)
 
         for needle in contains_items:
             if needle not in uncommented_body:
@@ -1185,7 +1187,42 @@ def verify_delta_mutations(
                 status = "STILL_PRESENT"
                 failure_reason = f"Invariant '{lookup_target}' is still present."
 
-        elif op == "deprecate" or (op == "remove" and entity_kind in ("capability", "policy")):
+        elif op == "deprecate":
+            if lookup_target not in specs_by_id and not target_path_exists:
+                verified = False
+                status = "MISSING"
+                failure_reason = (
+                    f"Target '{lookup_target}' not found in living specifications "
+                    "(operation 'deprecate' requires an existing specification with status 'deprecated' or 'retired')."
+                )
+            else:
+                doc_fm = specs_by_id[lookup_target][2] if lookup_target in specs_by_id else {}
+                if not doc_fm and target_path_resolved and target_path_resolved.exists():
+                    doc_fm = parse_spec_file(target_path_resolved).frontmatter or {}
+                if str(doc_fm.get("status", "")).lower() in ("deprecated", "retired"):
+                    decl_ok = _evaluate_declarative_postcondition(
+                        m,
+                        lookup_target,
+                        specs_by_id,
+                        invariant_map,
+                        target_file=target_path_resolved,
+                        diagnostics=diag,
+                    )
+                    if decl_ok is False:
+                        verified = False
+                        status = "UNMODIFIED"
+                        failure_reason = "; ".join(diag) if diag else "Declarative expect post-condition failed."
+                    else:
+                        verified = True
+                        status = "DEPRECATED"
+                else:
+                    verified = False
+                    status = "ACTIVE_NOT_DEPRECATED"
+                    failure_reason = (
+                        f"Target '{lookup_target}' has status '{doc_fm.get('status')}', expected deprecated/retired."
+                    )
+
+        elif op == "remove" and entity_kind in ("capability", "policy"):
             if lookup_target not in specs_by_id and not target_path_exists:
                 decl_ok = _evaluate_declarative_postcondition(
                     m, lookup_target, specs_by_id, invariant_map, target_file=target_path_resolved, diagnostics=diag

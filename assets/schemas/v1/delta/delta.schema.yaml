@@ -168,28 +168,66 @@ properties:
               description: "Typed declarative post-condition assertions evaluated against specification YAML frontmatter fields."
               properties:
                 source_path:
-                  $ref: "#/$defs/code_paths"
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/$defs/code_paths"
                 rule:
-                  $ref: "#/$defs/non_empty_string"
-                  description: "Expected policy or invariant rule statement (or required substring)."
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/$defs/non_empty_string"
+                    - type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/$defs/non_empty_string"
+                  description: "Expected policy or invariant rule statement (required substring(s), or null to assert deletion)."
                 test_binding:
-                  type: string
-                  pattern: "^(\\S.*::.*\\S|TBD)$"
-                  description: "Expected invariant test binding (file::func or TBD)."
+                  oneOf:
+                    - type: "null"
+                    - type: string
+                      pattern: "^(\\S.*::.*\\S|TBD)$"
+                    - type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/$defs/non_empty_string"
+                  description: "Expected invariant test binding (file::func, TBD, list of expected values, or null to assert deletion)."
                 status:
-                  $ref: "#/$defs/lifecycle_status"
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/$defs/lifecycle_status"
+                    - type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/$defs/non_empty_string"
                 version:
-                  $ref: "#/$defs/semver"
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/$defs/semver"
+                    - type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/$defs/non_empty_string"
                 category:
-                  $ref: "#/$defs/non_empty_string"
-                  description: "Expected policy category."
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/$defs/non_empty_string"
+                    - type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/$defs/non_empty_string"
+                  description: "Expected policy category (value, list of expected values, or null to assert deletion)."
                 severity:
-                  type: string
-                  enum:
-                    - "blocking"
-                    - "warning"
-                    - "advisory"
-                  description: "Expected policy enforcement severity."
+                  oneOf:
+                    - type: "null"
+                    - type: string
+                      enum:
+                        - "blocking"
+                        - "warning"
+                        - "advisory"
+                    - type: array
+                      minItems: 1
+                      items:
+                        $ref: "#/$defs/non_empty_string"
+                  description: "Expected policy enforcement severity (value, list of expected values, or null to assert deletion)."
   tombstone:
     type: object
     description: "Optional tombstone policy and search-token exemptions for deletion/deprecation audits (eidos delta audit)."

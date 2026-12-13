@@ -15,7 +15,24 @@ from eidos.core.workspace.project import (
 )
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes, safe_write_text
 
-_PROJECT_ROOT_MARKERS = (".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod", "src")
+_PROJECT_ROOT_MARKERS = (
+    ".git",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "Gemfile",
+    "CMakeLists.txt",
+    "composer.json",
+    "mix.exs",
+    "src",
+)
+_PROJECT_ROOT_GLOB_MARKERS = ("*.csproj", "*.fsproj", "*.sln")
 
 _GITHUB_CI_WORKFLOW_TEMPLATE = """name: Eidos Living Spec Drift Gate
 
@@ -77,7 +94,14 @@ _CI_WORKFLOW_TEMPLATES: dict[str, tuple[str, str]] = {
 
 def _is_explicit_eidos_spec_dir(path: Path, eidos_dir_name: str = "eidos") -> bool:
     """Return True when ``path`` targets an ``eidos/`` specification directory rather than a project root."""
-    return path.name == eidos_dir_name and not any((path / m).exists() for m in _PROJECT_ROOT_MARKERS)
+    if path.name != eidos_dir_name:
+        return False
+    if any((path / m).exists() for m in _PROJECT_ROOT_MARKERS):
+        return False
+    with contextlib.suppress(OSError):
+        if path.is_dir() and any(any(path.glob(pat)) for pat in _PROJECT_ROOT_GLOB_MARKERS):
+            return False
+    return True
 
 
 def _ensure_eidos_gitignore(eidos_dir: Path) -> None:

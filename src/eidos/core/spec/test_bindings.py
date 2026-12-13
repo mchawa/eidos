@@ -20,7 +20,7 @@ from eidos.core.spec.surface_validator import (
     resolve_source_path,
 )
 from eidos.core.workspace.config import DriftChecksConfig
-from eidos.core.workspace.project import resolve_spec_and_repo_roots
+from eidos.core.workspace.project import parse_test_binding, resolve_spec_and_repo_roots
 
 TEST_SYMBOL_CACHE: dict[tuple[str, int, str], tuple[set[str], set[str]]] = {}
 
@@ -188,6 +188,13 @@ def test_symbol_exists(
         extract_fn = extract_symbols_fn or extract_cached_test_symbols
         unqualified_names, qualified_names = extract_fn(test_file, raw_bytes, source)
         joined_colons = "::".join(symbol_parts)
+        if suffix == ".py" and joined_colons.endswith("]") and "[" in joined_colons:
+            bracket_idx = joined_colons.find("[")
+            if bracket_idx > 0:
+                joined_colons = joined_colons[:bracket_idx]
+                eff_parts = joined_colons.split("::")
+                leaf_sym = eff_parts[-1]
+                symbol_parts = eff_parts
         joined_slashes = "/".join(symbol_parts)
         has_dot_qualified = " " not in joined_colons and "." in joined_colons
         norm_colons = joined_colons.replace(".", "::") if has_dot_qualified else joined_colons
@@ -254,22 +261,28 @@ def validate_test_bindings(
                     f"Invariant '{inv_id}' on status: active specification '{doc.doc_id}' has bare file test_binding '{raw_tb}' (missing '::symbol')"
                 )
                 continue
-            parts = [p.strip() for p in raw_tb.split("::") if p.strip()]
-            if not parts:
+            parsed_tb = parse_test_binding(raw_tb)
+            if parsed_tb is None:
+                split_parts = raw_tb.split("::")
+                if any(p.strip() for p in split_parts) and any(not p.strip() for p in split_parts):
+                    detail = f"has Malformed test_binding '{raw_tb}' (empty symbol after '::')"
+                else:
+                    detail = f"has invalid test_binding '{raw_tb}'"
                 report.broken_references.append(
-                    f"Broken test_binding in {doc.file_path.name}: "
-                    f"Invariant '{inv_id}' has invalid test_binding '{raw_tb}'"
+                    f"Broken test_binding in {doc.file_path.name}: Invariant '{inv_id}' {detail}"
                 )
                 continue
-            if any(not p.strip() for p in raw_tb.split("::")):
+            file_part, raw_sym = parsed_tb
+            sym_parts = (
+                re.split(r"(?<!\s)::(?!\s)", raw_sym) if any(ch.isspace() for ch in raw_sym) else raw_sym.split("::")
+            )
+            if not sym_parts or any(not p.strip() for p in sym_parts):
                 report.broken_references.append(
                     f"Broken test_binding in {doc.file_path.name}: "
                     f"Invariant '{inv_id}' has Malformed test_binding '{raw_tb}' (empty symbol after '::')"
                 )
                 continue
             if has_test_tree:
-                file_part = parts[0]
-                sym_parts = parts[1:]
                 resolved_tf = resolve_source_path_fn(repo_root, root_dir, file_part)
                 if resolved_tf is None:
                     report.broken_references.append(
