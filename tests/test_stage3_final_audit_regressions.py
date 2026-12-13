@@ -1000,7 +1000,7 @@ def test_stage3_additional_edge_branches(tmp_path: Path) -> None:
 
     rs_lib = "pub use crate::sub::{nested::*, self};\nmod priv_mod { pub mod hidden_mod; }\n"
     rs_bmap = boundary_symbol_map(rs_lib, "src/lib.rs")
-    assert ("export", "", "nested::*") in rs_bmap
+    assert ("export", "", "crate::sub::nested::*") in rs_bmap
     assert ("export", "", "hidden_mod") not in rs_bmap
 
     assert (

@@ -787,6 +787,7 @@ def test_snapshot_edge_cases_and_onboarding_governance(tmp_path: Path, monkeypat
         td_b.cleanup()
 
         # Case C: outer OSError inside try block -> cleanup and return None
+        monkeypatch.setattr(os, "symlink", real_symlink)
         monkeypatch.setattr(
             snapshot_mod,
             "_symlink_needs_neutralization",

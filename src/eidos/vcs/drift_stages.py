@@ -135,6 +135,8 @@ def _classify_structural_and_design_code_files(
 
     for cf in classification.code_files:
         old_c, new_c = versions[cf]
+        if old_c is not None and new_c is not None and old_c == new_c:
+            continue
         symbol_diff = None
         if old_c is not None and new_c is not None:
             if smap.supports(cf):
@@ -162,16 +164,18 @@ def _classify_structural_and_design_code_files(
         else:
             body_only_code_files.append(cf)
 
+    effective_code_files = [*structural_code_files, *body_only_code_files]
     raw_comp_mappings = (
-        map_code_to_components(ctx.eval_eidos, classification.code_files, repo_root=ctx.eval_root)
+        map_code_to_components(ctx.eval_eidos, effective_code_files, repo_root=ctx.eval_root)
         if not ctx.eidos_symlink_or_escape
         else []
     )
     all_comp_mappings = [(cf, cid, ctx.remap_path(str(spath))) for cf, cid, spath in raw_comp_mappings]
     touched_components = sorted({cid for _, cid, _ in all_comp_mappings})
     structural_set = set(structural_code_files)
+    body_set = set(body_only_code_files)
     comp_mappings = [m for m in all_comp_mappings if m[0] in structural_set]
-    body_comp_mappings = [m for m in all_comp_mappings if m[0] not in structural_set]
+    body_comp_mappings = [m for m in all_comp_mappings if m[0] in body_set]
 
     return _CodeClassificationStageResult(
         structural_code_files=structural_code_files,

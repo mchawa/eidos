@@ -380,10 +380,42 @@ def _build_drift_eval_context(
             except ValueError:
                 eidos_rel_prefix = target_eidos.name or "eidos"
         git_root = find_git_root(root)
+
+    norm_raw_root_chk = Path(os.path.normpath(str(raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root))))
+    norm_raw_eidos_chk = Path(os.path.normpath(str(raw_eidos if raw_eidos.is_absolute() else (Path.cwd() / raw_eidos))))
+    raw_eidos_in_repo = workspace is not None and not workspace.is_symlink_or_escape
+    if not raw_eidos_in_repo:
+        for cand_eidos, cand_root in (
+            (raw_eidos, raw_root),
+            (norm_raw_eidos_chk, norm_raw_root_chk),
+            (raw_eidos, root),
+            (norm_raw_eidos_chk, root),
+        ):
+            try:
+                rel_cand = cand_eidos.relative_to(cand_root)
+                if ".." not in rel_cand.parts:
+                    raw_eidos_in_repo = True
+                    break
+            except ValueError:
+                continue
+    if not raw_eidos_in_repo:
+        raw_is_sym = False
+        with contextlib.suppress(OSError):
+            raw_is_sym = raw_eidos.is_symlink() or norm_raw_eidos_chk.is_symlink()
+        if (
+            not raw_is_sym
+            and not _has_symlink_loop(raw_eidos)
+            and find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=raw_root) is None
+            and target_eidos.is_relative_to(root)
+        ):
+            raw_eidos_in_repo = True
+    raw_eidos_outside_repo = not raw_eidos_in_repo
     system_spec_paths = get_system_level_spec_paths(eidos_rel_prefix)
 
     if repo_config is not None:
         pre_config = repo_config
+    elif raw_eidos_outside_repo:
+        pre_config = EidosConfig()
     elif workspace is not None and (uncommitted or git_root is None):
         pre_config = workspace.repo_config
     elif uncommitted or git_root is None:
@@ -412,7 +444,7 @@ def _build_drift_eval_context(
     eval_eidos = target_eidos
     eval_config_root = raw_root
     eval_config_eidos = raw_eidos
-    if not effective_uncommitted and git_root is not None:
+    if not effective_uncommitted and git_root is not None and not raw_eidos_outside_repo:
         if root != git_root and root.is_relative_to(git_root):
             git_sub_prefix = str(root.relative_to(git_root)).replace("\\", "/").strip("/")
         snap_tmpdir = _materialize_head_snapshot(
@@ -421,6 +453,7 @@ def _build_drift_eval_context(
             target_eidos=target_eidos,
             eidos_rel_prefix=eidos_rel_prefix,
             head_ref=head_ref,
+            fail_loudly=True,
         )
         if snap_tmpdir is not None:
             snap_root = Path(snap_tmpdir.name).resolve()
@@ -447,6 +480,12 @@ def _build_drift_eval_context(
         eidos_symlink_or_escape = True
         eidos_dir_error = workspace.containment_error or (
             f"Specifications directory '{eval_config_eidos}' traverses a symbolic link or escapes repository root."
+        )
+    elif raw_eidos_outside_repo:
+        eidos_symlink_or_escape = True
+        eidos_dir_error = (
+            f"Specifications directory '{eval_config_eidos}' resolves outside repository root '{root}'; "
+            "specifications must reside in a real directory inside the repository."
         )
     else:
         norm_eval_config_eidos = Path(

@@ -3594,8 +3594,11 @@ def test_group_c3_mode_only_noop_diff_and_delta_file_path_targets(tmp_path: Path
     )
     res_noop = detect_drift(repo_root=ws_noop, eidos_dir=env_noop)
     assert res_noop.drift_detected is False
-    assert "src/pkg/svc.py" in res_noop.body_only_code_files
+    assert res_noop.body_only_code_files == []
     assert res_noop.uncovered_design_files == []
+    res_noop_strict = detect_drift(repo_root=ws_noop, eidos_dir=env_noop, strict=True)
+    assert res_noop_strict.drift_detected is False
+    assert res_noop_strict.body_only_code_files == []
 
     # 2. Active SpecDelta whose mutation target is a .adoc path (eidos/architecture/containers/x.adoc)
     #    and only exists in head_ref (_fetch_versions) satisfies Planned Mode!

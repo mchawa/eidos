@@ -18,7 +18,8 @@ from typing import Any
 
 from eidos.core.spec.models import ValidationReport
 from eidos.core.spec.parser import extract_frontmatter
-from eidos.core.workspace.project import _safe_resolve_or_none, is_safe_git_ref
+from eidos.core.workspace.project import _safe_resolve_or_none, find_symlink_ancestor, is_safe_git_ref
+from eidos.vcs.diff import GitResolutionError
 
 _OUTSIDE_SYMLINK_PLACEHOLDER = "__eidos_outside_symlink__"
 _OUTSIDE_SYMLINK_FALLBACK = "__eidos_outside_symlink_target__"
@@ -94,7 +95,11 @@ def _safe_extract_member(tf: tarfile.TarFile, member: tarfile.TarInfo, snap_root
                 raise
             cur.mkdir(exist_ok=True)
         dest = cur / raw_parts[-1]
-        os.symlink(_neutralized_symlink_target(dest), dest)
+        try:
+            os.symlink(_neutralized_symlink_target(dest), dest)
+        except OSError:
+            if not dest.exists() and not dest.is_symlink():
+                dest.write_text(f"{_OUTSIDE_SYMLINK_PLACEHOLDER}\n", encoding="utf-8")
 
 
 def _resolve_safe_snapshot_dest(rel_path: str, snap_res: Path) -> tuple[Path, list[str]] | None:
@@ -156,7 +161,11 @@ def _materialize_snapshot_symlink(
                         if resolved_target is not None and resolved_target.is_relative_to(snap_res):
                             safe_target = raw_target
     target = _neutralized_symlink_target(dest, reserved_names=reserved_names) if safe_target is None else safe_target
-    os.symlink(target, dest)
+    try:
+        os.symlink(target, dest)
+    except OSError:
+        dest.write_text(f"{_OUTSIDE_SYMLINK_PLACEHOLDER}\n", encoding="utf-8")
+        return None
     if safe_target is None and neutralized_out is not None:
         neutralized_out.add(dest)
     return dest
@@ -168,17 +177,25 @@ def _materialize_head_snapshot(
     target_eidos: Path,
     eidos_rel_prefix: str,
     head_ref: str,
+    *,
+    fail_loudly: bool = False,
 ) -> tempfile.TemporaryDirectory[str] | None:
     """Materialize `--head` Git commit tree into an isolated TemporaryDirectory without export-ignore omissions."""
+
+    def _fail(reason: str) -> None:
+        if fail_loudly:
+            raise GitResolutionError(f"Failed to materialize Git snapshot for '{head_ref}': {reason}")
+        return None
+
     if not is_safe_git_ref(head_ref):
-        return None
+        return _fail("invalid head Git reference")
     if not repo_root.is_relative_to(git_root):
-        return None
+        return _fail(f"repository root '{repo_root}' is outside Git root '{git_root}'")
     sub_rel = ""
     if repo_root != git_root:
         sub_rel = str(repo_root.relative_to(git_root)).replace("\\", "/").strip("/")
         if any(ch in sub_rel for ch in ("\x00", "\r", "\n")):
-            return None
+            return _fail("subproject path contains control characters")
     tree_spec = f"{head_ref}:{sub_rel}" if sub_rel else f"{head_ref}^{{tree}}"
 
     try:
@@ -195,7 +212,7 @@ def _materialize_head_snapshot(
         )
         tree_sha = rev_out.strip() if rev_res.returncode == 0 else ""
         if not tree_sha or not all(ch in "0123456789abcdefABCDEF" for ch in tree_sha):
-            return None
+            return _fail(f"unable to resolve commit tree '{tree_spec}'")
 
         ls_res = subprocess.run(
             ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--end-of-options", tree_sha],
@@ -204,9 +221,9 @@ def _materialize_head_snapshot(
             check=False,
         )
         if ls_res.returncode != 0:
-            return None
-    except OSError:
-        return None
+            return _fail(f"git ls-tree failed for '{tree_spec}'")
+    except OSError as exc:
+        return _fail(str(exc))
 
     ls_out = (
         ls_res.stdout.decode("utf-8", errors="surrogateescape")
@@ -250,24 +267,20 @@ def _materialize_head_snapshot(
                         "".join(f"{p}\0" for p in special_paths).encode("utf-8", errors="surrogateescape"),
                     )
                 )
-            cmds.append(
-                (
-                    [
-                        "git",
-                        "-c",
-                        "core.autocrlf=false",
-                        "-c",
-                        "filter.lfs.smudge=cat",
-                        "-c",
-                        "filter.lfs.required=false",
-                        "checkout-index",
-                        "-a",
-                        "-f",
-                        f"--prefix={snap_res.as_posix()}/",
-                    ],
-                    None,
-                )
-            )
+            checkout_cmd = [
+                "git",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "filter.lfs.smudge=cat",
+                "-c",
+                "filter.lfs.required=false",
+                "checkout-index",
+                "-a",
+                "-f",
+                f"--prefix={snap_res.as_posix()}/",
+            ]
+            cmds.append((checkout_cmd, None))
             for cmd, stdin_payload in cmds:
                 step_res = subprocess.run(
                     cmd,
@@ -279,7 +292,8 @@ def _materialize_head_snapshot(
                 )
                 if step_res.returncode != 0:
                     tmp_dir.cleanup()
-                    return None
+                    step_name = next((t for t in cmd[1:] if not t.startswith("-") and "=" not in t), cmd[1])
+                    return _fail(f"git snapshot step '{step_name}' failed")
 
         for gl_path in gitlinks:
             resolved_gl = _resolve_safe_snapshot_dest(gl_path, snap_res)
@@ -353,9 +367,9 @@ def _materialize_head_snapshot(
                 if _symlink_needs_neutralization(sym_dest, snap_res, is_neutralized=True):
                     sym_dest.unlink(missing_ok=True)
                     sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
-    except OSError:
+    except OSError as exc:
         tmp_dir.cleanup()
-        return None
+        return _fail(str(exc))
 
     if target_eidos.is_relative_to(repo_root) and not target_eidos.is_symlink():
         src_cache_db = target_eidos / ".cache" / "index.db"
@@ -657,9 +671,15 @@ def _find_delta_apply_commit(
         (["--follow", "-m", "--name-status"], [git_rel_path]),
         (["--full-history", "-m", "--name-status"], candidate_paths),
     ):
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, UnicodeError):
             res = subprocess.run(
-                [*log_base, *extra_flags, *log_tail, *paths], cwd=git_root, capture_output=True, text=True, check=False
+                [*log_base, *extra_flags, *log_tail, *paths],
+                cwd=git_root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
             )
             if res.returncode == 0:
                 parsed_rows, discovered = _parse_log_entries(res.stdout)
@@ -996,6 +1016,8 @@ def _validate_onboarding_governance(
 
     onboarding_drift = False
     repo_has_onboarding = _has_eidos_onboarding(eval_root)
+    norm_eval_root = Path(os.path.normpath(str(eval_root)))
+    eval_root_res = _safe_resolve_or_none(eval_root) or eval_root
 
     for ob_raw in onboarding_files:
         ob_p = Path(ob_raw)
@@ -1010,10 +1032,25 @@ def _validate_onboarding_governance(
 
         old_ob, new_ob = fetch_versions_fn(ob_raw)
         disk_ob = eval_root / ob_rel
-        disk_text: str | None = None
-        if disk_ob.is_file():
+        norm_disk_ob = Path(os.path.normpath(str(disk_ob)))
+        is_unsafe_ob = not norm_disk_ob.is_relative_to(norm_eval_root)
+        if not is_unsafe_ob:
             with contextlib.suppress(OSError):
-                disk_text = disk_ob.read_text(encoding="utf-8", errors="replace")
+                is_unsafe_ob = disk_ob.is_symlink() or find_symlink_ancestor(disk_ob, repo_root=eval_root) is not None
+        if is_unsafe_ob:
+            validation_report.schema_errors.setdefault(ob_rel, []).append(
+                f"Onboarding artifact '{ob_rel}' traverses a symbolic link or escapes repository root."
+            )
+            onboarding_drift = True
+            continue
+        disk_ob_safe_file = False
+        disk_text: str | None = None
+        with contextlib.suppress(OSError):
+            if disk_ob.is_file():
+                resolved_disk_ob = _safe_resolve_or_none(disk_ob)
+                if resolved_disk_ob is not None and resolved_disk_ob.is_relative_to(eval_root_res):
+                    disk_ob_safe_file = True
+                    disk_text = disk_ob.read_text(encoding="utf-8", errors="replace")
         if new_ob is None and effective_uncommitted and disk_text is not None:
             new_ob = disk_text
 
@@ -1034,7 +1071,7 @@ def _validate_onboarding_governance(
             if _has_opt_out(eff_text, "agents-md"):
                 continue
             try:
-                if disk_ob.is_file() and (new_ob is None or disk_text == new_ob):
+                if disk_ob_safe_file and (new_ob is None or disk_text == new_ob):
                     block = read_managed_block(disk_ob, "agents-md")
                 elif eff_text is not None:
                     block = find_managed_block(eff_text.removeprefix("\ufeff"), "agents-md")
@@ -1123,7 +1160,7 @@ def _validate_onboarding_governance(
             try:
                 c_block = (
                     read_managed_block(disk_ob, "claude-import")
-                    if disk_ob.is_file() and (new_ob is None or disk_text == new_ob)
+                    if disk_ob_safe_file and (new_ob is None or disk_text == new_ob)
                     else (
                         find_managed_block(eff_claude.removeprefix("\ufeff"), "claude-import")
                         if eff_claude is not None
