@@ -36,7 +36,7 @@ from eidos.core.index.sync.code_graph import (
     _upsert_file_tokens_fts,
     store_code_symbols,
 )
-from eidos.core.workspace.config import load_repo_config_with_errors
+from eidos.core.workspace.config import _is_symlink_or_junction_entry, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     _PLACEHOLDER_PATHS,
     _is_dir_excluded_by_patterns,
@@ -192,7 +192,7 @@ def _iter_contained_eidos_spec_entries(eidos_dir: Path, root_res: Path) -> list[
                         continue
                     try:
                         is_sym = entry.is_symlink()
-                        if not is_sym and entry.is_dir(follow_symlinks=False):
+                        if not _is_symlink_or_junction_entry(entry) and entry.is_dir(follow_symlinks=False):
                             res_sub = _safe_resolve_or_none(Path(entry.path))
                             if (
                                 res_sub is not None
@@ -235,7 +235,7 @@ def _spec_index_rel_path(path: Path | str, root_res: Path) -> str:
     full_str = str(path)
     root_str = str(root_res)
     root_prefix = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
-    if full_str.startswith(root_prefix):
+    if os.path.normcase(full_str).startswith(os.path.normcase(root_prefix)):
         return full_str[len(root_prefix) :].replace("\\", "/")
     try:
         return os.path.relpath(full_str, root_str).replace("\\", "/")

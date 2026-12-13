@@ -49,7 +49,7 @@ from eidos.core.index.sync.spec_edges import (
     prune_stale_test_binding_edges,
     rebuild_spec_edges,
 )
-from eidos.core.workspace.config import EidosConfig
+from eidos.core.workspace.config import EidosConfig, _is_symlink_or_junction
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _is_dir_excluded_by_patterns,
@@ -936,9 +936,13 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
                 raw_scan_roots.append(res_cand)
 
         test_scan_roots: list[Path] = []
-        for sr in sorted(raw_scan_roots, key=lambda p: str(p)):
-            sr_s = str(sr)
-            if any(sr_s == str(parent) or sr_s.startswith(str(parent) + os.sep) for parent in test_scan_roots):
+        for sr in sorted(raw_scan_roots, key=lambda p: os.path.normcase(str(p))):
+            sr_s = os.path.normcase(str(sr))
+            if any(
+                sr_s == (ps := os.path.normcase(str(parent)))
+                or sr_s.startswith(ps if ps.endswith(("/", "\\")) else ps + os.sep)
+                for parent in test_scan_roots
+            ):
                 continue
             test_scan_roots.append(sr)
 
@@ -968,6 +972,7 @@ def _discover_and_sync_test_files(ctx: _SyncWriteContext) -> None:
                     if (
                         d in STANDARD_EXCLUDED_DIRS
                         or d.startswith(".")
+                        or _is_symlink_or_junction(child)
                         or (res_child := _safe_resolve_or_none(child)) is None
                         or res_child in ctx.nested_roots
                         or is_dotnet_bin_dir(child)

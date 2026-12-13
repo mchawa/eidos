@@ -8,6 +8,7 @@ import os
 import re
 import select
 import socket
+import sys
 import threading
 import time
 import urllib.parse
@@ -814,6 +815,17 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         pass
 
 
+def _safe_portal_banner_prefix(stream: Any | None = None) -> str:
+    """Return a Unicode lightning prefix when stdout can encode it, else an ASCII fallback."""
+    target = sys.stdout if stream is None else stream
+    encoding = getattr(target, "encoding", None) or "utf-8"
+    try:
+        "⚡".encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        return "*"
+    return "⚡"
+
+
 def run_portal_server(
     eidos_dir: Path,
     host: str = "127.0.0.1",
@@ -860,7 +872,8 @@ def run_portal_server(
     bound_port = int(httpd.server_address[1])
     url_host = f"[{bind_host}]" if ":" in bind_host else bind_host
     url = f"http://{url_host}:{bound_port}"
-    print(f"\n⚡ Eidos Living Web Portal serving at: {url}")
+    banner_prefix = _safe_portal_banner_prefix()
+    print(f"\n{banner_prefix} Eidos Living Web Portal serving at: {url}")
     print(f"   Root directory: {target_dir}")
     print("   Press Ctrl+C to terminate.")
 

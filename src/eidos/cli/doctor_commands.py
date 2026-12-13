@@ -326,6 +326,8 @@ def doctor_cmd(
             cwd=str(repo_root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         git_ok = res.returncode == 0

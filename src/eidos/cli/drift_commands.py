@@ -68,6 +68,8 @@ def _head_tree_has_eidos_dir(eidos_dir: Path, head: str) -> bool:
             cwd=str(git_root_res),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except OSError:

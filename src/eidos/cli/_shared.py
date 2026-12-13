@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -392,11 +393,16 @@ def normalize_cli_repo_paths(
             ):
                 rel_sub = resolved_root.relative_to(cwd_resolved).as_posix()
                 cwd_pfx = f"{cwd_resolved.as_posix().rstrip('/')}/"
+                case_fold = sys.platform == "win32"
+                cwd_pfx_cmp = cwd_pfx.lower() if case_fold else cwd_pfx
+                rel_sub_cmp = rel_sub.lower() if case_fold else rel_sub
                 raw_lead = _strip_glob_prefix(clean_posix)
-                if raw_lead.startswith(cwd_pfx):
+                raw_lead_cmp = raw_lead.lower() if case_fold else raw_lead
+                if raw_lead_cmp.startswith(cwd_pfx_cmp):
                     raw_lead = raw_lead[len(cwd_pfx) :]
                 static_lead = raw_lead.strip("/")
-                if not (static_lead == rel_sub or static_lead.startswith(f"{rel_sub}/")):
+                static_lead_cmp = static_lead.lower() if case_fold else static_lead
+                if not (static_lead_cmp == rel_sub_cmp or static_lead_cmp.startswith(f"{rel_sub_cmp}/")):
                     _, escaped_brace = normalize_repo_rel_path(
                         clean_posix,
                         repo_root=cwd_resolved if Path(clean_posix).is_absolute() else None,
@@ -404,16 +410,25 @@ def normalize_cli_repo_paths(
                     if not escaped_brace:
                         brace_variants = expand_brace_globs(clean_posix)
 
-                        def _variant_rel_to_cwd(v: str, _pfx: str = cwd_pfx) -> str:
+                        def _variant_rel_to_cwd(
+                            v: str,
+                            _pfx: str = cwd_pfx,
+                            _pfx_cmp: str = cwd_pfx_cmp,
+                            _fold: bool = case_fold,
+                        ) -> str:
                             t = v.replace("\\", "/")
-                            if t.startswith(_pfx):
+                            t_cmp = t.lower() if _fold else t
+                            if t_cmp.startswith(_pfx_cmp):
                                 t = t[len(_pfx) :]
                             while t.startswith("./"):
                                 t = t[2:]
                             return t
 
                         if len(brace_variants) > 1 and any(
-                            _variant_rel_to_cwd(v).startswith(f"{rel_sub}/") for v in brace_variants
+                            (_variant_rel_to_cwd(v).lower() if case_fold else _variant_rel_to_cwd(v)).startswith(
+                                f"{rel_sub_cmp}/"
+                            )
+                            for v in brace_variants
                         ):
                             for sub_norm in normalize_cli_repo_paths(
                                 brace_variants,

@@ -18,6 +18,18 @@ from eidos.core.workspace.config import (
     load_repo_config_with_errors,
 )
 from eidos.core.workspace.config import (
+    _is_junction_entry as _is_junction_entry,
+)
+from eidos.core.workspace.config import (
+    _is_junction_path as _is_junction_path,
+)
+from eidos.core.workspace.config import (
+    _is_symlink_or_junction as _is_symlink_or_junction,
+)
+from eidos.core.workspace.config import (
+    _is_symlink_or_junction_entry as _is_symlink_or_junction_entry,
+)
+from eidos.core.workspace.config import (
     has_brace_glob as has_brace_glob,
 )
 from eidos.core.workspace.config import (

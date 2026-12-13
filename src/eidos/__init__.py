@@ -83,6 +83,8 @@ def resolve_runtime_version(pkg_root: Path | None = None, *, use_cache: bool = T
                 cwd=str(repo_root),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=2.0,
             )

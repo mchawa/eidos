@@ -203,6 +203,8 @@ def _resolve_git_branch(eidos_dir: Path) -> str | None:
             ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -269,9 +271,23 @@ def _collect_other_git_branch_delta_stems(eidos_dir: Path) -> list[str]:
     for ref in other_refs:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             res = subprocess.run(
-                ["git", "-C", str(repo_root), "ls-tree", "-r", "--name-only", ref, "--", rel_deltas],
+                [
+                    "git",
+                    "-C",
+                    str(repo_root),
+                    "-c",
+                    "core.quotePath=false",
+                    "ls-tree",
+                    "-r",
+                    "--name-only",
+                    ref,
+                    "--",
+                    rel_deltas,
+                ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 check=False,
             )

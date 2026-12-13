@@ -1590,6 +1590,8 @@ def _gitignored_paths(repo_root: Path, rel_paths: list[str]) -> set[str]:
             input="\0".join(p.replace("\\", "/") for p in rel_paths),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if res.returncode in (0, 1) and res.stdout:
