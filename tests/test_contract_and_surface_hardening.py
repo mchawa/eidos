@@ -848,3 +848,52 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
         rep_pyp2,
     )
     assert rep_pyp2.broken_references == []
+
+
+def test_source_rpc_trpc_composition_and_python_fn_ref_registration() -> None:
+    """Verify tRPC spread/shorthand/mergeRouters/quoted-key composition and Python fn-ref RPC registration (AST & fallback)."""
+    from eidos.core.spec.contracts.source_rpc import (
+        _extract_trpc_file_procedures_ast,
+        extract_json_rpc_methods_from_text,
+    )
+
+    trpc_src = (
+        "const sharedRouter = router({\n"
+        "  'get-user': publicProcedure.query(() => ({})).meta({ auth: true }),\n"
+        "});\n"
+        "const billingRouter = router({\n"
+        "  charge: publicProcedure.mutation(() => true),\n"
+        "});\n"
+        "const extraRouter = router({\n"
+        "  ping: publicProcedure.query(() => 'pong'),\n"
+        "});\n"
+        "export const appRouter = mergeRouters(\n"
+        "  extraRouter,\n"
+        "  router({\n"
+        "    ...sharedRouter,\n"
+        "    billingRouter,\n"
+        "    health: publicProcedure.query(() => 'ok'),\n"
+        "  })\n"
+        ");\n"
+    )
+    trpc_pairs = _extract_trpc_file_procedures_ast(trpc_src, ".ts")
+    trpc_dotted = {dotted for _leaf, dotted in trpc_pairs}
+    assert "get-user" in trpc_dotted
+    assert "billingRouter.charge" in trpc_dotted
+    assert "ping" in trpc_dotted
+    assert "health" in trpc_dotted
+
+    # Python AST path: register_method with bare function name and dotted attribute reference
+    rpc_py_src = (
+        "def handle_ping():\n"
+        "    return 'pong'\n"
+        "server.register_method(handle_ping)\n"
+        "server.register_method(handlers.handle_pong)\n"
+    )
+    rpc_methods = set(extract_json_rpc_methods_from_text(".py", rpc_py_src))
+    assert {"handle_ping", "handle_pong"} <= rpc_methods
+
+    # Tree-sitter syntax-error fallback path: register_method with bare identifier and attribute reference
+    rpc_broken_src = "def broken_syntax(:\n    pass\nserver.register_method(fallback_ping)\nserver.register_method(mod.fallback_pong)\n"
+    fallback_methods = set(extract_json_rpc_methods_from_text(".py", rpc_broken_src))
+    assert {"fallback_ping", "fallback_pong"} <= fallback_methods
