@@ -159,14 +159,10 @@ _ADOC_BLOCK_ATTR_RE = re.compile(r"^\[[^\]\r\n]+\]$")
 
 def _match_open_md_fence(lines: list[str], idx: int, stripped: str) -> tuple[str, int] | None:
     """Return ``(fence_char, fence_len)`` when ``stripped`` opens a closed multi-line Markdown code fence."""
-    m_fence = _MD_FENCE_LINE_RE.match(stripped)
-    if not m_fence:
+    opened = match_markdown_fence_open(stripped)
+    if opened is None:
         return None
-    fence_tok = m_fence.group(1)
-    ch = fence_tok[0]
-    flen = len(fence_tok)
-    if ch == "`" and "`" in stripped[flen:]:
-        return None
+    ch, flen, _ = opened
     for scan in range(idx + 1, len(lines)):
         cand = lines[scan].strip()
         if len(cand) >= flen and cand == ch * len(cand):
@@ -615,7 +611,28 @@ def extract_frontmatter(content: str) -> tuple[dict | None, str, str | None]:
 
 
 _ASCIIDOC_VERBATIM_FENCE_RE = re.compile(r"^[ \t]*(-{4,}|\.{4,}|\+{4,})[ \t]*$")
-_MARKDOWN_TILDE_TICK_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
+_MARKDOWN_TILDE_TICK_FENCE_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$")
+
+
+def match_markdown_fence_open(line: str, *, max_indent: int | None = None) -> tuple[str, int, str] | None:
+    """Return ``(fence_char, fence_len, info)`` when ``line`` opens a CommonMark fenced code block.
+
+    Rejects backtick fences containing backticks in the info string (CommonMark §4.5) and
+    inline tilde spans like ``~~~foo~~~`` that carry a matching closing tilde run on the same line.
+    """
+    m_md = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line)
+    if not m_md:
+        return None
+    indent, fence, info = m_md.group(1), m_md.group(2), m_md.group(3)
+    if max_indent is not None and len(indent.expandtabs(4)) > max_indent:
+        return None
+    fence_char = fence[0]
+    fence_len = len(fence)
+    if fence_char == "`" and "`" in info:
+        return None
+    if fence_char == "~" and ("~" * fence_len) in info:
+        return None
+    return fence_char, fence_len, info
 
 
 def strip_asciidoc_fenced_blocks(text: str) -> str:
@@ -639,22 +656,18 @@ def strip_asciidoc_fenced_blocks(text: str) -> str:
                 idx = close_idx + 1
                 continue
         else:
-            m_md = _MARKDOWN_TILDE_TICK_FENCE_RE.match(line_no_nl)
-            if m_md:
-                fence = m_md.group(1)
-                info = m_md.group(2)
-                fence_char = fence[0]
-                if not (fence_char == "`" and "`" in info):
-                    min_len = len(fence)
-                    close_idx = idx + 1
-                    while close_idx < total:
-                        cand = lines[close_idx].strip()
-                        if len(cand) >= min_len and set(cand) == {fence_char}:
-                            break
-                        close_idx += 1
-                    if close_idx < total:
-                        idx = close_idx + 1
-                        continue
+            fence_open = match_markdown_fence_open(line_no_nl)
+            if fence_open is not None:
+                fence_char, min_len, _info = fence_open
+                close_idx = idx + 1
+                while close_idx < total:
+                    cand = lines[close_idx].strip()
+                    if len(cand) >= min_len and set(cand) == {fence_char}:
+                        break
+                    close_idx += 1
+                if close_idx < total:
+                    idx = close_idx + 1
+                    continue
         out.append(raw_line)
         idx += 1
     return "".join(out)

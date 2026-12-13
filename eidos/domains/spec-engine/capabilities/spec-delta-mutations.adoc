@@ -4,7 +4,7 @@ id: CAP-SPEC-DELTA-MUTATIONS
 title: "SpecDelta Semantic Mutation Engine"
 domain: DOM-SPEC-ENGINE
 status: active
-version: "2.8.0"
+version: "2.9.0"
 
 business:
   personas:
@@ -58,6 +58,9 @@ technical:
     - id: INV-DELTA-EMPTY-LIST-AND-STATE-GUARD
       rule: "CMP-DELTA-ENGINE must fail closed in _evaluate_declarative_postcondition when expect.frontmatter asserts an empty list [] against a non-empty target list, route both apply_delta and set_delta_status(..., 'applied') through one shared precondition check rejecting direct rejected -> applied transitions and empty mutations: [], and expose canonical resolve_delta_target_path on delta_verifier.py/delta_engine.py with zero eidos.vcs.* imports."
       test_binding: "tests/test_delta_state_and_postcondition_guardrails.py::test_inv_delta_empty_list_and_state_guard"
+    - id: INV-LIFECYCLE-MEMORY-CONFIG-HARDENING
+      rule: "Lifecycle, memory, plugin onboarding, and config engines must order --merged HEAD changelog tags by commit ancestry with SemVer tie-breaking, resolve merge-commit applied deltas via -m and strip only SemVer v-prefixes; detect small-corpus duplicate memories and spec overlaps via corpus-size-independent lexical Dice/coverage alongside BM25; unify CommonMark fence opening on match_markdown_fence_open rejecting inline ~~~...~~~ spans; honor claude-import opt-out ahead of malformed markers; enforce semantic test leak auditing without hardcoded test_audit.py filename exemptions; exclude eidos/memory/** during --from-diff monorepo routing; discover companion-only Eidos skills for doctor skew checks; rewrite bare sibling .adoc refs on archival; fail closed on invalid EIDOS_NO_UPDATE_CHECK even under EIDOS_FORCE_UPDATE_CHECK=1; and reject post-prefix empty slugs in build_design_spec."
+      test_binding: "tests/test_lifecycle_memory_config_hardening.py::test_inv_lifecycle_memory_config_hardening"
 ---
 = Capability: SpecDelta Semantic Mutation Engine
 :toc: left

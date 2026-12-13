@@ -14,7 +14,7 @@ Audits the reverse-dependency blast radius and residual token leaks for entities
 
 == Key Responsibilities & Collaborators
 * **Index-Driven Tombstone & Token Scanning (`DEC-AUDIT-INDEX-SCOPED-DISCOVERY`)**: Resolves SpecDelta targets via `_resolve_delta_lookup` (returning structured `ERROR` results rather than uncaught `ValueError` exceptions when an abbreviated `DLT-*` prefix matches multiple SpecDeltas) and queries `file_tokens_fts` and `indexed_files` in `CMP-GRAPH-STORAGE` (`index.db`) to locate governed specification, source, and test files referencing removed/deprecated targets or `tombstone.search_tokens` in sub-millisecond time.
-* **Leak Classification, Tombstone `allowed_reasons` & Graph Integrity**: Evaluates `tombstone.allowed_reasons` (`path` prefix/exact matches normalized via `normalize_rel_path` and optional `pattern` substring/regex filters) alongside acknowledged historical references (`applied`/`rejected` SpecDeltas and `adopted`/`discarded` Explorations) to distinguish blocking `active_spec_leak` and `active_code_leak` findings, and verifies zero dangling graph edges.
+* **Leak Classification, Tombstone `allowed_reasons` & Graph Integrity**: Evaluates `tombstone.allowed_reasons` (`path` prefix/exact matches normalized via `normalize_rel_path` and optional `pattern` substring/regex filters) alongside acknowledged historical references (`applied`/`rejected` SpecDeltas and `adopted`/`discarded` Explorations) and semantic negative-test predicates (without hardcoded filename exemptions such as `test_audit.py`) to distinguish blocking `active_spec_leak` and `active_code_leak` findings, and verifies zero dangling graph edges.
 
 == Public Surface
 * `AuditEngine(repo_root: Path | None = None, eidos_dir: Path | None = None)`

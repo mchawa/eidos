@@ -341,6 +341,7 @@ def resolve_uncommitted_workspace_eidos_dirs(
     base_dir: Path | None = None,
     *,
     eidos_dirs: list[Path] | None = None,
+    exclude_memory: bool = False,
 ) -> list[Path]:
     """Return the subset of workspace eidos/ directories whose project tree has uncommitted Git changes."""
     import subprocess
@@ -405,6 +406,11 @@ def resolve_uncommitted_workspace_eidos_dirs(
                     raw_ed, cfg_root, _, _ = _resolve_cli_config_roots(proj_eidos)
                     proj_configs[proj_eidos], _ = load_repo_config_with_errors(eidos_dir=raw_ed, repo_root=cfg_root)
                 rel_to_proj = ch_path.relative_to(proj_root).as_posix()
+                if exclude_memory:
+                    ed_prefix = resolve_eidos_rel_prefix(proj_eidos, proj_root)
+                    mem_prefix = f"{ed_prefix}/memory" if ed_prefix else "memory"
+                    if rel_to_proj == mem_prefix or rel_to_proj.startswith(f"{mem_prefix}/"):
+                        break
                 if not is_excluded_by_config(rel_to_proj, proj_configs[proj_eidos]):
                     matched.add(proj_eidos)
                 break
@@ -419,10 +425,11 @@ def resolve_git_diff_workspace_eidos_dirs(
     head_ref: str = "HEAD",
     uncommitted: bool = False,
     eidos_dirs: list[Path] | None = None,
+    exclude_memory: bool = False,
 ) -> list[Path]:
     """Return workspace eidos/ directories with modified files in either uncommitted state or ``base_ref...head_ref``."""
     if uncommitted:
-        return resolve_uncommitted_workspace_eidos_dirs(base_dir, eidos_dirs=eidos_dirs)
+        return resolve_uncommitted_workspace_eidos_dirs(base_dir, eidos_dirs=eidos_dirs, exclude_memory=exclude_memory)
 
     from eidos.core.workspace.config import load_repo_config_with_errors
     from eidos.core.workspace.project import find_git_root, is_excluded_by_config
@@ -440,8 +447,10 @@ def resolve_git_diff_workspace_eidos_dirs(
     for ed in projects:
         raw_ed, cfg_root, _display_ed, proj_root = _resolve_cli_config_roots(ed)
         git_root = find_git_root(proj_root)
+        raw_eidos_prefix = resolve_eidos_rel_prefix(raw_ed, proj_root)
+        eidos_rel_prefix = raw_eidos_prefix or "eidos"
+        mem_prefix = f"{raw_eidos_prefix}/memory" if raw_eidos_prefix else "memory"
         if git_root is not None:
-            eidos_rel_prefix = resolve_eidos_rel_prefix(raw_ed, proj_root) or "eidos"
             head_cfg = _load_head_commit_config(git_root, proj_root.resolve(), eidos_rel_prefix, head_ref)
         else:
             head_cfg, _ = load_repo_config_with_errors(eidos_dir=raw_ed, repo_root=cfg_root)
@@ -455,7 +464,12 @@ def resolve_git_diff_workspace_eidos_dirs(
                 eidos_dir=raw_ed,
             )
             succeeded_any = True
-            filtered = [f for f in diff_files if not is_excluded_by_config(f, head_cfg)]
+            filtered = [
+                f
+                for f in diff_files
+                if not is_excluded_by_config(f, head_cfg)
+                and not (exclude_memory and (f == mem_prefix or f.startswith(f"{mem_prefix}/")))
+            ]
             if filtered:
                 dirty.append(ed)
         except GitResolutionError as exc:
@@ -475,6 +489,7 @@ def route_git_diff_subproject(
     head_ref: str = "HEAD",
     uncommitted: bool = False,
     json_output: bool = False,
+    exclude_memory: bool = False,
 ) -> tuple[Path | None, list[Path]]:
     """Auto-route ``--uncommitted`` / ``--base`` diffs to a single dirty monorepo sub-project or fail on multi-span."""
     if is_explicit_cli_path(path):
@@ -493,6 +508,7 @@ def route_git_diff_subproject(
             head_ref=head_ref,
             uncommitted=uncommitted,
             eidos_dirs=workspace_projects,
+            exclude_memory=exclude_memory,
         )
     except GitResolutionError as exc:
         fail_cli(str(exc), json_output=json_output)
@@ -938,6 +954,7 @@ def route_git_diff_workspaces(
     allow_multi: bool = False,
     fail_on_git_error: bool = True,
     param_name: str = "path",
+    exclude_memory: bool = False,
 ) -> tuple[list[CliWorkspace], list[Path]]:
     """Route uncommitted or commit-range Git diffs to one or more validated ``CliWorkspace`` instances."""
     if is_explicit_cli_path(path, param_name=param_name):
@@ -967,6 +984,7 @@ def route_git_diff_workspaces(
                     head_ref=head_ref,
                     uncommitted=uncommitted,
                     eidos_dirs=all_projects,
+                    exclude_memory=exclude_memory,
                 )
             except GitResolutionError as exc:
                 if fail_on_git_error:
@@ -1006,6 +1024,7 @@ def route_git_diff_workspaces(
         head_ref=head_ref,
         uncommitted=uncommitted,
         json_output=json_output,
+        exclude_memory=exclude_memory,
     )
     if routed_dir is None:
         return [], ws_dirs

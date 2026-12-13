@@ -183,25 +183,110 @@ class ChangelogGenerator:
         self.repo_url = resolved_url.rstrip("/")
         self._tag_ancestors_cache: dict[str, set[str]] = {}
 
+    @staticmethod
+    def _semver_sort_key(tag_name: str) -> tuple[int, int, int, int, tuple[tuple[int, int, str], ...]] | None:
+        """Return a deterministic SemVer 2.0.0 sort key, or ``None`` for non-SemVer tags."""
+        clean = re.sub(r"^v(?=\d)", "", tag_name.strip())
+        m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$", clean)
+        if not m:
+            return None
+        pre_raw = m.group(4)
+        is_final = 1 if pre_raw is None else 0
+        pre_parts: tuple[tuple[int, int, str], ...] = (
+            tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre_raw.split(".")) if pre_raw else ()
+        )
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), is_final, pre_parts)
+
     def get_git_tags(self) -> list[dict[str, str]]:
-        """Return list of git tags in chronological order: [{name, date, commit}]."""
+        """Return git tags reachable from HEAD in topological ancestry + SemVer chronological order: [{name, date, commit}]."""
         try:
-            cmd = [
-                "git",
-                "for-each-ref",
-                "--sort=creatordate",
-                "--format=%(refname:short)|%(creatordate:short)|%(objectname)",
-                "refs/tags",
-            ]
-            output = subprocess.check_output(cmd, cwd=self.root, text=True, stderr=subprocess.DEVNULL)
-            tags: list[dict[str, str]] = []
+            fmt = "%(refname:short)|%(creatordate:short)|%(creatordate:unix)|%(objectname)|%(*objectname)"
+            try:
+                output = subprocess.check_output(
+                    ["git", "for-each-ref", "--merged", "HEAD", f"--format={fmt}", "refs/tags"],
+                    cwd=self.root,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+            except subprocess.SubprocessError:
+                output = subprocess.check_output(
+                    ["git", "for-each-ref", "--sort=creatordate", f"--format={fmt}", "refs/tags"],
+                    cwd=self.root,
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+            raw_tags: list[dict[str, Any]] = []
             for line in output.strip().splitlines():
                 if not line:
                     continue
                 parts = line.split("|")
-                if len(parts) >= 3:
-                    tags.append({"name": parts[0], "date": parts[1], "commit": parts[2]})
-            return tags
+                if len(parts) >= 5:
+                    t_name, t_date, t_unix_s, obj_sha, peeled_sha = (
+                        parts[0],
+                        parts[1],
+                        parts[2],
+                        parts[3],
+                        parts[4],
+                    )
+                    try:
+                        t_unix = int(t_unix_s)
+                    except ValueError:
+                        t_unix = 0
+                    raw_tags.append(
+                        {
+                            "name": t_name,
+                            "date": t_date,
+                            "commit": peeled_sha or obj_sha,
+                            "_unix": t_unix,
+                        }
+                    )
+            if len(raw_tags) <= 1:
+                return [{"name": t["name"], "date": t["date"], "commit": t["commit"]} for t in raw_tags]
+
+            anc_by_tag = {t["name"]: self._get_tag_ancestors(t["name"]) for t in raw_tags}
+            by_name = {t["name"]: t for t in raw_tags}
+            semver_by_name = {t["name"]: self._semver_sort_key(t["name"]) for t in raw_tags}
+            indegree: dict[str, int] = {t["name"]: 0 for t in raw_tags}
+            adj: dict[str, list[str]] = {t["name"]: [] for t in raw_tags}
+            for ta in raw_tags:
+                na, ca = ta["name"], ta["commit"]
+                sa = semver_by_name[na]
+                for tb in raw_tags:
+                    nb, cb = tb["name"], tb["commit"]
+                    if na == nb:
+                        continue
+                    if ca == cb:
+                        sb = semver_by_name[nb]
+                        if sa is not None and sb is not None and sa < sb:
+                            adj[na].append(nb)
+                            indegree[nb] += 1
+                        continue
+                    if ca in anc_by_tag[nb] and cb not in anc_by_tag[na]:
+                        adj[na].append(nb)
+                        indegree[nb] += 1
+
+            def _tie_key(name: str) -> tuple[Any, ...]:
+                t = by_name[name]
+                sv = semver_by_name[name]
+                return (t["_unix"], 0 if sv is not None else 1, sv or (), name)
+
+            ready = sorted([n for n, deg in indegree.items() if deg == 0], key=_tie_key)
+            ordered_names: list[str] = []
+            while ready:
+                cur = ready.pop(0)
+                ordered_names.append(cur)
+                for nxt in adj[cur]:
+                    indegree[nxt] -= 1
+                    if indegree[nxt] == 0:
+                        ready.append(nxt)
+                ready.sort(key=_tie_key)
+            if len(ordered_names) < len(raw_tags):
+                rem = sorted([n for n in by_name if n not in set(ordered_names)], key=_tie_key)
+                ordered_names.extend(rem)
+            return [
+                {"name": by_name[n]["name"], "date": by_name[n]["date"], "commit": by_name[n]["commit"]}
+                for n in ordered_names
+            ]
         except (OSError, subprocess.SubprocessError):
             return []
 
@@ -247,6 +332,7 @@ class ChangelogGenerator:
                     "core.quotePath=false",
                     "log",
                     "--reverse",
+                    "-m",
                     "--name-only",
                     "--format=COMMIT:%H",
                     "--",
@@ -257,6 +343,7 @@ class ChangelogGenerator:
                 stderr=subprocess.DEVNULL,
             )
             events: list[tuple[str, str]] = []
+            seen_events: set[tuple[str, str]] = set()
             current_sha = ""
             for raw_line in output.splitlines():
                 line = raw_line.strip()
@@ -265,7 +352,10 @@ class ChangelogGenerator:
                 if line.startswith("COMMIT:"):
                     current_sha = line[7:].strip()
                 elif current_sha and line.lower().endswith(".adoc"):
-                    events.append((current_sha, line))
+                    ev = (current_sha, line)
+                    if ev not in seen_events:
+                        seen_events.add(ev)
+                        events.append(ev)
 
             blob_specs = [f"{sha}:{rel_line}" for sha, rel_line in events]
             blobs = _git_batch_read_blobs(git_root, blob_specs)
@@ -375,7 +465,7 @@ class ChangelogGenerator:
             ancestors: set[str] = set()
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 output = subprocess.check_output(
-                    ["git", "rev-list", tag_name],
+                    ["git", "rev-list", f"refs/tags/{tag_name}"],
                     cwd=self.root,
                     text=True,
                     stderr=subprocess.DEVNULL,
@@ -516,7 +606,7 @@ class ChangelogGenerator:
         for i, t in enumerate(reversed(tags)):
             t_name = t["name"]
             t_date = t["date"]
-            v_label = t_name.lstrip("v")
+            v_label = re.sub(r"^v(?=\d)", "", t_name)
             sec = ReleaseSection(tag=t_name, version_label=v_label, date=t_date)
 
             tag_deltas = deltas_by_tag.get(t_name, [])

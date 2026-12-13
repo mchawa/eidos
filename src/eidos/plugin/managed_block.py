@@ -31,7 +31,6 @@ _UTF8_BOM = b"\xef\xbb\xbf"
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _TARGET_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SKILLS_DIR_RE = re.compile(r"^[^\s,:<>]+$")
-_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*$")
 _MARKER_NOTE = "· managed by `eidos init`; edits inside this block are overwritten"
 
 
@@ -114,6 +113,8 @@ def _opt_out_re(name: str) -> re.Pattern[str]:
 
 def _mask_fenced_code_blocks(text: str) -> str:
     """Replace fenced code blocks (``` or ~~~) with spaces while preserving character offsets and line breaks."""
+    from eidos.core.spec.parser import match_markdown_fence_open
+
     out: list[str] = []
     fence_char = ""
     fence_len = 0
@@ -121,10 +122,9 @@ def _mask_fenced_code_blocks(text: str) -> str:
         stripped = line.rstrip("\r\n")
         ending = line[len(stripped) :]
         if not fence_char:
-            m = _FENCE_OPEN_RE.match(stripped)
-            if m and ("`" not in stripped[m.end(1) :] if m.group(1)[0] == "`" else True):
-                fence_char = m.group(1)[0]
-                fence_len = len(m.group(1))
+            fence_open = match_markdown_fence_open(stripped, max_indent=3)
+            if fence_open is not None:
+                fence_char, fence_len, _ = fence_open
                 out.append(" " * len(stripped) + ending)
                 continue
             out.append(line)
