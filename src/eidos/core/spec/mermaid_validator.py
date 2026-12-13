@@ -15,7 +15,6 @@ import gzip
 import hashlib
 import json
 import logging
-import os
 import queue
 import re
 import threading
@@ -24,7 +23,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from eidos.core.spec.mermaid_syntax import (
+    split_mermaid_statements,
+    strip_mermaid_leading_bom_and_frontmatter,
+)
+from eidos.core.spec.parser import match_markdown_fence_open
 from eidos.core.workspace.assets import get_mermaid_bundle_path
+from eidos.core.workspace.safe_fs import safe_mkdir, safe_write_bytes
 
 _logger = logging.getLogger(__name__)
 
@@ -38,13 +43,22 @@ _MERMAID_WORKER_STACK_BYTES = 8 * 1024 * 1024
 _MERMAID_TIME_LIMIT_SECONDS = 5
 
 _MERMAID_ATTR_RE = re.compile(
-    r"^\[\s*(?:(mermaid)|(source)\s*,\s*mermaid)(?:\s*,[^\]]*)?\s*\]$",
+    r"^\[\s*(?:(mermaid)(?:[#.][A-Za-z0-9_.-]+)*(?:\s*,[^\]]*)?|(source)?\s*,\s*mermaid(?:\s*,[^\]]*)?)\s*\]$",
     re.IGNORECASE,
 )
 _FENCE_RE = re.compile(r"^(-{4,}|\.{4,})$")
 _COMMENT_FENCE_RE = re.compile(r"^(/{4,})$")
 _PASSTHROUGH_FENCE_RE = re.compile(r"^(\+{4,})$")
-_BLOCK_META_LINE_RE = re.compile(r"^(?:\.[^.\s].*|\[[^\]]+\]|:[A-Za-z0-9_-]+:.*)$")
+_BLOCK_META_LINE_RE = re.compile(
+    r"^(?:"
+    r"\.[^.\s].*"
+    r"|\[\[[^\]]+\]\]"
+    r"|\[[#.%][^\]]*\]"
+    r"|\[(?:id|role|opts|options|title|caption|align|float|width|height|format)\s*=[^\]]*\]"
+    r"|:[A-Za-z0-9_-]+:.*"
+    r")$",
+    re.IGNORECASE,
+)
 
 _RECOGNIZED_MERMAID_HEADERS: tuple[str, ...] = (
     "flowchart",
@@ -74,7 +88,6 @@ _RECOGNIZED_MERMAID_HEADERS: tuple[str, ...] = (
     "packet-beta",
     "kanban",
     "architecture-beta",
-    "zenuml",
     "radar-beta",
     "treemap-beta",
     "info",
@@ -457,13 +470,16 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
     while idx < total:
         stripped = lines[idx].strip()
 
-        # Skip AsciiDoc block comments (//// ... ////)
+        # Skip AsciiDoc block comments (//// ... ////) only when closed (matches spec/parser.py)
         m_comment = _COMMENT_FENCE_RE.match(stripped)
         if m_comment:
             fence = m_comment.group(1)
-            idx += 1
-            while idx < total and lines[idx].strip() != fence:
-                idx += 1
+            close_idx = idx + 1
+            while close_idx < total and lines[close_idx].strip() != fence:
+                close_idx += 1
+            if close_idx < total:
+                idx = close_idx + 1
+                continue
             idx += 1
             continue
 
@@ -472,21 +488,19 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
             idx += 1
             continue
 
-        # Skip Markdown fenced code blocks (``` / ~~~) so embedded AsciiDoc examples aren't parsed
-        m_md_fence = re.match(r"^(`{3,}|~{3,})", stripped)
-        if m_md_fence:
-            md_ch = m_md_fence.group(1)[0]
-            md_len = len(m_md_fence.group(1))
-            if not (md_ch == "`" and "`" in stripped[md_len:]):
-                close_idx = idx + 1
-                while close_idx < total:
-                    s_ln = lines[close_idx].strip()
-                    if len(s_ln) >= md_len and s_ln == md_ch * len(s_ln):
-                        break
-                    close_idx += 1
-                if close_idx < total:
-                    idx = close_idx + 1
-                    continue
+        # Skip Markdown fenced code blocks (``` / ~~~) via canonical parser primitive
+        md_fence = match_markdown_fence_open(lines[idx])
+        if md_fence is not None:
+            md_ch, md_len, _info = md_fence
+            close_idx = idx + 1
+            while close_idx < total:
+                s_ln = lines[close_idx].strip()
+                if len(s_ln) >= md_len and s_ln == md_ch * len(s_ln):
+                    break
+                close_idx += 1
+            if close_idx < total:
+                idx = close_idx + 1
+                continue
             idx += 1
             continue
 
@@ -508,19 +522,21 @@ def extract_mermaid_blocks(body: str) -> list[MermaidBlock]:
             idx += 1
             continue
 
-        header_kind = "source,mermaid" if m_attr.group(2) else "mermaid"
+        header_kind = "mermaid" if m_attr.group(1) else "source,mermaid"
         attr_line_1based = idx + 1
         scan = idx + 1
-        # Allow optional AsciiDoc block title (`.Title`), comments (`//` or `////...////`), or extra attribute lines before opening fence
+        # Allow optional AsciiDoc block title (`.Title`), comments (`//` or closed `////...////`), or block metadata lines before opening fence
         while scan < total:
             s_scan = lines[scan].strip()
             if len(s_scan) >= 4 and s_scan == "/" * len(s_scan):
                 delim = s_scan
-                scan += 1
-                while scan < total and lines[scan].strip() != delim:
-                    scan += 1
-                scan += 1
-                continue
+                close_c = scan + 1
+                while close_c < total and lines[close_c].strip() != delim:
+                    close_c += 1
+                if close_c < total:
+                    scan = close_c + 1
+                    continue
+                break
             if s_scan.startswith("//") or _BLOCK_META_LINE_RE.match(s_scan):
                 scan += 1
                 continue
@@ -692,16 +708,12 @@ def _normalize_js_directive_json(raw_payload: str) -> str:
 
 def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
     """Conservative pure-Python structural Mermaid fallback when `quickjs-ng` is unavailable."""
-    stripped = code.strip()
-    if not stripped:
+    if not (code or "").strip().lstrip("\ufeff"):
         return False, "Mermaid diagram block is empty."
 
-    # Strip optional Mermaid v10+ leading YAML frontmatter (`---\n...\n---`)
-    m_fm = re.match(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", stripped, flags=re.DOTALL)
-    if m_fm:
-        stripped = stripped[m_fm.end() :].strip()
-        if not stripped:
-            return False, "Mermaid diagram block contains no diagram declaration."
+    stripped = strip_mermaid_leading_bom_and_frontmatter(code)
+    if not stripped:
+        return False, "Mermaid diagram block contains no diagram declaration."
 
     # Validate any %%{...}%% JSON / JS-object init directives
     for m_dir in re.finditer(r"%%(\{[\s\S]*?\})%%", stripped):
@@ -717,8 +729,11 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
             except json.JSONDecodeError:
                 return False, f"Invalid Mermaid directive JSON: {exc.msg}"
 
-    # Find first non-comment, non-directive header token
+    # Remove closed directives and reject unclosed %%{ directives
     cleaned_no_dir = re.sub(r"%%\{[\s\S]*?\}%%", "", stripped)
+    if "%%{" in cleaned_no_dir:
+        return False, "Unclosed Mermaid directive '%%{'."
+
     header = ""
     effective_lines: list[str] = []
     for raw_line in cleaned_no_dir.splitlines():
@@ -734,39 +749,50 @@ def _validate_mermaid_structural(code: str) -> tuple[bool, str]:
     if header not in _RECOGNIZED_MERMAID_HEADERS:
         return False, f"Unrecognized Mermaid diagram header '{header}'."
 
-    # Check balanced double quotes outside comments
-    for line_no, line in enumerate(effective_lines, start=1):
-        in_quote = False
-        escaped = False
-        for ch in line:
-            if escaped:
-                escaped = False
-                continue
-            if ch == "\\":
-                escaped = True
-                continue
+    # Check balanced double quotes across multiline labels (Mermaid does not backslash-escape '"'),
+    # breaking on unquoted %% comments even on the closing line of a multiline label, and collect
+    # only unquoted segments for block-nesting analysis so 'end'/'subgraph' inside labels are ignored.
+    in_quote = False
+    unquoted_lines: list[str] = []
+    for line in effective_lines:
+        unquoted_chars: list[str] = []
+        n_line = len(line)
+        i_ch = 0
+        while i_ch < n_line:
+            ch = line[i_ch]
+            if not in_quote and ch == "%" and i_ch + 1 < n_line and line[i_ch + 1] == "%":
+                break
             if ch == '"':
                 in_quote = not in_quote
-        if in_quote:
-            return False, f"Unclosed double quote on diagram line {line_no}."
+                unquoted_chars.append(ch)
+            elif not in_quote:
+                unquoted_chars.append(ch)
+            i_ch += 1
+        unquoted_lines.append("".join(unquoted_chars))
+    if in_quote:
+        return False, "Unclosed double quote in Mermaid diagram."
 
-    # Check block nesting balance (`subgraph` / sequence `alt`/`opt`/`loop`/`par`/`critical`/`break`/`rect`/`box` vs standalone `end`)
+    # Check block nesting balance (`subgraph` / sequence blocks vs `end`) across ';'-separated statements
     if header in ("flowchart", "graph", "sequencediagram"):
         open_blocks = 0
-        for line in effective_lines[1:]:
-            line_no_comment = re.sub(r"\s*%%.*$", "", line).strip()
-            if not line_no_comment:
+        for line_no_comment in unquoted_lines[1:]:
+            stripped_line = line_no_comment.strip()
+            if not stripped_line:
                 continue
-            first_tok = line_no_comment.split()[0].lower()
-            if (header in ("flowchart", "graph") and first_tok == "subgraph") or (
-                header == "sequencediagram"
-                and first_tok in ("alt", "opt", "loop", "par", "critical", "break", "rect", "box")
-            ):
-                open_blocks += 1
-            elif line_no_comment.lower() == "end":
-                if open_blocks == 0:
-                    return False, "Unexpected 'end' without matching opening block."
-                open_blocks -= 1
+            for stmt in split_mermaid_statements(stripped_line):
+                stmt_s = stmt.strip()
+                if not stmt_s:
+                    continue
+                first_tok = stmt_s.split()[0].lower()
+                if (header in ("flowchart", "graph") and first_tok == "subgraph") or (
+                    header == "sequencediagram"
+                    and first_tok in ("alt", "opt", "loop", "par", "critical", "break", "rect", "box")
+                ):
+                    open_blocks += 1
+                elif stmt_s.lower() == "end":
+                    if open_blocks == 0:
+                        return False, "Unexpected 'end' without matching opening block."
+                    open_blocks -= 1
         if open_blocks > 0:
             return False, f"Unclosed Mermaid block: missing {open_blocks} 'end' terminator(s)."
 
@@ -807,7 +833,7 @@ class _QuickJSMermaidWorker:
         digest12 = hashlib.sha256(gz_bytes).hexdigest()[:12]
         bc_path = (self._cache_dir / f"mermaid_parser.{digest12}.qjsbc") if self._cache_dir else None
 
-        if bc_path is not None and bc_path.is_file():
+        if bc_path is not None and not bc_path.parent.is_symlink() and not bc_path.is_symlink() and bc_path.is_file():
             try:
                 ctx.eval_bytecode(bc_path.read_bytes())
                 return
@@ -821,14 +847,11 @@ class _QuickJSMermaidWorker:
         ctx.eval_bytecode(bytecode)
 
         if bc_path is not None:
-            tmp_bc = bc_path.with_suffix(f".qjsbc.tmp.{os.getpid()}")
             try:
-                bc_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_bc.write_bytes(bytecode)
-                os.replace(tmp_bc, bc_path)
-            except OSError:
-                with contextlib.suppress(OSError):
-                    tmp_bc.unlink(missing_ok=True)
+                safe_mkdir(bc_path.parent, root=bc_path.parent.parent)
+                safe_write_bytes(bc_path, bytecode, root=bc_path.parent)
+            except (OSError, ValueError):
+                pass
 
     def _run(self) -> None:
         try:
@@ -1001,7 +1024,6 @@ def validate_mermaid_blocks(
 
         ok, err_msg = validate_mermaid_diagram(blk.code, cache_dir=effective_cache_dir)
         evaluated_now[blk.sha256] = (ok, err_msg)
-        cache_map[blk.sha256] = (ok, err_msg)
         new_rows.append((blk.sha256, engine_version, 1 if ok else 0, err_msg))
         results.append(
             MermaidValidationResult(

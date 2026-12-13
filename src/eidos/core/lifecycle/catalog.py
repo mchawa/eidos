@@ -54,15 +54,36 @@ _YAML_KEYWORD_SCALARS: frozenset[str] = frozenset(
 )
 
 
+def _is_single_quoted_yaml_token(val: str) -> bool:
+    """Return True when ``val`` is a single complete single- or double-quoted YAML scalar with no trailing tokens."""
+    n = len(val)
+    if n < 2 or "\n" in val or "\r" in val:
+        return False
+    quote = val[0]
+    if quote not in ('"', "'") or val[-1] != quote:
+        return False
+    i = 1
+    while i < n:
+        ch = val[i]
+        if quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                return i == n - 1
+        elif ch == "'":
+            if i + 1 < n and val[i + 1] == "'":
+                i += 2
+                continue
+            return i == n - 1
+        i += 1
+    return False
+
+
 def _format_yaml_scalar_value(value: str) -> str:
     """Safely format a scalar string for in-place single-line YAML insertion without corrupting frontmatter."""
     val = str(value)
-    if (
-        len(val) >= 2
-        and "\n" not in val
-        and "\r" not in val
-        and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'"))
-    ):
+    if _is_single_quoted_yaml_token(val):
         try:
             loaded = safe_load_yaml(val)
             if isinstance(loaded, (str, int, float, bool)):
@@ -243,7 +264,7 @@ def _advance_yaml_line_state(
 
     if started_unquoted and not in_single and not in_double and flow_depth == 0:
         unquoted_tail = "".join(unquoted_tail_chars).strip()
-        if re.search(r"(?:^|:[ \t]+|-[ \t]+)[|>][0-9+-]*$", unquoted_tail):
+        if re.search(r"(?:^|:[ \t]+|-[ \t]+)(?:(?:![^\s]*|&[^\s]+)[ \t]+)*[|>][0-9+-]*$", unquoted_tail):
             block_scalar_indent = indent
             in_plain_scalar = False
 
@@ -372,11 +393,17 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
         if isinstance(loaded_orig, dict):
             parsed_orig = loaded_orig
 
+    expected_val: Any = value
+    with contextlib.suppress(YamlError):
+        expected_val = safe_load_yaml(safe_val)
+
     new_yaml = "\n".join(out_lines) if found else f"{raw_yaml.rstrip()}\n{key}: {safe_val}"
     try:
         parsed_new = safe_load_yaml(new_yaml)
         if (
             isinstance(parsed_new, dict)
+            and parsed_new.get(key) == expected_val
+            and type(parsed_new.get(key)) is type(expected_val)
             and (
                 parsed_orig is None
                 or ((found or key not in parsed_orig) and set(parsed_new.keys()) == (set(parsed_orig.keys()) | {key}))
@@ -389,7 +416,7 @@ def _set_frontmatter_scalar(raw_content: str, key: str, value: str) -> str:
     if parsed_orig is not None:
         with contextlib.suppress(YamlError):
             parsed_copy = dict(parsed_orig)
-            parsed_copy[key] = safe_load_yaml(safe_val)
+            parsed_copy[key] = expected_val
             return dump_spec_document(parsed_copy, body)
     return f"---\n{new_yaml}\n---\n{body}"
 
@@ -468,18 +495,21 @@ def find_spec_by_id_or_path(
         return None
     prefix_needle = f"{stem_only}-" if (not is_explicit_adoc and stem_only.startswith("dlt-")) else ""
     prefix_candidates: list[tuple[Path, str]] = []
+    stem_match: Path | None = None
     adoc_candidates = sorted(
         eidos_dir.rglob("*.adoc"),
         key=lambda cand_p: (0 if cand_p.is_symlink() else (1 if _is_archived_path(cand_p) else 0), cand_p.as_posix()),
     )
     for p in adoc_candidates:
-        if p.is_symlink():
+        if p.is_symlink() or not p.is_file():
             continue
         resolved_p = _safe_resolve_or_none(p)
         if resolved_p is None or not resolved_p.is_relative_to(eidos_resolved) or not _allowed_archive(resolved_p):
             continue
-        if p.name.lower() == target_lower or (not is_explicit_adoc and p.stem.lower() == target_stem_lower):
+        if p.name.lower() == target_lower:
             return resolved_p
+        if not is_explicit_adoc and stem_match is None and p.stem.lower() == target_stem_lower:
+            stem_match = resolved_p
         if is_explicit_adoc:
             continue
         matched_prefix = bool(prefix_needle and p.stem.lower().replace("_", "-").startswith(prefix_needle))
@@ -497,6 +527,9 @@ def find_spec_by_id_or_path(
             pass
         if matched_prefix:
             prefix_candidates.append((resolved_p, doc_label))
+
+    if stem_match is not None:
+        return stem_match
 
     if len(prefix_candidates) == 1:
         return prefix_candidates[0][0]
@@ -572,22 +605,23 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
         re.MULTILINE | re.IGNORECASE,
     )
     for p in sorted(eidos_dir.rglob("*.adoc")):
-        if p.is_symlink():
+        if p.is_symlink() or not p.is_file():
             continue
         resolved_p = _safe_resolve_or_none(p)
         if resolved_p is None or not resolved_p.is_relative_to(eidos_resolved):
             continue
         if resolved_p == target_resolved or resolved_p in seen_resolved:
             continue
+        rel_parts: tuple[str, ...] = ()
         try:
             rel_parts = resolved_p.relative_to(eidos_resolved).parts
-            if rel_parts and rel_parts[0].lower() == "memory":
+            if (rel_parts and rel_parts[0].lower() == "memory") or any(part.lower() == "archive" for part in rel_parts):
                 continue
         except ValueError:
             pass
         try:
             content = p.read_text(encoding="utf-8")
-            if "deltas" in p.parts:
+            if rel_parts and rel_parts[0].lower() == "deltas":
                 fm_dict, _, _ = extract_frontmatter(content)
                 if isinstance(fm_dict, dict):
                     if str(fm_dict.get("status", "")).strip().lower() in ("applied", "rejected"):
@@ -603,7 +637,7 @@ def find_references_to_spec(eidos_dir: Path, target_id: str, target_path: Path) 
             ):
                 referencing_files.append(resolved_p)
                 seen_resolved.add(resolved_p)
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
 
     return referencing_files

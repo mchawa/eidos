@@ -4,7 +4,7 @@ id: CAP-LIVING-SPEC-ENGINE
 title: "Living Baseline Specification Engine"
 domain: DOM-SPEC-ENGINE
 status: active
-version: "1.36.0"
+version: "1.37.0"
 
 business:
   personas:
@@ -192,6 +192,9 @@ technical:
     - id: INV-CONTRACT-AND-SURFACE-HARDENING
       rule: "CMP-CONTRACT-PARITY-VALIDATOR must consolidate local JSON Pointer/$ref, composed JSON Schema property collection, OpenAPI basePath/servers prefix extraction, comment-stripped UTF-16/UTF-8 XML probing, JS regex-literal scanning, and delimiter-aware HTTP route-token normalization in pure-stdlib acyclic < 1,200 LOC leaf module src/eidos/core/spec/contracts/schema_ref.py while enforcing OpenAPI HTTP-method parity, JSON Schema allOf/oneOf/anyOf/$ref and Draft-07 dependencies, AsyncAPI/OpenRPC $ref resolution, dotted gRPC service/rpc parity, Python Protocol private-base filtering and transitive subclasses, REST HTTP negated-auth and path-column scoping, hardened SQL DDL/GraphQL/WSDL/JS-template/tRPC/MCP/Python-CLI extractors, and canonical AsciiDoc table, bold-list, definition-list, namespace-qualified, cross-component-inheritance, and TS/CJS/UMD Public Surface verification in CMP-ARCHITECTURE-BOUNDARY-VALIDATOR."
       test_binding: "tests/test_contract_and_surface_hardening.py::test_inv_contract_and_surface_hardening"
+    - id: INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY
+      rule: "CMP-LIFECYCLE-SCAFFOLDER must prioritize exact doc_id matches over filename stems in find_spec_by_id_or_path, guard find_references_to_spec against UnicodeDecodeError, ancestor 'deltas' paths, and archive/ explorations, enforce single-token quoting and round-trip value fidelity in _set_frontmatter_scalar, prune nested monorepo eidos/ subprojects in discover_repository_blueprint, and enforce ambient-stop git_stop and cmp- numeric slugs in create_spec; CMP-SPEC-VALIDATOR must unify SpecDelta .adoc exemption and deduplication across check_eidos_ref and check_dict_references, enforce strict spec-root placement invariants without prefix-slicing bypasses or 'src'-subdir false positives, and scope Mermaid bytecode caches to spec_root; and CMP-MERMAID-VALIDATOR must share pure-stdlib Mermaid syntax primitives (src/eidos/core/spec/mermaid_syntax.py) with CMP-PORTAL-GENERATOR, align extract_mermaid_blocks with spec/parser.py, align _validate_mermaid_structural with Mermaid 12.1.0, write bytecode via safe_fs, and keep duplicate uncached batch blocks from_cache=False."
+      test_binding: "tests/test_catalog_scaffolder_validator_hardening.py::test_inv_catalog_scaffolder_and_mermaid_validator_parity"
 ---
 = Capability: Living Baseline Specification Engine
 :toc: left

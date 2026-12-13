@@ -6,6 +6,13 @@ import html
 import json
 import re
 
+from eidos.core.spec.mermaid_syntax import (
+    _has_closing_delimiter_ahead as _has_closing_delimiter_ahead,
+)
+from eidos.core.spec.mermaid_syntax import (
+    split_mermaid_statements as _split_mermaid_statements,
+)
+
 _MERMAID_EDGE_OP_RE = re.compile(r"^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)")
 _MERMAID_LINK_EDGE_OP_RE = re.compile(r"^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--)")
 _MERMAID_EDGE_TOKEN_RE = re.compile(
@@ -152,78 +159,6 @@ def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
         return any(not isinstance(v, str) or _is_unsafe_mermaid_url(v) for v in parsed.values())
 
     return False
-
-
-_CLOSE_BY_OPEN = {"[": "]", "(": ")", "{": "}"}
-
-
-def _has_closing_delimiter_ahead(after: str, bracket_stack: list[str], in_pipe: bool) -> bool:
-    """Return True when the active open pipe or top bracket actually closes later on the same line."""
-    if in_pipe:
-        return "|" in after
-    if bracket_stack:
-        return _CLOSE_BY_OPEN[bracket_stack[-1]] in after
-    return False
-
-
-def _split_mermaid_statements(line: str) -> list[str]:
-    """Split a Mermaid line on unquoted ';' delimiters while preserving entities inside closed labels."""
-    parts: list[str] = []
-    cur: list[str] = []
-    in_q = False
-    bracket_stack: list[str] = []
-    in_pipe = False
-    i = 0
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if in_q:
-            cur.append(ch)
-            if ch == '"':
-                in_q = False
-            i += 1
-            continue
-        if ch == '"':
-            in_q = True
-            cur.append(ch)
-        elif ch in _CLOSE_BY_OPEN:
-            bracket_stack.append(ch)
-            cur.append(ch)
-        elif ch in "])}":
-            if bracket_stack:
-                bracket_stack.pop()
-            cur.append(ch)
-        elif ch == "|":
-            in_pipe = not in_pipe
-            cur.append(ch)
-        elif ch == ";":
-            cur_s = "".join(cur)
-            after = line[i + 1 :]
-            next_is_directive = bool(re.match(r"^\s*(?:click|links?|callback)\b", after, flags=re.IGNORECASE))
-            is_html_entity = bool(re.search(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$", cur_s))
-            is_mermaid_num_entity = (
-                bool(re.search(r"#[0-9]+$", cur_s))
-                and not re.match(r"^\s*(?:style|classDef|linkStyle)\b", cur_s, flags=re.IGNORECASE)
-                and not re.search(r"(?:fill|stroke|color|background)\s*:\s*#[0-9]+$", cur_s, flags=re.IGNORECASE)
-            )
-            keep_entity = False
-            if (is_html_entity or is_mermaid_num_entity) and (
-                not next_is_directive
-                or ((bracket_stack or in_pipe) and _has_closing_delimiter_ahead(after, bracket_stack, in_pipe))
-            ):
-                keep_entity = True
-            if keep_entity:
-                cur.append(ch)
-            else:
-                parts.append(cur_s)
-                cur = []
-                bracket_stack.clear()
-                in_pipe = False
-        else:
-            cur.append(ch)
-        i += 1
-    parts.append("".join(cur))
-    return parts
 
 
 def _sanitize_mermaid_block(raw_code: str) -> str:
