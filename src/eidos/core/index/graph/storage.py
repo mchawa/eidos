@@ -44,12 +44,42 @@ def escape_sql_like(raw: str) -> str:
 
 
 def is_conn_read_only(conn: sqlite3.Connection) -> bool:
-    """Return True when ``conn`` has ``PRAGMA query_only = ON``."""
+    """Return True when ``conn`` has ``PRAGMA query_only = ON`` or was opened read-only (e.g. ``?mode=ro``)."""
     try:
         row = conn.execute("PRAGMA query_only;").fetchone()
-        return bool(row and int(row[0]) != 0)
+        if row and int(row[0]) != 0:
+            return True
     except sqlite3.Error:
         return False
+    if conn.in_transaction:
+        return False
+    old_timeout: int | None = None
+    in_probe_tx = False
+    try:
+        trow = conn.execute("PRAGMA busy_timeout;").fetchone()
+        if trow is not None:
+            old_timeout = int(trow[0])
+        vrow = conn.execute("PRAGMA main.user_version;").fetchone()
+        user_ver = int(vrow[0]) if vrow is not None else 0
+        conn.execute("PRAGMA busy_timeout = 0;")
+        conn.execute("BEGIN IMMEDIATE;")
+        in_probe_tx = True
+        conn.execute(f"PRAGMA main.user_version = {user_ver};")
+        conn.execute("ROLLBACK;")
+        in_probe_tx = False
+        return False
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        return "readonly" in msg or "read-only" in msg
+    except sqlite3.Error:
+        return False
+    finally:
+        if in_probe_tx:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK;")
+        if old_timeout is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute(f"PRAGMA busy_timeout = {old_timeout};")
 
 
 def parse_json_dict(raw: Any) -> dict[str, Any]:

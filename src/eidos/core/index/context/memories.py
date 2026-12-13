@@ -453,7 +453,6 @@ def resolve_memory_freshness_batch(
         persist_cache is not False
         and effective_db_path is not None
         and not (conn is not None and is_conn_read_only(conn))
-        and (persist_cache is True or db_path is not None)
     )
     if to_upsert and can_persist and effective_db_path is not None:
         save_memory_freshness_cache(effective_db_path, to_upsert)
