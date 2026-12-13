@@ -267,7 +267,7 @@ def safe_unlink(
 _SUPPORTS_SAFE_FD: bool = (
     os.name != "nt"
     and os.open in os.supports_dir_fd
-    and os.lstat in os.supports_dir_fd
+    and (os.lstat in os.supports_dir_fd or os.stat in os.supports_dir_fd)
     and os.unlink in os.supports_dir_fd
     and os.rmdir in os.supports_dir_fd
     and os.scandir in os.supports_fd
