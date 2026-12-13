@@ -7,7 +7,12 @@ import re
 from pathlib import Path
 
 from eidos.core.workspace import assets as _ws_assets
-from eidos.core.workspace.project import _has_eidos_markers, discover_nested_subproject_roots, find_git_root
+from eidos.core.workspace.project import (
+    _has_eidos_markers,
+    _safe_resolve_or_none,
+    discover_nested_subproject_roots,
+    find_git_root,
+)
 from eidos.plugin.managed_block import (
     BlockResult,
     BlockStatus,
@@ -99,9 +104,10 @@ def project_claude_import_block(root: Path, *, force: bool = False) -> BlockResu
     """Upsert a one-line ``@AGENTS.md`` import block into root ``CLAUDE.md`` (skipped if already imported)."""
     claude_md = root / CLAUDE_MD_FILENAME
     if claude_md.is_symlink():
-        with contextlib.suppress(OSError):
-            if claude_md.resolve() == (root / AGENTS_MD_FILENAME).resolve():
-                return None
+        resolved_claude = _safe_resolve_or_none(claude_md)
+        resolved_agents = _safe_resolve_or_none(root / AGENTS_MD_FILENAME)
+        if resolved_claude is not None and resolved_agents is not None and resolved_claude == resolved_agents:
+            return None
         return BlockResult(
             BlockStatus.SKIPPED,
             claude_md,

@@ -435,7 +435,12 @@ def resolve_spec_and_repo_roots(
         return base, base.parent
     if is_named_repo_root:
         eidos_dir = base / "eidos"
-        return ((_safe_resolve_or_none(eidos_dir) or eidos_dir) if eidos_dir.is_dir() else base), base
+        is_ed_sym = False
+        with contextlib.suppress(OSError):
+            is_ed_sym = eidos_dir.is_symlink()
+        if is_ed_sym or _has_symlink_loop(eidos_dir):
+            return eidos_dir, base
+        return ((_safe_resolve_or_none(eidos_dir) or eidos_dir) if _safe_is_dir(eidos_dir) else base), base
 
     for depth, cand in enumerate((base.parent, *base.parents)):
         if depth > 5:
@@ -534,7 +539,8 @@ def resolve_workspace_context(
     if repo_root is not None:
         raw_root = Path(repo_root)
         anchored_root = raw_root if raw_root.is_absolute() else (Path.cwd() / raw_root)
-        resolved_root = _safe_resolve_or_none(anchored_root) or Path(os.path.normpath(str(anchored_root)))
+        norm_anchored_root = Path(os.path.normpath(str(anchored_root)))
+        resolved_root = _safe_resolve_or_none(anchored_root) or norm_anchored_root
         if eidos_dir is not None:
             ed_path = Path(eidos_dir)
             raw_eidos = ed_path if ed_path.is_absolute() else (anchored_root / ed_path)
@@ -543,10 +549,20 @@ def resolve_workspace_context(
         config_root = anchored_root
         sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
         norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
+        is_root_sym = False
         is_direct_sym = False
         with contextlib.suppress(OSError):
+            is_root_sym = anchored_root.is_symlink() or norm_anchored_root.is_symlink()
+        with contextlib.suppress(OSError):
             is_direct_sym = raw_eidos.is_symlink() or norm_raw_eidos.is_symlink()
-        if is_direct_sym:
+        if is_root_sym or _has_symlink_loop(anchored_root):
+            resolved_eidos = norm_raw_eidos
+            is_symlink_or_escape = True
+            containment_error = (
+                f"Repository root '{anchored_root}' traverses a symbolic link or symlink loop; "
+                "specifications must reside in a real directory inside the repository."
+            )
+        elif is_direct_sym:
             resolved_eidos = norm_raw_eidos
             is_symlink_or_escape = True
             containment_error = (
@@ -631,6 +647,12 @@ def resolve_workspace_context(
             if _safe_is_dir(anchored_ed) and not _is_inside_plugin_or_assets(anchored_ed):
                 for child_name in ("eidos", ".spec", "specs"):
                     child = anchored_ed / child_name
+                    is_child_sym = False
+                    with contextlib.suppress(OSError):
+                        is_child_sym = child.is_symlink()
+                    if child_name == "eidos" and (is_child_sym or _has_symlink_loop(child)):
+                        matched_child = child
+                        break
                     if _safe_is_dir(child) and (
                         _has_eidos_markers(child) or (child_name == ".spec" and _safe_is_file(child / CONFIG_FILENAME))
                     ):
@@ -641,7 +663,10 @@ def resolve_workspace_context(
                 config_root = anchored_ed
                 resolved_root = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
                 child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
-                if child_sym is not None or _has_symlink_loop(raw_eidos):
+                is_matched_sym = False
+                with contextlib.suppress(OSError):
+                    is_matched_sym = raw_eidos.is_symlink()
+                if is_matched_sym or child_sym is not None or _has_symlink_loop(raw_eidos):
                     resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
                     is_symlink_or_escape = True
                     containment_error = (

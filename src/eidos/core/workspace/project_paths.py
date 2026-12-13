@@ -365,6 +365,8 @@ def normalize_repo_rel_path(
         return lex_escaped, True
 
     lex_rel = "/".join(stack)
+    if (len(lex_rel) >= 2 and lex_rel[0].isalpha() and lex_rel[1] == ":") or lex_rel.startswith(("/", "\\")):
+        return lex_rel, True
     if reject_escaping_symlinks and repo_root is not None and (lex_rel or raw_segs):
         root_abs = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
         root_res = _safe_resolve_or_none(root_abs)
@@ -473,10 +475,18 @@ def is_excluded_by_config(
 
     raw_p = Path(rel_path)
     if raw_p.is_absolute() and repo_root is not None:
-        try:
-            norm = raw_p.resolve().relative_to(repo_root.resolve()).as_posix()
-        except ValueError:
-            norm = str(rel_path).replace("\\", "/")
+        resolved_p = _safe_resolve_or_none(raw_p)
+        resolved_r = _safe_resolve_or_none(repo_root)
+        norm = ""
+        if resolved_p is not None and resolved_r is not None:
+            with contextlib.suppress(ValueError):
+                norm = resolved_p.relative_to(resolved_r).as_posix()
+        if not norm:
+            abs_r = repo_root if repo_root.is_absolute() else (Path.cwd() / repo_root)
+            try:
+                norm = Path(os.path.normpath(str(raw_p))).relative_to(Path(os.path.normpath(str(abs_r)))).as_posix()
+            except ValueError:
+                norm = str(rel_path).replace("\\", "/")
     else:
         norm = normalize_rel_path(str(rel_path))
     if not norm:

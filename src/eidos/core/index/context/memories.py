@@ -18,6 +18,7 @@ from eidos.core.index.context.globs import _GLOB_EXCLUDED_DIRS
 from eidos.core.index.graph.fts_query import execute_fts_query
 from eidos.core.index.graph.storage import (
     _resolve_conn_db_path,
+    is_conn_read_only,
     iter_sqlite_chunks,
     load_memory_freshness_cache,
     parse_json_dict,
@@ -34,9 +35,6 @@ from eidos.core.workspace.project import (
     match_path_pattern,
     normalize_rel_path,
     read_git_head_sha,
-)
-from eidos.core.workspace.project_globs import (
-    escape_literal_bracket_segments as _escape_literal_bracket_segments,
 )
 from eidos.core.workspace.project_globs import (
     glob_with_literal_brackets as _glob_with_literal_brackets,
@@ -366,6 +364,7 @@ def resolve_memory_freshness_batch(
     eidos_dir: Path | None = None,
     git_repo_root: Path | None = None,
     head_ref: str = "HEAD",
+    persist_cache: bool | None = None,
 ) -> dict[str, tuple[str, str]]:
     """Resolve freshness verdicts for a batch of memories backed by ``memory_freshness_cache``."""
     if not memories:
@@ -450,7 +449,12 @@ def resolve_memory_freshness_batch(
         if cache_head_key and not (freshness == "unverifiable" and reason.startswith("could not compute")):
             to_upsert.append((mem_id, cache_head_key, mem_sha, freshness, reason, today_iso))
 
-    if to_upsert and effective_db_path is not None:
+    can_persist = (
+        persist_cache is not False
+        and effective_db_path is not None
+        and not (conn is not None and is_conn_read_only(conn))
+    )
+    if to_upsert and can_persist and effective_db_path is not None:
         save_memory_freshness_cache(effective_db_path, to_upsert)
 
     return results
@@ -468,11 +472,10 @@ def _best_path_anchor_score(target_paths: list[str], candidate_files: list[str])
                 and not _has_wildcard_glob(var)
                 and not any(_is_char_class_bracket_segment(seg) for seg in var.split("/"))
             )
-            eff_pat = _escape_literal_bracket_segments(var) if (has_bracket and not is_literal_bracket_only) else var
             for fpath in candidate_files:
                 if is_literal_bracket_only and fpath != var and not fpath.startswith(f"{var}/"):
                     continue
-                score = match_path_pattern(fpath, eff_pat)
+                score = match_path_pattern(fpath, var)
                 if score > best:
                     best = score
     return best
@@ -498,6 +501,8 @@ def attach_context_memories(
     commit_drift_threshold: int | None = None,
     query_embedding: Any | None = None,
     freshness_cache: dict[str, tuple[str, str]] | None = None,
+    persist_cache: bool = True,
+    allow_refresh: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Select, rank, and freshness-annotate active team operational memories for a context slice."""
     rows = conn.execute(
@@ -576,6 +581,7 @@ def attach_context_memories(
         if best_rank is not None:
             anchored_hits[mem_id] = best_rank
 
+    eff_allow_refresh = persist_cache if allow_refresh is None else bool(allow_refresh)
     if task and task.strip():
         fts_hits = execute_fts_query(
             conn,
@@ -585,6 +591,7 @@ def attach_context_memories(
             use_semantic=use_semantic,
             eidos_dir=eidos_dir,
             query_embedding=query_embedding,
+            allow_refresh=eff_allow_refresh,
         )
         for rank_idx, hit in enumerate(fts_hits):
             mid = str(hit.get("id") or "")
@@ -632,6 +639,7 @@ def attach_context_memories(
                 today=today,
                 commit_drift_threshold=effective_threshold,
                 eidos_dir=eidos_dir,
+                persist_cache=persist_cache,
             )
             freshness_cache.update(computed)
         freshness_map = {mid: freshness_cache[mid] for mid, _ in batch_inputs if mid in freshness_cache}
@@ -646,6 +654,7 @@ def attach_context_memories(
             today=today,
             commit_drift_threshold=effective_threshold,
             eidos_dir=eidos_dir,
+            persist_cache=persist_cache,
         )
 
     ranked_anchored = sorted(

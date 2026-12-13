@@ -270,6 +270,8 @@ def execute_fts_query(
     use_semantic: bool = True,
     eidos_dir: Path | None = None,
     query_embedding: Any | None = None,
+    *,
+    allow_refresh: bool = True,
 ) -> list[dict[str, Any]]:
     """Execute a column-weighted BM25 ranked full-text query using FTS5 with exact entity ID, multi-term AND boosting, and optional gated Hybrid RRF."""
     if not text or not text.strip():
@@ -322,7 +324,7 @@ def execute_fts_query(
                     is_semantic_index_complete,
                 )
 
-                if query_embedding is None and eidos_dir is not None:
+                if allow_refresh and query_embedding is None and eidos_dir is not None:
                     _refresh_stale_embeddings_for_query(conn, eidos_dir)
                 has_embeddings = is_semantic_index_complete(conn)
             except sqlite3.OperationalError:
