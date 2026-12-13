@@ -199,7 +199,13 @@ def is_char_class_bracket_segment(seg: str) -> bool:
     for body in groups:
         if not body or body.startswith("..."):
             continue
-        if body.startswith(("!", "^")) or body.isdigit() or has_char_class_range(body):
+        if (
+            body.startswith(("!", "^", "-"))
+            or body.endswith("-")
+            or "--" in body
+            or body.isdigit()
+            or has_char_class_range(body)
+        ):
             return True
     if _ROUTE_BRACKET_SEG_RE.fullmatch(seg):
         if len(groups) == 1:
@@ -217,8 +223,11 @@ def is_char_class_bracket_segment(seg: str) -> bool:
 
 
 def escape_bracket_glob(pat: str) -> str:
-    """Escape literal ``[`` and ``]`` characters for globbing while preserving ``*`` and ``?`` wildcards."""
-    return re.sub(r"([\[\]])", r"[\1]", pat)
+    """Escape literal ``[`` and ``]`` characters for globbing while preserving ``*`` and ``?`` wildcards.
+
+    Already-escaped POSIX bracket tokens (``[[]`` and ``[]]``) are preserved so repeated calls are idempotent.
+    """
+    return re.sub(r"(\[\[\]|\[\]\])|([\[\]])", lambda m: m.group(1) or f"[{m.group(2)}]", pat)
 
 
 def escape_literal_bracket_segments(pat: str, resolved_root: Path | None = None) -> str:
@@ -456,6 +465,7 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
         if "[" not in base_dir:
             return 0
 
+    eff_pat = escape_literal_bracket_segments(norm_pat) if "[" in norm_pat else norm_pat
     parts = [p for p in norm_pat.split("/") if p]
 
     def _score_glob_segments(literal_brackets: bool) -> int:
@@ -464,7 +474,7 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
             is_glob = (
                 (any(ch in seg for ch in ("*", "?")) or has_brace_glob(seg))
                 if literal_brackets
-                else _is_glob_segment_or_pattern(seg)
+                else (has_wildcard_glob(seg) or is_char_class_bracket_segment(seg))
             )
             if is_glob:
                 break
@@ -482,17 +492,17 @@ def match_path_pattern(rel_file: str, pattern: str) -> int:
             return 500 + len(leading_dir_prefix) + len(tail_literals)
         return 100 + len(tail_literals)
 
-    regex_str = _glob_to_anchored_regex(norm_pat)
+    regex_str = _glob_to_anchored_regex(eff_pat)
     try:
         matched = bool(re.match(regex_str, norm_file))
     except re.error:
-        matched = fnmatch.fnmatchcase(norm_file, norm_pat)
+        matched = fnmatch.fnmatchcase(norm_file, eff_pat)
 
     if matched:
         return _score_glob_segments(literal_brackets=False)
 
     if has_brace_glob(norm_pat) and not any(ch in norm_pat for ch in "*?"):
-        dir_prefix_pat = f"{norm_pat.rstrip('/')}/**"
+        dir_prefix_pat = f"{eff_pat.rstrip('/')}/**"
         if dir_prefix_pat != "/**":
             dir_regex_str = _glob_to_anchored_regex(dir_prefix_pat)
             try:
@@ -548,4 +558,4 @@ def match_pattern_with_literal_brackets(sym: str, pat: str) -> bool:
     has_cc = any(is_char_class_bracket_segment(s) for s in norm_pat.split("/"))
     if not has_wc and not has_cc:
         return bool(norm_pat) and (norm_sym == norm_pat or norm_sym.startswith(f"{norm_pat}/"))
-    return match_path_pattern(norm_sym_keep_slash, escape_literal_bracket_segments(norm_pat_keep_slash)) > 0
+    return match_path_pattern(norm_sym_keep_slash, norm_pat_keep_slash) > 0

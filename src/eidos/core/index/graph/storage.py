@@ -806,6 +806,17 @@ def open_cache_connection(
                     if acquired:
                         _unlink_cache_files(db_path)
                         continue
+                deadline = time.monotonic() + min(max(sqlite_timeout, 0.05), 0.5)
+                released = False
+                while time.monotonic() < deadline:
+                    time.sleep(0.025)
+                    with _advisory_db_lock(db_path, non_blocking=True) as acquired_retry:
+                        if acquired_retry:
+                            released = True
+                            break
+                if released:
+                    continue
+                raise
             if not is_memory and "schema" in err_msg and attempt < 2:
                 with _advisory_db_lock(db_path, non_blocking=False, notify_wait=True):
                     pass

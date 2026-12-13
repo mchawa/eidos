@@ -350,8 +350,9 @@ def _run_eval_pass(
             limit=top_k,
             exclude_types=EVAL_SEARCH_EXCLUDE_TYPES,
             use_semantic=use_semantic,
-            eidos_dir=None,
+            eidos_dir=getattr(index, "eidos_dir", None),
             query_embedding=q_vec,
+            allow_refresh=False,
         )
         covered_search_comps: set[str] = set()
         rr = 0.0

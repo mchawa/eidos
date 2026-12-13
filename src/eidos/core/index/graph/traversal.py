@@ -21,6 +21,7 @@ from eidos.core.index.graph.storage import (
     escape_sql_like,
     get_cached_spec_document,
     is_active_entity_status,
+    is_conn_read_only,
     json_dumps,
     parse_json_dict,
     provenance_to_confidence,
@@ -1798,6 +1799,7 @@ def compute_governance_health(
             catalog_ids,
             conn=conn,
             eidos_dir=eidos_res,
+            persist_cache=not is_conn_read_only(conn),
         )
         for mid, _ in mem_active_batch:
             verdict = freshness_map.get(mid, ("fresh", ""))[0]

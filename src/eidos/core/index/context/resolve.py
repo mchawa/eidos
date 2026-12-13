@@ -835,7 +835,7 @@ def _resolve_task_seeds(state: _SliceBuildState, component: str | None, task: st
     """Stage 3: Resolve task prompt via hybrid FTS5/semantic retrieval and AST symbol/path/reference hits."""
     if not (task and task.strip()):
         return
-    fts_eidos_dir = getattr(state.index, "eidos_dir", None) if state.allow_cache_writes else None
+    fts_eidos_dir = getattr(state.index, "eidos_dir", None)
     raw_matches = execute_fts_query(
         state.conn,
         text=task,
@@ -844,6 +844,7 @@ def _resolve_task_seeds(state: _SliceBuildState, component: str | None, task: st
         use_semantic=state.use_semantic,
         eidos_dir=fts_eidos_dir,
         query_embedding=state.query_embedding,
+        allow_refresh=state.allow_cache_writes,
     )
     raw_primary_hits = [m for m in raw_matches if m["type"] in PRIMARY_TASK_SLICE_ENTITY_TYPES][:8]
     if len(raw_primary_hits) < 8 and len(raw_matches) >= 12:
@@ -856,6 +857,7 @@ def _resolve_task_seeds(state: _SliceBuildState, component: str | None, task: st
             use_semantic=state.use_semantic,
             eidos_dir=fts_eidos_dir,
             query_embedding=state.query_embedding,
+            allow_refresh=state.allow_cache_writes,
         ):
             if m["id"] not in seen_primary:
                 raw_primary_hits.append(m)
@@ -961,6 +963,7 @@ def _expand_direct_invariant_owners_and_parents(
 ) -> None:
     """Stages 3b, 4, and 4b: Pull owners of direct invariants, seed unfiltered overview, and interleave parent containers."""
     cursor = state.cursor
+    direct_inv_caps: list[tuple[str, str]] = []
     for iid in state.direct_inv_ids:
         inv_data = state.matched_invariants[iid]
         parent_cap = inv_data.get("capability_id")
@@ -980,6 +983,7 @@ def _expand_direct_invariant_owners_and_parents(
                 if parent_cap not in state.direct_cap_ids:
                     state.direct_cap_ids.append(parent_cap)
                 state.add_reason(parent_cap, f"Owning capability of matched invariant {iid}")
+                direct_inv_caps.append((parent_cap, iid))
         parent_pol = inv_data.get("policy_id")
         if parent_pol and parent_pol not in state.matched_policies:
             row = cursor.execute(
@@ -1024,6 +1028,17 @@ def _expand_direct_invariant_owners_and_parents(
                 u_data["title"] = row["title"]
                 u_data.setdefault("file_path", row["file_path"])
                 state.ingest_entity(row["id"], row["type"], u_data, f"Owning UI component of matched invariant {iid}")
+
+    if direct_inv_caps and not state.matched_components:
+        seen_inv_caps: set[str] = set()
+        for parent_cap, iid in direct_inv_caps:
+            if parent_cap in seen_inv_caps:
+                continue
+            seen_inv_caps.add(parent_cap)
+            state.expand_cap_to_components(
+                [parent_cap],
+                f"Implements owning capability {parent_cap} of matched invariant {iid}",
+            )
 
     state.has_explicit_query = bool(
         state.requested_files or state.clean_files or component is not None or task is not None

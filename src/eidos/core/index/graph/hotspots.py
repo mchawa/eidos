@@ -47,7 +47,7 @@ def _load_active_topology(
     dict[str, dict[str, Any]],
     dict[str, dict[str, Any]],
     dict[str, str],
-    list[tuple[str, dict[str, Any]]],
+    list[tuple[str, str, dict[str, Any]]],
     set[str],
     Any,
 ]:
@@ -55,11 +55,11 @@ def _load_active_topology(
     resolve_ref = build_spec_path_resolver(conn)
     components: dict[str, dict[str, Any]] = {}
     containers: dict[str, dict[str, Any]] = {}
-    arch_boundaries: list[tuple[str, dict[str, Any]]] = []
+    arch_boundaries: list[tuple[str, str, dict[str, Any]]] = []
     active_capabilities: set[str] = set()
 
     for row in conn.execute(
-        "SELECT id, type, title, status, data_json FROM entities "
+        "SELECT id, type, title, status, file_path, data_json FROM entities "
         "WHERE type IN ('tech/component', 'tech/container', 'tech/architecture', 'product/capability') "
         "ORDER BY id ASC;"
     ).fetchall():
@@ -74,19 +74,21 @@ def _load_active_topology(
             continue
         data = _parse_json_dict(row["data_json"])
         title = str(row["title"] or data.get("title") or eid).strip()
+        file_path = str(row["file_path"] or "").strip()
         if etype == "tech/component":
-            components[eid] = {"id": eid, "title": title, "data": data}
+            components[eid] = {"id": eid, "title": title, "file_path": file_path, "data": data}
         elif etype == "tech/container":
             containers[eid] = {
                 "id": eid,
                 "title": title,
+                "file_path": file_path,
                 "tier": str(data.get("tier") or "").strip().lower(),
                 "data": data,
             }
         elif etype == "tech/architecture":
             raw_ib = data.get("import_boundaries")
             if isinstance(raw_ib, dict):
-                arch_boundaries.append((eid, raw_ib))
+                arch_boundaries.append((eid, file_path, raw_ib))
 
     cmp_to_cnt = {
         cid: cnt_id
@@ -98,19 +100,19 @@ def _load_active_topology(
 
 
 def _extract_ratchet_entries(
-    arch_boundaries: list[tuple[str, dict[str, Any]]],
+    arch_boundaries: list[tuple[str, str, dict[str, Any]]],
     resolve_ref: Any,
 ) -> list[tuple[str, str, int]]:
     entries: list[tuple[str, str, int]] = []
-    for _arch_id, ib in arch_boundaries:
+    for _arch_id, arch_fp, ib in arch_boundaries:
         raw_ratchet = ib.get("ratchet_baseline")
         if not isinstance(raw_ratchet, list):
             continue
         for item in raw_ratchet:
             if not isinstance(item, dict):
                 continue
-            src = str(resolve_ref(item.get("source") or "") or "").strip()
-            dst = str(resolve_ref(item.get("target") or "") or "").strip()
+            src = str(resolve_ref(item.get("source") or "", source_file_path=arch_fp) or "").strip()
+            dst = str(resolve_ref(item.get("target") or "", source_file_path=arch_fp) or "").strip()
             if not src or not dst:
                 continue
             try:
@@ -535,13 +537,18 @@ def detect_shadow_boundary_violations(
     for cid, cmeta in containers.items():
         raw_ib = cmeta["data"].get("import_boundary")
         if isinstance(raw_ib, dict):
+            c_fp = str(cmeta.get("file_path") or "")
             raw_allow = raw_ib.get("allow")
             raw_deny = raw_ib.get("deny")
             allow_ids = (
-                {str(resolve_ref(x) or "").strip() for x in raw_allow if x} if isinstance(raw_allow, list) else set()
+                {str(resolve_ref(x, source_file_path=c_fp) or "").strip() for x in raw_allow if x}
+                if isinstance(raw_allow, list)
+                else set()
             )
             deny_ids = (
-                {str(resolve_ref(x) or "").strip() for x in raw_deny if x} if isinstance(raw_deny, list) else set()
+                {str(resolve_ref(x, source_file_path=c_fp) or "").strip() for x in raw_deny if x}
+                if isinstance(raw_deny, list)
+                else set()
             )
             allow_ids.discard("")
             deny_ids.discard("")
@@ -549,7 +556,7 @@ def detect_shadow_boundary_violations(
                 cnt_bounds[cid] = (allow_ids, deny_ids)
 
     parsed_tier_rules: list[tuple[str, dict[str, tuple[set[str], set[str]]]]] = []
-    for arch_id, ib in arch_boundaries:
+    for arch_id, _arch_fp, ib in arch_boundaries:
         raw_tr = ib.get("tier_rules")
         if not isinstance(raw_tr, dict):
             continue

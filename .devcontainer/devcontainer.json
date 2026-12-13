@@ -58,7 +58,7 @@
     "UV_LINK_MODE": "copy"
   },
   "mounts": [
-    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.gemini,target=/home/ubuntu/.gemini,type=bind"
+    "source=eidos-gemini-config,target=/home/ubuntu/.gemini,type=volume"
   ],
   "remoteUser": "ubuntu",
   "updateRemoteUserUID": true,

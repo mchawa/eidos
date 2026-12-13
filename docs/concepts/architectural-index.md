@@ -283,7 +283,7 @@ Output:
 The knowledge graph index can also be integrated directly into custom Python tools or automation scripts:
 
 ```python
-from eidos.core.index.graph_index import get_architectural_index
+from eidos.core.index.graph.graph_index import get_architectural_index
 
 # Lazily initializes or loads cached index
 index = get_architectural_index()
@@ -304,7 +304,7 @@ for r in results:
 # 3. Transitive blast-radius analysis
 neighbors = index.get_k_hop_neighborhood("CNT-EIDOS-CORE", max_depth=2)
 for n in neighbors:
-    print(f"Hop {n['hop_distance']}: {n['id']} ({n['type']})")
+    print(f"Hop {n['depth']}: {n['id']} ({n['type']})")
 
 # 4. AI Repo Map generation
 repo_map = index.get_repo_map(max_tokens=1500)
@@ -313,6 +313,6 @@ print(repo_map)
 # 5. Reverse symbol resolution
 symbols = index.find_symbol("AstGrepIndexer", limit=5)
 for sym in symbols:
-    print(f"{sym['symbol_name']} ({sym['symbol_kind']}) -> {sym['entity_id']} in {sym['file_path']}")
+    print(f"{sym['symbol']} ({sym['kind']}) -> {sym['entity_id']} in {sym['file_path']}")
 ```
 

@@ -333,7 +333,14 @@ def _list_gitignored_dirs(root: Path) -> set[Path]:
             check=False,
         )
         if res.returncode == 0 and res.stdout:
-            return {(root / item.rstrip("/")).resolve() for item in res.stdout.split("\0") if item.strip()}
+            ignored: set[Path] = set()
+            for item in res.stdout.split("\0"):
+                if not item.strip():
+                    continue
+                cand = root / item.rstrip("/")
+                resolved = _safe_resolve_or_none(cand)
+                ignored.add(resolved if resolved is not None else Path(os.path.normpath(str(cand))))
+            return ignored
     except OSError:
         pass
     return set()

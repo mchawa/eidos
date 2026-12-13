@@ -12,6 +12,8 @@ from pathlib import Path
 from eidos.core.workspace.project_paths import _has_symlink_loop, _safe_resolve_or_none
 from eidos.core.workspace.workspace_context import validate_contained_path
 
+_CHMOD_SUPPORTS_DIR_FD = os.chmod in os.supports_dir_fd
+
 
 def _ensure_single_dir_step(cur: Path, *, error_cls: type[Exception]) -> None:
     """Create ``cur`` if absent, failing closed when ``cur`` is a symlink, symlink loop, or non-directory."""
@@ -335,7 +337,11 @@ def _open_contained_dir_fd(
         re_st = os.lstat(name, dir_fd=parent_fd)
         if not os.path.samestat(expected_st, re_st) or stat.S_ISLNK(re_st.st_mode) or not stat.S_ISDIR(re_st.st_mode):
             raise error_cls(f"Directory '{display_path}' changed concurrently; refusing to traverse.") from None
-        os.chmod(display_path, stat.S_IMODE(re_st.st_mode) | 0o700)
+        target_mode = stat.S_IMODE(re_st.st_mode) | 0o700
+        if _CHMOD_SUPPORTS_DIR_FD:
+            os.chmod(name, target_mode, dir_fd=parent_fd)
+        else:
+            os.chmod(display_path, target_mode)
         child_fd = os.open(name, flags, dir_fd=parent_fd)
     except OSError as exc:
         if getattr(exc, "errno", None) in (errno.ELOOP, errno.ENOTDIR):

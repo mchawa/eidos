@@ -326,7 +326,7 @@ eidos spec create ui-component UIC-CORE-BUTTON --title "Primary Action Button"
 eidos spec create ui-component UIC-ACME-HEADER --title "Acme Corporate Header"
 
 # 5. Scaffold a product screen blueprint:
-eidos spec create screen SCR-CHECKOUT --title "Order Checkout Screen"
+eidos spec create screen SCR-CHECKOUT --client CLT-WEB-PORTAL --title "Order Checkout Screen"
 ```
 
 ---
