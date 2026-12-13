@@ -16,10 +16,11 @@ import importlib.util
 import logging
 import math
 import os
+import secrets
 import struct
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -516,7 +517,7 @@ def get_semantic_engine(
     preferred_variant = (
         _preferred_variant if _preferred_variant is not None else _resolve_configured_semantic_variant(eidos_dir)
     )
-    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir)
+    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
     variant_rel = _detect_installed_variant(model_dir, preferred_variant=preferred_variant)
     if variant_rel is None or not (model_dir / "tokenizer.json").is_file():
         return None
@@ -554,6 +555,74 @@ def encode_semantic_query(
     except Exception as exc:
         _logger.warning("Semantic query encoding failed; falling back to BM25: %s", exc)
         return None
+
+
+_WIN_MODEL_SETUP_LOCK_OFFSET = 8192
+
+
+@contextlib.contextmanager
+def _model_setup_lock(model_dir: Path) -> Generator[None, None, None]:
+    """Serialize concurrent Harrier ONNX model downloads and manifest updates on ``model_dir/model_setup.lock``."""
+    from eidos.core.index.graph.storage import (
+        _acquire_os_file_lock,
+        _release_os_file_lock,
+        _write_lock_payload,
+    )
+
+    lock_path = Path(model_dir).resolve() / "model_setup.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o666)
+    locked = False
+    try:
+        _acquire_os_file_lock(fd, blocking=True, win_offset=_WIN_MODEL_SETUP_LOCK_OFFSET)
+        locked = True
+        _write_lock_payload(fd, f"{os.getpid()}\n".encode())
+        yield
+    finally:
+        if locked:
+            _release_os_file_lock(fd, clear_payload=True, win_offset=_WIN_MODEL_SETUP_LOCK_OFFSET)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _evict_model_session_cache(model_dir: Path) -> int:
+    """Evict all cached ONNX Runtime ``SemanticEmbeddingEngine`` instances rooted at ``model_dir``."""
+    resolved = Path(model_dir).resolve()
+    raw_str = str(model_dir)
+    resolved_str = str(resolved)
+    stale_keys = [
+        key
+        for key in list(_SESSION_CACHE)
+        if key[0] == raw_str or key[0] == resolved_str or Path(key[0]).resolve() == resolved
+    ]
+    for key in stale_keys:
+        _SESSION_CACHE.pop(key, None)
+    return len(stale_keys)
+
+
+def _unlink_pruned_onnx_graphs(model_dir: Path) -> int:
+    """Remove sibling ``*.pruned.onnx`` cached graph headers under ``model_dir/onnx`` so they regenerate cleanly."""
+    onnx_dir = Path(model_dir).resolve() / "onnx"
+    if not onnx_dir.is_dir():
+        return 0
+    removed = 0
+    for pruned in onnx_dir.glob("*.pruned.onnx"):
+        with contextlib.suppress(OSError):
+            pruned.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
+def _write_sidecar_manifest_atomically(sidecar_path: Path, sidecar_records: dict[str, dict[str, Any]]) -> None:
+    """Persist ``.manifest.json`` via a unique temporary file and atomic ``os.replace``."""
+    tmp_manifest = sidecar_path.with_name(f".manifest.{os.getpid()}.{secrets.token_hex(4)}.json.tmp")
+    try:
+        tmp_manifest.write_bytes(orjson.dumps(sidecar_records, option=orjson.OPT_INDENT_2))
+        tmp_manifest.replace(sidecar_path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_manifest.unlink(missing_ok=True)
+        raise
 
 
 def _hash_file_sha256(path: Path) -> str:
@@ -638,7 +707,7 @@ def setup_semantic_model(
     else:
         effective_base_url = repo_cfg.context.semantic.model_mirror_url or HARRIER_HF_BASE_URL
 
-    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir)
+    model_dir = (_resolve_model_dir_fn or resolve_semantic_model_dir)(eidos_dir).resolve()
     (model_dir / "onnx").mkdir(parents=True, exist_ok=True)
     try:
         from eidos.core.lifecycle.initializer import _ensure_eidos_gitignore
@@ -655,105 +724,127 @@ def setup_semantic_model(
     manifest: dict[str, tuple[int | None, str]] = (
         dict(expected_manifest) if expected_manifest is not None else dict(HARRIER_ARTIFACT_MANIFEST)
     )
-    sidecar_path = model_dir / ".manifest.json"
-    sidecar_records: dict[str, dict[str, Any]] = {}
-    if sidecar_path.is_file():
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            loaded = orjson.loads(sidecar_path.read_bytes())
-            if isinstance(loaded, dict):
-                sidecar_records = {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
-    sidecar_dirty = False
-
     rel_files = (*_METADATA_FILES, *_VARIANT_FILES[norm_variant])
     downloaded: list[str] = []
     skipped: list[str] = []
 
-    for idx, rel_path in enumerate(rel_files, start=1):
-        dest = model_dir / rel_path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        expected_entry = manifest.get(rel_path)
-        if not force:
-            valid_cached, marked_dirty = _is_cached_artifact_verified(dest, rel_path, expected_entry, sidecar_records)
-            if marked_dirty:
-                sidecar_dirty = True
-            if valid_cached:
-                skipped.append(rel_path)
-                continue
+    with _model_setup_lock(model_dir):
+        sidecar_path = model_dir / ".manifest.json"
+        sidecar_records: dict[str, dict[str, Any]] = {}
+        if sidecar_path.is_file():
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                loaded = orjson.loads(sidecar_path.read_bytes())
+                if isinstance(loaded, dict):
+                    sidecar_records = {str(k): v for k, v in loaded.items() if isinstance(v, dict)}
+        sidecar_dirty = False
 
-        url = f"{effective_base_url.rstrip('/')}/{rel_path}"
-        tmp_dest = dest.with_suffix(dest.suffix + ".part")
-        req = urllib.request.Request(url, headers={"User-Agent": "eidos-ai/semantic-setup"})
-        hasher = hashlib.sha256()
-        bytes_read = 0
-        total_bytes: int | None = None
-        hdr_sha256 = ""
+        if force:
+            _unlink_pruned_onnx_graphs(model_dir)
+            _evict_model_session_cache(model_dir)
+
         try:
-            with _open_artifact_url(req, timeout=60) as resp, open(tmp_dest, "wb") as out_f:
-                headers = getattr(resp, "headers", None) or {}
-                content_len_hdr = headers.get("Content-Length") if hasattr(headers, "get") else None
-                total_bytes = (
-                    int(content_len_hdr)
-                    if content_len_hdr is not None and str(content_len_hdr).strip().isdigit()
-                    else None
-                )
-                if hasattr(headers, "get"):
-                    raw_etag = (
-                        str(headers.get("X-Checksum-Sha256") or headers.get("X-Linked-Etag") or "").strip().strip('"')
+            for idx, rel_path in enumerate(rel_files, start=1):
+                dest = model_dir / rel_path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                expected_entry = manifest.get(rel_path)
+                if not force:
+                    valid_cached, marked_dirty = _is_cached_artifact_verified(
+                        dest, rel_path, expected_entry, sidecar_records
                     )
-                    if len(raw_etag) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw_etag):
-                        hdr_sha256 = raw_etag.lower()
-                if progress_cb is not None:
-                    progress_cb(
-                        {
-                            "phase": "file_start",
-                            "file": rel_path,
-                            "file_index": idx,
-                            "total_files": len(rel_files),
-                            "total_bytes": total_bytes,
-                        }
-                    )
-                while True:
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-                    hasher.update(chunk)
-                    bytes_read += len(chunk)
-                    if progress_cb is not None:
-                        progress_cb({"phase": "file_chunk", "file": rel_path, "bytes": len(chunk)})
+                    if marked_dirty:
+                        sidecar_dirty = True
+                    if valid_cached:
+                        skipped.append(rel_path)
+                        continue
 
-            if total_bytes is not None and bytes_read != total_bytes:
-                raise ValueError(
-                    f"Truncated download for '{rel_path}': Content-Length={total_bytes}, received={bytes_read} bytes."
-                )
-            exp_size = expected_entry[0] if expected_entry is not None else None
-            exp_sha = (
-                expected_entry[1].strip().lower() if expected_entry is not None and expected_entry[1] else ""
-            ) or hdr_sha256
-            if exp_size is not None and bytes_read != exp_size:
-                raise ValueError(
-                    f"Size mismatch for '{rel_path}': expected {exp_size} bytes, received {bytes_read} bytes."
-                )
-            actual_sha = hasher.hexdigest()
-            if exp_sha and actual_sha != exp_sha:
-                raise ValueError(f"SHA-256 verification failed for '{rel_path}': expected {exp_sha}, got {actual_sha}.")
-            tmp_dest.replace(dest)
-            st_final = dest.stat()
-            sidecar_records[rel_path] = {
-                "size": st_final.st_size,
-                "mtime_ns": st_final.st_mtime_ns,
-                "sha256": actual_sha,
-            }
-            sidecar_dirty = True
-            downloaded.append(rel_path)
-        except Exception:
-            with contextlib.suppress(OSError):
-                tmp_dest.unlink(missing_ok=True)
-            raise
+                url = f"{effective_base_url.rstrip('/')}/{rel_path}"
+                tmp_dest = dest.with_name(f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.part")
+                req = urllib.request.Request(url, headers={"User-Agent": "eidos-ai/semantic-setup"})
+                bytes_read = 0
+                total_bytes: int | None = None
+                hdr_sha256 = ""
+                try:
+                    with _open_artifact_url(req, timeout=60) as resp, open(tmp_dest, "wb") as out_f:
+                        headers = getattr(resp, "headers", None) or {}
+                        content_len_hdr = headers.get("Content-Length") if hasattr(headers, "get") else None
+                        total_bytes = (
+                            int(content_len_hdr)
+                            if content_len_hdr is not None and str(content_len_hdr).strip().isdigit()
+                            else None
+                        )
+                        if hasattr(headers, "get"):
+                            raw_etag = (
+                                str(headers.get("X-Checksum-Sha256") or headers.get("X-Linked-Etag") or "")
+                                .strip()
+                                .strip('"')
+                            )
+                            if len(raw_etag) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw_etag):
+                                hdr_sha256 = raw_etag.lower()
+                        if progress_cb is not None:
+                            progress_cb(
+                                {
+                                    "phase": "file_start",
+                                    "file": rel_path,
+                                    "file_index": idx,
+                                    "total_files": len(rel_files),
+                                    "total_bytes": total_bytes,
+                                }
+                            )
+                        while True:
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                            bytes_read += len(chunk)
+                            if progress_cb is not None:
+                                progress_cb({"phase": "file_chunk", "file": rel_path, "bytes": len(chunk)})
 
-    if sidecar_dirty:
-        with contextlib.suppress(OSError):
-            sidecar_path.write_bytes(orjson.dumps(sidecar_records, option=orjson.OPT_INDENT_2))
+                    on_disk_size = tmp_dest.stat().st_size
+                    if on_disk_size != bytes_read:
+                        raise ValueError(
+                            f"Staged file size mismatch for '{rel_path}': received {bytes_read} bytes, on-disk {on_disk_size} bytes."
+                        )
+                    if total_bytes is not None and on_disk_size != total_bytes:
+                        raise ValueError(
+                            f"Truncated download for '{rel_path}': Content-Length={total_bytes}, received={on_disk_size} bytes."
+                        )
+                    exp_size = expected_entry[0] if expected_entry is not None else None
+                    exp_sha = (
+                        expected_entry[1].strip().lower() if expected_entry is not None and expected_entry[1] else ""
+                    ) or hdr_sha256
+                    if exp_size is not None and on_disk_size != exp_size:
+                        raise ValueError(
+                            f"Size mismatch for '{rel_path}': expected {exp_size} bytes, received {on_disk_size} bytes."
+                        )
+                    actual_sha = _hash_file_sha256(tmp_dest)
+                    if exp_sha and actual_sha != exp_sha:
+                        raise ValueError(
+                            f"SHA-256 verification failed for '{rel_path}': expected {exp_sha}, got {actual_sha}."
+                        )
+                    tmp_dest.replace(dest)
+                    if rel_path.endswith(".onnx"):
+                        pruned_sibling = dest.with_name(f"{dest.stem}.pruned.onnx")
+                        with contextlib.suppress(OSError):
+                            pruned_sibling.unlink(missing_ok=True)
+                    st_final = dest.stat()
+                    sidecar_records[rel_path] = {
+                        "size": st_final.st_size,
+                        "mtime_ns": st_final.st_mtime_ns,
+                        "sha256": actual_sha,
+                    }
+                    sidecar_dirty = True
+                    downloaded.append(rel_path)
+                except Exception:
+                    with contextlib.suppress(OSError):
+                        tmp_dest.unlink(missing_ok=True)
+                    raise
+        finally:
+            if downloaded:
+                _evict_model_session_cache(model_dir)
+
+            if sidecar_dirty:
+                with contextlib.suppress(OSError):
+                    _write_sidecar_manifest_atomically(sidecar_path, sidecar_records)
 
     return {
         "model_id": HARRIER_MODEL_ID,

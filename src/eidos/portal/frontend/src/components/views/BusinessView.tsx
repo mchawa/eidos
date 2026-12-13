@@ -204,11 +204,18 @@ export function BusinessView({
   const [searchQuery, setSearchQuery] = React.useState<string>("");
 
   const lastConsumedBusinessKeyRef = React.useRef<string | null>(null);
+  const prevInitialBusinessIdRef = React.useRef<string | null>(initialSelectedId || null);
   React.useEffect(() => {
     if (!initialSelectedId) {
+      const hadInitial = prevInitialBusinessIdRef.current !== null;
+      prevInitialBusinessIdRef.current = null;
       lastConsumedBusinessKeyRef.current = null;
+      if (hadInitial) {
+        clearBusinessSelection(false);
+      }
       return;
     }
+    prevInitialBusinessIdRef.current = initialSelectedId;
     const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
     if (lastConsumedBusinessKeyRef.current === key) return;
     const pol = findEntityById(policies, initialSelectedId);
@@ -241,7 +248,7 @@ export function BusinessView({
       selectBusinessById("invariant", inv.id);
       return;
     }
-  }, [initialSelectedId, initialSelectedNonce, policies, domains, capabilities, personas, invariants, selectBusinessById]);
+  }, [initialSelectedId, initialSelectedNonce, policies, domains, capabilities, personas, invariants, selectBusinessById, clearBusinessSelection]);
 
   // Quick lookup maps for cross-entity references
   const domainsById = React.useMemo(() => {

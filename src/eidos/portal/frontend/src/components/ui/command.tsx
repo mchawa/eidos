@@ -56,6 +56,7 @@ export function CommandDialog({
   const [query, setQuery] = React.useState("");
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const itemRefs = React.useRef<Array<HTMLDivElement | null>>([]);
 
   React.useEffect(() => {
     if (open) {
@@ -65,10 +66,11 @@ export function CommandDialog({
     }
   }, [open]);
 
-  // Filter items efficiently with query string against pre-indexed searchText
+  // Filter items efficiently with trimmed query string against pre-indexed searchText
   const filteredItems = React.useMemo(() => {
-    if (!query.trim()) return items.slice(0, 50);
-    const q = query.toLowerCase();
+    const trimmed = query.trim();
+    if (!trimmed) return items.slice(0, 50);
+    const q = trimmed.toLowerCase();
     return items
       .filter(
         (it) =>
@@ -80,14 +82,28 @@ export function CommandDialog({
       .slice(0, 50);
   }, [items, query]);
 
+  // Clamp selectedIndex if filteredItems shrinks (e.g. live SSE refresh or narrower query)
+  React.useEffect(() => {
+    setSelectedIndex((prev) =>
+      filteredItems.length === 0 ? 0 : Math.min(prev, filteredItems.length - 1)
+    );
+  }, [filteredItems.length]);
+
+  // Keep keyboard-selected item visible inside the scrollable results pane
+  React.useEffect(() => {
+    if (!open || filteredItems.length === 0) return;
+    itemRefs.current[selectedIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [open, selectedIndex, filteredItems.length]);
+
   // Keyboard navigation
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        onOpenChange(!open);
+        return;
+      }
       if (!open) {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-          e.preventDefault();
-          onOpenChange(true);
-        }
         return;
       }
 
@@ -188,6 +204,9 @@ export function CommandDialog({
             filteredItems.map((item, idx) => (
               <div
                 key={`${item.category}-${item.id}-${idx}`}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 onClick={() => {
                   onSelect(item);
                   onOpenChange(false);

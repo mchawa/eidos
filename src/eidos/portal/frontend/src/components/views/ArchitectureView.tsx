@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
 import { renderMermaidSvg, sanitizeMermaidCode } from "@/lib/mermaid";
 import { applySvgNaturalSizing, useDiagramPanZoom } from "@/lib/mermaidStage";
 import { requestSpecNavigation } from "@/lib/specNav";
@@ -171,6 +172,8 @@ export function ArchitectureView({
 
   const closeC4Inspector = React.useCallback(() => {
     setInspectorOpen(false);
+    setInspectedComponentId(null);
+    setFocusedSubComponentId(null);
     setExpandedSubSpecIds({});
     onClearSelectedComponent?.();
   }, [onClearSelectedComponent]);
@@ -208,6 +211,8 @@ export function ArchitectureView({
         (data.contracts || []).find((ct) => ct.id.toLowerCase() === lower);
       if (ctrMatch) {
         setInspectorOpen(false);
+        setInspectedComponentId(null);
+        setFocusedSubComponentId(null);
         setInspectedContract(ctrMatch);
         return true;
       }
@@ -234,54 +239,43 @@ export function ArchitectureView({
       }
       return false;
     },
-    [data.components, data.contracts, drillDownToContainer, openC4Inspector]
+    [data.components, data.contracts, drillDownToContainer, openC4Inspector, setInspectedContract]
   );
 
   const lastConsumedArchKeyRef = React.useRef<string | null>(null);
+  const prevInitialArchIdRef = React.useRef<string | null>(initialComponentId || null);
   React.useEffect(() => {
     if (!initialComponentId) {
+      const hadInitial = prevInitialArchIdRef.current !== null;
+      prevInitialArchIdRef.current = null;
       lastConsumedArchKeyRef.current = null;
+      if (hadInitial) {
+        setInspectorOpen(false);
+        setInspectedComponentId(null);
+        setFocusedSubComponentId(null);
+        setInspectedContractId(null);
+      }
       return;
     }
+    prevInitialArchIdRef.current = initialComponentId;
     const key = `${initialComponentId}:${initialComponentNonce ?? 0}`;
     if (lastConsumedArchKeyRef.current === key) return;
     lastConsumedArchKeyRef.current = key;
     inspectArchitectureEntityById(initialComponentId, { drillLevel3: true });
   }, [initialComponentId, initialComponentNonce, inspectArchitectureEntityById]);
 
-  const blastRadiusReport = React.useMemo(
-    () => computeBlastRadiusReport(blastTargetId, data.edges),
-    [blastTargetId, data.edges]
-  );
+  const blastRadiusReport = React.useMemo(() => computeBlastRadiusReport(blastTargetId, data.edges), [blastTargetId, data.edges]);
 
   const currentDiagramSource = React.useMemo(() => {
-    if (level === 1) {
-      return data.diagrams.c4_context || "graph TD\nUser[User]-->System[System]";
-    }
-    if (level === 2) {
-      return data.diagrams.c4_containers || "graph TD\nCore[System]";
-    }
+    if (level === 1) return data.diagrams.c4_context || "graph TD\nUser[User]-->System[System]";
+    if (level === 2) return data.diagrams.c4_containers || "graph TD\nCore[System]";
     const compMap = data.diagrams.c4_components || {};
-    return (
-      compMap[selectedContainerId] ||
-      `graph TD\n${sanitizeNodeSlug(selectedContainerId || "System")}["${selectedContainerTitle}"]`
-    );
+    return compMap[selectedContainerId] || `graph TD\n${sanitizeNodeSlug(selectedContainerId || "System")}["${selectedContainerTitle}"]`;
   }, [level, selectedContainerId, selectedContainerTitle, data.diagrams]);
 
-  const parsedDiagram = React.useMemo(
-    () => parseMermaidEdges(currentDiagramSource),
-    [currentDiagramSource]
-  );
-
-  const highlightOptions = React.useMemo(
-    () => buildHighlightOptions(parsedDiagram.nodeIds, currentDiagramSource, data),
-    [parsedDiagram.nodeIds, currentDiagramSource, data]
-  );
-
-  const selectedHighlightOption = React.useMemo(
-    () => highlightOptions.find((opt) => opt.nodeId === highlightedNodeId) || null,
-    [highlightOptions, highlightedNodeId]
-  );
+  const parsedDiagram = React.useMemo(() => parseMermaidEdges(currentDiagramSource), [currentDiagramSource]);
+  const highlightOptions = React.useMemo(() => buildHighlightOptions(parsedDiagram.nodeIds, currentDiagramSource, data), [parsedDiagram.nodeIds, currentDiagramSource, data]);
+  const selectedHighlightOption = React.useMemo(() => highlightOptions.find((opt) => opt.nodeId === highlightedNodeId) || null, [highlightOptions, highlightedNodeId]);
 
   const applyDiagramHighlights = React.useCallback(() => {
     const svgRoot = diagramRef.current?.querySelector("svg") || diagramRef.current;
@@ -391,10 +385,10 @@ export function ArchitectureView({
     });
   }, [autoFitDiagram]);
 
+  useBodyScrollLock(isFullPage);
+
   React.useEffect(() => {
     if (!isFullPage) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (inspectorOpen || inspectedContract) return;
@@ -403,10 +397,7 @@ export function ArchitectureView({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [isFullPage, inspectorOpen, inspectedContract, exitFullPage]);
 
   const highlightEntityOnDiagram = (
@@ -720,10 +711,7 @@ export function ArchitectureView({
         focusedSubComponentId={focusedSubComponentId}
         expandedSubSpecIds={expandedSubSpecIds}
         inspectedContract={inspectedContract}
-        onInspectorOpenChange={(open) => {
-          setInspectorOpen(open);
-          if (!open) onClearSelectedComponent?.();
-        }}
+        onInspectorOpenChange={(open) => (open ? setInspectorOpen(true) : closeC4Inspector())}
         onCloseInspector={closeC4Inspector}
         onOpenInspector={openC4Inspector}
         onToggleSubSpecExpanded={(subKey) =>

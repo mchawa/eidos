@@ -336,15 +336,50 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
 
+  test-devcontainer-feature:
+    name: Test Dev Container Feature 🐳
+    needs: [verify-ci, run-ci, publish-to-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: |
+      !cancelled() &&
+      needs.verify-ci.result == 'success' &&
+      (needs.verify-ci.outputs.ci_passed == 'true' || needs.run-ci.result == 'success') &&
+      (
+        (startsWith(github.ref, 'refs/tags/v') && needs.verify-ci.outputs.is_prerelease != 'true' && needs.publish-to-pypi.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_devcontainer && needs.publish-to-pypi.result == 'skipped')
+      )
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for Dev Container CLI
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Test Dev Container Feature (default and with_semantic)
+        run: |
+          set -euo pipefail
+          npx --yes @devcontainers/cli@0.92.0 features test \
+            -f eidos \
+            -i mcr.microsoft.com/devcontainers/base:ubuntu \
+            ./devcontainer-features
+
   publish-devcontainer-feature:
     name: Publish Dev Container Feature 🐳
-    needs: [verify-ci, run-ci, publish-to-pypi]
+    needs: [verify-ci, run-ci, publish-to-pypi, test-devcontainer-feature]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: |
       !cancelled() &&
       needs.verify-ci.result == 'success' &&
       (needs.verify-ci.outputs.ci_passed == 'true' || needs.run-ci.result == 'success') &&
+      needs.test-devcontainer-feature.result == 'success' &&
       (
         (startsWith(github.ref, 'refs/tags/v') && needs.verify-ci.outputs.is_prerelease != 'true' && needs.publish-to-pypi.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_devcontainer && needs.publish-to-pypi.result == 'skipped')

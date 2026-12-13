@@ -54,6 +54,22 @@ jobs:
             echo "eligible=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
+          raw_commits=$(gh api --paginate --slurp "repos/${GH_REPO}/pulls/${PR_NUMBER}/commits")
+          commits_json=$(jq -ce 'if (type == "array" and length > 0 and (.[0] | type == "array")) then add else . end | if type == "array" then . else error("expected array") end' <<< "$raw_commits")
+          commit_count=$(jq -r 'length' <<< "$commits_json")
+          bad_commit=$(jq -r '
+            [.[] | select(
+              (type != "object") or
+              (.author.type // "") != "Bot" or
+              ((.author.login // "") != "dependabot[bot]" and (.author.login // "") != "github-actions[bot]")
+            )] | .[0] | if . == null then "" else "\(.sha // "unknown") author=\(.author.login // "unknown")(\(.author.type // "unknown"))" end
+          ' <<< "$commits_json")
+          if [ "$commit_count" -eq 0 ] || [ -n "$bad_commit" ]; then
+            echo "PR #${PR_NUMBER} failed all-commit bot provenance check (count=${commit_count}, bad=${bad_commit:-none}); skipping."
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "eligible=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout immutable PR commit
@@ -182,6 +198,21 @@ jobs:
 
           if [ "$pr_state" != "open" ] || [ "$pr_base" != "main" ] || [ "$pr_head_repo" != "$GH_REPO" ] || [ "$pr_head_sha" != "$HEAD_SHA" ] || [ "$pr_user_login" != "dependabot[bot]" ] || [ "$pr_user_type" != "Bot" ]; then
             echo "::error::PR #${PR_NUMBER} failed pre-commit verification (state=${pr_state}, head=${pr_head_sha}, author=${pr_user_login})."
+            exit 1
+          fi
+
+          raw_commits=$(gh api --paginate --slurp "repos/${GH_REPO}/pulls/${PR_NUMBER}/commits")
+          commits_json=$(jq -ce 'if (type == "array" and length > 0 and (.[0] | type == "array")) then add else . end | if type == "array" then . else error("expected array") end' <<< "$raw_commits")
+          commit_count=$(jq -r 'length' <<< "$commits_json")
+          bad_commit=$(jq -r '
+            [.[] | select(
+              (type != "object") or
+              (.author.type // "") != "Bot" or
+              ((.author.login // "") != "dependabot[bot]" and (.author.login // "") != "github-actions[bot]")
+            )] | .[0] | if . == null then "" else "\(.sha // "unknown") author=\(.author.login // "unknown")(\(.author.type // "unknown"))" end
+          ' <<< "$commits_json")
+          if [ "$commit_count" -eq 0 ] || [ -n "$bad_commit" ]; then
+            echo "::error::PR #${PR_NUMBER} failed pre-commit all-commit bot provenance check (count=${commit_count}, bad=${bad_commit:-none})."
             exit 1
           fi
 

@@ -428,11 +428,19 @@ export function DesignView({
   );
 
   const lastConsumedDesignKeyRef = React.useRef<string | null>(null);
+  const prevInitialDesignIdRef = React.useRef<string | null>(initialSelectedId || null);
   React.useEffect(() => {
     if (!initialSelectedId) {
+      const hadInitial = prevInitialDesignIdRef.current !== null;
+      prevInitialDesignIdRef.current = null;
       lastConsumedDesignKeyRef.current = null;
+      if (hadInitial) {
+        clearFullscreenFlow(false);
+        clearInspectingItem(false);
+      }
       return;
     }
+    prevInitialDesignIdRef.current = initialSelectedId;
     const key = `${initialSelectedId}:${initialSelectedNonce ?? 0}`;
     if (lastConsumedDesignKeyRef.current === key) return;
     const ds = findEntityById(design_systems, initialSelectedId);
@@ -478,6 +486,20 @@ export function DesignView({
     if (fl) {
       lastConsumedDesignKeyRef.current = key;
       clearFullscreenFlow(false);
+      const matchedClient = fl.client ? findEntityById(clients, fl.client) : undefined;
+      if (matchedClient) {
+        setSelectedClientId(matchedClient.id);
+      } else if (Array.isArray(fl.clients) && fl.clients.length > 0) {
+        setSelectedClientId((prev) => {
+          if (fl.clients?.some((cid) => cid.toLowerCase() === prev.toLowerCase())) {
+            return prev;
+          }
+          const firstMatched = fl.clients
+            ?.map((cid) => findEntityById(clients, cid))
+            .find(Boolean);
+          return firstMatched ? firstMatched.id : prev;
+        });
+      }
       setActiveTab("flows");
       if (hasSpecBodyOrChunk(fl.id, fl.body)) {
         selectInspectingById("flow", fl.id);
@@ -552,8 +574,11 @@ export function DesignView({
   }
 
   const activeClientId = activeClient?.id || selectedClientId;
+  const activeClientLower = (activeClientId || "").toLowerCase();
   const clientFlows = flows.filter(
-    (f) => f.client === activeClientId || (Array.isArray(f.clients) && f.clients.includes(activeClientId))
+    (f) =>
+      (f.client || "").toLowerCase() === activeClientLower ||
+      (Array.isArray(f.clients) && f.clients.some((cid) => (cid || "").toLowerCase() === activeClientLower))
   );
 
   const omnichannelFlows = flows.filter(
@@ -1442,7 +1467,29 @@ export function DesignView({
               <Workflow className="h-4 w-4 text-purple-400" />
               User Flows &amp; Journeys
             </h3>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {activeTab === "flows" && clients.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="designClientSelect"
+                    className="text-xs text-muted-foreground font-medium"
+                  >
+                    Select Client:
+                  </label>
+                  <select
+                    id="designClientSelect"
+                    value={activeClient?.id || ""}
+                    onChange={(e) => setSelectedClientId(e.target.value)}
+                    className="bg-card border border-border text-xs rounded-xl px-3 py-1.5 text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                  >
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {formatDisplayTitle(c.title, c.id)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded-lg border border-border/60 text-xs">
                 <button
                   type="button"

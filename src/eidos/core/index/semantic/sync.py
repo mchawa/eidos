@@ -516,6 +516,7 @@ def sync_spec_embeddings(
     """Synchronize ``spec_embeddings`` using persisted ``embed_sha256`` caching, dynamic batching, and atomic commits."""
     t0 = time.perf_counter()
     if encode_fn is None:
+        _CUSTOM_ENCODE_FNS.pop(str(eidos_dir.resolve()), None)
         engine = (_get_engine_fn or get_semantic_engine)(eidos_dir)
         if engine is None:
             raise RuntimeError(

@@ -91,12 +91,19 @@ export function ExplorationsView({
   }, []);
 
   const lastConsumedKeyRef = React.useRef<string>("");
+  const prevInitialIdRef = React.useRef<string | null>(initialSelectedId || null);
 
   React.useEffect(() => {
     if (!initialSelectedId) {
+      const hadInitial = prevInitialIdRef.current !== null;
+      prevInitialIdRef.current = null;
       lastConsumedKeyRef.current = "";
+      if (hadInitial) {
+        setSelectedExpId(null);
+      }
       return;
     }
+    prevInitialIdRef.current = initialSelectedId;
     if (rawExplorations.length === 0) return;
     const reqKey = `${initialSelectedId.toUpperCase()}@${initialSelectedNonce ?? 0}`;
     if (lastConsumedKeyRef.current === reqKey) return;
