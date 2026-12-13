@@ -48,7 +48,13 @@ from eidos.core.index.sync.spec_edges import (
     delete_spec_fts_rows,
     index_test_bindings,
 )
-from eidos.core.workspace.config import EidosConfig, find_config_file, load_repo_config_with_errors
+from eidos.core.workspace.config import (
+    EidosConfig,
+    _is_symlink_or_junction,
+    _is_symlink_or_junction_entry,
+    find_config_file,
+    load_repo_config_with_errors,
+)
 from eidos.core.workspace.project import (
     _PLACEHOLDER_PATHS,
     STANDARD_EXCLUDED_DIRS,
@@ -284,7 +290,8 @@ def _extract_test_include_targets(
                 if d in STANDARD_EXCLUDED_DIRS or d.startswith("."):
                     continue
                 child_str = os.path.normpath(os.path.join(dirpath, d))
-                if os.path.islink(child_str) or child_str in nested_dir_strs or is_dotnet_bin_dir(Path(child_str)):
+                child_p = Path(child_str)
+                if _is_symlink_or_junction(child_p) or child_str in nested_dir_strs or is_dotnet_bin_dir(child_p):
                     continue
                 rel_d = os.path.relpath(child_str, root_str).replace("\\", "/")
                 if _is_under_nested_prefixes(rel_d, eff_nested_prefixes):
@@ -399,6 +406,7 @@ def reconcile_code_ownership(
                 if (
                     d in STANDARD_EXCLUDED_DIRS
                     or d.startswith(".")
+                    or _is_symlink_or_junction(child)
                     or (res_child := _safe_resolve_or_none(child)) is None
                     or res_child in nested_roots
                     or is_dotnet_bin_dir(child)
@@ -634,7 +642,7 @@ def _discover_sibling_test_dirs(
                 if entry.name.startswith(".") or entry.name in STANDARD_EXCLUDED_DIRS:
                     continue
                 try:
-                    if not entry.is_dir(follow_symlinks=False):
+                    if _is_symlink_or_junction_entry(entry) or not entry.is_dir(follow_symlinks=False):
                         continue
                 except OSError:
                     continue
@@ -680,6 +688,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     root_res = index.root.resolve()
     root_str = str(root_res)
     root_prefix = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
+    root_prefix_cmp = os.path.normcase(root_prefix)
     root_len = len(root_prefix)
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
     nested_dir_strs = {os.path.normpath(str(nr)) for nr in nested_roots}
@@ -687,12 +696,12 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         sorted(
             f"{str(nr)[root_len:].replace(chr(92), '/').rstrip('/')}/"
             for nr in nested_roots
-            if str(nr).startswith(root_prefix) and nr != root_res
+            if os.path.normcase(str(nr)).startswith(root_prefix_cmp) and nr != root_res
         )
     )
 
     def _rel_path(full_str: str) -> str:
-        if full_str.startswith(root_prefix):
+        if os.path.normcase(full_str).startswith(root_prefix_cmp):
             return full_str[root_len:].replace("\\", "/")
         try:
             return os.path.relpath(full_str, root_str).replace("\\", "/")
@@ -732,7 +741,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         if (
             res_std is None
             or res_std == root_res
-            or not str(res_std).startswith(root_prefix)
+            or not os.path.normcase(str(res_std)).startswith(root_prefix_cmp)
             or not _safe_is_dir(res_std)
         ):
             continue
@@ -815,13 +824,17 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                     if (
                         not os.path.islink(cand_full)
                         and os.path.isfile(cand_full)
-                        and cand_full.startswith(root_prefix)
+                        and os.path.normcase(cand_full).startswith(root_prefix_cmp)
                     ):
                         explicit_code_files.append(cand_full)
                         continue
                 cand_path = root_res / cand_pp
                 resolved_cand = _safe_resolve_or_none(cand_path)
-                if resolved_cand is None or not str(resolved_cand).startswith(root_prefix) or resolved_cand == root_res:
+                if (
+                    resolved_cand is None
+                    or not os.path.normcase(str(resolved_cand)).startswith(root_prefix_cmp)
+                    or resolved_cand == root_res
+                ):
                     continue
                 full_pp = os.path.normpath(str(resolved_cand))
                 if full_pp in nested_dir_strs:
@@ -847,20 +860,30 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
     ):
         test_only_dirs.add(sibling_test_dir)
 
+    def _dir_prefix(p_str: str) -> str:
+        return p_str if p_str.endswith(("/", "\\")) else p_str + os.sep
+
     # Deduplicate child directories whose parent directory is already in tracked_code_dirs
     top_code_dirs: list[str] = []
-    for d in sorted(tracked_code_dirs):
-        if not any(d == parent or d.startswith(parent + os.sep) for parent in top_code_dirs):
+    for d in sorted(tracked_code_dirs, key=os.path.normcase):
+        d_cmp = os.path.normcase(d)
+        if not any(
+            d_cmp == (p_cmp := os.path.normcase(parent)) or d_cmp.startswith(_dir_prefix(p_cmp))
+            for parent in top_code_dirs
+        ):
             top_code_dirs.append(d)
 
     rel_pkg_dirs = {_rel_path(d) for d in tracked_code_dirs if _rel_path(d) not in ("", ".")}
-    top_code_prefixes = tuple(d + os.sep for d in top_code_dirs if os.path.isdir(d))
+    top_code_prefixes = tuple(
+        (pref, os.path.normcase(pref)) for d in top_code_dirs if os.path.isdir(d) for pref in (_dir_prefix(d),)
+    )
 
     def _is_covered_by_top_code_dirs(abs_path: str) -> bool:
         if not _is_governed_source_file(abs_path):
             return False
-        for pref in top_code_prefixes:
-            if abs_path.startswith(pref):
+        abs_cmp = os.path.normcase(abs_path)
+        for pref, pref_cmp in top_code_prefixes:
+            if abs_cmp.startswith(pref_cmp):
                 sub_parts = abs_path[len(pref) :].split(os.sep)[:-1]
                 if not any(part in excluded_dirs or part.startswith(".") for part in sub_parts):
                     return True
@@ -868,7 +891,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
 
     def _scan_code_dir(dir_path: str, *, test_only: bool = False) -> None:
         norm_dir = os.path.normpath(dir_path)
-        if norm_dir in nested_dir_strs or os.path.islink(norm_dir):
+        if norm_dir in nested_dir_strs or _is_symlink_or_junction(Path(norm_dir)):
             return
         rel_d = _rel_path(norm_dir)
         if _is_under_nested_prefixes(rel_d, nested_prefixes):
@@ -883,7 +906,11 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                         continue
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if os.path.normpath(entry.path) in nested_dir_strs or is_dotnet_bin_dir(Path(entry.path)):
+                            if (
+                                _is_symlink_or_junction_entry(entry)
+                                or os.path.normpath(entry.path) in nested_dir_strs
+                                or is_dotnet_bin_dir(Path(entry.path))
+                            ):
                                 continue
                             if ws_exclude and _is_dir_excluded_by_patterns(_rel_path(entry.path), ws_exclude):
                                 continue
@@ -940,10 +967,17 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             _scan_code_dir(code_dir)
 
     top_test_only_dirs: list[str] = []
-    for t_dir in sorted(test_only_dirs):
-        if any(t_dir == parent or t_dir.startswith(parent + os.sep) for parent in top_code_dirs):
+    for t_dir in sorted(test_only_dirs, key=os.path.normcase):
+        t_cmp = os.path.normcase(t_dir)
+        if any(
+            t_cmp == (p_cmp := os.path.normcase(parent)) or t_cmp.startswith(_dir_prefix(p_cmp))
+            for parent in top_code_dirs
+        ):
             continue
-        if not any(t_dir == parent or t_dir.startswith(parent + os.sep) for parent in top_test_only_dirs):
+        if not any(
+            t_cmp == (p_cmp := os.path.normcase(parent)) or t_cmp.startswith(_dir_prefix(p_cmp))
+            for parent in top_test_only_dirs
+        ):
             top_test_only_dirs.append(t_dir)
     for t_dir in top_test_only_dirs:
         if os.path.isdir(t_dir):

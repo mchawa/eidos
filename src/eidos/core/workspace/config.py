@@ -7,6 +7,8 @@ import errno
 import functools
 import math
 import os
+import stat
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -586,6 +588,54 @@ def _is_root_mount_exemption(anc: Path) -> bool:
     return anc.is_absolute() and anc.parent == Path(anc.anchor) and anc.name in ("tmp", "var", "etc")
 
 
+def _is_junction_path(p: Path) -> bool:
+    """Return True if ``p`` is a Windows NTFS directory junction / mount point reparse point."""
+    is_junc_fn = getattr(os.path, "isjunction", None)
+    if is_junc_fn is not None:
+        with contextlib.suppress(OSError):
+            if is_junc_fn(p):
+                return True
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if mount_tag is not None:
+        with contextlib.suppress(OSError):
+            st = os.lstat(p)
+            if getattr(st, "st_reparse_tag", 0) == mount_tag:
+                return True
+    return False
+
+
+def _is_junction_entry(entry: os.DirEntry[str]) -> bool:
+    """Return True if ``entry`` is a Windows NTFS directory junction without following reparse targets."""
+    is_junc_fn = getattr(entry, "is_junction", None)
+    if is_junc_fn is not None:
+        with contextlib.suppress(OSError):
+            if is_junc_fn():
+                return True
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if mount_tag is not None:
+        with contextlib.suppress(OSError):
+            st = entry.stat(follow_symlinks=False)
+            if getattr(st, "st_reparse_tag", 0) == mount_tag:
+                return True
+    return False
+
+
+def _is_symlink_or_junction(p: Path) -> bool:
+    """Return True if ``p`` is a symbolic link or Windows NTFS directory junction."""
+    with contextlib.suppress(OSError):
+        if p.is_symlink():
+            return True
+    return _is_junction_path(p)
+
+
+def _is_symlink_or_junction_entry(entry: os.DirEntry[str]) -> bool:
+    """Return True if ``entry`` is a symbolic link or Windows NTFS directory junction."""
+    with contextlib.suppress(OSError):
+        if entry.is_symlink():
+            return True
+    return _is_junction_entry(entry)
+
+
 def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = None) -> Path | None:
     """Return the first symlinked ancestor directory of ``raw_path`` under ``repo_root`` (or ambient/git bounds).
 
@@ -611,9 +661,8 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
             cur = cur / part
             if _is_ambient_stop(cur):
                 continue
-            with contextlib.suppress(OSError):
-                if cur.is_symlink():
-                    return cur
+            if _is_symlink_or_junction(cur):
+                return cur
         return None
 
     uncollapsed_dir_parts = uncollapsed.parts[:-1]
@@ -634,9 +683,8 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
                 cur = base_root
                 for part in rel_parts[:-1]:
                     cur = cur / part
-                    with contextlib.suppress(OSError):
-                        if cur.is_symlink():
-                            return cur
+                    if _is_symlink_or_junction(cur):
+                        return cur
                 return None
 
         stop_ancestors.add(rr)
@@ -658,9 +706,7 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
             if part in ("", "."):
                 continue
             cur = cur / part
-            is_sym = False
-            with contextlib.suppress(OSError):
-                is_sym = cur.is_symlink()
+            is_sym = _is_symlink_or_junction(cur)
             if _is_ambient_stop(cur):
                 deepest_stop_idx = idx
                 deepest_stop_path = cur
@@ -676,9 +722,8 @@ def _find_symlink_parent_for_config(raw_path: Path, *, repo_root: Path | None = 
     for anc in raw_abs.parents:
         if _is_ambient_stop(anc):
             break
-        with contextlib.suppress(OSError):
-            if anc.is_symlink():
-                return anc
+        if _is_symlink_or_junction(anc):
+            return anc
         with contextlib.suppress(OSError):
             if (anc / ".git").exists():
                 break
@@ -1512,7 +1557,7 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     import tempfile
 
     raw_dir = Path(eidos_dir)
-    if raw_dir.is_symlink():
+    if _is_symlink_or_junction(raw_dir):
         raise FileExistsError(
             f"Specifications directory '{raw_dir}' is a symbolic link; refusing to write configuration through symlink."
         )
@@ -1532,11 +1577,11 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Specifications directory '{target_dir}' does not exist. Run 'eidos init' first.")
     target_file = target_dir / CONFIG_FILENAME
-    if target_file.is_dir() and not target_file.is_symlink():
+    if target_file.is_dir() and not _is_symlink_or_junction(target_file):
         raise IsADirectoryError(
             f"Configuration path '{target_file}' is a directory; remove it before running 'eidos config init'."
         )
-    if not force and target_file.is_symlink():
+    if not force and _is_symlink_or_junction(target_file):
         raise FileExistsError(f"Configuration file already exists at '{target_file}'. Pass --force to overwrite.")
     open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     if not force:
@@ -1556,7 +1601,9 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
             fh.write(STARTER_CONFIG_YAML)
     else:
         existing_mode = (
-            (target_file.stat().st_mode & 0o7777) if (not target_file.is_symlink() and target_file.is_file()) else None
+            (target_file.stat().st_mode & 0o7777)
+            if (not _is_symlink_or_junction(target_file) and target_file.is_file())
+            else None
         )
         create_mode = 0o600 if existing_mode is not None else 0o666
         with tempfile.TemporaryDirectory(dir=target_dir, prefix=".eidos-config-tmp-") as tmp_dir:
@@ -1564,9 +1611,24 @@ def init_config_file(eidos_dir: Path, *, force: bool = False) -> Path:
             fd = os.open(str(tmp_path), open_flags, create_mode)
             with os.fdopen(fd, "w", encoding="utf-8") as tmp_f:
                 tmp_f.write(STARTER_CONFIG_YAML)
-            if existing_mode is not None:
-                os.chmod(tmp_path, existing_mode)
-            os.replace(tmp_path, target_file)
+            if sys.platform == "win32":
+                try:
+                    os.replace(tmp_path, target_file)
+                except PermissionError:
+                    if _is_symlink_or_junction(target_file):
+                        raise
+                    with contextlib.suppress(OSError):
+                        st_t = os.lstat(target_file)
+                        if not stat.S_ISLNK(st_t.st_mode) and not _is_junction_path(target_file):
+                            os.chmod(target_file, stat.S_IMODE(st_t.st_mode) | stat.S_IWUSR)
+                    os.replace(tmp_path, target_file)
+                if existing_mode is not None:
+                    with contextlib.suppress(OSError):
+                        os.chmod(target_file, existing_mode)
+            else:
+                if existing_mode is not None:
+                    os.chmod(tmp_path, existing_mode)
+                os.replace(tmp_path, target_file)
     errs = validate_config_file(target_file, repo_root=target_dir.parent)
     if errs:  # pragma: no cover - defensive self-check on bundled starter template
         raise ConfigValidationError(errs, config_path=target_file)

@@ -148,6 +148,8 @@ def _resolve_default_repo_url(root: Path) -> str:
             ["git", "remote", "get-url", "origin"],
             cwd=root,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stderr=subprocess.DEVNULL,
         ).strip()
         if raw.startswith("git@") and ":" in raw:
@@ -206,6 +208,8 @@ class ChangelogGenerator:
                     ["git", "for-each-ref", "--merged", "HEAD", f"--format={fmt}", "refs/tags"],
                     cwd=self.root,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     stderr=subprocess.DEVNULL,
                 )
             except subprocess.SubprocessError:
@@ -213,6 +217,8 @@ class ChangelogGenerator:
                     ["git", "for-each-ref", "--sort=creatordate", f"--format={fmt}", "refs/tags"],
                     cwd=self.root,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     stderr=subprocess.DEVNULL,
                 )
             raw_tags: list[dict[str, Any]] = []
@@ -342,6 +348,8 @@ class ChangelogGenerator:
                 ],
                 cwd=self.root,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stderr=subprocess.DEVNULL,
             )
             events: list[tuple[str, str]] = []
@@ -414,6 +422,8 @@ class ChangelogGenerator:
                 ],
                 cwd=self.root,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stderr=subprocess.DEVNULL,
             )
             dirty_rel_files = [ln.strip() for ln in diff_names_out.splitlines() if ln.strip().lower().endswith(".adoc")]
@@ -481,6 +491,8 @@ class ChangelogGenerator:
                     ["git", "rev-list", f"refs/tags/{tag_name}"],
                     cwd=self.root,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     stderr=subprocess.DEVNULL,
                 )
                 ancestors = {ln.strip() for ln in output.splitlines() if ln.strip()}
@@ -576,7 +588,14 @@ class ChangelogGenerator:
             git_root = find_git_root(self.root)
             if git_root is not None and self.root != git_root.resolve():
                 cmd.extend(["--", "."])
-            raw = subprocess.check_output(cmd, cwd=self.root, text=True, stderr=subprocess.DEVNULL)
+            raw = subprocess.check_output(
+                cmd,
+                cwd=self.root,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stderr=subprocess.DEVNULL,
+            )
             commits = [c.strip() for c in raw.splitlines() if c.strip()]
             return commits
         except (OSError, subprocess.SubprocessError):

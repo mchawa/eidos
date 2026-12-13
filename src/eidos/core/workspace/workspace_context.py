@@ -25,6 +25,7 @@ from eidos.core.workspace.project_paths import (
     _REPO_MARKERS,
     _SPEC_SUBDIRS,
     _has_symlink_loop,
+    _is_symlink_or_junction,
     _safe_is_dir,
     _safe_is_file,
     _safe_resolve_or_none,
@@ -61,10 +62,7 @@ def validate_contained_path(
     norm_path = Path(os.path.normpath(str(uncollapsed)))
 
     for cand in (raw_p, uncollapsed, norm_path):
-        is_sym = False
-        with contextlib.suppress(OSError):
-            is_sym = cand.is_symlink()
-        if is_sym:
+        if _is_symlink_or_junction(cand):
             raise error_cls(f"Destination path '{path}' is a symlink; refusing to operate through symlink.")
 
     if _has_symlink_loop(uncollapsed):
@@ -78,10 +76,7 @@ def validate_contained_path(
             anchored_b = raw_b if raw_b.is_absolute() else (Path.cwd() / raw_b)
             norm_b = Path(os.path.normpath(str(anchored_b)))
             for b_cand in (raw_b, anchored_b, norm_b):
-                b_sym = False
-                with contextlib.suppress(OSError):
-                    b_sym = b_cand.is_symlink()
-                if b_sym:
+                if _is_symlink_or_junction(b_cand):
                     raise error_cls(f"Destination {label} '{bound}' is a symlink; refusing to operate through symlink.")
             if _has_symlink_loop(anchored_b):
                 raise error_cls(
@@ -96,8 +91,10 @@ def validate_contained_path(
 
     has_dotdot = ".." in uncollapsed.parts
     all_stop_bases = stop_raw | stop_resolved
-    stop_raw_prefixes = tuple(f"{str(b).rstrip(os.sep)}{os.sep}" for b in stop_raw if str(b))
-    norm_under_stop_raw = bool(stop_raw_prefixes and str(norm_path).startswith(stop_raw_prefixes))
+    stop_raw_prefixes = tuple(
+        os.path.normcase(s if s.endswith(("/", "\\")) else f"{s}{os.sep}") for b in stop_raw if (s := str(b))
+    )
+    norm_under_stop_raw = bool(stop_raw_prefixes and os.path.normcase(str(norm_path)).startswith(stop_raw_prefixes))
 
     def _is_strictly_below_stop(cand: Path) -> bool:
         if any(cand != base and cand.is_relative_to(base) for base in all_stop_bases):
@@ -172,10 +169,7 @@ def validate_contained_path(
                     continue
                 if not stop_raw and not stop_resolved and (cur in ambient_stops or _is_root_mount_exemption(cur)):
                     continue
-                is_sym = False
-                with contextlib.suppress(OSError):
-                    is_sym = cur.is_symlink()
-                if is_sym:
+                if _is_symlink_or_junction(cur):
                     raise error_cls(
                         f"Parent directory '{cur}' of '{path}' is a symlink; refusing to operate through symlink."
                     )
@@ -188,10 +182,7 @@ def validate_contained_path(
         for parent in norm_path.parents:
             if not stop_raw and not stop_resolved and (parent in ambient_stops or _is_root_mount_exemption(parent)):
                 break
-            is_sym = False
-            with contextlib.suppress(OSError):
-                is_sym = parent.is_symlink()
-            if is_sym:
+            if _is_symlink_or_junction(parent):
                 raise error_cls(
                     f"Parent directory '{parent}' of '{path}' is a symlink; refusing to operate through symlink."
                 )
@@ -241,9 +232,8 @@ def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | 
     if _has_symlink_loop(uncollapsed) or ".." in uncollapsed.parts:
         return None
     norm_eidos = Path(os.path.normpath(str(uncollapsed)))
-    with contextlib.suppress(OSError):
-        if norm_eidos.is_symlink():
-            return None
+    if _is_symlink_or_junction(norm_eidos):
+        return None
     if sym_parent == norm_eidos or sym_parent == norm_eidos.parent:
         return None
     try:
@@ -255,9 +245,8 @@ def _infer_ambient_mount_repo_root(raw_eidos: Path, sym_parent: Path) -> Path | 
     cur = sym_parent
     for part in rel_parts:
         cur = cur / part
-        with contextlib.suppress(OSError):
-            if cur.is_symlink():
-                return None
+        if _is_symlink_or_junction(cur):
+            return None
     stop_ancestors = _ambient_stop_ancestors()
     for anc in sym_parent.parents:
         if (anc / ".git").exists() or _has_eidos_markers(anc / "eidos"):
@@ -549,12 +538,8 @@ def resolve_workspace_context(
         config_root = anchored_root
         sym_parent = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
         norm_raw_eidos = Path(os.path.normpath(str(raw_eidos)))
-        is_root_sym = False
-        is_direct_sym = False
-        with contextlib.suppress(OSError):
-            is_root_sym = anchored_root.is_symlink() or norm_anchored_root.is_symlink()
-        with contextlib.suppress(OSError):
-            is_direct_sym = raw_eidos.is_symlink() or norm_raw_eidos.is_symlink()
+        is_root_sym = _is_symlink_or_junction(anchored_root) or _is_symlink_or_junction(norm_anchored_root)
+        is_direct_sym = _is_symlink_or_junction(raw_eidos) or _is_symlink_or_junction(norm_raw_eidos)
         if is_root_sym or _has_symlink_loop(anchored_root):
             resolved_eidos = norm_raw_eidos
             is_symlink_or_escape = True
@@ -597,7 +582,7 @@ def resolve_workspace_context(
         ambient_root = _infer_ambient_mount_repo_root(anchored_ed, sym_parent) if sym_parent is not None else None
         if ambient_root is None and sym_parent is not None and not _has_symlink_loop(anchored_ed):
             norm_anc = Path(os.path.normpath(str(anchored_ed)))
-            if not norm_anc.is_symlink() and sym_parent != norm_anc and ".." not in anchored_ed.parts:
+            if not _is_symlink_or_junction(norm_anc) and sym_parent != norm_anc and ".." not in anchored_ed.parts:
                 for child_name in ("eidos", ".spec", "specs"):
                     cand_child = anchored_ed / child_name
                     if (
@@ -647,9 +632,7 @@ def resolve_workspace_context(
             if _safe_is_dir(anchored_ed) and not _is_inside_plugin_or_assets(anchored_ed):
                 for child_name in ("eidos", ".spec", "specs"):
                     child = anchored_ed / child_name
-                    is_child_sym = False
-                    with contextlib.suppress(OSError):
-                        is_child_sym = child.is_symlink()
+                    is_child_sym = _is_symlink_or_junction(child)
                     if child_name == "eidos" and (is_child_sym or _has_symlink_loop(child)):
                         matched_child = child
                         break
@@ -663,9 +646,7 @@ def resolve_workspace_context(
                 config_root = anchored_ed
                 resolved_root = _safe_resolve_or_none(anchored_ed) or Path(os.path.normpath(str(anchored_ed)))
                 child_sym = find_symlink_ancestor(raw_eidos / CONFIG_FILENAME, repo_root=config_root)
-                is_matched_sym = False
-                with contextlib.suppress(OSError):
-                    is_matched_sym = raw_eidos.is_symlink()
+                is_matched_sym = _is_symlink_or_junction(raw_eidos)
                 if is_matched_sym or child_sym is not None or _has_symlink_loop(raw_eidos):
                     resolved_eidos = Path(os.path.normpath(str(raw_eidos)))
                     is_symlink_or_escape = True

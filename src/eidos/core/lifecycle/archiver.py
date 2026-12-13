@@ -81,6 +81,13 @@ def _rewrite_adoc_path_ref(
             target_abs = moved_map[res]
             break
     if target_abs is None and source_file != new_source_file:
+        if (
+            os.path.isabs(val)
+            or os.path.isabs(norm_val)
+            or bool(Path(val).anchor)
+            or (len(norm_val) >= 2 and norm_val[0].isalpha() and norm_val[1] == ":")
+        ):
+            return val
         # Archived spec itself moved one directory deeper: update its doc-relative refs that didn't move
         # (including deleted target specs from applied removal SpecDeltas whose path stays inside spec_root/repo_root).
         spec_res = spec_root.resolve(strict=False)
@@ -88,7 +95,10 @@ def _rewrite_adoc_path_ref(
         if norm_val.startswith("../"):
             doc_res = (source_file.parent / norm_val).resolve(strict=False)
             if doc_res.is_file() or doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res):
-                return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
+                try:
+                    return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
+                except ValueError:
+                    return val
         else:
             stripped_rel = norm_val[2:] if norm_val.startswith("./") else norm_val
             first_seg = stripped_rel.split("/", 1)[0].lower()
@@ -110,7 +120,10 @@ def _rewrite_adoc_path_ref(
                 if doc_res.is_file() or (
                     norm_val.startswith("./") and (doc_res.is_relative_to(spec_res) or doc_res.is_relative_to(repo_res))
                 ):
-                    return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
+                    try:
+                        return Path(os.path.relpath(doc_res, new_source_file.parent)).as_posix()
+                    except ValueError:
+                        return val
         return val
     if target_abs is None or matched_kind is None:
         return val
@@ -124,7 +137,10 @@ def _rewrite_adoc_path_ref(
             return target_abs.relative_to(spec_root).as_posix()
         except ValueError:
             return val
-    return Path(os.path.relpath(target_abs, new_source_file.parent)).as_posix()
+    try:
+        return Path(os.path.relpath(target_abs, new_source_file.parent)).as_posix()
+    except ValueError:
+        return val
 
 
 def _rewrite_frontmatter_adoc_refs(

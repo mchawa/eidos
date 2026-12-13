@@ -9,6 +9,7 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import tempfile
 from collections.abc import Callable
@@ -161,14 +162,35 @@ def _materialize_snapshot_symlink(
                         if resolved_target is not None and resolved_target.is_relative_to(snap_res):
                             safe_target = raw_target
     target = _neutralized_symlink_target(dest, reserved_names=reserved_names) if safe_target is None else safe_target
+    symlink_kwargs: dict[str, Any] = {}
+    if sys.platform == "win32" and safe_target is not None:
+        with contextlib.suppress(OSError):
+            symlink_kwargs["target_is_directory"] = (dest.parent / target).is_dir()
     try:
-        os.symlink(target, dest)
+        os.symlink(target, dest, **symlink_kwargs)
     except OSError:
         dest.write_text(f"{_OUTSIDE_SYMLINK_PLACEHOLDER}\n", encoding="utf-8")
         return None
     if safe_target is None and neutralized_out is not None:
         neutralized_out.add(dest)
     return dest
+
+
+def _unlink_snapshot_symlink(path: Path) -> None:
+    """Remove a file or directory symlink inside a materialized snapshot, including Windows directory symlinks."""
+    try:
+        path.unlink(missing_ok=True)
+    except (PermissionError, IsADirectoryError):
+        if sys.platform == "win32":
+            with contextlib.suppress(FileNotFoundError):
+                os.rmdir(path)
+        else:
+            raise
+
+
+def _run_git_bytes(git_root: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run a read-only Git command capturing raw bytes."""
+    return subprocess.run(args, cwd=git_root, capture_output=True, check=False)
 
 
 def _materialize_head_snapshot(
@@ -199,12 +221,7 @@ def _materialize_head_snapshot(
     tree_spec = f"{head_ref}:{sub_rel}" if sub_rel else f"{head_ref}^{{tree}}"
 
     try:
-        rev_res = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", tree_spec],
-            cwd=git_root,
-            capture_output=True,
-            check=False,
-        )
+        rev_res = _run_git_bytes(git_root, ["git", "rev-parse", "--verify", "--end-of-options", tree_spec])
         rev_out = (
             rev_res.stdout.decode("utf-8", errors="surrogateescape")
             if isinstance(rev_res.stdout, bytes)
@@ -214,11 +231,8 @@ def _materialize_head_snapshot(
         if not tree_sha or not all(ch in "0123456789abcdefABCDEF" for ch in tree_sha):
             return _fail(f"unable to resolve commit tree '{tree_spec}'")
 
-        ls_res = subprocess.run(
-            ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--end-of-options", tree_sha],
-            cwd=git_root,
-            capture_output=True,
-            check=False,
+        ls_res = _run_git_bytes(
+            git_root, ["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--end-of-options", tree_sha]
         )
         if ls_res.returncode != 0:
             return _fail(f"git ls-tree failed for '{tree_spec}'")
@@ -326,8 +340,20 @@ def _materialize_head_snapshot(
             if sym_dest is not None:
                 created_symlinks.append(sym_dest)
 
-        # Post-verification pass to neutralize multi-hop symlink chains, ELOOP cycles,
-        # and any neutralized symlink that ended up non-dangling or chained to a sibling symlink.
+        def _replace_with_neutralized_symlink(sym_dest: Path) -> bool:
+            _unlink_snapshot_symlink(sym_dest)
+            placeholder = _neutralized_symlink_target(
+                sym_dest, reserved_names=reserved_by_parent.get(sym_dest.parent, frozenset())
+            )
+            try:
+                os.symlink(placeholder, sym_dest)
+            except OSError:
+                sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
+                return False
+            neutralized.add(sym_dest)
+            return True
+
+        # Post-verification pass to neutralize multi-hop symlink chains, ELOOP cycles, and non-dangling placeholders.
         for _ in range(len(created_symlinks) + 1):
             to_replace = [
                 sym_dest
@@ -337,36 +363,17 @@ def _materialize_head_snapshot(
             if not to_replace:
                 break
             for sym_dest in to_replace:
-                sym_dest.unlink(missing_ok=True)
-                placeholder = _neutralized_symlink_target(
-                    sym_dest,
-                    reserved_names=reserved_by_parent.get(sym_dest.parent, frozenset()),
-                )
-                try:
-                    os.symlink(placeholder, sym_dest)
-                except OSError:
-                    sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
-                neutralized.add(sym_dest)
+                _replace_with_neutralized_symlink(sym_dest)
 
-        # Final verification pass confirming zero surviving ELOOP cycles, escapes,
-        # or non-dangling neutralized symlinks.
+        # Final verification pass confirming zero surviving ELOOP cycles, escapes, or non-dangling placeholders.
         for sym_dest in created_symlinks:
             if not _symlink_needs_neutralization(sym_dest, snap_res, is_neutralized=sym_dest in neutralized):
                 continue
-            sym_dest.unlink(missing_ok=True)
-            placeholder = _neutralized_symlink_target(
-                sym_dest,
-                reserved_names=reserved_by_parent.get(sym_dest.parent, frozenset()),
-            )
-            try:
-                os.symlink(placeholder, sym_dest)
-            except OSError:
+            if _replace_with_neutralized_symlink(sym_dest) and _symlink_needs_neutralization(
+                sym_dest, snap_res, is_neutralized=True
+            ):
+                _unlink_snapshot_symlink(sym_dest)
                 sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
-            else:
-                neutralized.add(sym_dest)
-                if _symlink_needs_neutralization(sym_dest, snap_res, is_neutralized=True):
-                    sym_dest.unlink(missing_ok=True)
-                    sym_dest.write_text("__eidos_outside_symlink__\n", encoding="utf-8")
     except OSError as exc:
         tmp_dir.cleanup()
         return _fail(str(exc))
@@ -554,27 +561,32 @@ def _remap_boundary_records(records: list[dict[str, Any]], remap_fn: Callable[[s
     return remapped
 
 
+def _run_git_text(git_root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run a read-only Git command with explicit UTF-8 decoding (safe on Windows cp1252)."""
+    return subprocess.run(
+        args,
+        cwd=git_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
 def _resolve_range_commit_order(git_root: Path, base_ref: str, head_ref: str) -> tuple[str, dict[str, int]]:
     """Return ``(head_sha, {commit_sha: topo_index})`` for commits in ``base_ref..head_ref``."""
     if not is_safe_git_ref(base_ref) or not is_safe_git_ref(head_ref):
         return "", {}
     try:
-        head_res = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", f"{head_ref}^{{commit}}"],
-            cwd=git_root,
-            capture_output=True,
-            text=True,
-            check=False,
+        head_res = _run_git_text(
+            git_root, ["git", "rev-parse", "--verify", "--end-of-options", f"{head_ref}^{{commit}}"]
         )
         head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
         if not head_sha:
             return "", {}
-        rev_res = subprocess.run(
-            ["git", "rev-list", "--topo-order", "--reverse", "--end-of-options", f"{base_ref}..{head_sha}"],
-            cwd=git_root,
-            capture_output=True,
-            text=True,
-            check=False,
+        rev_res = _run_git_text(
+            git_root, ["git", "rev-list", "--topo-order", "--reverse", "--end-of-options", f"{base_ref}..{head_sha}"]
         )
         if rev_res.returncode != 0:
             return head_sha, {}
@@ -599,12 +611,7 @@ def _is_git_ancestor(
     if key in cache:
         return cache[key]
     try:
-        res = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", "--end-of-options", older_sha, newer_sha],
-            cwd=git_root,
-            capture_output=True,
-            check=False,
-        )
+        res = _run_git_bytes(git_root, ["git", "merge-base", "--is-ancestor", "--end-of-options", older_sha, newer_sha])
         ans = res.returncode == 0
     except OSError:
         ans = False
@@ -630,12 +637,7 @@ def _find_delta_apply_commit(
     )
     if not expected_id:
         with contextlib.suppress(OSError):
-            head_blob = subprocess.run(
-                ["git", "show", "--end-of-options", f"{head_sha}:{git_rel_path}"],
-                cwd=git_root,
-                capture_output=True,
-                check=False,
-            )
+            head_blob = _run_git_bytes(git_root, ["git", "show", "--end-of-options", f"{head_sha}:{git_rel_path}"])
             if head_blob.returncode == 0 and head_blob.stdout:
                 h_fm, _, _ = extract_frontmatter(head_blob.stdout.decode("utf-8", errors="replace"))
                 if isinstance(h_fm, dict) and h_fm.get("id"):
@@ -672,15 +674,7 @@ def _find_delta_apply_commit(
         (["--full-history", "-m", "--name-status"], candidate_paths),
     ):
         with contextlib.suppress(OSError, UnicodeError):
-            res = subprocess.run(
-                [*log_base, *extra_flags, *log_tail, *paths],
-                cwd=git_root,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
+            res = _run_git_text(git_root, [*log_base, *extra_flags, *log_tail, *paths])
             if res.returncode == 0:
                 parsed_rows, discovered = _parse_log_entries(res.stdout)
                 for sha, path_at_sha in parsed_rows:

@@ -16,6 +16,8 @@ from eidos.core.workspace.project_paths import (
     STANDARD_EXCLUDED_DIRS,
     _has_excluded_dir_part,
     _is_dir_excluded_by_patterns,
+    _is_symlink_or_junction,
+    _is_symlink_or_junction_entry,
     _safe_is_file,
     _safe_resolve_or_none,
     discover_container_package_paths,
@@ -287,7 +289,7 @@ def _subproject_cache_signature(root: Path, skip_dirs: set[str]) -> tuple[tuple[
                     sig.append((key, entry.stat(follow_symlinks=False).st_mtime_ns))
                 continue
             try:
-                is_dir = entry.is_dir(follow_symlinks=False)
+                is_dir = not _is_symlink_or_junction_entry(entry) and entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue
             if not is_dir:
@@ -381,7 +383,7 @@ def discover_nested_subproject_roots(
             else:
                 eidos_cand = cur / "eidos"
                 cur_res = _safe_resolve_or_none(cur)
-                eidos_res = _safe_resolve_or_none(eidos_cand) if not eidos_cand.is_symlink() else None
+                eidos_res = _safe_resolve_or_none(eidos_cand) if not _is_symlink_or_junction(eidos_cand) else None
                 if (
                     cur_res is not None
                     and eidos_res is not None
@@ -397,11 +399,14 @@ def discover_nested_subproject_roots(
         for d in dirnames:
             if d in skip_dirs or d.startswith("."):
                 continue
-            resolved_d = _safe_resolve_or_none(cur / d)
+            child_d = cur / d
+            if _is_symlink_or_junction(child_d):
+                continue
+            resolved_d = _safe_resolve_or_none(child_d)
             if resolved_d is None or resolved_d in ignored_dirs:
                 continue
             if sub_excl:
-                rel_child = (cur / d).relative_to(root).as_posix()
+                rel_child = child_d.relative_to(root).as_posix()
                 if _is_dir_excluded_by_patterns(rel_child, sub_excl):
                     continue
             next_dirs.append(d)
@@ -647,6 +652,7 @@ def get_tracked_files(
             if (
                 d in STANDARD_EXCLUDED_DIRS
                 or d.startswith(".")
+                or _is_symlink_or_junction(child)
                 or child.resolve() in nested_set
                 or is_dotnet_bin_dir(child)
             ):
@@ -750,6 +756,8 @@ def discover_polyglot_test_files(
             if d in STANDARD_EXCLUDED_DIRS or d.startswith("."):
                 continue
             child = cur / d
+            if _is_symlink_or_junction(child):
+                continue
             resolved_child = _safe_resolve_or_none(child)
             if resolved_child is None or resolved_child in nested_roots or is_dotnet_bin_dir(child):
                 continue

@@ -7,7 +7,9 @@ avoid importing unrelated engines (``jsonschema``, ``ast_grep_py``, ``portal``, 
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import sys
 from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 from typing import Any
@@ -291,6 +293,22 @@ def version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def _configure_windows_utf8_stdio() -> None:
+    """Reconfigure non-UTF-8 Windows stdio streams to UTF-8 with replacement to prevent cp1252 crashes."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        encoding = getattr(stream, "encoding", None)
+        if (
+            callable(reconfigure)
+            and isinstance(encoding, str)
+            and encoding.lower().replace("_", "-") not in {"utf-8", "utf8"}
+        ):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -310,6 +328,7 @@ def main(
     ),
 ) -> None:
     """Eidos: Git-Native, Agent-Agnostic Development AI Ecosystem & Lifecycle Orchestrator."""
+    _configure_windows_utf8_stdio()
     if not isinstance(ctx.obj, dict):
         ctx.obj = {}
     ctx.obj["global_path"] = path
@@ -353,4 +372,5 @@ app.command(rich_help_panel=_PANEL_SETUP)(info)
 
 
 if __name__ == "__main__":
+    _configure_windows_utf8_stdio()
     app()

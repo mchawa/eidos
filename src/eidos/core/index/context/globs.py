@@ -252,15 +252,20 @@ def _expand_single_context_file_pattern(
             else _concretize_glob_segment(segs[-1])
         )
 
+        def _dir_visit_key(resolved_dir: Path, st: os.stat_result) -> tuple[int, int] | str:
+            if st.st_ino != 0:
+                return (st.st_dev, st.st_ino)
+            return os.path.normcase(str(resolved_dir))
+
         try:
             root_st = resolved_root.stat()
-            root_visited: frozenset[tuple[int, int]] = frozenset({(root_st.st_dev, root_st.st_ino)})
+            root_visited: frozenset[tuple[int, int] | str] = frozenset({_dir_visit_key(resolved_root, root_st)})
         except OSError:
             root_visited = frozenset()
 
         def _can_descend_dir(
-            child: Path, visited_dirs: frozenset[tuple[int, int]]
-        ) -> tuple[bool, frozenset[tuple[int, int]]]:
+            child: Path, visited_dirs: frozenset[tuple[int, int] | str]
+        ) -> tuple[bool, frozenset[tuple[int, int] | str]]:
             if child.name in _GLOB_EXCLUDED_DIRS:
                 return False, visited_dirs
             try:
@@ -272,17 +277,17 @@ def _expand_single_context_file_pattern(
                 st = resolved_child.stat()
             except OSError:
                 return False, visited_dirs
-            inode_key = (st.st_dev, st.st_ino)
-            if inode_key in visited_dirs:
+            visit_key = _dir_visit_key(resolved_child, st)
+            if visit_key in visited_dirs:
                 return False, visited_dirs
-            return True, visited_dirs | {inode_key}
+            return True, visited_dirs | {visit_key}
 
         def _walk_dirs(
             cur_dir: Path,
             idx: int,
             matched_depth: int,
             rel_prefix: tuple[str, ...],
-            visited_dirs: frozenset[tuple[int, int]],
+            visited_dirs: frozenset[tuple[int, int] | str],
         ) -> None:
             if idx >= len(dir_segs):
                 if matched_depth > 0:
@@ -305,7 +310,7 @@ def _expand_single_context_file_pattern(
                 children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
             except OSError:
                 children = []
-            matched_dirs: list[tuple[Path, frozenset[tuple[int, int]]]] = []
+            matched_dirs: list[tuple[Path, frozenset[tuple[int, int] | str]]] = []
             for c in children:
                 if _segment_matches(c.name, seg):
                     ok_dir, next_visited = _can_descend_dir(c, visited_dirs)

@@ -29,7 +29,7 @@ from eidos.core.index.graph.storage import (
     upsert_edge,
 )
 from eidos.core.index.http.linker import _derive_http_request_edges
-from eidos.core.workspace.config import load_repo_config_with_errors
+from eidos.core.workspace.config import _is_symlink_or_junction, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
     _is_test_dir_segment,
@@ -1657,19 +1657,20 @@ def _derive_ast_import_edges(
                 for pkg_dir in pkg_dirs
                 if (cand_dir := (eff_root / pkg_dir).resolve()).is_dir() and cand_dir not in nested_roots
             },
-            key=lambda p: str(p),
+            key=lambda p: os.path.normcase(str(p)),
         )
         top_pkg_dirs: list[Path] = []
         for cand_dir in resolved_pkg_dirs:
-            cand_s = str(cand_dir)
+            cand_s = os.path.normcase(str(cand_dir))
             covered_by_parent = False
             for parent in top_pkg_dirs:
-                parent_s = str(parent)
+                parent_s = os.path.normcase(str(parent))
                 if cand_s == parent_s:
                     covered_by_parent = True
                     break
-                if cand_s.startswith(parent_s + os.sep):
-                    rel_parts = cand_s[len(parent_s) + 1 :].split(os.sep)
+                parent_prefix = parent_s if parent_s.endswith(("/", "\\")) else parent_s + os.sep
+                if cand_s.startswith(parent_prefix):
+                    rel_parts = cand_s[len(parent_prefix) :].split(os.sep)
                     if not any(seg.startswith(".") or seg in STANDARD_EXCLUDED_DIRS for seg in rel_parts):
                         covered_by_parent = True
                         break
@@ -1682,6 +1683,7 @@ def _derive_ast_import_edges(
                     for d in dirnames
                     if d not in STANDARD_EXCLUDED_DIRS
                     and not d.startswith(".")
+                    and not _is_symlink_or_junction(Path(dirpath) / d)
                     and (Path(dirpath) / d).resolve() not in nested_roots
                     and not is_dotnet_bin_dir(Path(dirpath) / d)
                 ]
@@ -2084,10 +2086,12 @@ def _compute_php_composer_manifests_sha256(
     if not php_paths:
         return ""
     root_res = repo_root.resolve()
+    root_str = str(root_res)
+    root_prefix_cmp = os.path.normcase(root_str if root_str.endswith(("/", "\\")) else root_str + os.sep)
     nested_prefixes = tuple(
-        os.path.relpath(nd, str(root_res)).replace("\\", "/").rstrip("/") + "/"
+        os.path.relpath(nd, root_str).replace("\\", "/").rstrip("/") + "/"
         for nd in nested_dir_strs
-        if os.path.normpath(nd).startswith(str(root_res) + os.sep)
+        if os.path.normcase(os.path.normpath(nd)).startswith(root_prefix_cmp)
     )
     candidate_dirs: set[Path] = set()
     if (root_res / "composer.json").is_file():

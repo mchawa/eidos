@@ -18,6 +18,7 @@ import math
 import os
 import secrets
 import struct
+import sys
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Generator, Sequence
@@ -739,8 +740,12 @@ def setup_semantic_model(
         sidecar_dirty = False
 
         if force:
+            evicted = _evict_model_session_cache(model_dir)
+            if evicted and sys.platform == "win32":
+                import gc
+
+                gc.collect()
             _unlink_pruned_onnx_graphs(model_dir)
-            _evict_model_session_cache(model_dir)
 
         try:
             for idx, rel_path in enumerate(rel_files, start=1):
@@ -821,6 +826,11 @@ def setup_semantic_model(
                         raise ValueError(
                             f"SHA-256 verification failed for '{rel_path}': expected {exp_sha}, got {actual_sha}."
                         )
+                    evicted_pre = _evict_model_session_cache(model_dir)
+                    if evicted_pre and sys.platform == "win32":
+                        import gc
+
+                        gc.collect()
                     tmp_dest.replace(dest)
                     if rel_path.endswith(".onnx"):
                         pruned_sibling = dest.with_name(f"{dest.stem}.pruned.onnx")

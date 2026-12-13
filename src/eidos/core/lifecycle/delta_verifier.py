@@ -201,6 +201,8 @@ def _inspect_delta_git_creation(
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -212,6 +214,8 @@ def _inspect_delta_git_creation(
                 ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{probe_commit}~1"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
                 check=False,
             )
@@ -319,6 +323,8 @@ def _resolve_git_baseline_sha(
                             ["git", "-C", str(repo_root), "merge-base", "--end-of-options", safe_head, base_branch],
                             capture_output=True,
                             text=True,
+                            encoding="utf-8",
+                            errors="replace",
                             timeout=5,
                             check=False,
                         )
@@ -332,6 +338,8 @@ def _resolve_git_baseline_sha(
                             ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{safe_head}~1"],
                             capture_output=True,
                             text=True,
+                            encoding="utf-8",
+                            errors="replace",
                             timeout=5,
                             check=False,
                         )

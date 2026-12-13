@@ -7,30 +7,35 @@ import errno
 import os
 import secrets
 import stat
+import sys
 from pathlib import Path
 
-from eidos.core.workspace.project_paths import _has_symlink_loop, _safe_resolve_or_none
+from eidos.core.workspace.project_paths import (
+    _has_symlink_loop,
+    _is_symlink_or_junction,
+    _safe_resolve_or_none,
+)
+from eidos.core.workspace.project_paths import (
+    _is_junction_entry as _is_junction_entry,
+)
+from eidos.core.workspace.project_paths import (
+    _is_junction_path as _is_junction_path,
+)
 from eidos.core.workspace.workspace_context import validate_contained_path
 
 _CHMOD_SUPPORTS_DIR_FD = os.chmod in os.supports_dir_fd
 
 
 def _ensure_single_dir_step(cur: Path, *, error_cls: type[Exception]) -> None:
-    """Create ``cur`` if absent, failing closed when ``cur`` is a symlink, symlink loop, or non-directory."""
-    is_sym = False
-    with contextlib.suppress(OSError):
-        is_sym = cur.is_symlink()
-    if is_sym or _has_symlink_loop(cur):
+    """Create ``cur`` if absent, failing closed when ``cur`` is a symlink, junction, loop, or non-directory."""
+    if _is_symlink_or_junction(cur) or _has_symlink_loop(cur):
         raise error_cls(f"Directory path '{cur}' traverses a symbolic link (symlink); refusing to create directory.")
     if cur.exists():
         if not cur.is_dir():
             raise error_cls(f"Directory path '{cur}' exists and is not a directory.")
         return
     cur.mkdir(exist_ok=True)
-    recheck_sym = False
-    with contextlib.suppress(OSError):
-        recheck_sym = cur.is_symlink()
-    if recheck_sym or not cur.is_dir():
+    if _is_symlink_or_junction(cur) or not cur.is_dir():
         raise error_cls(f"Directory path '{cur}' is not a regular directory after creation.")
 
 
@@ -47,17 +52,14 @@ def _create_missing_chain(target: Path, *, error_cls: type[Exception]) -> None:
             raise error_cls(
                 f"Directory path '{cur}' traverses a symbolic link (symlink); refusing to create directory."
             )
+        if _is_symlink_or_junction(cur):
+            raise error_cls(
+                f"Directory path '{cur}' traverses a symbolic link (symlink); refusing to create directory."
+            )
         if cur.exists():
             if not cur.is_dir():
                 raise error_cls(f"Parent path '{cur}' exists and is not a directory.")
             break
-        is_sym = False
-        with contextlib.suppress(OSError):
-            is_sym = cur.is_symlink()
-        if is_sym:
-            raise error_cls(
-                f"Directory path '{cur}' traverses a symbolic link (symlink); refusing to create directory."
-            )
         missing.append(cur)
         if cur.parent == cur:
             break
@@ -117,6 +119,37 @@ def safe_mkdir(
     )
 
 
+def _replace_with_nt_readonly_retry(tmp_path: Path, target: Path, *, existing_mode: int | None) -> None:
+    """Atomically replace ``target`` with ``tmp_path``, clearing Windows read-only attributes when needed."""
+    if sys.platform != "win32":
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, target)
+        return
+    try:
+        os.replace(tmp_path, target)
+    except PermissionError:
+        if _is_symlink_or_junction(target):
+            raise
+        _make_writable_contained(target)
+        os.replace(tmp_path, target)
+    if existing_mode is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(target, existing_mode)
+
+
+def _unlink_with_nt_readonly_retry(path: Path, *, is_symlink: bool = False) -> None:
+    """Unlink ``path``, clearing Windows read-only attributes on real files before retrying on PermissionError."""
+    try:
+        path.unlink()
+    except PermissionError:
+        if sys.platform == "win32" and not is_symlink and not _is_symlink_or_junction(path):
+            _make_writable_contained(path)
+            path.unlink()
+        else:
+            raise
+
+
 def safe_write_bytes(
     path: Path,
     data: bytes,
@@ -172,12 +205,12 @@ def safe_write_bytes(
             raise RuntimeError(f"Could not allocate temporary file in '{target.parent}'.")
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        if existing_mode is not None:
-            os.chmod(tmp_path, existing_mode)
-        os.replace(tmp_path, target)
+        _replace_with_nt_readonly_retry(tmp_path, target, existing_mode=existing_mode)
         tmp_path = None
     finally:
         if tmp_path is not None:
+            if sys.platform == "win32":
+                _make_writable_contained(tmp_path)
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
     return target
@@ -243,7 +276,7 @@ def safe_unlink(
             raise FileNotFoundError(f"File '{path}' not found.")
         if not is_sym and raw_p.is_dir():
             raise error_cls(f"Path '{path}' is a directory; refusing to unlink.")
-        raw_p.unlink()
+        _unlink_with_nt_readonly_retry(raw_p, is_symlink=is_sym)
         return True
 
     if raw_p.name in ("", ".", ".."):
@@ -260,7 +293,7 @@ def safe_unlink(
         raise FileNotFoundError(f"File '{path}' not found.")
     if validated.is_dir():
         raise error_cls(f"Path '{path}' is a directory; refusing to unlink.")
-    validated.unlink()
+    _unlink_with_nt_readonly_retry(validated)
     return True
 
 
@@ -273,38 +306,6 @@ _SUPPORTS_SAFE_FD: bool = (
     and os.scandir in os.supports_fd
     and hasattr(os, "O_NOFOLLOW")
 )
-
-
-def _is_junction_path(p: Path) -> bool:
-    """Return True if ``p`` is a Windows NTFS directory junction / mount point reparse point."""
-    is_junc_fn = getattr(os.path, "isjunction", None)
-    if is_junc_fn is not None:
-        with contextlib.suppress(OSError):
-            if is_junc_fn(p):
-                return True
-    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-    if mount_tag is not None:
-        with contextlib.suppress(OSError):
-            st = os.lstat(p)
-            if getattr(st, "st_reparse_tag", 0) == mount_tag:
-                return True
-    return False
-
-
-def _is_junction_entry(entry: os.DirEntry[str]) -> bool:
-    """Return True if ``entry`` is a Windows NTFS directory junction without following reparse targets."""
-    is_junc_fn = getattr(entry, "is_junction", None)
-    if is_junc_fn is not None:
-        with contextlib.suppress(OSError):
-            if is_junc_fn():
-                return True
-    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-    if mount_tag is not None:
-        with contextlib.suppress(OSError):
-            st = entry.stat(follow_symlinks=False)
-            if getattr(st, "st_reparse_tag", 0) == mount_tag:
-                return True
-    return False
 
 
 def _make_writable_contained(p: Path) -> None:
