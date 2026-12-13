@@ -20,8 +20,8 @@ targets:
     - src/eidos/cli/_shared.py
     - src/eidos/core/index/sync/__init__.py
     - src/eidos/portal/server.py
-verified_at: "2026-12-06"
-verified_commit: e03aad02265a38c121cd4443e35c01fdd239bcf6
+verified_at: "2026-12-13"
+verified_commit: 910e323a28bb1633e49de3175f3ff28bdc9640ca
 ---
 = Memory: Use project.py symlink-loop and trailing-/** glob helpers across Python 3.11-3.15
 :toc: left
