@@ -13,6 +13,7 @@ from rich.table import Table
 
 from eidos.cli._shared import (
     _looks_like_path_hint,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
@@ -166,7 +167,7 @@ def memory_add_cmd(
     else:
         eff_expires = None
 
-    eff_paths = normalize_cli_repo_paths(list(file), repo_root)
+    eff_paths = normalize_cli_repo_paths(list(file), repo_root, allow_cwd_glob_fallback=True)
     if from_diff:
         from eidos.vcs.diff import GitResolutionError, classify_changed_files, get_git_diff_files
 
@@ -211,7 +212,7 @@ def memory_add_cmd(
             if (repo_root / norm_rel).exists() and norm_rel not in eff_paths:
                 eff_paths.append(norm_rel)
 
-    try:
+    with cli_error_boundary(json_output=json_output):
         res = add_memory(
             eidos_dir,
             title=title,
@@ -226,8 +227,6 @@ def memory_add_cmd(
             status=status,
             use_semantic=eff_semantic,
         )
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(res)
@@ -299,6 +298,7 @@ def memory_update_cmd(
         hint_files=path_hints or None,
         spec_target=id_or_path,
         strict_config=True,
+        require_exists=True,
         json_output=json_output,
     )
     eidos_dir = ws.eidos_dir
@@ -307,8 +307,10 @@ def memory_update_cmd(
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
 
-    eff_update_paths = normalize_cli_repo_paths(list(file), repo_root) if file is not None else None
-    try:
+    eff_update_paths = (
+        normalize_cli_repo_paths(list(file), repo_root, allow_cwd_glob_fallback=True) if file is not None else None
+    )
+    with cli_error_boundary(json_output=json_output):
         res = update_memory(
             eidos_dir,
             id_or_path,
@@ -326,8 +328,6 @@ def memory_update_cmd(
             status=status,
             use_semantic=eff_semantic,
         )
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(res)
@@ -354,9 +354,9 @@ def memory_list_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output memories as JSON."),
 ) -> None:
     """List team operational memories with computed freshness status."""
-    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
-    try:
+    with cli_error_boundary(json_output=json_output):
         items = list_memories(
             eidos_dir,
             category=category,
@@ -364,8 +364,6 @@ def memory_list_cmd(
             entity=entity,
             include_archived=include_archived,
         )
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json({"count": len(items), "memories": items})
@@ -407,14 +405,12 @@ def memory_search_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output search results as JSON."),
 ) -> None:
     """Search active team memories via BM25 and optional Harrier Hybrid RRF."""
-    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
-    try:
+    with cli_error_boundary(json_output=json_output):
         results = search_memories(eidos_dir, query, limit=limit, use_semantic=eff_semantic)
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
     if json_output:
         echo_json({"query": query, "count": len(results), "results": results})
         return
@@ -447,13 +443,13 @@ def memory_show_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output full memory details as JSON."),
 ) -> None:
     """Display frontmatter metadata, freshness diagnostics, and body of a team memory."""
-    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(
+        path, spec_target=id_or_path, strict_config=True, require_exists=True, json_output=json_output
+    )
     eidos_dir = ws.eidos_dir
     id_or_path = ws.normalized_target or id_or_path
-    try:
+    with cli_error_boundary(json_output=json_output):
         detail = show_memory(eidos_dir, id_or_path)
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(detail)
@@ -486,13 +482,13 @@ def memory_verify_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output updated verification result as JSON."),
 ) -> None:
     """Re-stamp verified_at and verified_commit on a memory after checking live code."""
-    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(
+        path, spec_target=id_or_path, strict_config=True, require_exists=True, json_output=json_output
+    )
     eidos_dir = ws.eidos_dir
     id_or_path = ws.normalized_target or id_or_path
-    try:
+    with cli_error_boundary(json_output=json_output):
         res = verify_memory(eidos_dir, id_or_path, expires_at=expires, clear_expires=clear_expires)
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(res)
@@ -512,13 +508,13 @@ def memory_archive_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output archive result as JSON."),
 ) -> None:
     """Retire a team memory (status: archived) and move it under eidos/memory/archive/."""
-    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(
+        path, spec_target=id_or_path, strict_config=True, require_exists=True, json_output=json_output
+    )
     eidos_dir = ws.eidos_dir
     id_or_path = ws.normalized_target or id_or_path
-    try:
+    with cli_error_boundary(json_output=json_output):
         res = archive_memory(eidos_dir, id_or_path, reason=reason)
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(res)
@@ -545,14 +541,12 @@ def memory_audit_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output non-blocking memory audit report as JSON."),
 ) -> None:
     """Audit team memories for staleness, expiry, duplicates, and spec overlap (strictly non-blocking, exit 0)."""
-    ws = resolve_cli_workspace(path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=True, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, semantic and repo_cfg.context.semantic.enabled))
-    try:
+    with cli_error_boundary(json_output=json_output):
         report = audit_memories(eidos_dir, check_overlaps=check_overlaps, use_semantic=eff_semantic)
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(report)
@@ -614,13 +608,13 @@ def memory_promote_cmd(
     json_output: bool = typer.Option(False, "--json", help="Output promotion result as JSON."),
 ) -> None:
     """Graduate a team memory into a verified formal DEC-*, INV-*, or POL-* specification."""
-    ws = resolve_cli_workspace(path, spec_target=id_or_path, strict_config=True, json_output=json_output)
+    ws = resolve_cli_workspace(
+        path, spec_target=id_or_path, strict_config=True, require_exists=True, json_output=json_output
+    )
     eidos_dir = ws.eidos_dir
     id_or_path = ws.normalized_target or id_or_path
-    try:
+    with cli_error_boundary(json_output=json_output):
         res = promote_memory(eidos_dir, id_or_path, to_kind=to, spec_id=spec_id, archive=archive)
-    except (ValueError, OSError) as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(res)

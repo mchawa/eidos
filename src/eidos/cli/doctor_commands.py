@@ -16,6 +16,7 @@ from eidos.cli._shared import (
     PANEL_SETUP,
     console,
     echo_json,
+    fail_cli,
     get_global_cli_path,
 )
 from eidos.cli._workspace import has_eidos_markers, resolve_cli_workspace
@@ -300,6 +301,12 @@ def doctor_cmd(
         reject_symlinks=False,
         fallback_start=path or get_global_cli_path() or Path.cwd(),
     )
+    explicit_raw = path if path is not None else get_global_cli_path()
+    if ws.symlink_error is None and explicit_raw is not None:
+        if not explicit_raw.exists():
+            fail_cli(f"Directory '{explicit_raw}' not found.", json_output=json_output)
+        if not explicit_raw.is_dir():
+            fail_cli(f"Path '{explicit_raw}' is not a directory.", json_output=json_output)
     raw_eidos = ws.raw_eidos_dir
     config_repo_root = ws.config_repo_root
     eidos_dir = ws.eidos_dir

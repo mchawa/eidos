@@ -52,7 +52,12 @@ def serve_cmd(
     eff_port = int(resolve_param_from_config("port", port, ws.config.portal.serve.port))
     eff_open = bool(resolve_param_from_config("open_browser", open_browser, ws.config.portal.serve.open_browser))
 
-    run_portal_server(eidos_dir=ws.eidos_dir, host=eff_host, port=eff_port, open_browser=eff_open)
+    if not (0 <= eff_port <= 65535):
+        fail_cli(f"Invalid --port '{eff_port}'. Expected an integer between 0 and 65535.")
+    try:
+        run_portal_server(eidos_dir=ws.eidos_dir, host=eff_host, port=eff_port, open_browser=eff_open)
+    except (ValueError, OverflowError, OSError) as exc:
+        fail_cli(str(exc))
 
 
 @portal_app.command("build")

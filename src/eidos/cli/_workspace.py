@@ -85,7 +85,7 @@ def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -
             return find_repo_root(parent_above)
         if fallback_start is not None:
             fb_res = _safe_resolve_or_none(fallback_start)
-            if fb_res is not None:
+            if fb_res is not None and fb_res.exists():
                 return find_repo_root(fb_res)
         return _safe_resolve_or_none(parent_above) or Path(os.path.normpath(str(parent_above)))
 
@@ -99,9 +99,11 @@ def resolve_cli_repo_root(eidos_dir: Path, fallback_start: Path | None = None) -
         return repo_root
     if fallback_start is not None:
         fb_res = _safe_resolve_or_none(fallback_start)
-        if fb_res is not None:
+        if fb_res is not None and fb_res.exists():
             return find_repo_root(fb_res)
-    return find_repo_root(resolved_eidos.parent if resolved_eidos.parent.exists() else None)
+    if resolved_eidos.parent.exists():
+        return find_repo_root(resolved_eidos.parent)
+    return resolved_eidos.parent
 
 
 def _resolve_cli_config_roots(
@@ -786,6 +788,29 @@ def _resolve_portal_safe_roots(
     return raw_spec, spec_root, repo_root, config_repo_root
 
 
+def detect_non_spec_sibling_dir_error(candidate: Path, raw_eidos: Path) -> str | None:
+    """Return an error message when ``raw_eidos`` is a non-spec sibling directory inside a governed repository."""
+    from eidos.core.workspace.config import CONFIG_FILENAME
+    from eidos.core.workspace.project import _safe_is_file, _safe_resolve_or_none, resolve_spec_and_repo_roots
+
+    raw_res = _safe_resolve_or_none(raw_eidos)
+    if raw_res is None or not raw_res.is_dir():
+        return None
+    if has_eidos_markers(raw_eidos) or _safe_is_file(raw_eidos / CONFIG_FILENAME):
+        return None
+    spec_root, _ = resolve_spec_and_repo_roots(raw_eidos)
+    if (
+        spec_root != raw_res
+        and not raw_res.is_relative_to(spec_root)
+        and (has_eidos_markers(spec_root) or _safe_is_file(spec_root / CONFIG_FILENAME))
+    ):
+        return (
+            f"Directory '{candidate}' is not an Eidos specifications directory "
+            f"(governing specs are at '{spec_root}'). Pass '--path {spec_root}' instead."
+        )
+    return None
+
+
 def resolve_cli_workspace(
     target_path: Path | None = None,
     *,
@@ -857,6 +882,13 @@ def resolve_cli_workspace(
                 label=error_label,
                 extra_json=extra_error_json,
             )
+        if reject_symlinks and candidate.exists() and not candidate.is_dir():
+            fail_cli(
+                f"Path '{candidate}' is not a directory.",
+                json_output=json_output,
+                label=error_label,
+                extra_json=extra_error_json,
+            )
         if require_exists:
             if not candidate.exists():
                 fail_cli(
@@ -873,6 +905,7 @@ def resolve_cli_workspace(
                     extra_json=extra_error_json,
                 )
 
+    is_explicit = explicit_target or is_explicit_cli_path(target_path, param_name=param_name)
     config_eidos = raw_eidos
     config_root = config_repo_root
     resolved_target_dir = display_eidos
@@ -880,37 +913,38 @@ def resolve_cli_workspace(
     if not allow_portal_ascent and symlink_error is None and _safe_exists(raw_eidos):
         from eidos.core.workspace.project import _safe_resolve_or_none, resolve_spec_and_repo_roots
 
-        spec_root, resolved_repo = resolve_spec_and_repo_roots(raw_eidos)
+        spec_root, _resolved_repo = resolve_spec_and_repo_roots(raw_eidos)
         raw_res = _safe_resolve_or_none(raw_eidos)
         if raw_res is not None and spec_root != raw_res:
-            cand_raw_spec: Path | None = None
-            for anc in raw_eidos.parents:
-                if _safe_resolve_or_none(anc) == spec_root:
-                    cand_raw_spec = anc
-                    break
-            if cand_raw_spec is None:
-                for base_dir in dict.fromkeys((raw_eidos, resolved_repo)):
-                    for child_name in ("eidos", ".spec", "specs"):
-                        child = base_dir / child_name
-                        if _safe_resolve_or_none(child) == spec_root:
-                            cand_raw_spec = child
-                            break
-                    if cand_raw_spec is not None:
+            if raw_res.is_relative_to(spec_root):
+                cand_raw_spec: Path | None = None
+                for anc in raw_eidos.parents:
+                    if _safe_resolve_or_none(anc) == spec_root:
+                        cand_raw_spec = anc
                         break
-            config_eidos = cand_raw_spec or spec_root
-            sub_sym_err = _detect_cli_eidos_symlink_error(config_eidos, config_eidos, config_repo_root)
-            if sub_sym_err is not None:
-                symlink_error = sub_sym_err
-                if reject_symlinks:
+                config_eidos = cand_raw_spec or spec_root
+                sub_sym_err = _detect_cli_eidos_symlink_error(config_eidos, config_eidos, config_repo_root)
+                if sub_sym_err is not None:
+                    symlink_error = sub_sym_err
+                    if reject_symlinks:
+                        fail_cli(
+                            symlink_error,
+                            json_output=json_output,
+                            label=error_label,
+                            extra_json=extra_error_json,
+                        )
+                    _, config_root, _, _ = _resolve_cli_config_roots(config_eidos, fallback_start=fallback_start)
+                else:
+                    resolved_spec_root = spec_root
+            elif reject_symlinks and is_explicit and (require_eidos or strict_config):
+                non_spec_err = detect_non_spec_sibling_dir_error(candidate, raw_eidos)
+                if non_spec_err is not None:
                     fail_cli(
-                        symlink_error,
+                        non_spec_err,
                         json_output=json_output,
                         label=error_label,
                         extra_json=extra_error_json,
                     )
-                _, config_root, _, _ = _resolve_cli_config_roots(config_eidos, fallback_start=fallback_start)
-            elif raw_res.is_relative_to(spec_root):
-                resolved_spec_root = spec_root
 
     if strict_config:
         cfg, cfg_path, cfg_sources = load_cli_repo_config_with_sources(
