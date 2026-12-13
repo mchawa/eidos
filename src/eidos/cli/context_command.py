@@ -6,10 +6,12 @@ import typer
 
 from eidos.cli._shared import (
     PANEL_KNOWLEDGE,
+    cli_error_boundary,
     fail_cli,
     is_explicit_cli_path,
     normalize_cli_repo_paths,
     resolve_param_from_config,
+    validate_git_diff_flags,
 )
 from eidos.cli._workspace import (
     ensure_single_subproject_hints,
@@ -116,6 +118,13 @@ def context_cmd(
     ),
 ):
     """Extract a compact architectural subgraph slice (C4 components, contracts, capabilities, invariants, policies)."""
+    validate_git_diff_flags(
+        uncommitted=uncommitted,
+        base=base,
+        head=head,
+        allow_standalone_head=False,
+        json_output=json_output,
+    )
     tier_norm = tier.strip().lower()
     if tier_norm not in _VALID_CONTEXT_TIERS:
         fail_cli(
@@ -190,15 +199,16 @@ def context_cmd(
             return
         normalized_files = combined or None
 
-    idx = get_architectural_index(repo_root=repo_root, eidos_dir=resolved_eidos)
-    slice_result = idx.get_tiered_context_slice(
-        files=normalized_files,
-        component=component,
-        task=task,
-        tier=eff_tier,
-        use_semantic=eff_semantic,
-        include_cochange=eff_cochange,
-    )
+    with cli_error_boundary(json_output=json_output):
+        idx = get_architectural_index(repo_root=repo_root, eidos_dir=resolved_eidos)
+        slice_result = idx.get_tiered_context_slice(
+            files=normalized_files,
+            component=component,
+            task=task,
+            tier=eff_tier,
+            use_semantic=eff_semantic,
+            include_cochange=eff_cochange,
+        )
 
     if json_output:
         typer.echo(slice_result.to_json())

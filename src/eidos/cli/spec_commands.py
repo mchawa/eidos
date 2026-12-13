@@ -11,6 +11,7 @@ from rich.table import Table
 from eidos.cli._shared import (
     PANEL_GOVERNANCE,
     _safe_exists,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
@@ -381,7 +382,7 @@ def spec_list_cmd(
     ),
 ):
     """List living specifications in the repository (excludes SpecDeltas; use `eidos delta list`)."""
-    ws = resolve_cli_workspace(path, strict_config=False, json_output=json_output)
+    ws = resolve_cli_workspace(path, strict_config=False, require_exists=True, json_output=json_output)
     eidos_dir = ws.eidos_dir
     try:
         specs = list_specs(
@@ -390,7 +391,7 @@ def spec_list_cmd(
             status_filter=status_filter,
             include_archived=include_archived,
         )
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         fail_cli(str(e), json_output=json_output)
 
     if json_output:
@@ -433,7 +434,7 @@ def spec_show_cmd(
     ),
 ):
     """Display frontmatter metadata and preview of a living specification document."""
-    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False)
+    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False, require_exists=True)
     eidos_dir = ws.eidos_dir
     target = ws.normalized_target or target
     target_clean = target.strip()
@@ -447,14 +448,12 @@ def spec_show_cmd(
         resolved_id = (parse_spec_file(dlt_path).doc_id if dlt_path else None) or target_clean
         _fail_is_spec_delta(resolved_id)
 
-    try:
+    with cli_error_boundary():
         file_path = find_spec_by_id_or_path(eidos_dir, target)
-    except ValueError as exc:
-        fail_cli(str(exc))
-    if not file_path:
-        fail_cli(f"Specification '{target}' not found under '{eidos_dir}'.")
+        if not file_path:
+            fail_cli(f"Specification '{target}' not found under '{eidos_dir}'.")
 
-    doc = parse_spec_file(file_path)
+        doc = parse_spec_file(file_path)
     if doc.doc_type == "delta/mutation":
         _fail_is_spec_delta(doc.doc_id or target_clean)
 
@@ -552,10 +551,11 @@ def spec_delete_cmd(
     ),
 ):
     """Safely delete a living specification with reference checks."""
-    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False)
+    ws = resolve_cli_workspace(path, spec_target=target, strict_config=False, require_exists=True)
     eidos_dir = ws.eidos_dir
     target = ws.normalized_target or target
-    success, msg, refs = delete_spec(eidos_dir, target, force=force)
+    with cli_error_boundary(label="✗ Deletion Failed"):
+        success, msg, refs = delete_spec(eidos_dir, target, force=force)
     if not success:
         console.print(f"[bold red]✗ Deletion Blocked:[/bold red] {escape(msg)}", soft_wrap=True)
         if refs:
@@ -740,10 +740,8 @@ def spec_discover_cmd(
     eidos_dir = (
         repo_root / "eidos" if (ws.eidos_dir == repo_root and not has_eidos_markers(ws.eidos_dir)) else ws.eidos_dir
     )
-    try:
+    with cli_error_boundary(json_output=json_output):
         blueprint = discover_repository_blueprint(repo_root=repo_root, eidos_dir=eidos_dir)
-    except FileNotFoundError as exc:
-        fail_cli(str(exc), json_output=json_output)
 
     if json_output:
         echo_json(blueprint)

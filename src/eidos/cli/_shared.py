@@ -159,6 +159,15 @@ def _get_current_cli_context() -> Any:
     return get_current_context(silent=True)
 
 
+def is_cli_param_explicit(param_name: str) -> bool:
+    """Return True when ``param_name`` was explicitly passed on the command line."""
+    ctx = _get_current_cli_context()
+    if ctx is None:
+        return False
+    source = ctx.get_parameter_source(param_name)
+    return source is not None and getattr(source, "name", None) == "COMMANDLINE"
+
+
 def resolve_param_from_config(param_name: str, cli_value: Any, config_value: Any) -> Any:
     """Return ``cli_value`` if passed explicitly on the CLI (or outside Click/Typer context), else ``config_value``."""
     ctx = _get_current_cli_context()
@@ -168,6 +177,55 @@ def resolve_param_from_config(param_name: str, cli_value: Any, config_value: Any
     if source is not None and getattr(source, "name", None) == "COMMANDLINE":
         return cli_value
     return config_value
+
+
+def validate_git_diff_flags(
+    *,
+    uncommitted: bool,
+    base: str | None,
+    head: str,
+    allow_standalone_head: bool = False,
+    json_output: bool = False,
+    extra_json: dict[str, Any] | None = None,
+) -> None:
+    """Fail closed on conflicting ``--uncommitted`` / ``--base`` / ``--head`` or standalone ``--head`` CLI flags."""
+    head_explicit = is_cli_param_explicit("head") or (head != "HEAD")
+    if uncommitted and base is not None:
+        fail_cli(
+            "Cannot combine --uncommitted with --base; pass either --uncommitted or --base <ref>.",
+            json_output=json_output,
+            extra_json=extra_json,
+        )
+    if uncommitted and head_explicit:
+        fail_cli(
+            "Cannot combine --uncommitted with --head; --head only applies to commit-range diffs.",
+            json_output=json_output,
+            extra_json=extra_json,
+        )
+    if not allow_standalone_head and head_explicit and base is None:
+        fail_cli(
+            "--head requires --base <ref> to specify a commit range.",
+            json_output=json_output,
+            extra_json=extra_json,
+        )
+
+
+@contextlib.contextmanager
+def cli_error_boundary(
+    *,
+    json_output: bool = False,
+    label: str = "Error",
+    extra_json: dict[str, Any] | None = None,
+):
+    """Convert storage, IO, and runtime failures into structured JSON or Rich CLI errors via ``fail_cli``."""
+    import sqlite3
+
+    try:
+        yield
+    except (typer.Exit, typer.Abort):
+        raise
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+        fail_cli(str(exc), json_output=json_output, label=label, extra_json=extra_json)
 
 
 def prefix_project_item(rel_prefix: str, item: Any) -> Any:

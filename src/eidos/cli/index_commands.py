@@ -16,12 +16,14 @@ from eidos.cli._shared import (
     _glob_with_py312_recursive_star,
     _has_cli_glob_magic,
     _looks_like_path_hint,
+    cli_error_boundary,
     console,
     echo_json,
     fail_cli,
     is_explicit_cli_path,
     normalize_cli_repo_paths,
     resolve_param_from_config,
+    validate_git_diff_flags,
 )
 from eidos.cli._workspace import (
     CliWorkspace,
@@ -45,6 +47,8 @@ from eidos.core.workspace.project import (
 )
 
 _T = TypeVar("_T")
+_DEFAULT_GET_ARCHITECTURAL_INDEX = get_architectural_index
+_VALID_SEMANTIC_MODELS: tuple[str, ...] = ("quantized", "fp32", "fp16")
 _PHP_FQCN_QUERY_RE = re.compile(
     r"^(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)+(?:(?:::|->)\$?[A-Za-z_][A-Za-z0-9_]*)?|"
     r"\\[A-Za-z_][A-Za-z0-9_]*(?:::|->)\$?[A-Za-z_][A-Za-z0-9_]*)$"
@@ -110,6 +114,18 @@ def _resolve_index_workspace(
         strict_config=True,
         require_exists=True,
     )
+
+
+def _open_cli_index(ws: CliWorkspace) -> Any:
+    """Open ``ArchitecturalIndex`` scoped explicitly to ``(ws.repo_root, ws.eidos_dir)``."""
+    resolved_eidos = ws.eidos_dir.resolve()
+    resolved_root = ws.repo_root.resolve()
+    if get_architectural_index is _DEFAULT_GET_ARCHITECTURAL_INDEX:
+        return get_architectural_index(repo_root=resolved_root, eidos_dir=resolved_eidos)
+    try:
+        return get_architectural_index(repo_root=resolved_root, eidos_dir=resolved_eidos)
+    except TypeError:
+        return get_architectural_index(eidos_dir=resolved_eidos)
 
 
 def _run_with_semantic_progress(
@@ -228,9 +244,9 @@ def index_status_cmd(
 ):
     """Display health, schema version, cache size, AST telemetry, and statistics of the architectural index."""
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    status = idx.get_index_status()
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        status = idx.get_index_status()
 
     if json_output:
         echo_json(status)
@@ -401,66 +417,66 @@ def index_sync_cmd(
 ):
     """Synchronize the architectural index with specifications on disk."""
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
-    idx = get_architectural_index(eidos_dir=eidos_dir)
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
 
-    def _sync_action(progress_cb: Callable[[dict[str, Any]], None] | None) -> None:
-        stats = idx.sync(force=force)
+        def _sync_action(progress_cb: Callable[[dict[str, Any]], None] | None) -> None:
+            stats = idx.sync(force=force)
 
-        if not json_output:
-            if stats.was_clean and not force:
-                console.print(
-                    f"[bold green]✓ Index is up to date.[/bold green] Verified in [dim]{stats.duration_ms:.2f}ms[/dim]."
-                )
+            if not json_output:
+                if stats.was_clean and not force:
+                    console.print(
+                        f"[bold green]✓ Index is up to date.[/bold green] Verified in [dim]{stats.duration_ms:.2f}ms[/dim]."
+                    )
+                else:
+                    mode = "Rebuilt" if force else "Synchronized"
+                    console.print(
+                        f"[bold green]✓ {mode} index in {stats.duration_ms:.2f}ms.[/bold green] "
+                        f"[dim](Indexed {stats.indexed_new} new, updated {stats.updated_modified} modified, pruned {stats.pruned_deleted} deleted)[/dim]"
+                    )
+
+            sem_payload: dict[str, object]
+            if not eff_semantic:
+                sem_payload = {"status": "skipped", "reason": "disabled_by_flag"}
             else:
-                mode = "Rebuilt" if force else "Synchronized"
-                console.print(
-                    f"[bold green]✓ {mode} index in {stats.duration_ms:.2f}ms.[/bold green] "
-                    f"[dim](Indexed {stats.indexed_new} new, updated {stats.updated_modified} modified, pruned {stats.pruned_deleted} deleted)[/dim]"
+                sem_payload = {"status": "skipped", "reason": "not_ready_or_up_to_date"}
+                try:
+                    sem_status = idx.get_semantic_status()
+                    if (
+                        sem_status.get("runtime_available")
+                        and sem_status.get("model_ready")
+                        and int(sem_status.get("stale_or_missing_embeddings") or 0) > 0
+                    ):
+                        sem_res = idx.sync_semantic(force=False, progress_cb=progress_cb)
+                        sem_payload = {"status": "synchronized", **sem_res}
+                        if not json_output:
+                            _print_semantic_sync_summary(sem_res)
+                except Exception as exc:
+                    sem_payload = {"status": "error", "error": str(exc)}
+                    if not json_output:
+                        console.print(f"[bold yellow]⚠ Semantic sync failed:[/bold yellow] {escape(str(exc))}")
+
+            if json_output:
+                sync_status = "clean" if (stats.was_clean and not force) else ("rebuilt" if force else "synchronized")
+                echo_json(
+                    {
+                        "status": sync_status,
+                        "was_clean": stats.was_clean,
+                        "forced": force,
+                        "duration_ms": round(stats.duration_ms, 2),
+                        "indexed_new": stats.indexed_new,
+                        "updated_modified": stats.updated_modified,
+                        "pruned_deleted": stats.pruned_deleted,
+                        "total_specs_scanned": stats.total_specs_scanned,
+                        "duplicate_id_collisions": list(stats.duplicate_id_collisions),
+                        "semantic_enabled": eff_semantic,
+                        "semantic": sem_payload,
+                    }
                 )
 
-        sem_payload: dict[str, object]
-        if not eff_semantic:
-            sem_payload = {"status": "skipped", "reason": "disabled_by_flag"}
-        else:
-            sem_payload = {"status": "skipped", "reason": "not_ready_or_up_to_date"}
-            try:
-                sem_status = idx.get_semantic_status()
-                if (
-                    sem_status.get("runtime_available")
-                    and sem_status.get("model_ready")
-                    and int(sem_status.get("stale_or_missing_embeddings") or 0) > 0
-                ):
-                    sem_res = idx.sync_semantic(force=False, progress_cb=progress_cb)
-                    sem_payload = {"status": "synchronized", **sem_res}
-                    if not json_output:
-                        _print_semantic_sync_summary(sem_res)
-            except Exception as exc:
-                sem_payload = {"status": "error", "error": str(exc)}
-                if not json_output:
-                    console.print(f"[bold yellow]⚠ Semantic sync failed:[/bold yellow] {escape(str(exc))}")
-
-        if json_output:
-            sync_status = "clean" if (stats.was_clean and not force) else ("rebuilt" if force else "synchronized")
-            echo_json(
-                {
-                    "status": sync_status,
-                    "was_clean": stats.was_clean,
-                    "forced": force,
-                    "duration_ms": round(stats.duration_ms, 2),
-                    "indexed_new": stats.indexed_new,
-                    "updated_modified": stats.updated_modified,
-                    "pruned_deleted": stats.pruned_deleted,
-                    "total_specs_scanned": stats.total_specs_scanned,
-                    "duplicate_id_collisions": list(stats.duplicate_id_collisions),
-                    "semantic_enabled": eff_semantic,
-                    "semantic": sem_payload,
-                }
-            )
-
-    _run_with_semantic_progress("sync", json_output=json_output, fn=_sync_action)
+        _run_with_semantic_progress("sync", json_output=json_output, fn=_sync_action)
 
 
 @index_app.command("search")
@@ -495,11 +511,11 @@ def index_search_cmd(
 ):
     """Execute BM25 ranked full-text search (FTS5) with optional Harrier Hybrid RRF across specifications, capabilities, and invariants."""
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    results = idx.query_fts(query, limit=limit, use_semantic=eff_semantic)
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        results = idx.query_fts(query, limit=limit, use_semantic=eff_semantic)
     nested_hints = _nested_subproject_hints(path)
 
     if json_output:
@@ -571,6 +587,8 @@ def index_blast_radius_cmd(
     ),
 ):
     """Display recursive CTE graph walk / blast radius for an architectural entity, symbol, or file path."""
+    if depth < 1:
+        fail_cli(f"Invalid --depth '{depth}'. Expected an integer >= 1.", json_output=json_output)
     try:
         norm_confidence = normalize_confidence_level(min_confidence)
     except ValueError as exc:
@@ -580,8 +598,6 @@ def index_blast_radius_cmd(
     is_path_target = (not is_php_fqcn) and _looks_like_path_hint(symbol_or_path)
     path_hints = [symbol_or_path] if (is_path_target and not is_explicit_cli_path(path)) else None
     ws = _resolve_index_workspace(path, hint_files=path_hints, json_output=json_output)
-    eidos_dir = ws.eidos_dir
-    idx = get_architectural_index(eidos_dir=eidos_dir)
     effective_target = symbol_or_path
     if is_path_target or is_php_fqcn:
         repo_root = ws.repo_root.resolve()
@@ -589,12 +605,14 @@ def index_blast_radius_cmd(
             norm_targets = normalize_cli_repo_paths([symbol_or_path], repo_root, allow_cwd_glob_fallback=True)
             if norm_targets:
                 effective_target = norm_targets[0]
-    resolved_ids = idx.resolve_blast_radius_targets(effective_target)
-    neighbors = (
-        idx.get_k_hop_neighborhood(effective_target, max_depth=depth, min_confidence=norm_confidence)
-        if resolved_ids
-        else []
-    )
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        resolved_ids = idx.resolve_blast_radius_targets(effective_target)
+        neighbors = (
+            idx.get_k_hop_neighborhood(effective_target, max_depth=depth, min_confidence=norm_confidence)
+            if resolved_ids
+            else []
+        )
     primary_entity_id = resolved_ids[0] if resolved_ids else symbol_or_path
 
     if json_output:
@@ -668,12 +686,16 @@ def index_repo_map_cmd(
     ),
 ):
     """Generate a token-budgeted structural repo map outline for AI coding agents."""
+    if max_tokens < 1:
+        fail_cli(f"Invalid --max-tokens '{max_tokens}'. Expected an integer >= 1.", json_output=json_output)
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
     eff_max_tokens = int(resolve_param_from_config("max_tokens", max_tokens, repo_cfg.context.repo_map_max_tokens))
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    repo_map = idx.get_repo_map(max_tokens=eff_max_tokens)
+    if eff_max_tokens < 1:
+        fail_cli(f"Invalid --max-tokens '{eff_max_tokens}'. Expected an integer >= 1.", json_output=json_output)
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        repo_map = idx.get_repo_map(max_tokens=eff_max_tokens)
     nested_hints = _nested_subproject_hints(path)
 
     if json_output:
@@ -721,9 +743,9 @@ def index_find_symbol_cmd(
 ):
     """Locate symbol matches and their associated living component specifications."""
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    matches = idx.find_symbol(query=query, limit=limit)
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        matches = idx.find_symbol(query=query, limit=limit)
     nested_hints = _nested_subproject_hints(path)
 
     if json_output:
@@ -795,9 +817,9 @@ def index_find_references_cmd(
 ):
     """Locate AST call, instantiation, and inheritance reference sites for a symbol across governed files."""
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    refs = idx.find_references(symbol=symbol, limit=limit, include_tests=include_tests)
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        refs = idx.find_references(symbol=symbol, limit=limit, include_tests=include_tests)
     nested_hints = _nested_subproject_hints(path)
 
     if json_output:
@@ -872,14 +894,26 @@ def index_semantic_cmd(
     act = (action or "status").strip().lower()
     if act not in ("status", "setup", "sync"):
         fail_cli(f"Unknown semantic action '{action}'. Expected one of: status, setup, sync.", json_output=json_output)
+    model_norm = model.strip().lower()
+    if model_norm not in _VALID_SEMANTIC_MODELS:
+        fail_cli(
+            f"Invalid --model '{model}'. Expected one of: {', '.join(_VALID_SEMANTIC_MODELS)}.",
+            json_output=json_output,
+        )
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
-    eff_model = str(resolve_param_from_config("model", model, repo_cfg.context.semantic.variant))
-    idx = get_architectural_index(eidos_dir=eidos_dir)
+    eff_model = str(resolve_param_from_config("model", model_norm, repo_cfg.context.semantic.variant)).strip().lower()
+    if eff_model not in _VALID_SEMANTIC_MODELS:
+        fail_cli(
+            f"Invalid --model '{eff_model}'. Expected one of: {', '.join(_VALID_SEMANTIC_MODELS)}.",
+            json_output=json_output,
+        )
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
 
     if act == "status":
-        status = idx.get_semantic_status()
+        with cli_error_boundary(json_output=json_output):
+            status = idx.get_semantic_status()
         if json_output:
             echo_json(status)
             return
@@ -964,9 +998,9 @@ def index_health_cmd(
 ):
     """Display an architecture governance health scorecard across source ownership, Public Surface, contracts, invariants, warnings, and ratchet debt."""
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    health = idx.get_governance_health()
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        health = idx.get_governance_health()
 
     if json_output:
         echo_json(health)
@@ -1151,18 +1185,18 @@ def index_eval_cmd(
         )
 
     ws = _resolve_index_workspace(path, json_output=json_output)
-    eidos_dir = ws.eidos_dir
     repo_cfg = ws.config
     eff_semantic = bool(resolve_param_from_config("semantic", semantic, repo_cfg.context.semantic.enabled))
-    idx = get_architectural_index(eidos_dir=eidos_dir)
-    result = idx.evaluate_retrieval(
-        window_commits=commits,
-        max_files_per_commit=max_files,
-        top_k=top_k,
-        tier=tier_norm,
-        use_semantic=eff_semantic,
-        compare_semantic=compare_semantic,
-    )
+    with cli_error_boundary(json_output=json_output):
+        idx = _open_cli_index(ws)
+        result = idx.evaluate_retrieval(
+            window_commits=commits,
+            max_files_per_commit=max_files,
+            top_k=top_k,
+            tier=tier_norm,
+            use_semantic=eff_semantic,
+            compare_semantic=compare_semantic,
+        )
 
     if json_output:
         echo_json(result)
@@ -1296,6 +1330,14 @@ def index_affected_tests_cmd(
     eff_fmt = "json" if json_output else (fmt.strip().lower() if fmt is not None else None)
     is_json_mode = eff_fmt == "json"
 
+    validate_git_diff_flags(
+        uncommitted=uncommitted,
+        base=base,
+        head=head,
+        allow_standalone_head=False,
+        json_output=is_json_mode,
+    )
+
     split_files = [part for raw_f in (files or ()) for part in split_brace_aware_csv(str(raw_f)) if part]
 
     use_uncommitted = uncommitted or (not split_files and base is None)
@@ -1361,8 +1403,9 @@ def index_affected_tests_cmd(
             ):
                 changed_files.append(norm_df)
 
-    idx = get_architectural_index(eidos_dir=resolved_eidos, repo_root=repo_root)
-    affected = idx.get_affected_tests(changed_files, include_cochange=eff_cochange)
+    with cli_error_boundary(json_output=is_json_mode):
+        idx = _open_cli_index(ws)
+        affected = idx.get_affected_tests(changed_files, include_cochange=eff_cochange)
 
     if eff_fmt is not None:
         formatted = format_affected_tests(

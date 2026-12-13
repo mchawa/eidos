@@ -15,6 +15,7 @@ from eidos.cli._shared import (
     console,
     echo_json,
     fail_cli,
+    get_global_cli_path,
 )
 from eidos.cli._workspace import resolve_cli_workspace
 from eidos.core.workspace.config import (
@@ -113,6 +114,12 @@ def config_show_cmd(
 ) -> None:
     """Display the active config file, effective resolved settings, and per-key source attribution."""
     ws = resolve_cli_workspace(path, require_eidos=False, strict_config=True, json_output=json_output)
+    explicit_raw = path if path is not None else get_global_cli_path()
+    if explicit_raw is not None:
+        if not explicit_raw.exists():
+            fail_cli(f"Directory '{explicit_raw}' not found.", json_output=json_output)
+        if not explicit_raw.is_dir():
+            fail_cli(f"Path '{explicit_raw}' is not a directory.", json_output=json_output)
     cfg, cfg_path, sources = ws.config, ws.config_path, ws.config_sources
 
     cfg_dict = cfg.to_dict()

@@ -4736,7 +4736,10 @@ def test_group_e_parser_models_project_and_spec_cli_branches(tmp_path, validator
     assert runner.invoke(app, ["spec", "list", "--path", str(g_repo / "eidos")]).exit_code == 0
     res_list_json = runner.invoke(app, ["spec", "list", "--path", str(g_repo / "eidos"), "--json"])
     assert res_list_json.exit_code == 0 and orjson.loads(res_list_json.stdout)["count"] >= 3
-    assert runner.invoke(app, ["spec", "list", "--path", str(tmp_path / "empty_specs")]).exit_code == 0
+    empty_specs = tmp_path / "empty_specs"
+    empty_specs.mkdir()
+    assert runner.invoke(app, ["spec", "list", "--path", str(empty_specs)]).exit_code == 0
+    assert runner.invoke(app, ["spec", "list", "--path", str(tmp_path / "missing_specs")]).exit_code == 1
     assert runner.invoke(app, ["spec", "list", "--type", "delta", "--path", str(g_repo / "eidos")]).exit_code == 1
     assert (
         runner.invoke(app, ["spec", "list", "--type", "delta", "--json", "--path", str(g_repo / "eidos")]).exit_code

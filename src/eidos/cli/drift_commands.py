@@ -81,8 +81,9 @@ def _validate_drift_eidos_dir(
     head: str,
     uncommitted: bool,
     json_output: bool,
+    explicit_path: bool = False,
 ) -> None:
-    """Fail closed when ``eidos_dir`` is a non-directory or missing (unless present in a non-HEAD commit tree)."""
+    """Fail closed when ``eidos_dir`` is a non-directory, non-spec sibling dir, or missing (unless in non-HEAD tree)."""
     if _has_symlink_loop(eidos_dir):
         fail_cli(
             f"Path '{eidos_dir}' traverses a symbolic link loop.",
@@ -95,6 +96,12 @@ def _validate_drift_eidos_dir(
             json_output=json_output,
             extra_json={"is_clean": False},
         )
+    if explicit_path and eidos_dir.exists() and _safe_is_dir(eidos_dir) and not eidos_dir.is_symlink():
+        from eidos.cli._workspace import detect_non_spec_sibling_dir_error
+
+        non_spec_err = detect_non_spec_sibling_dir_error(eidos_dir, eidos_dir)
+        if non_spec_err is not None:
+            fail_cli(non_spec_err, json_output=json_output, extra_json={"is_clean": False})
     if (
         detect_drift is _DEFAULT_DETECT_DRIFT
         and not eidos_dir.exists()
@@ -462,6 +469,16 @@ def drift_cmd(
     ),
 ):
     """Detect spec-to-code drift, schema validity, and invariant test coverage."""
+    from eidos.cli._shared import validate_git_diff_flags
+
+    validate_git_diff_flags(
+        uncommitted=uncommitted,
+        base=base,
+        head=head,
+        allow_standalone_head=True,
+        json_output=json_output,
+        extra_json={"is_clean": False},
+    )
     cwd_res = Path.cwd().resolve()
     explicit_path = is_explicit_cli_path(path)
     try:
@@ -642,7 +659,13 @@ def drift_cmd(
         return
 
     eidos_dir = target_eidos_dirs[0] if target_eidos_dirs else routed_workspaces[0].raw_eidos_dir
-    _validate_drift_eidos_dir(eidos_dir, head=head, uncommitted=uncommitted, json_output=json_output)
+    _validate_drift_eidos_dir(
+        eidos_dir,
+        head=head,
+        uncommitted=uncommitted,
+        json_output=json_output,
+        explicit_path=explicit_path,
+    )
     routed_subproject = bool(target_eidos_dirs and target_eidos_dirs[0] != (cwd_res / "eidos"))
     try:
         result, eff_warn_only, eff_fail_on_warnings, repo_root, resolved_eidos = _evaluate_project_drift(
