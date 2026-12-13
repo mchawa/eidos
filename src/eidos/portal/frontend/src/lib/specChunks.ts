@@ -12,9 +12,30 @@ const inflightRequests = new Map<string, Promise<LoadedSpecChunk | null>>();
 const chunkPathById = new Map<string, string>();
 const specPathById = new Map<string, string>();
 const specPathByUpperId = new Map<string, string>();
+const chunkListeners = new Set<() => void>();
+let chunkCacheVersion = 0;
+let registerGeneration = 0;
+
+function subscribeChunkCache(listener: () => void): () => void {
+  chunkListeners.add(listener);
+  return () => {
+    chunkListeners.delete(listener);
+  };
+}
+
+function getChunkCacheVersion(): number {
+  return chunkCacheVersion;
+}
+
+function notifyChunkListeners(): void {
+  chunkCacheVersion += 1;
+  chunkListeners.forEach((listener) => listener());
+}
 
 /** Register spec metadata from PortalData so views can lazily fetch ./specs/<id>.json chunks. */
 export function registerSpecChunks(specs: SpecItem[] = []): void {
+  registerGeneration += 1;
+  inflightRequests.clear();
   const seenIds = new Set<string>();
   const seenUpperIds = new Set<string>();
   specs.forEach((s) => {
@@ -29,8 +50,12 @@ export function registerSpecChunks(specs: SpecItem[] = []): void {
       specPathById.delete(s.id);
       specPathByUpperId.delete(upperId);
     }
+    const prevChunkPath = chunkPathById.get(s.id);
     if (s.body_chunk) {
       chunkPathById.set(s.id, s.body_chunk);
+      if (prevChunkPath && prevChunkPath !== s.body_chunk && !(typeof s.body === "string" && s.body.length > 0)) {
+        chunkCache.delete(s.id);
+      }
     } else {
       chunkPathById.delete(s.id);
     }
@@ -62,6 +87,7 @@ export function registerSpecChunks(specs: SpecItem[] = []): void {
       specPathByUpperId.delete(existingUpper);
     }
   }
+  notifyChunkListeners();
 }
 
 /** Return the repo-relative path for a specification ID from an optional specs list or registered portal metadata. */
@@ -99,14 +125,22 @@ export async function loadSpecChunk(
   const chunkRel = explicitChunkPath || chunkPathById.get(specId);
   if (!chunkRel) return null;
 
-  const pending = inflightRequests.get(specId);
+  const cleanRel = chunkRel.replace(/^\.?\//, "");
+  const inflightKey = `${specId}\u0000${cleanRel}`;
+  const pending = inflightRequests.get(inflightKey);
   if (pending) return pending;
 
-  const cleanRel = chunkRel.replace(/^\.?\//, "");
+  const startGen = registerGeneration;
   const request = fetch(`./${cleanRel}`)
     .then((res) => (res.ok ? res.json() : null))
     .then((payload) => {
-      inflightRequests.delete(specId);
+      if (inflightRequests.get(inflightKey) === request) {
+        inflightRequests.delete(inflightKey);
+      }
+      // Discard stale fetch completions if registerSpecChunks ran while the request was in flight.
+      if (registerGeneration !== startGen) {
+        return null;
+      }
       if (payload && typeof payload.body === "string") {
         const loaded: LoadedSpecChunk = {
           id: payload.id || specId,
@@ -117,24 +151,20 @@ export async function loadSpecChunk(
               : undefined,
         };
         chunkCache.set(specId, loaded);
+        notifyChunkListeners();
         return loaded;
       }
       return null;
     })
     .catch(() => {
-      inflightRequests.delete(specId);
+      if (inflightRequests.get(inflightKey) === request) {
+        inflightRequests.delete(inflightKey);
+      }
       return null;
     });
 
-  inflightRequests.set(specId, request);
+  inflightRequests.set(inflightKey, request);
   return request;
-}
-
-interface ResolvedSpecState {
-  specId?: string;
-  body: string;
-  frontmatter?: Record<string, any>;
-  loading: boolean;
 }
 
 /** React hook resolving inline spec prose or lazily fetching its local ./specs/<id>.json chunk. */
@@ -147,106 +177,56 @@ export function useResolvedSpecBody(
   frontmatter?: Record<string, any>;
   loading: boolean;
 } {
+  // Subscribe to module-level cache mutations so SSE live reloads (including frontmatter-only edits)
+  // immediately reflect fresh chunkCache values without split-brain React state.
+  React.useSyncExternalStore(
+    subscribeChunkCache,
+    getChunkCacheVersion,
+    getChunkCacheVersion
+  );
+
   const hasInlineBody = typeof inlineBody === "string" && inlineBody.length > 0;
   const cached = specId ? chunkCache.get(specId) : undefined;
-  const hasChunk = Boolean(specId && (explicitChunkPath || chunkPathById.has(specId)));
-
-  const computeSyncState = (): ResolvedSpecState => {
-    if (hasInlineBody) {
-      return {
-        specId,
-        body: inlineBody,
-        frontmatter: cached?.frontmatter,
-        loading: false,
-      };
-    }
-    if (!specId) {
-      return { specId: undefined, body: "", frontmatter: undefined, loading: false };
-    }
-    if (cached) {
-      return {
-        specId,
-        body: cached.body,
-        frontmatter: cached.frontmatter,
-        loading: false,
-      };
-    }
-    return {
-      specId,
-      body: "",
-      frontmatter: undefined,
-      loading: hasChunk,
-    };
-  };
-
-  const [state, setState] = React.useState<ResolvedSpecState>(computeSyncState);
+  const chunkPath = specId ? explicitChunkPath || chunkPathById.get(specId) : undefined;
+  const fetchKey =
+    !hasInlineBody && specId && !cached && chunkPath
+      ? `${registerGeneration}\u0000${specId}\u0000${chunkPath}`
+      : null;
+  const [settledFetchKey, setSettledFetchKey] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    if (!fetchKey || !specId) return;
     let cancelled = false;
-    if (hasInlineBody) {
-      setState({
-        specId,
-        body: inlineBody,
-        frontmatter: specId ? chunkCache.get(specId)?.frontmatter : undefined,
-        loading: false,
-      });
-      return;
-    }
-    if (!specId) {
-      setState({ specId: undefined, body: "", frontmatter: undefined, loading: false });
-      return;
-    }
-    const hit = chunkCache.get(specId);
-    if (hit) {
-      setState({
-        specId,
-        body: hit.body,
-        frontmatter: hit.frontmatter,
-        loading: false,
-      });
-      return;
-    }
-    if (!explicitChunkPath && !chunkPathById.has(specId)) {
-      setState({ specId, body: "", frontmatter: undefined, loading: false });
-      return;
-    }
-    setState({ specId, body: "", frontmatter: undefined, loading: true });
-    loadSpecChunk(specId, explicitChunkPath).then((loaded) => {
-      if (cancelled) return;
-      if (loaded) {
-        setState({
-          specId,
-          body: loaded.body,
-          frontmatter: loaded.frontmatter,
-          loading: false,
-        });
-      } else {
-        setState({ specId, body: "", frontmatter: undefined, loading: false });
+    loadSpecChunk(specId, explicitChunkPath).finally(() => {
+      if (!cancelled) {
+        setSettledFetchKey(fetchKey);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [specId, inlineBody, explicitChunkPath, hasInlineBody]);
+  }, [fetchKey, specId, explicitChunkPath]);
 
   if (hasInlineBody) {
     return {
       body: inlineBody,
-      frontmatter: state.specId === specId ? state.frontmatter : cached?.frontmatter,
+      frontmatter: cached?.frontmatter,
       loading: false,
     };
   }
-  if (state.specId !== specId) {
-    const sync = computeSyncState();
+  if (!specId) {
+    return { body: "", frontmatter: undefined, loading: false };
+  }
+  if (cached) {
     return {
-      body: sync.body,
-      frontmatter: sync.frontmatter,
-      loading: sync.loading,
+      body: cached.body,
+      frontmatter: cached.frontmatter,
+      loading: false,
     };
   }
   return {
-    body: state.body,
-    frontmatter: state.frontmatter,
-    loading: state.loading,
+    body: "",
+    frontmatter: undefined,
+    loading: Boolean(fetchKey && settledFetchKey !== fetchKey),
   };
 }

@@ -31,10 +31,19 @@ export function looksLikeSpecId(value: string): boolean {
   return SPEC_ID_RE.test(value);
 }
 
-/** True for `foo/bar.adoc`, `../x.adoc#frag` and the `.html` form Asciidoctor emits for `xref:x.adoc[]`. */
+/** True for `foo/bar.adoc`, `../x.adoc#frag`, `/eidos/x.adoc`, and the `.html` form Asciidoctor emits for `xref:x.adoc[]`. */
 export function isSpecDocumentPath(href: string): boolean {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("#") || href.startsWith("/")) return false;
-  const path = href.split("#")[0];
+  const normalized = href.replace(/[\u0000-\u001F]+/g, "").trim();
+  if (
+    !normalized ||
+    /^[a-z][a-z0-9+.-]*:/i.test(normalized) ||
+    normalized.startsWith("#") ||
+    normalized.startsWith("\\") ||
+    /^[\/\\]{2}/.test(normalized)
+  ) {
+    return false;
+  }
+  const path = normalized.split("#")[0];
   return /\.(adoc|html)$/i.test(path);
 }
 
@@ -172,18 +181,23 @@ export function resolveSpecTarget<T extends SpecLike>(
   rawTarget: string,
   sourcePath?: string
 ): T | undefined {
-  const target = safeDecodeURIComponent(rawTarget).trim().replace(/^#/, "").replace(/\\/g, "/");
+  const rawNormalized = safeDecodeURIComponent(rawTarget).replace(/[\u0000-\u001F]+/g, "").trim();
+  const target = rawNormalized.replace(/^#/, "").replace(/\\/g, "/");
   if (!target) return undefined;
 
   const byId = specs.find((s) => s.id === target) ?? specs.find((s) => s.id.toLowerCase() === target.toLowerCase());
   if (byId) return byId;
+
+  if (target.startsWith("//") || rawNormalized.startsWith("\\")) {
+    return undefined;
+  }
 
   const isRootedTarget = target.startsWith("/");
   const eidosIdx = isRootedTarget ? target.lastIndexOf("/eidos/") : -1;
   const normalizedDocTarget =
     eidosIdx >= 0
       ? target.slice(eidosIdx + 1)
-      : isRootedTarget && !target.startsWith("//")
+      : isRootedTarget
       ? target.replace(/^\/+/, "")
       : target;
   if (!isSpecDocumentPath(normalizedDocTarget)) return undefined;

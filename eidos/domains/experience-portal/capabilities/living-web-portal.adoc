@@ -4,7 +4,7 @@ id: CAP-LIVING-WEB-PORTAL
 title: "Interactive Living Web Portal & Visual Documentation Engine"
 domain: DOM-EXPERIENCE-PORTAL
 status: active
-version: "1.13.0"
+version: "1.14.0"
 
 business:
   personas:
@@ -111,6 +111,9 @@ technical:
     - id: INV-PORTAL-LIVE-SELECTION-AND-MERMAID-CLICK-PARITY
       rule: "CMP-PORTAL-ASSETS must centralize ID-only live entity selection via useSelectedEntity and case-insensitive findEntityById across DesignView.tsx and BusinessView.tsx (refreshing open drawers and fullscreen flow dialogs live across SSE reloads, auto-closing on entity deletion, and clearing overlays on cross-navigation within <= 5 MiB air-gapped bundle limits), while backend portal/mermaid.py _is_unsafe_mermaid_click_statement must match frontend lib/mermaid.ts parity by preserving valid click and click-* diagram nodes/edges while stripping unsafe click call and javascript:/data:/vbscript: directives."
       test_binding: "tests/test_portal_guardrails.py::test_inv_portal_live_selection_and_mermaid_click_parity"
+    - id: INV-PORTAL-SYNC-ISOLATION-AND-MERMAID-HARDENING
+      rule: "Portal chunk builders must enforce bounded-length collision-loop _spec_chunk_filename uniqueness; PortalServer must return HTTP 400 with security headers on malformed IPv6 URLs and HTTP 403 on duplicate Host headers; PortalGenerator/mermaid_sanitize.py and frontend mermaid.ts must sanitize C4 Level 1-3 node IDs via _sanitize_mermaid_node_id, strip unsafe classDiagram/sequenceDiagram link/links directives in full corpus parity, reset pipe/bracket state across ';' splits, and copy safeSource in DocumentMermaidBlock; and PortalAssets must eliminate chunkCache vs React state split-brain via useSyncExternalStore, accept single-slash rooted spec links in isSpecDocumentPath, strip reserved portal classes/data-spec-ref and enforce spec- ID isolation plus /\\ external-link hardening in asciidoc.ts, and scope SpecReader DOM lookups to stageRef."
+      test_binding: "tests/test_portal_sync_and_isolation_hardening.py::test_inv_portal_sync_isolation_and_mermaid_hardening"
 ---
 = Capability: Interactive Living Web Portal & Visual Documentation Engine
 :toc: left

@@ -71,10 +71,12 @@ export function SpecReader({
   const stageRef = React.useRef<HTMLDivElement>(null);
   const { body: resolvedBody, frontmatter: loadedFrontmatter, loading: loadingChunk } =
     useResolvedSpecBody(spec.id, spec.body, spec.body_chunk);
-  const effectiveFrontmatter = React.useMemo(
-    () => (loadedFrontmatter ? { ...(spec.frontmatter || {}), ...loadedFrontmatter } : spec.frontmatter),
-    [spec.frontmatter, loadedFrontmatter]
-  );
+  const effectiveFrontmatter = React.useMemo(() => {
+    if (!spec.body_chunk && spec.frontmatter) {
+      return spec.frontmatter;
+    }
+    return loadedFrontmatter ? { ...(spec.frontmatter || {}), ...loadedFrontmatter } : spec.frontmatter;
+  }, [spec.body_chunk, spec.frontmatter, loadedFrontmatter]);
   const outline = useAsciiDocOutline(resolvedBody);
 
   // Extract key metadata from frontmatter
@@ -141,6 +143,18 @@ export function SpecReader({
     ];
   }, [outline, normalizedRules.length, rulesSectionId]);
 
+  const findHeadingInStage = React.useCallback((id: string): HTMLElement | null => {
+    const stage = stageRef.current;
+    if (!stage || !id) return null;
+    let fallback: HTMLElement | null = null;
+    for (const el of Array.from(stage.querySelectorAll<HTMLElement>("[id]"))) {
+      if (el.id !== id) continue;
+      if (/^(?:H[1-6]|SECTION)$/.test(el.tagName)) return el;
+      if (!fallback) fallback = el;
+    }
+    return fallback;
+  }, []);
+
   // Track active heading on scroll inside modal/scrollable container or window
   React.useEffect(() => {
     if (effectiveOutline.length === 0) return;
@@ -162,7 +176,7 @@ export function SpecReader({
 
     const handleScroll = () => {
       const headings = effectiveOutline
-        .map((item) => document.getElementById(item.id))
+        .map((item) => findHeadingInStage(item.id))
         .filter(Boolean) as HTMLElement[];
 
       if (headings.length === 0) return;
@@ -187,11 +201,11 @@ export function SpecReader({
     scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
     handleScroll();
     return () => scrollTarget.removeEventListener("scroll", handleScroll);
-  }, [effectiveOutline]);
+  }, [effectiveOutline, findHeadingInStage]);
 
   const handleTocClick = (e: React.MouseEvent<HTMLAnchorElement>, id: string) => {
     e.preventDefault();
-    const el = document.getElementById(id);
+    const el = findHeadingInStage(id);
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "start" });
       setActiveHeadingId(id);

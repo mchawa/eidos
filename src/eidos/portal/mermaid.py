@@ -6,6 +6,30 @@ from pathlib import Path
 from typing import Any
 
 from eidos.core.spec.mermaid_validator import extract_mermaid_blocks
+from eidos.portal.mermaid_sanitize import (
+    _MERMAID_EDGE_OP_RE as _MERMAID_EDGE_OP_RE,
+)
+from eidos.portal.mermaid_sanitize import (
+    _MERMAID_EDGE_TOKEN_RE as _MERMAID_EDGE_TOKEN_RE,
+)
+from eidos.portal.mermaid_sanitize import (
+    _decode_mermaid_entities as _decode_mermaid_entities,
+)
+from eidos.portal.mermaid_sanitize import (
+    _is_unsafe_mermaid_click_statement as _is_unsafe_mermaid_click_statement,
+)
+from eidos.portal.mermaid_sanitize import (
+    _is_unsafe_mermaid_url as _is_unsafe_mermaid_url,
+)
+from eidos.portal.mermaid_sanitize import (
+    _sanitize_mermaid_block as _sanitize_mermaid_block,
+)
+from eidos.portal.mermaid_sanitize import (
+    _sanitize_mermaid_node_id as _sanitize_mermaid_node_id,
+)
+from eidos.portal.mermaid_sanitize import (
+    _split_mermaid_statements as _split_mermaid_statements,
+)
 
 _ACRONYM_MAP: dict[str, str] = {
     "ui": "UI",
@@ -258,7 +282,7 @@ def _generate_c4_context_mermaid(
         prole = _escape_mermaid_html_text(
             str(p.get("role") or _humanize_token(str(p.get("archetype") or "Stakeholder"))).replace('"', "'")
         )
-        node_id = pid.replace("-", "_")
+        node_id = _sanitize_mermaid_node_id(pid)
         lines.append(
             f"  {node_id}[\"<div style='padding:8px 12px;'><b>{ptitle}</b><br/><i>{prole}</i></div>\"]:::actor"
         )
@@ -266,7 +290,7 @@ def _generate_c4_context_mermaid(
     lines.append("")
     for p in personas:
         pid = str(p.get("id") or "PER")
-        node_id = pid.replace("-", "_")
+        node_id = _sanitize_mermaid_node_id(pid)
         lines.append(f"  {node_id} ==>|Interacts With| SYS")
 
     for ext_node_id, ext_proto in ext_edges:
@@ -362,7 +386,7 @@ def _append_actor_edge(
     label: str,
 ) -> str:
     """Append a sanitized actor-to-entrypoint Mermaid edge and return the target node ID."""
-    ep_node = str(ep["id"]).replace("-", "_")
+    ep_node = _sanitize_mermaid_node_id(str(ep["id"]))
     clean_l = _escape_mermaid_edge_label(label)
     actor_edge_lines.append(f'  {actor_node} ==>|"{clean_l}"| {ep_node}')
     return ep_node
@@ -419,7 +443,7 @@ def _generate_c4_containers_mermaid(
     if personas_list:
         for p in personas_list:
             pid = str(p.get("id") or "PER")
-            node_id = pid.replace("-", "_")
+            node_id = _sanitize_mermaid_node_id(pid)
             ptitle = _escape_mermaid_html_text(str(p.get("title") or _humanize_token(pid)).replace('"', "'"))
             prole = _escape_mermaid_html_text(
                 str(p.get("role") or _humanize_token(str(p.get("archetype") or "Stakeholder"))).replace('"', "'")
@@ -460,7 +484,7 @@ def _generate_c4_containers_mermaid(
     # Ensure every entrypoint has at least one incoming actor connection
     connected_ep_nodes = {line.split()[-1] for line in actor_edge_lines}
     for ep in entrypoints:
-        ep_node = str(ep["id"]).replace("-", "_")
+        ep_node = _sanitize_mermaid_node_id(str(ep["id"]))
         if ep_node not in connected_ep_nodes and actor_nodes_rendered:
             label = (
                 "Browses Application" if ep.get("container_type") in ("web_app", "frontend_spa") else "Interacts With"
@@ -505,7 +529,7 @@ def _generate_c4_containers_mermaid(
         lines.append(f'    subgraph {subgraph_key} ["{tier_title}"]')
         for c in tier_containers:
             cid = c["id"]
-            node_id = cid.replace("-", "_")
+            node_id = _sanitize_mermaid_node_id(cid)
             ctitle = _escape_mermaid_html_text(str(c.get("title") or _humanize_token(cid)).replace('"', "'"))
             ctype = _escape_mermaid_html_text(
                 _humanize_container_type(str(c.get("container_type") or "container")).replace('"', "'")
@@ -523,7 +547,7 @@ def _generate_c4_containers_mermaid(
     ext_edge_lines: list[str] = []
 
     for c in components:
-        c_node = c["id"].replace("-", "_")
+        c_node = _sanitize_mermaid_node_id(c["id"])
         deps = c.get("dependencies", {})
         ext_list = deps.get("external_services", []) if isinstance(deps, dict) else []
 
@@ -597,7 +621,7 @@ def _generate_c4_containers_mermaid(
 
     for c in components:
         src_id = c["id"]
-        src_node = src_id.replace("-", "_")
+        src_node = _sanitize_mermaid_node_id(src_id)
         deps = c.get("dependencies", {})
         int_deps = deps.get("internal_containers", []) if isinstance(deps, dict) else []
         src_contracts = c.get("contracts", {})
@@ -614,7 +638,7 @@ def _generate_c4_containers_mermaid(
             drawn_connections.add(edge_key)
 
             tgt_c = comps_by_id[tgt_id]
-            tgt_node = tgt_id.replace("-", "_")
+            tgt_node = _sanitize_mermaid_node_id(tgt_id)
             tgt_contracts = tgt_c.get("contracts", {})
             tgt_provides = tgt_contracts.get("provides", []) if isinstance(tgt_contracts, dict) else []
 
@@ -661,10 +685,10 @@ def _generate_c4_containers_mermaid(
     if not drawn_connections:
         core_c = next((c for c in components if c.get("tier") == "tier_core" or "CORE" in c["id"]), None)
         if core_c:
-            core_node = core_c["id"].replace("-", "_")
+            core_node = _sanitize_mermaid_node_id(core_c["id"])
             for c in components:
                 if c["id"] != core_c["id"]:
-                    node_id = c["id"].replace("-", "_")
+                    node_id = _sanitize_mermaid_node_id(c["id"])
                     container_edge_lines.append(f'  {node_id} -->|"Depends On"| {core_node}')
 
     if container_edge_lines:
@@ -688,7 +712,7 @@ def _generate_c4_component_mermaid(
     cid = str(component.get("id") or "CNT")
     clean_title = _escape_mermaid_html_text(str(component.get("title") or _humanize_token(cid)).replace('"', "'"))
     internals = component.get("internal_components") or []
-    box_id = f"subgraph_{cid.replace('-', '_')}"
+    box_id = f"subgraph_{_sanitize_mermaid_node_id(cid)}"
     comps_by_id = {str(c.get("id")): c for c in (all_components or []) if c.get("id")}
     contracts_by_id = {str(ct.get("id")): ct for ct in (contracts or []) if ct.get("id")}
 
@@ -703,7 +727,7 @@ def _generate_c4_component_mermaid(
 
     mod_ids: list[str] = []
     if not internals:
-        fallback_id = f"mod_{cid.replace('-', '_')}_main"
+        fallback_id = f"mod_{_sanitize_mermaid_node_id(cid)}_main"
         mod_ids.append(fallback_id)
         lines.append(
             f"    {fallback_id}[\"<div style='padding:10px 14px;min-width:260px;max-width:400px;white-space:normal;word-break:break-word;'><b>{clean_title}</b><br/><i>Core Logic</i></div>\"]:::module"
@@ -722,9 +746,9 @@ def _generate_c4_component_mermaid(
             display_mtitle = display_mtitle.replace('"', "'")
             resp = _clean_mermaid_summary(str(mod.get("responsibility") or "")).replace('"', "'")
             if isinstance(mid, str) and mid.strip():
-                mod_id = f"mod_{re.sub(r'[^a-zA-Z0-9_]', '_', mid.strip())}"
+                mod_id = f"mod_{_sanitize_mermaid_node_id(mid)}"
             else:
-                mod_id = f"mod_{cid.replace('-', '_')}_{idx}"
+                mod_id = f"mod_{_sanitize_mermaid_node_id(cid)}_{idx}"
             mod_ids.append(mod_id)
             if isinstance(mid, str) and mid.strip():
                 mod_node_by_ref[mid.strip()] = mod_id
@@ -765,7 +789,7 @@ def _generate_c4_component_mermaid(
             .strip()
         )
         if dep_id and dep_id != cid:
-            peer_node = f"peer_{re.sub(r'[^a-zA-Z0-9_]', '_', dep_id)}"
+            peer_node = f"peer_{_sanitize_mermaid_node_id(dep_id)}"
             peer_title = str((comps_by_id.get(dep_id) or {}).get("title") or _humanize_token(dep_id)).replace('"', "'")
             lines.append(
                 f"  {peer_node}[\"<div style='padding:8px 12px;'><b>{_escape_mermaid_html_text(peer_title)}</b><br/><i>Related Container</i></div>\"]:::peer"
@@ -779,7 +803,7 @@ def _generate_c4_component_mermaid(
         ctr_id = (str(raw_ctr.get("id") or "") if isinstance(raw_ctr, dict) else str(raw_ctr)).split("(", 1)[0].strip()
         if not ctr_id:
             continue
-        ctr_node = f"ctr_{re.sub(r'[^a-zA-Z0-9_]', '_', ctr_id)}"
+        ctr_node = f"ctr_{_sanitize_mermaid_node_id(ctr_id)}"
         ctr_title = str((contracts_by_id.get(ctr_id) or {}).get("title") or _humanize_token(ctr_id)).replace('"', "'")
         lines.append(
             f"  {ctr_node}[\"<div style='padding:8px 12px;'><b>{_escape_mermaid_html_text(ctr_title)}</b><br/><i>Interface Contract</i></div>\"]:::contract"
@@ -925,146 +949,6 @@ def _generate_screen_state_mermaid(screen_id: str, states: list[Any], transition
             lines.append(f"  {state_names[i]} --> {state_names[i + 1]}")
 
     return "\n".join(lines)
-
-
-def _decode_mermaid_entities(text: str) -> str:
-    """Iteratively decode HTML entities and Mermaid's native `#<dec>;` / `#x<hex>;` / `#<name>;` entities."""
-    cur = text
-    for _ in range(5):
-        unescaped = html.unescape(cur)
-        expanded = re.sub(
-            r"(?<!&)#([0-9]+|[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);",
-            lambda m: f"&#{m.group(1)};" if re.fullmatch(r"[0-9]+|[xX][0-9a-fA-F]+", m.group(1)) else f"&{m.group(1)};",
-            unescaped,
-        )
-        nxt = html.unescape(expanded)
-        if nxt == cur:
-            break
-        cur = nxt
-    return cur
-
-
-_MERMAID_EDGE_OP_RE = re.compile(r"^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)")
-_MERMAID_EDGE_TOKEN_RE = re.compile(
-    r"^(?:<?(?:--+|=+|-\.+-?|~+)[>ox]?|[ox<*]--+[>ox]?|\.\.[>|]|<\|--|--\|>|->>?|-->>?|-x|-\)|[|}o][|}o]--[o{|][o{|]|<--?>?|:)$"
-)
-
-
-def _is_unsafe_mermaid_click_statement(stmt: str) -> bool:
-    """Return True when a Mermaid statement is a `click` directive using JS callbacks or unsafe URI schemes."""
-    s = stmt.strip()
-    m_click = re.match(r"^click\s+(\S+)\s+([\s\S]+)$", s, flags=re.IGNORECASE)
-    if not m_click:
-        return False
-    node_id = m_click.group(1)
-    rest = m_click.group(2).strip()
-    # Exclude valid diagram edges where a node/participant/entity happens to be named `click`
-    if _MERMAID_EDGE_TOKEN_RE.match(node_id) or _MERMAID_EDGE_OP_RE.match(rest):
-        return False
-    # 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
-    unquoted_rest = re.sub(r'"[^"]*"|\'[^\']*\'', " ", rest)
-    if re.search(r"\bcall\b", unquoted_rest, flags=re.IGNORECASE):
-        return True
-    # 2. Strip control-char / entity-obfuscated dangerous URL schemes
-    decoded = _decode_mermaid_entities(rest)
-    compact = re.sub(r"[\x00-\x20\x7f\ufffd]+", "", decoded)
-    if re.search(r"(?:javascript|data|vbscript)\s*:", decoded, flags=re.IGNORECASE) or re.search(
-        r"(?:javascript|data|vbscript):", compact, flags=re.IGNORECASE
-    ):
-        return True
-    # 3. Allow safe http/https/relative href directives; strip callback-without-`call` directives
-    m = re.match(
-        r'^(?:href\s+)?(["\'])(.*?)\1(?:\s+(["\'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$',
-        rest,
-        flags=re.IGNORECASE,
-    )
-    if not m:
-        return True
-    raw_url = _decode_mermaid_entities(m.group(2))
-    normalized_url = re.sub(r"[\x00-\x20\x7f\ufffd]+", "", raw_url)
-    scheme_match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", normalized_url)
-    return bool(scheme_match and scheme_match.group(1).lower() not in ("http", "https"))
-
-
-def _split_mermaid_statements(line: str) -> list[str]:
-    """Split a Mermaid line on unquoted ';' delimiters while preserving double-quoted strings and entities."""
-    parts: list[str] = []
-    cur: list[str] = []
-    in_q = False
-    bracket_depth = 0
-    i = 0
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if in_q:
-            cur.append(ch)
-            if ch == '"':
-                in_q = False
-            i += 1
-            continue
-        if ch == '"':
-            in_q = True
-            cur.append(ch)
-        elif ch in "[({":
-            bracket_depth += 1
-            cur.append(ch)
-        elif ch in "])}":
-            if bracket_depth > 0:
-                bracket_depth -= 1
-            cur.append(ch)
-        elif ch == ";":
-            cur_s = "".join(cur)
-            next_is_click = bool(re.match(r"^\s*click\b", line[i + 1 :], flags=re.IGNORECASE))
-            is_html_entity = bool(re.search(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$", cur_s))
-            is_mermaid_num_entity = (
-                bool(re.search(r"#[0-9]+$", cur_s))
-                and not re.match(r"^\s*(?:style|classDef|linkStyle)\b", cur_s, flags=re.IGNORECASE)
-                and not re.search(r"(?:fill|stroke|color|background)\s*:\s*#[0-9]+$", cur_s, flags=re.IGNORECASE)
-            )
-            if (is_html_entity or is_mermaid_num_entity) and not (bracket_depth == 0 and next_is_click):
-                cur.append(ch)
-            else:
-                parts.append(cur_s)
-                cur = []
-                bracket_depth = 0
-        else:
-            cur.append(ch)
-        i += 1
-    parts.append("".join(cur))
-    return parts
-
-
-def _sanitize_mermaid_block(raw_code: str) -> str:
-    """Strip unsafe Mermaid directives (`%%{init:...}%%`, YAML frontmatter config) and JS/URI click callbacks."""
-    cleaned = re.sub(r"\r\n?", "\n", raw_code or "")
-    # Iteratively strip leading whitespace/BOM, Mermaid v12 YAML frontmatter, `%%{...}%%` directives,
-    # and unsafe click statements to a fixed point to defeat asymmetric indent, Unicode whitespace/BOM,
-    # stacked frontmatters, and directive/click smuggling payloads.
-    while True:
-        next_cleaned = re.sub(r"^[\s\ufeff]+", "", cleaned)
-        next_cleaned = re.sub(
-            r"^---(?:[^\S\n]|\ufeff)*\n(?:[\s\S]*?\n)?(?:[^\S\n]|\ufeff)*---(?:[^\S\n]|\ufeff)*(?:\n|\Z)",
-            "",
-            next_cleaned,
-        )
-        next_cleaned = re.sub(r"%%\{[\s\S]*?(?:\}%%|\Z)", "", next_cleaned)
-        safe_lines: list[str] = []
-        for line in next_cleaned.split("\n"):
-            stmts = _split_mermaid_statements(line)
-            kept = [s for s in stmts if not _is_unsafe_mermaid_click_statement(s)]
-            if len(kept) == len(stmts):
-                safe_lines.append(line)
-                continue
-            non_empty = [s.strip() for s in kept if s.strip()]
-            if non_empty:
-                indent_match = re.match(r"^(\s*)", line)
-                indent = indent_match.group(1) if indent_match else ""
-                safe_lines.append(f"{indent}{'; '.join(non_empty)}")
-        next_cleaned = "\n".join(safe_lines)
-        if next_cleaned == cleaned:
-            break
-        cleaned = next_cleaned
-    return cleaned.strip()
 
 
 _SEQ_ESCAPE_TABLE = str.maketrans({"#": "#35;", ";": "#59;", "<": "#60;", ">": "#62;", '"': "#34;"})

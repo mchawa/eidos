@@ -405,8 +405,14 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
             raise
 
     def _check_request_isolation(self, path: str) -> bool:
-        """Enforce Host header validation on all routes and Sec-Fetch-Site isolation on /api/*."""
-        if not self._is_allowed_host(self.headers.get("Host")):
+        """Enforce single allowed Host header on all routes and Sec-Fetch-Site isolation on /api/*."""
+        get_all = getattr(self.headers, "get_all", None)
+        if callable(get_all):
+            host_headers = list(get_all("Host") or [])
+            if len(host_headers) != 1 or not self._is_allowed_host(host_headers[0]):
+                self._safe_send_error(HTTPStatus.FORBIDDEN, "Forbidden Host header.")
+                return False
+        elif not self._is_allowed_host(self.headers.get("Host")):
             self._safe_send_error(HTTPStatus.FORBIDDEN, "Forbidden Host header.")
             return False
         if path == "/api" or path.startswith("/api/"):
@@ -614,9 +620,20 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
         finally:
             self.close_connection = True
 
+    def _parse_request_target(self) -> tuple[urllib.parse.ParseResult, str] | None:
+        """Parse self.path safely, returning 400 Bad Request instead of crashing on malformed IPv6 URLs."""
+        try:
+            parsed_url = urllib.parse.urlparse(self.path)
+        except ValueError:
+            self._safe_send_error(HTTPStatus.BAD_REQUEST, "Malformed request URL.")
+            return None
+        return parsed_url, urllib.parse.unquote(parsed_url.path)
+
     def do_GET(self) -> None:
-        parsed_url = urllib.parse.urlparse(self.path)
-        path = urllib.parse.unquote(parsed_url.path)
+        parsed_target = self._parse_request_target()
+        if parsed_target is None:
+            return
+        parsed_url, path = parsed_target
         if not self._check_request_isolation(path):
             return
         if any(ch in path or ch in self.path for ch in ("\x00", "\r", "\n")):
@@ -672,8 +689,10 @@ class EidosPortalHandler(BaseHTTPRequestHandler):
             self._safe_send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
     def do_POST(self) -> None:
-        parsed_url = urllib.parse.urlparse(self.path)
-        path = urllib.parse.unquote(parsed_url.path)
+        parsed_target = self._parse_request_target()
+        if parsed_target is None:
+            return
+        _parsed_url, path = parsed_target
         if not self._check_request_isolation(path):
             return
         if any(ch in path or ch in self.path for ch in ("\x00", "\r", "\n")):

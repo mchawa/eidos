@@ -125,13 +125,26 @@ def _serialize_script_json(payload: dict[str, Any]) -> str:
     )
 
 
+_MAX_SPEC_CHUNK_BASE_LEN = 120
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+)
+
+
 def _spec_chunk_filename(spec_id: str, used_lower: set[str]) -> str:
-    """Build a deterministic URL-safe JSON chunk filename for a specification ID."""
-    base = re.sub(r"[^A-Za-z0-9._-]+", "_", spec_id.strip()).strip("._") or "spec"
-    candidate = f"{base}.json"
+    """Build a deterministic, collision-free, length-bounded URL-safe JSON chunk filename for a specification ID."""
+    raw_base = re.sub(r"[^A-Za-z0-9._-]+", "_", spec_id.strip()).strip("._") or "spec"
+    if raw_base.upper() in _WINDOWS_RESERVED_STEMS:
+        raw_base = f"spec_{raw_base}"
+    digest = hashlib.sha256(spec_id.encode("utf-8")).hexdigest()[:8]
+    stem = raw_base[:_MAX_SPEC_CHUNK_BASE_LEN].rstrip("._") or "spec"
+    candidate = f"{stem}-{digest}.json" if len(raw_base) > _MAX_SPEC_CHUNK_BASE_LEN else f"{raw_base}.json"
     if candidate.lower() in used_lower:
-        digest = hashlib.sha256(spec_id.encode("utf-8")).hexdigest()[:8]
-        candidate = f"{base}-{digest}.json"
+        candidate = f"{stem}-{digest}.json"
+        counter = 2
+        while candidate.lower() in used_lower:
+            candidate = f"{stem}-{digest}-{counter}.json"
+            counter += 1
     used_lower.add(candidate.lower())
     return candidate
 

@@ -26,7 +26,20 @@
     "click A \"data:text/html,<script>alert(1)</script>\"",
     "click A \"vbscript:msgbox(1)\"",
     "click A bareCallbackName \"tooltip\"",
-    "click task1 href \"https://ok.example\" call evil()"
+    "click task1 href \"https://ok.example\" call evil()",
+    "link UserClass \"javascript:alert(1)\" \"Open\"",
+    "link UserClass \"javascript:alert(1)\" \"Open\" customTarget",
+    "link UserClass href \"javascript:alert(1)\"",
+    "link UserClass \"data:text/html,<script>alert(1)</script>\"",
+    "link UserClass \"file:///etc/passwd\"",
+    "link Alice: Evil @ javascript:alert(1)",
+    "link Alice : Evil @ javascript:alert(1)",
+    "link Alice:Evil@javascript:alert(1)",
+    "link Alice: Evil @ javascript:alert(1)//@https://safe.example",
+    "link Alice: Local @ file:///etc/passwd",
+    "links Alice: {\"Dashboard\": \"https://ok.example\", \"Bad\": \"javascript:alert(1)\"}",
+    "links Alice: {invalid json}",
+    "callback UserClass \"evilFn\" \"tooltip\""
   ],
   "safe": [
     "click --> submitted",
@@ -43,6 +56,11 @@
     "click ||--o{ order : places",
     "click A \"https://example.com/docs\" \"Open docs\" _blank",
     "click A href \"http://example.com/docs\"",
-    "click A \"/docs/local-guide\" \"Local\""
+    "click A \"/docs/local-guide\" \"Local\"",
+    "link --> target",
+    "callback --> next",
+    "link UserClass \"https://example.com/docs\" \"Docs\"",
+    "link Alice: Dashboard @ https://dashboard.example.com",
+    "links Alice: {\"Dashboard\": \"https://dashboard.example.com\", \"Docs\": \"/docs\"}"
   ]
 }

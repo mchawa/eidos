@@ -45,11 +45,25 @@ function cleanupOrphanMermaidErrorNodes(uniqueId: string): void {
   }
 }
 
+const CLOSE_BY_OPEN: Record<string, string> = { "[": "]", "(": ")", "{": "}" };
+
+function hasClosingDelimiterAhead(after: string, bracketStack: string[], inPipe: boolean): boolean {
+  if (inPipe) {
+    return after.includes("|");
+  }
+  if (bracketStack.length > 0) {
+    const top = bracketStack[bracketStack.length - 1];
+    const closeCh = CLOSE_BY_OPEN[top];
+    return Boolean(closeCh && after.includes(closeCh));
+  }
+  return false;
+}
+
 function splitMermaidStatements(line: string): string[] {
   const parts: string[] = [];
   let cur = "";
   let inQuote = false;
-  let bracketDepth = 0;
+  const bracketStack: string[] = [];
   let inPipe = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
@@ -64,21 +78,37 @@ function splitMermaidStatements(line: string): string[] {
       inQuote = true;
       cur += ch;
     } else if (ch === "[" || ch === "(" || ch === "{") {
-      bracketDepth += 1;
+      bracketStack.push(ch);
       cur += ch;
     } else if (ch === "]" || ch === ")" || ch === "}") {
-      if (bracketDepth > 0) bracketDepth -= 1;
+      if (bracketStack.length > 0) bracketStack.pop();
       cur += ch;
     } else if (ch === "|") {
       inPipe = !inPipe;
       cur += ch;
     } else if (ch === ";") {
-      // Only preserve HTML/Mermaid entity terminators inside label/pipe contexts; outside labels, `;` always splits.
-      if ((bracketDepth > 0 || inPipe) && /(?:&[A-Za-z0-9#]+|#[0-9]+)$/.test(cur)) {
+      const after = line.slice(i + 1);
+      const nextIsDirective = /^\s*(?:click|links?|callback)\b/i.test(after);
+      const isHtmlEntity = /&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9a-fA-F]+)$/.test(cur);
+      const isMermaidNumEntity =
+        /#[0-9]+$/.test(cur) &&
+        !/^\s*(?:style|classDef|linkStyle)\b/i.test(cur) &&
+        !/(?:fill|stroke|color|background)\s*:\s*#[0-9]+$/i.test(cur);
+      let keepEntity = false;
+      if (isHtmlEntity || isMermaidNumEntity) {
+        if (!nextIsDirective) {
+          keepEntity = true;
+        } else if ((bracketStack.length > 0 || inPipe) && hasClosingDelimiterAhead(after, bracketStack, inPipe)) {
+          keepEntity = true;
+        }
+      }
+      if (keepEntity) {
         cur += ch;
       } else {
         parts.push(cur);
         cur = "";
+        bracketStack.length = 0;
+        inPipe = false;
       }
     } else {
       cur += ch;
@@ -89,6 +119,7 @@ function splitMermaidStatements(line: string): string[] {
 }
 
 const MERMAID_EDGE_OP_RE = /^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--|:)/;
+const MERMAID_LINK_EDGE_OP_RE = /^(?:--|==|-\.|\|\||\}\{|\|<|->|->>|-x|-\)|o--|\*--)/;
 const MERMAID_EDGE_TOKEN_RE =
   /^(?:<?(?:--+|=+|-\.+-?|~+)[>ox]?|[ox<*]--+[>ox]?|\.\.[>|]|<\|--|--\|>|->>?|-->>?|-x|-\)|[|}o][|}o]--[o{|][o{|]|<--?>?|:)$/;
 
@@ -127,39 +158,114 @@ function decodeMermaidEntities(raw: string): string {
   return cur;
 }
 
-export function isUnsafeMermaidClickStatement(stmt: string): boolean {
-  const match = stmt.trim().match(/^click\s+(\S+)\s+([\s\S]+)$/i);
-  if (!match) {
-    return false;
-  }
-  const nodeId = match[1];
-  const rest = match[2].trim();
-  // Exclude valid diagram edges where a node/participant/entity happens to be named `click`
-  if (MERMAID_EDGE_TOKEN_RE.test(nodeId) || MERMAID_EDGE_OP_RE.test(rest)) {
-    return false;
-  }
-  // 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
-  const unquotedRest = rest.replace(/"[^"]*"|'[^']*'/g, " ");
-  if (/\bcall\b/i.test(unquotedRest)) {
+function isUnsafeMermaidUrl(rawUrl: string): boolean {
+  const decoded = decodeMermaidEntities(rawUrl);
+  const normalized = decoded.replace(/[\u0000-\u0020\u007F\uFFFD]+/g, "");
+  if (/(?:javascript|data|vbscript)\s*:/i.test(decoded) || /(?:javascript|data|vbscript):/i.test(normalized)) {
     return true;
   }
-  // 2. Strip control-char / entity-obfuscated dangerous URL schemes
-  const decodedRest = decodeMermaidEntities(rest);
-  const compactRest = decodedRest.replace(/[\u0000-\u0020\u007F]+/g, "");
-  if (/(?:javascript|data|vbscript)\s*:/i.test(decodedRest) || /(?:javascript|data|vbscript):/i.test(compactRest)) {
-    return true;
-  }
-  // 3. Allow only safe http/https/relative href directives; strip callbacks and non-HTTP(S) schemes
-  const hrefMatch = rest.match(
-    /^(?:href\s+)?(["'])(.*?)\1(?:\s+(["'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$/i
-  );
-  if (!hrefMatch) {
-    return true;
-  }
-  const rawUrl = decodeMermaidEntities(hrefMatch[2]);
-  const normalizedUrl = rawUrl.replace(/[\u0000-\u0020\u007F]+/g, "");
-  const schemeMatch = normalizedUrl.match(/^([A-Za-z][A-Za-z0-9+.-]*):/);
+  const schemeMatch = normalized.match(/^([A-Za-z][A-Za-z0-9+.-]*):/);
   return Boolean(schemeMatch && !/^(?:http|https)$/i.test(schemeMatch[1]));
+}
+
+export function isUnsafeMermaidClickStatement(stmt: string): boolean {
+  const trimmed = stmt.trim();
+  const match = trimmed.match(/^click\s+(\S+)\s+([\s\S]+)$/i);
+  if (match) {
+    const nodeId = match[1];
+    const rest = match[2].trim();
+    // Exclude valid diagram edges where a node/participant/entity happens to be named `click`
+    if (MERMAID_EDGE_TOKEN_RE.test(nodeId) || MERMAID_EDGE_OP_RE.test(rest)) {
+      return false;
+    }
+    // 1. Strip any `click ... call ...` directive (including Gantt `click id href "..." call fn()`)
+    const unquotedRest = rest.replace(/"[^"]*"|'[^']*'/g, " ");
+    if (/\bcall\b/i.test(unquotedRest)) {
+      return true;
+    }
+    // 2. Strip control-char / entity-obfuscated dangerous URL schemes
+    const decodedRest = decodeMermaidEntities(rest);
+    const compactRest = decodedRest.replace(/[\u0000-\u0020\u007F\uFFFD]+/g, "");
+    if (/(?:javascript|data|vbscript)\s*:/i.test(decodedRest) || /(?:javascript|data|vbscript):/i.test(compactRest)) {
+      return true;
+    }
+    // 3. Allow only safe http/https/relative href directives; strip callbacks and non-HTTP(S) schemes
+    const hrefMatch = rest.match(
+      /^(?:href\s+)?(["'])(.*?)\1(?:\s+(["'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$/i
+    );
+    if (!hrefMatch) {
+      return true;
+    }
+    return isUnsafeMermaidUrl(hrefMatch[2]);
+  }
+
+  // classDiagram `callback ClassName "fn" ["tooltip"]`
+  const cbMatch = trimmed.match(/^callback\s+(\S+)\s+([\s\S]+)$/i);
+  if (cbMatch) {
+    const cbTok = cbMatch[1];
+    const cbRest = cbMatch[2].trim();
+    if (MERMAID_EDGE_TOKEN_RE.test(cbTok) || MERMAID_EDGE_OP_RE.test(cbRest)) {
+      return false;
+    }
+    return true;
+  }
+
+  // sequenceDiagram `link Participant: Label @ URL` (checked BEFORE classDiagram link; only handles @-links)
+  const seqLinkMatch = trimmed.match(/^link\s+([^:\s"'][^:"']*?)\s*:\s*([\s\S]+)$/i);
+  if (seqLinkMatch) {
+    const firstTok = seqLinkMatch[1].trim().split(/\s+/)[0] || "";
+    const body = seqLinkMatch[2].trim();
+    if (MERMAID_EDGE_TOKEN_RE.test(firstTok)) {
+      return false;
+    }
+    if (body.includes("@")) {
+      const firstAt = body.indexOf("@");
+      const lastAt = body.lastIndexOf("@");
+      const firstUrl = body.slice(firstAt + 1).trim();
+      const lastUrl = body.slice(lastAt + 1).trim();
+      return !firstUrl || isUnsafeMermaidUrl(firstUrl) || isUnsafeMermaidUrl(lastUrl);
+    }
+  }
+
+  // classDiagram `link ClassName "url" ["tooltip"]` — fail closed on non-edge unrecognized forms
+  const linkMatch = trimmed.match(/^link\s+(\S+)\s+([\s\S]+)$/i);
+  if (linkMatch) {
+    const targetTok = linkMatch[1];
+    const rest = linkMatch[2].trim();
+    if (MERMAID_EDGE_TOKEN_RE.test(targetTok) || MERMAID_LINK_EDGE_OP_RE.test(rest)) {
+      return false;
+    }
+    const clsLinkMatch = rest.match(
+      /^(["'])(.*?)\1(?:\s+(["'])(?:(?!\3).)*\3)?(?:\s+_(?:self|blank|parent|top))?\s*$/i
+    );
+    if (!clsLinkMatch) {
+      return true;
+    }
+    return isUnsafeMermaidUrl(clsLinkMatch[2]);
+  }
+
+  // sequenceDiagram `links Participant: {"Label": "url", ...}`
+  const linksMatch = trimmed.match(/^links\s+([^:\s][^:]*?)\s*:\s*([\s\S]+)$/i);
+  if (linksMatch) {
+    const firstTok = linksMatch[1].trim().split(/\s+/)[0] || "";
+    if (MERMAID_EDGE_TOKEN_RE.test(firstTok)) {
+      return false;
+    }
+    const rawJson = linksMatch[2].trim();
+    if (!rawJson.startsWith("{")) {
+      return false;
+    }
+    try {
+      const parsed: unknown = JSON.parse(rawJson);
+      return Object.values(parsed as Record<string, unknown>).some(
+        (v) => typeof v !== "string" || isUnsafeMermaidUrl(v)
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function sanitizeMermaidCode(rawCode: string): string {
