@@ -4,7 +4,7 @@ id: CAP-AST-CODE-GRAPH
 title: "Polyglot AST Code Graph & Structural Repo Map Intelligence"
 domain: DOM-AGENT-INTELLIGENCE
 status: active
-version: "1.25.0"
+version: "1.26.0"
 
 business:
   personas:
@@ -138,6 +138,9 @@ technical:
     - id: INV-AST-SGROOT-CHOKEPOINT-GUARDRAIL
       rule: "All Tree-sitter parsing across src/eidos/ must route exclusively through parse_sg_root in ast/lexers.py (re-exported on ast/preprocess.py, normalizing C# empty raw strings), HTTP extractors in core/index/http/ must use non_comment_named_children without comment-unsafe is_named() comprehensions, Rust cfg(test) filtering must share recursive boolean is_rust_cfg_test_attr, and polyglot AST/HTTP/diff extractors must preserve byte-offset class containment, enclosing non-public outer type visibility, balanced-bracket Go generic receivers, HTML-comment-safe Vue/Svelte <script> extraction, TS/JS export default signatures, suite/context and AST-node skipped-test preceding-comment handling, CSS url(...) protection, Spring consts, and transitive FastAPI/Hono router prefixes."
       test_binding: "tests/test_ast_sgroot_chokepoint.py::test_inv_ast_sgroot_chokepoint_guardrail"
+    - id: INV-INDEX-SYNC-BFS-AND-DIRTY-PERF
+      rule: "CMP-GRAPH-TRAVERSAL-ENGINE must execute execute_k_hop_traversal via bounded hop-by-hop shortest-path BFS without exponential path-string CTE blowup, CMP-INCREMENTAL-SYNC-ENGINE must canonicalize symlinked source_path directories, keep eidos.yaml workspace.exclude edits in parity with force sync, prune moved/removed non-src zombie indexed_files, track go.mod/Cargo.toml/.*proj manifest digests, use O(1) pre-normalized known_files resolution, and avoid duplicate Phase 3 import derivation, CMP-GRAPH-STORAGE must derive _PROVENANCE_RANK_SQL_EXPR dynamically from EDGE_PROVENANCE_PRECEDENCE (preserving INV-INDEX-EPISTEMIC-PROVENANCE), and CMP-TIERED-CONTEXT-COMPRESSOR must persist memory_freshness_cache writes (including shallow-clone unverifiable verdicts keyed by .git/shallow)."
+      test_binding: "tests/test_index_sync_bfs_and_dirty_perf.py::test_inv_index_sync_bfs_and_dirty_perf"
 ---
 = Capability: Polyglot AST Code Graph & Structural Repo Map Intelligence
 :toc: left

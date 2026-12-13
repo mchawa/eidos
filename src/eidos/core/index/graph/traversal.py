@@ -725,85 +725,137 @@ def execute_k_hop_traversal(
     seed_json = json_dumps(list(seed_ids))
     prov_ph = ",".join("?" for _ in allowed_provs)
 
-    rank_case_e = (
-        "CASE e.provenance "
-        "WHEN 'declared_spec' THEN 6 WHEN 'ast_symbol' THEN 5 WHEN 'ast_import' THEN 4 "
-        "WHEN 'ast_reference' THEN 3 WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 "
-        "WHEN 'git_cochange' THEN 0 ELSE 6 END"
-    )
-    rank_case_gw = (
-        "CASE gw.walk_prov "
-        "WHEN 'declared_spec' THEN 6 WHEN 'ast_symbol' THEN 5 WHEN 'ast_import' THEN 4 "
-        "WHEN 'ast_reference' THEN 3 WHEN 'ast_http' THEN 2 WHEN 'inferred_ownership' THEN 1 "
-        "WHEN 'git_cochange' THEN 0 ELSE 6 END"
-    )
-
-    cursor = conn.cursor()
-    cursor.execute(
-        f"""
-        WITH RECURSIVE
-        graph_walk(node_id, depth, path, walk_prov, via_rel_type, evidence) AS (
-            SELECT value, 0, value, 'declared_spec', '', '' FROM json_each(?)
-            UNION
-            SELECT
-                CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END,
-                gw.depth + 1,
-                gw.path || '->' || CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END,
-                CASE
-                    WHEN gw.depth = 0 THEN e.provenance
-                    WHEN ({rank_case_e}) < ({rank_case_gw}) THEN e.provenance
-                    ELSE gw.walk_prov
-                END,
-                e.rel_type,
-                CASE WHEN e.evidence != '' THEN e.evidence ELSE gw.evidence END
-            FROM edges e
-            JOIN graph_walk gw ON (e.source_id = gw.node_id OR e.target_id = gw.node_id)
-            JOIN entities cur_ent ON cur_ent.id = gw.node_id
-            JOIN entities next_ent ON next_ent.id = CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END
-            WHERE gw.depth < ?
-              AND gw.walk_prov != 'git_cochange'
-              AND e.provenance IN ({prov_ph})
-              AND (e.provenance != 'git_cochange' OR gw.depth = 0)
-              AND (
-                  gw.depth = 0
-                  OR cur_ent.type NOT IN (
-                      'product/domain', 'design/system', 'product/persona',
-                      'delta/mutation', 'tech/architecture', 'product/system', 'product/exploration',
-                      'agent/memory'
-                  )
-              )
-              AND (
-                  next_ent.type != 'agent/memory'
-                  OR (
-                      gw.depth = 0
-                      AND next_ent.status = 'active'
-                      AND ('/' || REPLACE(next_ent.file_path, '\\', '/')) NOT LIKE '%/memory/archive/%'
-                  )
-              )
-              AND CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END NOT LIKE 'DLT-%'
-              AND instr('->' || gw.path || '->', '->' || CASE WHEN e.source_id = gw.node_id THEN e.target_id ELSE e.source_id END || '->') = 0
+    stop_expand_types = frozenset(
+        (
+            "product/domain",
+            "design/system",
+            "product/persona",
+            "delta/mutation",
+            "tech/architecture",
+            "product/system",
+            "product/exploration",
+            "agent/memory",
         )
-        SELECT gw.node_id, gw.depth, gw.walk_prov, gw.via_rel_type, gw.evidence,
-               ent.type, ent.title, ent.domain, ent.file_path, ent.data_json
-        FROM graph_walk gw
-        JOIN entities ent ON ent.id = gw.node_id
-        ORDER BY gw.depth ASC, gw.node_id ASC;
-        """,
-        (seed_json, max_depth, *allowed_provs),
     )
+    cursor = conn.cursor()
+    seed_rows = cursor.execute(
+        """
+        SELECT ent.id, ent.type
+        FROM entities ent
+        JOIN json_each(?) s ON ent.id = s.value;
+        """,
+        (seed_json,),
+    ).fetchall()
+    if not seed_rows:
+        return []
+
+    best_meta: dict[str, tuple[int, str, str, str]] = {}
+    node_types: dict[str, str] = {}
+    frontier: dict[str, tuple[str, str]] = {}
+    for srow in seed_rows:
+        sid = str(srow["id"])
+        stype = str(srow["type"] or "")
+        best_meta[sid] = (0, "declared_spec", "", "")
+        node_types[sid] = stype
+        frontier[sid] = ("declared_spec", "")
+
+    expanded_non_cochange: set[str] = set()
+    hop_sql = f"""
+        SELECT f.value AS cur_id,
+               e.target_id AS next_id,
+               e.provenance AS e_prov,
+               e.rel_type AS e_rel,
+               e.evidence AS e_ev,
+               next_ent.type AS next_type
+        FROM json_each(?) f
+        JOIN edges e ON e.source_id = f.value
+        JOIN entities next_ent ON next_ent.id = e.target_id
+        WHERE e.provenance IN ({prov_ph})
+          AND (e.provenance != 'git_cochange' OR ? = 1)
+          AND e.target_id NOT LIKE 'DLT-%'
+          AND (
+              next_ent.type != 'agent/memory'
+              OR (
+                  ? = 1
+                  AND next_ent.status = 'active'
+                  AND ('/' || REPLACE(next_ent.file_path, '\\', '/')) NOT LIKE '%/memory/archive/%'
+              )
+          )
+        UNION ALL
+        SELECT f.value AS cur_id,
+               e.source_id AS next_id,
+               e.provenance AS e_prov,
+               e.rel_type AS e_rel,
+               e.evidence AS e_ev,
+               next_ent.type AS next_type
+        FROM json_each(?) f
+        JOIN edges e ON e.target_id = f.value
+        JOIN entities next_ent ON next_ent.id = e.source_id
+        WHERE e.provenance IN ({prov_ph})
+          AND (e.provenance != 'git_cochange' OR ? = 1)
+          AND e.source_id NOT LIKE 'DLT-%'
+          AND (
+              next_ent.type != 'agent/memory'
+              OR (
+                  ? = 1
+                  AND next_ent.status = 'active'
+                  AND ('/' || REPLACE(next_ent.file_path, '\\', '/')) NOT LIKE '%/memory/archive/%'
+              )
+          );
+    """
+
+    for hop in range(1, max_depth + 1):
+        expand_ids = [
+            nid
+            for nid, (w_prov, _w_ev) in frontier.items()
+            if w_prov != "git_cochange" and (hop == 1 or node_types.get(nid, "") not in stop_expand_types)
+        ]
+        if not expand_ids:
+            break
+        expanded_non_cochange.update(expand_ids)
+        frontier_json = json_dumps(expand_ids)
+        params = (frontier_json, *allowed_provs, hop, hop, frontier_json, *allowed_provs, hop, hop)
+        next_frontier: dict[str, tuple[str, str]] = {}
+        for erow in cursor.execute(hop_sql, params).fetchall():
+            cur_id = str(erow["cur_id"])
+            nid = str(erow["next_id"])
+            if nid in expanded_non_cochange:
+                continue
+            cur_prov, cur_ev = frontier[cur_id]
+            e_prov = str(erow["e_prov"] or "declared_spec")
+            e_rel = str(erow["e_rel"] or "")
+            e_ev = str(erow["e_ev"] or "")
+            ntype = str(erow["next_type"] or "")
+            node_types[nid] = ntype
+            if hop == 1:
+                next_prov = e_prov
+            else:
+                next_prov = (
+                    e_prov if _WALK_CERTAINTY_RANK.get(e_prov, 6) < _WALK_CERTAINTY_RANK.get(cur_prov, 6) else cur_prov
+                )
+            next_ev = e_ev if e_ev else cur_ev
+            next_rank = _WALK_CERTAINTY_RANK.get(next_prov, 6)
+            existing_m = best_meta.get(nid)
+            if existing_m is None or (existing_m[0] == hop and next_rank > _WALK_CERTAINTY_RANK.get(existing_m[1], 0)):
+                best_meta[nid] = (hop, next_prov, e_rel, next_ev)
+            if next_prov != "git_cochange":
+                prev_nf = next_frontier.get(nid)
+                if prev_nf is None or next_rank > _WALK_CERTAINTY_RANK.get(prev_nf[0], 0):
+                    next_frontier[nid] = (next_prov, next_ev)
+        frontier = next_frontier
 
     best_by_node: dict[str, dict[str, Any]] = {}
-    for row in cursor.fetchall():
-        nid = row["node_id"]
-        depth = int(row["depth"])
-        prov = str(row["walk_prov"] or "declared_spec")
-        rank = _WALK_CERTAINTY_RANK.get(prov, 6)
-        existing = best_by_node.get(nid)
-        if existing is not None:
-            if depth > existing["depth"]:
-                continue
-            if depth == existing["depth"] and rank <= _WALK_CERTAINTY_RANK.get(existing["provenance"], 0):
-                continue
+    all_ids_json = json_dumps(sorted(best_meta.keys()))
+    for row in cursor.execute(
+        """
+        SELECT ent.id, ent.type, ent.title, ent.domain, ent.file_path, ent.data_json
+        FROM entities ent
+        JOIN json_each(?) ids ON ent.id = ids.value;
+        """,
+        (all_ids_json,),
+    ).fetchall():
+        nid = str(row["id"])
+        depth, prov, via_rel, ev = best_meta[nid]
         data = parse_json_dict(row["data_json"])
         comp_domain = str(data.get("domain") or "").strip()
         best_by_node[nid] = {
@@ -815,8 +867,8 @@ def execute_k_hop_traversal(
             "file_path": row["file_path"],
             "provenance": prov,
             "confidence": provenance_to_confidence(prov),
-            "via_rel_type": str(row["via_rel_type"] or ""),
-            "evidence": str(row["evidence"] or ""),
+            "via_rel_type": via_rel,
+            "evidence": ev,
             "data": data,
         }
     if max_depth >= 1 and "ast_reference" in allowed_provs:

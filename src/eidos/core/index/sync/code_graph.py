@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import posixpath
 import re
@@ -1186,6 +1187,7 @@ def resolve_import_target_files(
     go_files_by_dir: dict[str, list[str]] | None = None,
     rust_crates: dict[str, str] | None = None,
     php_context: dict[str, Any] | None = None,
+    _known_normalized: bool = False,
 ) -> list[str]:
     """Resolve one extracted AST import string to one or more known repo-relative source files (Go/Rust/PHP aware)."""
     if not src_file or not imp:
@@ -1193,7 +1195,7 @@ def resolve_import_target_files(
     norm_src = _normalize_rel_path(src_file)
     norm_known = (
         known_files
-        if all("\\" not in f and not f.startswith("./") for f in known_files)
+        if (_known_normalized or all("\\" not in f and not f.startswith("./") for f in known_files))
         else {_normalize_rel_path(f) for f in known_files}
     )
     if norm_src.endswith(".go"):
@@ -1206,7 +1208,14 @@ def resolve_import_target_files(
     if norm_src.endswith(".php"):
         eff_php = php_context if php_context is not None else discover_php_composer_context(repo_root, norm_known)
         return _resolve_php_import_files(norm_src, imp, eff_php)
-    single = resolve_import_target_file(norm_src, imp, norm_known, module_to_file, fallback_parent=fallback_parent)
+    single = resolve_import_target_file(
+        norm_src,
+        imp,
+        norm_known,
+        module_to_file,
+        fallback_parent=fallback_parent,
+        _known_normalized=True,
+    )
     return [single] if single else []
 
 
@@ -1218,6 +1227,7 @@ def resolve_import_target_file(
     *,
     fallback_parent: bool = False,
     repo_root: Path | None = None,
+    _known_normalized: bool = False,
 ) -> str | None:
     """Resolve one extracted AST import string from ``src_file`` to a known repo-relative source file."""
     if not src_file or not imp:
@@ -1225,7 +1235,7 @@ def resolve_import_target_file(
     norm_src = _normalize_rel_path(src_file)
     norm_known = (
         known_files
-        if all("\\" not in f and not f.startswith("./") for f in known_files)
+        if (_known_normalized or all("\\" not in f and not f.startswith("./") for f in known_files))
         else {_normalize_rel_path(f) for f in known_files}
     )
     if norm_src.endswith(".go"):
@@ -1501,6 +1511,7 @@ def build_reverse_test_import_map(
             go_files_by_dir=poly_ctx.go_files_by_dir,
             rust_crates=poly_ctx.rust_crates,
             php_context=poly_ctx.php_context,
+            _known_normalized=True,
         )
         if not targets and tf.endswith(_NAMESPACE_EXTS) and poly_ctx.ns_to_files:
             probe = imp_sym[:-2] if imp_sym.endswith(".*") else imp_sym
@@ -1640,10 +1651,31 @@ def _derive_ast_import_edges(
         pkg_dirs = resolver.package_dirs()
         seen_csproj: set[Path] = set()
         csproj_files: list[Path] = []
-        for pkg_dir in sorted(pkg_dirs):
-            cand_dir = (eff_root / pkg_dir).resolve()
-            if not cand_dir.is_dir() or cand_dir in nested_roots:
-                continue
+        resolved_pkg_dirs = sorted(
+            {
+                cand_dir
+                for pkg_dir in pkg_dirs
+                if (cand_dir := (eff_root / pkg_dir).resolve()).is_dir() and cand_dir not in nested_roots
+            },
+            key=lambda p: str(p),
+        )
+        top_pkg_dirs: list[Path] = []
+        for cand_dir in resolved_pkg_dirs:
+            cand_s = str(cand_dir)
+            covered_by_parent = False
+            for parent in top_pkg_dirs:
+                parent_s = str(parent)
+                if cand_s == parent_s:
+                    covered_by_parent = True
+                    break
+                if cand_s.startswith(parent_s + os.sep):
+                    rel_parts = cand_s[len(parent_s) + 1 :].split(os.sep)
+                    if not any(seg.startswith(".") or seg in STANDARD_EXCLUDED_DIRS for seg in rel_parts):
+                        covered_by_parent = True
+                        break
+            if not covered_by_parent:
+                top_pkg_dirs.append(cand_dir)
+        for cand_dir in top_pkg_dirs:
             for dirpath, dirnames, filenames in os.walk(str(cand_dir)):
                 dirnames[:] = [
                     d
@@ -1768,6 +1800,7 @@ def _derive_ast_import_edges(
             go_files_by_dir=go_files_by_dir,
             rust_crates=rust_crates,
             php_context=php_context,
+            _known_normalized=True,
         )
 
         if not dst_files:
@@ -1931,3 +1964,205 @@ def _derive_ast_import_edges(
         upsert_edge(conn, src_cnt, dst_cnt, "depends_on", "ast_import", api_ev or "")
 
     _derive_http_request_edges(conn, resolver, repo_root=eff_root)
+
+
+def _check_polyglot_manifests_dirty(
+    conn: sqlite3.Connection,
+    root_res: Path,
+    ws_exclude: tuple[str, ...],
+    *,
+    source_rel_paths: Iterable[str] | None = None,
+    nested_dir_strs: set[str] | None = None,
+    repo_config: Any = None,
+) -> tuple[bool, str]:
+    """Compute a combined SHA-256 digest over ``go.mod``, ``Cargo.toml``, and ``.*proj`` manifests."""
+    root_str = str(root_res)
+    root_pref = root_str if root_str.endswith(("/", "\\")) else root_str + os.sep
+    eff_nested = (
+        nested_dir_strs
+        if nested_dir_strs is not None
+        else {os.path.normpath(str(p)) for p in discover_nested_subproject_roots(root_res, repo_config=repo_config)}
+    )
+    rel_sources = (
+        list(source_rel_paths)
+        if source_rel_paths is not None
+        else [
+            str(r[0])
+            for r in conn.execute("SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source';").fetchall()
+            if r[0]
+        ]
+    )
+    cand_paths: set[str] = set()
+    visited_dirs: set[Path] = set()
+    for rel_f in rel_sources:
+        low = str(rel_f).lower()
+        if not low.endswith((".go", ".rs", ".cs", ".fs", ".vb")):
+            continue
+        is_dotnet = low.endswith((".cs", ".fs", ".vb"))
+        cur = (root_res / str(rel_f)).parent
+        while str(cur).startswith(root_pref) or cur == root_res:
+            cur_s = os.path.normpath(str(cur))
+            if cur_s in eff_nested:
+                break
+            if cur not in visited_dirs:
+                visited_dirs.add(cur)
+                for m_name in ("go.mod", "Cargo.toml"):
+                    mp = cur / m_name
+                    if mp.is_file() and not mp.is_symlink():
+                        cand_paths.add(str(mp))
+            if is_dotnet:
+                with contextlib.suppress(OSError), os.scandir(cur) as it:
+                    for entry in it:
+                        if entry.name.lower().endswith((".csproj", ".fsproj", ".vbproj")) and entry.is_file(
+                            follow_symlinks=False
+                        ):
+                            cand_paths.add(entry.path)
+            if cur == root_res or cur.parent == cur:
+                break
+            cur = cur.parent
+
+    # Always inspect repo root (and immediate non-excluded subdirs) for root go.mod / Cargo.toml / .*proj
+    with contextlib.suppress(OSError), os.scandir(root_res) as it:
+        for entry in it:
+            low = entry.name.lower()
+            with contextlib.suppress(OSError):
+                if (
+                    low in ("go.mod", "cargo.toml") or low.endswith((".csproj", ".fsproj", ".vbproj"))
+                ) and entry.is_file(follow_symlinks=False):
+                    cand_paths.add(entry.path)
+                elif (
+                    entry.is_dir(follow_symlinks=False)
+                    and not entry.name.startswith(".")
+                    and entry.name not in STANDARD_EXCLUDED_DIRS
+                    and os.path.normpath(entry.path) not in eff_nested
+                ):
+                    with contextlib.suppress(OSError), os.scandir(entry.path) as sub_it:
+                        for sub in sub_it:
+                            sub_low = sub.name.lower()
+                            if (
+                                sub_low in ("go.mod", "cargo.toml")
+                                or sub_low.endswith((".csproj", ".fsproj", ".vbproj"))
+                            ) and sub.is_file(follow_symlinks=False):
+                                cand_paths.add(sub.path)
+
+    digest_items: list[tuple[str, str]] = []
+    for full_p in sorted(cand_paths):
+        norm_p = os.path.normpath(full_p)
+        if not norm_p.startswith(root_pref):
+            continue
+        rel_m = norm_p[len(root_pref) :].replace("\\", "/")
+        if ws_exclude and is_excluded_by_config(rel_m, ws_exclude):
+            continue
+        try:
+            raw = Path(norm_p).read_bytes()
+        except OSError:
+            continue
+        digest_items.append((rel_m, hashlib.sha256(raw).hexdigest()))
+
+    if not digest_items:
+        current_sha = ""
+    else:
+        h = hashlib.sha256()
+        for rel_m, f_sha in digest_items:
+            h.update(f"{rel_m}:{f_sha}\n".encode())
+        current_sha = h.hexdigest()
+
+    meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'polyglot_manifests_sha256';").fetchone()
+    stored_sha = str(meta_row[0]) if meta_row is not None else None
+    is_dirty = (stored_sha is None and current_sha != "") or (stored_sha is not None and stored_sha != current_sha)
+    return is_dirty, current_sha
+
+
+def _compute_php_composer_manifests_sha256(
+    repo_root: Path,
+    php_rel_paths: Iterable[str],
+    nested_dir_strs: set[str],
+    ws_exclude: tuple[str, ...],
+) -> str:
+    """Return deterministic SHA-256 digest of all repository-contained composer.json manifests covering PHP files."""
+    php_paths = [p for p in php_rel_paths if p and p.lower().endswith(".php")]
+    if not php_paths:
+        return ""
+    root_res = repo_root.resolve()
+    nested_prefixes = tuple(
+        os.path.relpath(nd, str(root_res)).replace("\\", "/").rstrip("/") + "/"
+        for nd in nested_dir_strs
+        if os.path.normpath(nd).startswith(str(root_res) + os.sep)
+    )
+    candidate_dirs: set[Path] = set()
+    if (root_res / "composer.json").is_file():
+        candidate_dirs.add(root_res)
+    for rel_php in php_paths:
+        cur = (root_res / rel_php).parent
+        while cur != root_res and cur.is_relative_to(root_res):
+            if os.path.normpath(str(cur)) in nested_dir_strs:
+                break
+            candidate_dirs.add(cur)
+            cur = cur.parent
+
+    entries: list[tuple[str, str]] = []
+    for cdir in sorted(candidate_dirs):
+        comp_path = cdir / "composer.json"
+        if not comp_path.is_file():
+            continue
+        try:
+            comp_res = comp_path.resolve()
+            if not comp_res.is_relative_to(root_res):
+                continue
+            rel_comp = comp_res.relative_to(root_res).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if nested_prefixes and rel_comp.startswith(nested_prefixes):
+            continue
+        if ws_exclude and is_excluded_by_config(rel_comp, ws_exclude):
+            continue
+        try:
+            file_digest = hashlib.sha256(comp_res.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        entries.append((rel_comp, file_digest))
+
+    if not entries:
+        return ""
+    hasher = hashlib.sha256()
+    for rel_comp, file_digest in sorted(entries):
+        hasher.update(f"{rel_comp}:{file_digest}\n".encode())
+    return hasher.hexdigest()
+
+
+def _check_php_composer_dirty(
+    conn: sqlite3.Connection,
+    repo_root: Path,
+    ws_exclude: tuple[str, ...],
+    *,
+    repo_config: Any = None,
+    php_rel_paths: Iterable[str] | None = None,
+    nested_dir_strs: set[str] | None = None,
+) -> tuple[bool, str]:
+    """Return ``(is_dirty, current_composer_sha)`` for PHP Composer manifests (short-circuiting when zero ``.php`` files exist)."""
+    php_paths = (
+        [p for p in php_rel_paths if p and p.lower().endswith(".php")]
+        if php_rel_paths is not None
+        else [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT rel_path FROM indexed_files WHERE doc_type IN ('code/source', 'code/test') AND lower(rel_path) LIKE '%.php';"
+            ).fetchall()
+            if r[0]
+        ]
+    )
+    if not php_paths:
+        current_sha = ""
+    else:
+        eff_nested = (
+            nested_dir_strs
+            if nested_dir_strs is not None
+            else {
+                os.path.normpath(str(p)) for p in discover_nested_subproject_roots(repo_root, repo_config=repo_config)
+            }
+        )
+        current_sha = _compute_php_composer_manifests_sha256(repo_root, php_paths, eff_nested, ws_exclude)
+    meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'php_composer_manifests_sha256';").fetchone()
+    stored_sha = str(meta_row[0]) if meta_row is not None else None
+    is_dirty = (stored_sha is None and current_sha != "") or (stored_sha is not None and stored_sha != current_sha)
+    return is_dirty, current_sha
