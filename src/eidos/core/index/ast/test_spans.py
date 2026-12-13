@@ -338,7 +338,12 @@ def extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, 
     return subtests
 
 
-def iter_test_function_spans(file_path: Path | str, content: str | None = None) -> list[tuple[str, int, int, str]]:
+def iter_test_function_spans(
+    file_path: Path | str,
+    content: str | None = None,
+    *,
+    include_ts_suite_prefix: bool = False,
+) -> list[tuple[str, int, int, str]]:
     """Yield (test_name, line_start, line_end, full_text) for every test function/subtest in file_path."""
     p = Path(file_path)
     lang = AST_LANGUAGE_MAP.get(p.suffix.lower())
@@ -382,16 +387,17 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
                     start_line = rng.start.line + 1
                     prefix = _extract_preceding_context(lines, start_line)
                     c_text = f"{prefix}\n{c.text()}" if prefix else c.text()
-                    suites = _enclosing_ts_describe_names(c)
-                    if suites:
-                        spans.append(
-                            (
-                                f"{'::'.join(suites)}::{t_title}",
-                                start_line + line_offset,
-                                rng.end.line + 1 + line_offset,
-                                c_text,
+                    if include_ts_suite_prefix:
+                        suites = _enclosing_ts_describe_names(c)
+                        if suites:
+                            spans.append(
+                                (
+                                    f"{'::'.join(suites)}::{t_title}",
+                                    start_line + line_offset,
+                                    rng.end.line + 1 + line_offset,
+                                    c_text,
+                                )
                             )
-                        )
                     spans.append((t_title, start_line + line_offset, rng.end.line + 1 + line_offset, c_text))
         elif sg_lang in ("go", "kotlin", "swift"):
             fn_nodes = node.find_all(kind="function_declaration")

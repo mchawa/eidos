@@ -134,6 +134,13 @@ def extract_cached_test_symbols(
 
     indexer = get_ast_indexer()
     test_funcs = indexer.list_test_functions(test_file, content=source)
+    if test_file.suffix.lower() in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"}:
+        from eidos.core.index.ast.test_spans import iter_test_function_spans
+
+        test_funcs = {
+            *test_funcs,
+            *(name for name, *_ in iter_test_function_spans(test_file, source, include_ts_suite_prefix=True)),
+        }
     symbols = indexer.extract_symbols(test_file, content=source)
 
     unqualified_names.update(sym.name for sym in symbols if sym.name)

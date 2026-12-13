@@ -388,9 +388,13 @@ def test_s4_s5_polyglot_test_bindings_rust_mod_ts_describe_colons_and_pytest_par
         "});\n",
         encoding="utf-8",
     )
-    ts_spans = {name for name, *_ in iter_test_function_spans(ts_file)}
+    ts_spans_bare = {name for name, *_ in iter_test_function_spans(ts_file)}
+    assert ts_spans_bare == {"parses A :: B cleanly"}
+    ts_spans = {name for name, *_ in iter_test_function_spans(ts_file, include_ts_suite_prefix=True)}
     assert "Parser Suite::parses A :: B cleanly" in ts_spans
     assert "parses A :: B cleanly" in ts_spans
+    assert check_test_symbol_exists(ts_file, ["Parser Suite", "parses A :: B cleanly"]) is True
+    assert check_test_symbol_exists(ts_file, ["Wrong Suite", "parses A :: B cleanly"]) is False
 
     # S5: Python pytest parametrize [...] suffix
     py_file = repo / "tests" / "test_param.py"
