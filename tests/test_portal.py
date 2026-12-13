@@ -3394,14 +3394,21 @@ def test_portal_docs_reader_decarded_views_and_flow_fullscreen() -> None:
     from eidos.portal.assets import get_portal_html_template
 
     frontend_src = Path(__file__).resolve().parent.parent / "src" / "eidos" / "portal" / "frontend" / "src"
-    catalog_src = (frontend_src / "components" / "views" / "CatalogView.tsx").read_text(encoding="utf-8")
+    views_dir = frontend_src / "components" / "views"
+
+    def _read_view_bundle(entry: str, subdir: str) -> str:
+        return "\n".join(
+            p.read_text(encoding="utf-8") for p in [views_dir / entry, *sorted((views_dir / subdir).glob("*.ts*"))]
+        )
+
+    catalog_src = _read_view_bundle("CatalogView.tsx", "catalog")
     reader_src = (frontend_src / "components" / "ui" / "SpecReader.tsx").read_text(encoding="utf-8")
     adoc_src = (frontend_src / "components" / "ui" / "AsciiDocRenderer.tsx").read_text(encoding="utf-8")
-    business_src = (frontend_src / "components" / "views" / "BusinessView.tsx").read_text(encoding="utf-8")
+    business_src = _read_view_bundle("BusinessView.tsx", "business")
     deltas_src = (frontend_src / "components" / "views" / "DeltasView.tsx").read_text(encoding="utf-8")
     exp_src = (frontend_src / "components" / "views" / "ExplorationsView.tsx").read_text(encoding="utf-8")
     mem_src = (frontend_src / "components" / "views" / "MemoryView.tsx").read_text(encoding="utf-8")
-    design_src = (frontend_src / "components" / "views" / "DesignView.tsx").read_text(encoding="utf-8")
+    design_src = _read_view_bundle("DesignView.tsx", "design")
     diagram_src = (frontend_src / "components" / "ui" / "MermaidDiagram.tsx").read_text(encoding="utf-8")
     css_src = (frontend_src / "theme" / "theme.css").read_text(encoding="utf-8")
 
