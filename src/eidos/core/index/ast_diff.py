@@ -283,10 +283,22 @@ def boundary_symbol_map(
                             continue
                         if sk == "import_from_statement":
                             past_import_kw = False
+                            mod_node = stmt.field("module_name")
+                            mod_txt = re.sub(r"\s+", "", mod_node.text()) if mod_node is not None else ""
                             for ch in stmt.children():
                                 if ch.kind() == "import":
                                     past_import_kw = True
+                                elif (
+                                    not past_import_kw
+                                    and not mod_txt
+                                    and ch.kind() in ("relative_import", "dotted_name")
+                                ):
+                                    mod_txt = re.sub(r"\s+", "", ch.text())
                                 elif past_import_kw:
+                                    if ch.kind() == "wildcard_import" and py_dunder_all is None:
+                                        w_key = f"*:{mod_txt}" if mod_txt else "*"
+                                        reexported[("export", "", w_key)] = f"reexport * from {mod_txt}"
+                                        continue
                                     bound_name = ""
                                     if ch.kind() == "dotted_name":
                                         bound_name = ch.text().strip()
@@ -341,9 +353,27 @@ def boundary_symbol_map(
             if suffix in (".tsx", ".jsx")
             else ("typescript" if suffix in (".ts", ".mts", ".cts") else "javascript")
         )
-        for name in _extract_ts_exported_names(content, lang=ts_lang, include_local_names=False):
+        ts_root = None
+        if "export" in content:
+            try:
+                ts_root = parse_sg_root(content, ts_lang).root()
+            except (RuntimeError, ValueError):
+                ts_root = None
+        for name in _extract_ts_exported_names(content, ts_root=ts_root, lang=ts_lang, include_local_names=False):
             if not name.startswith("_"):
                 reexported[("export", "", name)] = f"reexport {name}"
+        if ts_root is not None:
+            for exp in ts_root.find_all(kind="export_statement"):
+                exp_children = list(exp.children())
+                if any(c.kind() == "*" for c in exp_children) and not any(
+                    c.kind() == "namespace_export" for c in exp_children
+                ):
+                    src_node = exp.field("source") or next((c for c in exp_children if c.kind() == "string"), None)
+                    src_raw = src_node.text().strip() if src_node is not None else ""
+                    if len(src_raw) >= 2 and src_raw[0] == src_raw[-1] and src_raw[0] in ('"', "'"):
+                        src_raw = src_raw[1:-1].strip()
+                    w_key = f"*:{src_raw}" if src_raw else "*"
+                    reexported[("export", "", w_key)] = f"reexport * from {src_raw}"
     elif fname_lower in ("mod.rs", "lib.rs"):
         try:
             rs_root = parse_sg_root(content, "rust").root()
@@ -399,6 +429,17 @@ def boundary_symbol_map(
                             if ul_path_node is not None and ul_path_node.text().strip()
                             else ""
                         )
+                        ul_prefix_parts: list[str] = []
+                        cur_anc = ul.parent()
+                        while cur_anc is not None and cur_anc.kind() != "use_declaration":
+                            if cur_anc.kind() == "scoped_use_list":
+                                p_node = cur_anc.field("path")
+                                if p_node is not None:
+                                    p_txt = re.sub(r"\s+", "", p_node.text())
+                                    if p_txt:
+                                        ul_prefix_parts.append(p_txt)
+                            cur_anc = cur_anc.parent()
+                        ul_prefix_parts.reverse()
                         for item in ul.children():
                             if item.kind() == "self" or (item.kind() == "identifier" and item.text().strip() == "self"):
                                 if ul_self_name and ul_self_name not in ("self", "super", "crate"):
@@ -422,7 +463,8 @@ def boundary_symbol_map(
                             elif item.kind() == "use_wildcard":
                                 wtxt = re.sub(r"\s+", "", item.text())
                                 if wtxt:
-                                    reexported[("export", "", wtxt)] = f"pub use {wtxt}"
+                                    full_wtxt = "::".join([*ul_prefix_parts, wtxt]) if ul_prefix_parts else wtxt
+                                    reexported[("export", "", full_wtxt)] = f"pub use {full_wtxt}"
             for mdecl in rs_root.find_all(kind="mod_item"):
                 if mdecl.field("body") is not None or _is_rust_test_or_private_mod_item(mdecl):
                     continue
@@ -811,8 +853,6 @@ UI_COMPONENT_EXTS = {".tsx", ".jsx", ".vue", ".svelte", ".ts", ".js", ".html"}
 DESIGN_EXTS = STYLE_EXTS | UI_COMPONENT_EXTS
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CSS_CUSTOM_PROP_RE = re.compile(r"(--[A-Za-z0-9_-]+)\s*:\s*([^;}{]+)")
-_PREPROC_VAR_RE = re.compile(r"^\s*([$@][A-Za-z0-9_-]+)\s*:\s*([^;]+);", re.MULTILINE)
 _AT_TOKEN_BLOCK_RE = re.compile(r"@(theme|keyframes|font-face)\b([^{]*)\{", re.IGNORECASE)
 _ROUTE_RE = re.compile(r"""\bpath\s*[:=]\s*\{?\s*["'`]([^"'`]+)["'`]""")
 _SVELTE_PROP_RE = re.compile(r"\bexport\s+let\s+([A-Za-z_$][\w$]*)")
@@ -1024,14 +1064,140 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_CSS_CUSTOM_PROP_DECL_RE = re.compile(r"(--[A-Za-z0-9_-]+)\s*:")
+_PREPROC_VAR_DECL_RE = re.compile(r"^[ \t]*([$@][A-Za-z0-9_-]+)\s*:", re.MULTILINE)
+
+
+def _scan_style_value(
+    clean: str,
+    start: int,
+    *,
+    stop_on_newline: bool = False,
+    require_semicolon: bool = False,
+) -> tuple[str, int] | None:
+    """Scan a CSS/preprocessor declaration value respecting quotes, parentheses, and #{...}/@{...} interpolations."""
+    n = len(clean)
+    i = start
+    in_q: str | None = None
+    paren_depth = 0
+    interp_depth = 0
+    while i < n:
+        ch = clean[i]
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            i += 1
+            continue
+        if ch in ("#", "@") and i + 1 < n and clean[i + 1] == "{":
+            interp_depth += 1
+            i += 2
+            continue
+        if ch == "}" and interp_depth > 0:
+            interp_depth -= 1
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+            i += 1
+            continue
+        if paren_depth == 0 and interp_depth == 0:
+            if ch == ";":
+                return clean[start:i], i + 1
+            if ch in ("{", "}"):
+                return None if require_semicolon else (clean[start:i], i)
+            if stop_on_newline and ch in ("\r", "\n"):
+                return clean[start:i], i
+        i += 1
+    if require_semicolon:
+        return None
+    return clean[start:n], n
+
+
+def _extract_css_custom_props(clean: str, *, indented_sass: bool = False) -> list[tuple[str, str]]:
+    """Extract ``(--prop, value)`` declarations outside quoted strings and parentheses."""
+    out: list[tuple[str, str]] = []
+    n = len(clean)
+    i = 0
+    in_q: str | None = None
+    paren_depth = 0
+    while i < n:
+        ch = clean[i]
+        if in_q is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_q:
+                in_q = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_q = ch
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+            i += 1
+            continue
+        if paren_depth == 0 and ch == "-" and i + 1 < n and clean[i + 1] == "-":
+            m = _CSS_CUSTOM_PROP_DECL_RE.match(clean, i)
+            if m is not None and (i == 0 or not (clean[i - 1].isalnum() or clean[i - 1] in ("_", "-"))):
+                scanned = _scan_style_value(clean, m.end(), stop_on_newline=indented_sass)
+                if scanned is not None:
+                    val, next_i = scanned
+                    norm_val = _normalize_ws(val)
+                    if norm_val:
+                        out.append((m.group(1), norm_val))
+                    i = next_i
+                    continue
+        i += 1
+    return out
+
+
+def _extract_preproc_vars(clean: str, *, indented_sass: bool = False) -> list[tuple[str, str]]:
+    """Extract ``($var/@var, value)`` declarations supporting indented ``.sass`` and data-URI semicolons."""
+    out: list[tuple[str, str]] = []
+    for m in _PREPROC_VAR_DECL_RE.finditer(clean):
+        scanned = _scan_style_value(
+            clean,
+            m.end(),
+            stop_on_newline=indented_sass,
+            require_semicolon=not indented_sass,
+        )
+        if scanned is None:
+            continue
+        val, _ = scanned
+        norm_val = _normalize_ws(val)
+        if norm_val:
+            out.append((m.group(1), norm_val))
+    return out
+
+
 def _extract_style_tokens(content: str, *, suffix: str = "") -> set[str]:
     """Extract design-token declarations from a stylesheet (custom props, preprocessor vars, @theme/@keyframes/@font-face)."""
     clean = _strip_css_and_preproc_comments(content, allow_line_comments=(suffix != ".css"))
+    indented_sass = suffix == ".sass"
     tokens: set[str] = set()
-    for name, value in _CSS_CUSTOM_PROP_RE.findall(clean):
-        tokens.add(f"prop:{name}={_normalize_ws(value)}")
-    for name, value in _PREPROC_VAR_RE.findall(clean):
-        tokens.add(f"var:{name}={_normalize_ws(value)}")
+    for name, value in _extract_css_custom_props(clean, indented_sass=indented_sass):
+        tokens.add(f"prop:{name}={value}")
+    for name, value in _extract_preproc_vars(clean, indented_sass=indented_sass):
+        tokens.add(f"var:{name}={value}")
     for m in _AT_TOKEN_BLOCK_RE.finditer(clean):
         brace_idx = clean.find("{", m.end() - 1)
         block = _balanced_block(clean, brace_idx)

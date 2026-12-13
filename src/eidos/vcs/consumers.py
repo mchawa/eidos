@@ -96,6 +96,24 @@ def _token_for_symbol(parent: str, name: str) -> tuple[str, str]:
     return display, token.lower()
 
 
+def _barrel_reexport_tokens(sym_name: str, sym_tok: str) -> set[str]:
+    """Return candidate tokens a named re-export barrel may mention for ``sym_name`` (leaf + enclosing type names)."""
+    tokens: set[str] = set()
+    if sym_tok:
+        tokens.add(sym_tok)
+    parent_part = ""
+    if "." in sym_name:
+        parent_part = sym_name.rsplit(".", 1)[0].strip()
+    elif "::" in sym_name:
+        parent_part = sym_name.rsplit("::", 1)[0].strip()
+    if parent_part:
+        for seg in re.split(r"::|\.", parent_part):
+            clean_seg = seg.strip().lower()
+            if len(clean_seg) >= _MIN_SYMBOL_TOKEN_LEN:
+                tokens.add(clean_seg)
+    return tokens
+
+
 def _changed_line_ranges(old_text: str, new_text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     """Return 1-based inclusive changed line ranges ``(old_ranges, new_ranges)`` via difflib."""
     old_lines = old_text.splitlines()
@@ -774,7 +792,9 @@ def find_untouched_consumers(
             else:
                 mid_tokens = tokens_by_file.get(mid_file, set())
                 reexported_syms = [
-                    (sym_name, sym_tok) for sym_name, sym_tok in summary.symbol_tokens.items() if sym_tok in mid_tokens
+                    (sym_name, sym_tok)
+                    for sym_name, sym_tok in summary.symbol_tokens.items()
+                    if any(tok in mid_tokens for tok in _barrel_reexport_tokens(sym_name, sym_tok))
                 ]
             if not reexported_syms:
                 continue

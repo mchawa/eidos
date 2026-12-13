@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import os
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -18,10 +19,12 @@ from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
 from eidos.core.workspace.config import CONFIG_FILENAME, EidosConfig, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _safe_resolve_or_none,
     discover_container_package_paths,
     discover_nested_subproject_prefixes,
     discover_polyglot_test_files,
     find_git_root,
+    find_symlink_ancestor,
     is_excluded_by_config,
     is_generated_or_vendored,
     is_polyglot_test_file,
@@ -398,7 +401,7 @@ def _parse_porcelain_v1_z(raw_output: str) -> list[str]:
         if ("R" in xy or "C" in xy) and idx < n:
             orig_path = tokens[idx]
             idx += 1
-            if orig_path:
+            if orig_path and "R" in xy:
                 paths.append(orig_path)
     return paths
 
@@ -432,7 +435,17 @@ def get_git_diff_files(
         files: set[str] = set()
         try:
             diff_res = subprocess.run(
-                ["git", "-c", "core.quotePath=false", "diff", "--name-only", "-z", "--no-renames"],
+                [
+                    "git",
+                    "-c",
+                    "core.quotePath=false",
+                    "-c",
+                    "diff.relative=false",
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                ],
                 cwd=repo,
                 capture_output=True,
                 text=True,
@@ -444,7 +457,18 @@ def get_git_diff_files(
                 files.update(_split_git_name_only_output(diff_res.stdout))
 
             staged_res = subprocess.run(
-                ["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only", "-z", "--no-renames"],
+                [
+                    "git",
+                    "-c",
+                    "core.quotePath=false",
+                    "-c",
+                    "diff.relative=false",
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                ],
                 cwd=repo,
                 capture_output=True,
                 text=True,
@@ -496,6 +520,8 @@ def get_git_diff_files(
                 "git",
                 "-c",
                 "core.quotePath=false",
+                "-c",
+                "diff.relative=false",
                 "diff",
                 "--name-only",
                 "-z",
@@ -511,6 +537,8 @@ def get_git_diff_files(
                 "git",
                 "-c",
                 "core.quotePath=false",
+                "-c",
+                "diff.relative=false",
                 "diff",
                 "--name-only",
                 "-z",
@@ -900,7 +928,7 @@ def batch_read_git_blobs(
         norm_rel = raw_path.replace("\\", "/")
         key = (ref, norm_rel)
         results.setdefault(key, None)
-        if norm_rel and key not in seen:
+        if norm_rel and not norm_rel.startswith("/") and ".." not in norm_rel.split("/") and key not in seen:
             seen.add(key)
             unique_specs.append(key)
 
@@ -972,10 +1000,16 @@ def _get_files_versions_batch(
         for rp, norm_rel in norm_map.items():
             old_content = blobs.get(("HEAD", norm_rel))
             abs_p = repo / norm_rel
+            norm_abs_p = Path(os.path.normpath(str(abs_p)))
             new_content = None
-            if abs_p.exists() and abs_p.is_file():
+            if norm_abs_p.is_relative_to(repo) and find_symlink_ancestor(abs_p, repo_root=repo) is None:
                 with contextlib.suppress(OSError):
-                    new_content = abs_p.read_text(encoding="utf-8", errors="replace")
+                    if abs_p.is_symlink():
+                        new_content = os.readlink(abs_p)
+                    elif abs_p.exists() and abs_p.is_file():
+                        resolved_p = _safe_resolve_or_none(abs_p)
+                        if resolved_p is not None and resolved_p.is_relative_to(repo):
+                            new_content = abs_p.read_text(encoding="utf-8", errors="replace")
             out[rp] = (old_content, new_content)
         return out
 
