@@ -1,0 +1,145 @@
+import { humanizeToken, resolveEntityTitle } from "@/lib/presentation";
+
+export type DesignSubTab = "all" | "tokens" | "clients" | "components" | "screens" | "flows";
+
+export function normalizeNamedItem(
+  entry: { name?: string; description?: string } | string
+): { name: string; description?: string } {
+  if (typeof entry === "string") return { name: entry };
+  return {
+    name: String(entry?.name ?? "default"),
+    description: entry?.description ? String(entry.description) : undefined,
+  };
+}
+
+export function formatSlotValue(val: unknown, labelIndex: Map<string, string>): string {
+  if (typeof val === "string") return resolveEntityTitle(val, labelIndex, humanizeToken(val));
+  if (Array.isArray(val)) {
+    return val
+      .map((item) =>
+        typeof item === "string"
+          ? resolveEntityTitle(item, labelIndex, humanizeToken(item))
+          : JSON.stringify(item)
+      )
+      .join(", ");
+  }
+  if (val && typeof val === "object") {
+    return Object.entries(val as Record<string, unknown>)
+      .map(
+        ([k, v]) =>
+          `${humanizeToken(k)}: ${
+            typeof v === "string"
+              ? resolveEntityTitle(v, labelIndex, humanizeToken(v))
+              : JSON.stringify(v)
+          }`
+      )
+      .join(", ");
+  }
+  return String(val ?? "");
+}
+
+export function formatDesignTokenValue(raw: unknown, fallback = ""): string {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === "string") return raw || fallback;
+  if (typeof raw === "number" || typeof raw === "boolean") return String(raw);
+  if (Array.isArray(raw)) {
+    const joined = raw
+      .map((item) =>
+        typeof item === "string" || typeof item === "number" ? String(item) : JSON.stringify(item)
+      )
+      .join(", ");
+    return joined || fallback;
+  }
+  if (typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const hasAlpha = typeof obj.alpha === "number" && Number.isFinite(obj.alpha) && obj.alpha < 1;
+    if (
+      typeof obj.colorSpace === "string" &&
+      Array.isArray(obj.components) &&
+      obj.components.length >= 3 &&
+      obj.components.every((c) => typeof c === "number")
+    ) {
+      if (obj.colorSpace.toLowerCase() === "srgb") {
+        const [r, g, b] = (obj.components as number[]).map((c) =>
+          Math.max(0, Math.min(255, Math.round(c * 255)))
+        );
+        if (hasAlpha) {
+          return `rgba(${r}, ${g}, ${b}, ${obj.alpha})`;
+        }
+        if (typeof obj.hex === "string" && obj.hex.trim()) {
+          return obj.hex.trim();
+        }
+        return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+      }
+      const comps = (obj.components as number[]).join(" ");
+      return hasAlpha
+        ? `color(${obj.colorSpace} ${comps} / ${obj.alpha})`
+        : `color(${obj.colorSpace} ${comps})`;
+    }
+    if (typeof obj.hex === "string" && obj.hex.trim()) {
+      const trimmedHex = obj.hex.trim();
+      if (hasAlpha) {
+        const m6 = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(trimmedHex);
+        if (m6) {
+          return `rgba(${Number.parseInt(m6[1], 16)}, ${Number.parseInt(m6[2], 16)}, ${Number.parseInt(m6[3], 16)}, ${obj.alpha})`;
+        }
+        const m3 = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(trimmedHex);
+        if (m3) {
+          return `rgba(${Number.parseInt(m3[1] + m3[1], 16)}, ${Number.parseInt(m3[2] + m3[2], 16)}, ${Number.parseInt(m3[3] + m3[3], 16)}, ${obj.alpha})`;
+        }
+      }
+      return trimmedHex;
+    }
+    if (typeof obj.value === "number" && typeof obj.unit === "string") {
+      return `${obj.value}${obj.unit}`;
+    }
+    try {
+      return JSON.stringify(raw) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+export function parseSpacingPx(val: string, fallbackPx: number): number {
+  const trimmed = val.trim();
+  const pxMatch = /^(-?\d+(?:\.\d+)?)\s*px$/i.exec(trimmed);
+  if (pxMatch) return Math.max(0, Number.parseFloat(pxMatch[1]));
+  const remMatch = /^(-?\d+(?:\.\d+)?)\s*(?:rem|em)$/i.exec(trimmed);
+  if (remMatch) return Math.max(0, Number.parseFloat(remMatch[1]) * 16);
+  const numMatch = /^(-?\d+(?:\.\d+)?)$/.exec(trimmed);
+  if (numMatch) return Math.max(0, Number.parseFloat(numMatch[1]));
+  return fallbackPx;
+}
+
+export interface FlattenedToken {
+  path: string;
+  value: string;
+  type?: string;
+  description?: string;
+}
+
+export function flattenDesignTokenTree(tokens: unknown): FlattenedToken[] {
+  const out: FlattenedToken[] = [];
+  const walk = (node: any, prefix: string) => {
+    if (!node || typeof node !== "object") return;
+    if ("$value" in node) {
+      out.push({
+        path: prefix,
+        value: formatDesignTokenValue(node.$value),
+        type: node.$type ? String(node.$type) : undefined,
+        description: node.$description ? String(node.$description) : undefined,
+      });
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k.startsWith("$")) continue;
+      walk(v, prefix ? `${prefix}.${k}` : k);
+    }
+  };
+  if (tokens) {
+    walk(tokens, "");
+  }
+  return out;
+}
