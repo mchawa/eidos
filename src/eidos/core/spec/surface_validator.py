@@ -19,7 +19,11 @@ from eidos.core.index.ast_diff import (
     _is_component_surface_symbol,
     _is_public_symbol,
 )
-from eidos.core.spec.contracts.schema import strip_fenced_code_blocks
+from eidos.core.spec.contracts.schema import (
+    _split_asciidoc_table_cells,
+    iter_asciidoc_section_rows,
+    strip_fenced_code_blocks,
+)
 from eidos.core.spec.models import ENTITY_ID_PREFIXES, SpecDocument, ValidationReport
 from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
 from eidos.core.spec.surface_ast import (
@@ -36,7 +40,7 @@ from eidos.core.workspace.project import (
     is_dotnet_bin_dir,
 )
 
-PUBLIC_SURFACE_EXTRACTOR_VERSION = "11"
+PUBLIC_SURFACE_EXTRACTOR_VERSION = "12"
 
 
 def _is_unsafe_relative_path_pattern(pattern: str) -> bool:
@@ -614,20 +618,10 @@ class PublicSurfaceValidator:
                                             p_meths.add(t.id)
                     elif isinstance(node, ast.Assign):
                         for t in node.targets:
-                            if isinstance(t, ast.Name):
-                                if _py_top_visible(t.id):
-                                    cmp_syms.add(t.id)
-                                    if _py_is_container_top(t.id):
-                                        pub_syms.add(t.id)
-                                if t.id == "__all__" and isinstance(node.value, (ast.List, ast.Tuple, ast.Set)):
-                                    for elt in node.value.elts:
-                                        if (
-                                            isinstance(elt, ast.Constant)
-                                            and isinstance(elt.value, str)
-                                            and not elt.value.startswith("_")
-                                        ):
-                                            cmp_syms.add(elt.value)
-                                            pub_syms.add(elt.value)
+                            if isinstance(t, ast.Name) and _py_top_visible(t.id):
+                                cmp_syms.add(t.id)
+                                if _py_is_container_top(t.id):
+                                    pub_syms.add(t.id)
                     elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                         if _py_top_visible(node.target.id):
                             cmp_syms.add(node.target.id)
@@ -647,6 +641,11 @@ class PublicSurfaceValidator:
                                 cmp_syms.add(aname)
                                 if _py_is_container_top(aname):
                                     pub_syms.add(aname)
+                if py_dunder_all is not None:
+                    for all_name in py_dunder_all:
+                        if all_name and not all_name.startswith("_"):
+                            cmp_syms.add(all_name)
+                            pub_syms.add(all_name)
         else:
             extracted_bases = cls._extract_polyglot_base_classes(source, suffix)
             for cn, bset in extracted_bases.items():
@@ -676,7 +675,7 @@ class PublicSurfaceValidator:
 
     @staticmethod
     def _strip_public_surface_generics(expr: str) -> str:
-        """Strip generic type parameter brackets (<...> and [...]) from the leading symbol path before '(' or ':' or '='."""
+        """Strip generic type parameter brackets (<...>, ::<...>, and [...]) from the leading symbol path before '(' or ':' or '='."""
         out: list[str] = []
         i = 0
         n = len(expr)
@@ -688,6 +687,18 @@ class PublicSurfaceValidator:
             if ch == ":" and not (i + 1 < n and expr[i + 1] == ":"):
                 out.append(expr[i:])
                 break
+            if ch == ":" and i + 2 < n and expr[i + 1] == ":" and expr[i + 2] == "<":
+                depth = 1
+                j = i + 3
+                while j < n and depth > 0:
+                    if expr[j] == "<":
+                        depth += 1
+                    elif expr[j] == ">":
+                        depth -= 1
+                    j += 1
+                if depth == 0:
+                    i = j
+                    continue
             if ch == "<":
                 depth = 1
                 j = i + 1
@@ -798,6 +809,60 @@ class PublicSurfaceValidator:
             )
         )
 
+    @staticmethod
+    def _split_definition_list_term(line: str) -> tuple[str, str] | None:
+        """Split an AsciiDoc definition-list item (`term:: desc` or `term;; desc`) outside backticks."""
+        in_bt = False
+        n = len(line)
+        i = 0
+        while i < n:
+            ch = line[i]
+            if ch == "`":
+                in_bt = not in_bt
+                i += 1
+                continue
+            if not in_bt and i > 0:
+                m_delim = re.match(r"^(?::{2,4}|;;)(?:\s+(.*)|$)", line[i:])
+                if m_delim:
+                    term = line[:i].strip()
+                    if term:
+                        return term, (m_delim.group(1) or "").strip()
+            i += 1
+        return None
+
+    _BOLD_LABEL_BACKTICK_LIST_RE: ClassVar[re.Pattern[str]] = re.compile(
+        r"^`[^`]+`(?:\s*(?:,|;|/|&|\band\b)\s*`[^`]+`)*(?:\s*\([^)]*\))?\.?$"
+    )
+    _NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "object",
+            "ABC",
+            "Protocol",
+            "Generic",
+            "Object",
+            "IDisposable",
+            "IAsyncDisposable",
+            "IEquatable",
+            "IComparable",
+            "ICloneable",
+            "Exception",
+            "BaseException",
+            "Attribute",
+            "Send",
+            "Sync",
+            "Sized",
+            "Copy",
+            "Clone",
+            "Debug",
+            "Default",
+            "Serializable",
+            "Comparable",
+            "AutoCloseable",
+            "TypedDict",
+            "NamedTuple",
+        }
+    )
+
     @classmethod
     def _iter_public_surface_candidate_spans(cls, section_body: str) -> list[str]:
         """Extract symbol candidate backtick spans from '== Public Surface', filtering narrative prose tokens."""
@@ -831,9 +896,18 @@ class PublicSurfaceValidator:
                 return
             candidates.append(s)
 
-        for raw_line in stripped_blocks.splitlines():
+        for raw_line, table_cells, _in_table, _is_first in iter_asciidoc_section_rows(stripped_blocks):
             line = raw_line.strip()
             if not line or line == "|===" or (line.startswith(":") and ":" in line[1:]) or line.startswith("["):
+                continue
+            if table_cells is not None:
+                cells = _split_asciidoc_table_cells(line, strip_trailing_empty=True)
+                if cells:
+                    for m in bt_re.finditer(cells[0]):
+                        _maybe_add(m.group(1), require_code_syntax=False)
+                    for cell in cells[1:]:
+                        for m in bt_re.finditer(cell):
+                            _maybe_add(m.group(1), require_code_syntax=True)
                 continue
             if re.match(r"^===+\s+", line):
                 for m in bt_re.finditer(line):
@@ -842,20 +916,30 @@ class PublicSurfaceValidator:
             list_m = re.match(r"^(?:[*.-]+|\d+\.)\s+(.*)$", line)
             if list_m:
                 head, tail = cls._split_list_item_head_and_prose(list_m.group(1))
+                if not bt_re.search(head) and tail.startswith(": "):
+                    after_colon = tail[2:].strip()
+                    sub_head, sub_tail = cls._split_list_item_head_and_prose(after_colon)
+                    if cls._BOLD_LABEL_BACKTICK_LIST_RE.fullmatch(sub_head.strip()):
+                        for m in bt_re.finditer(sub_head):
+                            _maybe_add(m.group(1), require_code_syntax=False)
+                        if sub_tail:
+                            for m in bt_re.finditer(sub_tail):
+                                _maybe_add(m.group(1), require_code_syntax=True)
+                        continue
                 for m in bt_re.finditer(head):
                     _maybe_add(m.group(1), require_code_syntax=False)
                 if tail:
                     for m in bt_re.finditer(tail):
                         _maybe_add(m.group(1), require_code_syntax=True)
                 continue
-            if line.startswith("|"):
-                cells = line.split("|")[1:]
-                if cells:
-                    for m in bt_re.finditer(cells[0]):
-                        _maybe_add(m.group(1), require_code_syntax=False)
-                    for cell in cells[1:]:
-                        for m in bt_re.finditer(cell):
-                            _maybe_add(m.group(1), require_code_syntax=True)
+            def_split = cls._split_definition_list_term(line)
+            if def_split is not None:
+                term_head, term_desc = def_split
+                for m in bt_re.finditer(term_head):
+                    _maybe_add(m.group(1), require_code_syntax=False)
+                if term_desc:
+                    for m in bt_re.finditer(term_desc):
+                        _maybe_add(m.group(1), require_code_syntax=True)
                 continue
             for m in bt_re.finditer(line):
                 _maybe_add(m.group(1), require_code_syntax=True)
@@ -906,6 +990,61 @@ class PublicSurfaceValidator:
             "EventSource",
             "URLSearchParams",
             "FormData",
+            "JSON",
+            "HashMap",
+            "BTreeMap",
+            "HashSet",
+            "BTreeSet",
+            "Vec",
+            "VecDeque",
+            "Option",
+            "Result",
+            "Arc",
+            "Rc",
+            "Box",
+            "Mutex",
+            "RwLock",
+            "RefCell",
+            "Cell",
+            "PathBuf",
+            "OsString",
+            "Collections",
+            "Arrays",
+            "Objects",
+            "Optional",
+            "Stream",
+            "CompletableFuture",
+            "Executors",
+            "Files",
+            "Paths",
+            "Decimal",
+            "UUID",
+            "Buffer",
+            "Symbol",
+            "BigInt",
+            "Proxy",
+            "Reflect",
+            "Intl",
+            "Number",
+            "Boolean",
+            "RegExp",
+            "AbortController",
+            "Headers",
+            "ReadableStream",
+            "WritableStream",
+            "TextEncoder",
+            "TextDecoder",
+            "Crypto",
+            "Performance",
+            "TimeSpan",
+            "Regex",
+            "Encoding",
+            "Enumerable",
+            "StringBuilder",
+            "MemoryStream",
+            "HttpClient",
+            "JsonDocument",
+            "JsonNode",
         }
     )
     _PROSE_BUILTIN_CALLS: ClassVar[frozenset[str]] = frozenset(
@@ -1109,10 +1248,63 @@ class PublicSurfaceValidator:
         methods_by_class: dict[str, set[str]] = {}
         base_classes_by_class: dict[str, set[str]] = {}
         file_symbol_map: dict[Path, tuple[set[str], set[str], dict[str, set[str]]]] = {}
+        namespace_symbols: dict[str, set[str]] = {}
         php_symbols: dict[str, set[tuple[Path, int, str]]] = {}
+        resolved_repo = _safe_resolve_or_none(repo_root)
+        indexer = get_ast_indexer()
+
+        def _collect_file_ns_keys(cf_path: Path) -> set[str]:
+            keys: set[str] = set()
+            stem = cf_path.stem
+            if stem and stem != "__init__":
+                keys.add(stem)
+            rf = _safe_resolve_or_none(cf_path)
+            if rf is not None and resolved_repo is not None and rf.is_relative_to(resolved_repo):
+                rel_no_ext = rf.relative_to(resolved_repo).with_suffix("").as_posix()
+                parts = [pt for pt in rel_no_ext.split("/") if pt and pt != "__init__"]
+                for idx_p in range(len(parts)):
+                    keys.add(".".join(parts[idx_p:]))
+                    keys.add("::".join(parts[idx_p:]))
+            suf = cf_path.suffix.lower()
+            if suf in (".cs", ".java", ".kt", ".kts", ".php"):
+                with contextlib.suppress(OSError, RuntimeError, ValueError):
+                    for ns in indexer.extract_declared_namespaces(cf_path):
+                        keys.add(ns)
+                        keys.add(ns.replace(".", "::"))
+                        keys.add(ns.replace("\\", "::"))
+                        keys.add(ns.replace("\\", "."))
+                        leaf_ns = ns.rsplit(".", 1)[-1].rsplit("\\", 1)[-1]
+                        if leaf_ns:
+                            keys.add(leaf_ns)
+            elif suf in (".cpp", ".cc", ".cxx", ".hpp", ".h", ".hh", ".rs", ".go", ".ts", ".tsx"):
+                with contextlib.suppress(OSError):
+                    src_txt = cf_path.read_text(encoding="utf-8", errors="replace")
+                    if suf in (".cpp", ".cc", ".cxx", ".hpp", ".h", ".hh"):
+                        for m_ns in re.finditer(
+                            r"\bnamespace\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)",
+                            src_txt,
+                        ):
+                            ns = m_ns.group(1)
+                            keys.add(ns)
+                            keys.add(ns.replace("::", "."))
+                            keys.add(ns.rsplit("::", 1)[-1])
+                    elif suf == ".rs":
+                        for m_mod in re.finditer(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\b", src_txt):
+                            keys.add(m_mod.group(1))
+                    elif suf == ".go":
+                        m_pkg = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_]*)\b", src_txt, re.MULTILINE)
+                        if m_pkg:
+                            keys.add(m_pkg.group(1))
+                    else:
+                        for m_ts in re.finditer(r"\bnamespace\s+([A-Za-z_][A-Za-z0-9_.]*)", src_txt):
+                            ns = m_ts.group(1)
+                            keys.add(ns)
+                            keys.add(ns.rsplit(".", 1)[-1])
+            return keys
+
         for cf in dict.fromkeys(code_files):
             if cf.suffix.lower() == ".php":
-                for sym in get_ast_indexer().extract_symbols(cf):
+                for sym in indexer.extract_symbols(cf):
                     if not sym.is_public:
                         continue
                     canonical = f"{sym.parent_symbol}::{sym.name}" if sym.parent_symbol else sym.name
@@ -1129,6 +1321,8 @@ class PublicSurfaceValidator:
                 include_component_internal=include_cmp_internal,
             )
             file_symbol_map[cf] = (f_syms, f_clss, f_cls_meths)
+            for ns_key in _collect_file_ns_keys(cf):
+                namespace_symbols.setdefault(ns_key, set()).update(f_syms)
             defined_symbols.update(f_syms)
             defined_classes.update(f_clss)
             defined_methods.update(f_meths)
@@ -1152,54 +1346,35 @@ class PublicSurfaceValidator:
                     e_cls_meths.setdefault(cn, set()).update(mset)
             entry_symbol_index[raw_sp] = (e_syms, e_clss, e_cls_meths)
 
-        neutral_bases = {
-            "object",
-            "ABC",
-            "Protocol",
-            "Generic",
-            "Object",
-            "IDisposable",
-            "IAsyncDisposable",
-            "IEquatable",
-            "IComparable",
-            "ICloneable",
-            "Exception",
-            "Attribute",
-            "Send",
-            "Sync",
-            "Sized",
-            "Copy",
-            "Clone",
-            "Debug",
-            "Default",
-        }
+        acc_classes: set[str] = repo_symbol_acc["classes"] if repo_symbol_acc is not None else set()
+        acc_methods_by_class: dict[str, set[str]] = (
+            repo_symbol_acc["methods_by_class"] if repo_symbol_acc is not None else {}
+        )
+        acc_bases_by_class: dict[str, set[str]] = (
+            repo_symbol_acc["bases_by_class"] if repo_symbol_acc is not None else {}
+        )
         resolved_methods_by_class: dict[str, set[str]] = {}
-        classes_with_external_bases: set[str] = set()
         for cn in defined_classes | set(methods_by_class) | set(base_classes_by_class):
             acc_meths = set(methods_by_class.get(cn, set()))
             stack = list(base_classes_by_class.get(cn, set()))
             seen_anc: set[str] = {cn}
-            has_ext = False
             while stack:
                 anc = stack.pop()
-                if anc in seen_anc or anc in neutral_bases:
+                if anc in seen_anc or anc in self._NEUTRAL_BASES:
                     continue
                 seen_anc.add(anc)
                 if anc in defined_classes or anc in methods_by_class:
                     acc_meths.update(methods_by_class.get(anc, set()))
                     stack.extend(base_classes_by_class.get(anc, set()))
-                else:
-                    has_ext = True
+                elif anc in acc_classes or anc in acc_methods_by_class:
+                    acc_meths.update(acc_methods_by_class.get(anc, set()))
+                    stack.extend(acc_bases_by_class.get(anc, set()))
             resolved_methods_by_class[cn] = acc_meths
-            if has_ext:
-                classes_with_external_bases.add(cn)
 
         def _class_has_member(cls_name: str, member_name: str) -> bool:
-            if f"{cls_name}.{member_name}" in defined_symbols or member_name in resolved_methods_by_class.get(
+            return f"{cls_name}.{member_name}" in defined_symbols or member_name in resolved_methods_by_class.get(
                 cls_name, set()
-            ):
-                return True
-            return cls_name in classes_with_external_bases and f".{member_name}" in defined_methods
+            )
 
         def _entry_contributes_ident(raw_sp: str, ident: str) -> bool:
             e_syms, e_clss, e_cls_meths = entry_symbol_index[raw_sp]
@@ -1210,9 +1385,31 @@ class PublicSurfaceValidator:
                 return penult in e_clss or leaf in e_syms or leaf in e_cls_meths.get(penult, set())
             if "." in ident:
                 c_part, m_part = ident.split(".")[-2], ident.split(".")[-1]
-                return c_part in e_clss or m_part in e_cls_meths.get(c_part, set())
+                return c_part in e_clss or m_part in e_syms or m_part in e_cls_meths.get(c_part, set())
             return False
 
+        non_ret_keywords = frozenset(
+            {
+                "return",
+                "throw",
+                "yield",
+                "await",
+                "new",
+                "delete",
+                "typeof",
+                "sizeof",
+                "if",
+                "for",
+                "while",
+                "switch",
+                "catch",
+                "not",
+                "and",
+                "or",
+                "in",
+                "is",
+            }
+        )
         seen_missing: set[str] = set()
         matched_entries: set[str] = set()
         matched_surface_count = 0
@@ -1228,6 +1425,8 @@ class PublicSurfaceValidator:
                 s = f"{go_m.group(1)}.{go_m.group(2)}"
             else:
                 while True:
+                    if s.startswith("impl<"):
+                        s = self._strip_public_surface_generics(s)
                     next_s = re.sub(
                         r"^(?:pub(?:\s*\([^)]*\))?|export|default|async|unsafe|const|static|abstract|readonly|final|override|virtual|inline|public|protected|private|internal|sealed|partial|record|event|extern(?:\s+\"[^\"]*\")?|def|class|fn|func|function|struct|enum|trait|interface|type|let|var|impl)\s+",
                         "",
@@ -1271,6 +1470,21 @@ class PublicSurfaceValidator:
                 r"^([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)\s*(?:\(|:(?!:)|=|$)",
                 s,
             )
+            if not ms:
+                # Handle return-typed C#/Java/C++ method signatures (e.g. `void Ghost()`, `Task<User> GetAsync()`)
+                ret_m = re.match(
+                    r"^(?:(?:const|unsigned|signed|long|short|struct|enum|class)\s+)*"
+                    r"([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)"
+                    r"(?:\s*(?:\[\]|\?|\*|&))*"
+                    r"\s+([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:<[^>]*>)?\s*\(.*)$",
+                    s,
+                )
+                if ret_m and ret_m.group(1) not in non_ret_keywords:
+                    s = self._strip_public_surface_generics(ret_m.group(2))
+                    ms = re.match(
+                        r"^([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)\s*(?:\(|:(?!:)|=|$)",
+                        s,
+                    )
             if not ms:
                 continue
             ident = ms.group(1)
@@ -1317,18 +1531,26 @@ class PublicSurfaceValidator:
             exists = ident in defined_symbols
             if not exists and "::" in ident:
                 ns_parts = ident.split("::")
+                ns_prefix = "::".join(ns_parts[:-1])
                 penult, leaf = ns_parts[-2], ns_parts[-1]
-                if penult[0].isupper() or penult in defined_classes or penult in methods_by_class:
+                if penult in defined_classes or penult in methods_by_class:
                     exists = (penult in defined_symbols or penult in defined_classes) and _class_has_member(
                         penult, leaf
                     )
-                else:
+                elif ns_prefix in namespace_symbols or penult in namespace_symbols:
+                    ns_syms = namespace_symbols.get(ns_prefix, set()) | namespace_symbols.get(penult, set())
+                    exists = leaf in ns_syms
+                elif not penult[0].isupper():
                     exists = leaf in defined_symbols
             elif not exists and "." in ident:
                 dot_parts = ident.split(".")
+                dot_prefix = ".".join(dot_parts[:-1])
                 c_part, m_part = dot_parts[-2], dot_parts[-1]
                 if c_part in defined_classes or c_part in methods_by_class:
                     exists = _class_has_member(c_part, m_part)
+                elif dot_prefix in namespace_symbols or c_part in namespace_symbols:
+                    ns_syms = namespace_symbols.get(dot_prefix, set()) | namespace_symbols.get(c_part, set())
+                    exists = m_part in ns_syms
             if not exists:
                 seen_missing.add(ident)
                 kind_label = "Component" if doc.doc_type == "tech/component" else "Container"
@@ -1494,22 +1716,19 @@ class PublicSurfaceValidator:
         if cls_part in classes or cls_part in methods_by_class:
             if f"{cls_part}.{mem_part}" in symbols or mem_part in methods_by_class.get(cls_part, set()):
                 return True
-            # Walk known in-repo ancestors for inherited members.
+            # Walk known in-repo ancestors for inherited members (ignoring neutral runtime/protocol bases).
             stack = list(bases_by_class.get(cls_part, set()))
             seen: set[str] = {cls_part}
-            has_ext_base = False
             while stack:
                 anc = stack.pop()
-                if anc in seen:
+                if anc in seen or anc in cls._NEUTRAL_BASES:
                     continue
                 seen.add(anc)
                 if anc in classes or anc in methods_by_class:
                     if mem_part in methods_by_class.get(anc, set()) or f"{anc}.{mem_part}" in symbols:
                         return True
                     stack.extend(bases_by_class.get(anc, set()))
-                else:
-                    has_ext_base = True
-            return has_ext_base and f".{mem_part}" in methods
+            return False
 
         # Type not defined in-repo: skip known external/stdlib or imported types, and skip non-call dotted prose.
         return bool(cls_part in cls._PROSE_EXTERNAL_TYPES or cls_part in symbols or not has_call)

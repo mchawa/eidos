@@ -9,10 +9,15 @@ from pathlib import Path
 from eidos.core.index.ast.preprocess import _parse_python_ast
 from eidos.core.spec.contracts.cli_lazy import (
     _extract_add_command_explicit_name,
+    _extract_argparse_cli_commands,
     _extract_click_sibling_details,
     _extract_click_sibling_model,
     _extract_dotted_module_attr,
+    _extract_first_or_kw_arg,
     _extract_lazy_cli_registry_entries,
+    _extract_typer_positional_args,
+    _find_typer_param_call,
+    _is_typer_context_annotation,
     _is_typer_registrar_function,
 )
 from eidos.core.workspace.project import resolve_spec_and_repo_roots
@@ -86,84 +91,7 @@ def _scan_module_imports(
     return mod_aliases, sym_imports
 
 
-def _find_typer_param_call(node: ast.AST | None, attr_name: str = "Argument") -> ast.Call | None:
-    """Locate a ``typer.Argument(...)`` or ``typer.Option(...)`` call inside a default or annotation AST."""
-    if node is None:
-        return None
-    for child in ast.walk(node):
-        if isinstance(child, ast.Call):
-            func_node = child.func
-            if (isinstance(func_node, ast.Attribute) and func_node.attr == attr_name) or (
-                isinstance(func_node, ast.Name) and func_node.id == attr_name
-            ):
-                return child
-    return None
-
-
-def _is_typer_context_annotation(node: ast.AST | None) -> bool:
-    """Return True if a parameter annotation references ``typer.Context`` / ``Context``."""
-    if node is None:
-        return False
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name) and child.id == "Context":
-            return True
-        if isinstance(child, ast.Attribute) and child.attr == "Context":
-            return True
-    return False
-
-
-def _extract_typer_positional_args(
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> list[tuple[str, str | None, bool]]:
-    """Extract ``(param_name, metavar, is_required)`` positional argument specs for a Typer command handler."""
-    pos_out: list[tuple[str, str | None, bool]] = []
-    args_list = [*fn_node.args.posonlyargs, *fn_node.args.args]
-    defaults_list = list(fn_node.args.defaults)
-    default_offset = len(args_list) - len(defaults_list)
-    param_pairs: list[tuple[ast.arg, ast.expr | None]] = [
-        (arg_node, defaults_list[idx_a - default_offset] if idx_a >= default_offset else None)
-        for idx_a, arg_node in enumerate(args_list)
-    ]
-    param_pairs.extend(zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults, strict=False))
-    for arg_node, def_val in param_pairs:
-        if arg_node.arg in ("self", "cls") or _is_typer_context_annotation(arg_node.annotation):
-            continue
-        arg_call = _find_typer_param_call(def_val, "Argument") if isinstance(def_val, ast.Call) else None
-        from_annotation = False
-        if arg_call is None:
-            arg_call = _find_typer_param_call(arg_node.annotation, "Argument")
-            from_annotation = arg_call is not None
-        if arg_call is None:
-            opt_call = (
-                _find_typer_param_call(def_val, "Option") if isinstance(def_val, ast.Call) else None
-            ) or _find_typer_param_call(arg_node.annotation, "Option")
-            if opt_call is None and def_val is None:
-                pos_out.append((arg_node.arg, None, True))
-            continue
-        call_has_default = bool(
-            (arg_call.args and not (isinstance(arg_call.args[0], ast.Constant) and arg_call.args[0].value is Ellipsis))
-            or any(
-                kw.arg == "default" and not (isinstance(kw.value, ast.Constant) and kw.value.value is Ellipsis)
-                for kw in arg_call.keywords
-            )
-        )
-        if from_annotation:
-            param_has_default = def_val is not None and not (
-                isinstance(def_val, ast.Constant) and def_val.value is Ellipsis
-            )
-            is_req = not (param_has_default or call_has_default)
-        else:
-            is_req = not call_has_default
-        metavar_val = next(
-            (
-                kw.value.value
-                for kw in arg_call.keywords
-                if kw.arg == "metavar" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
-            ),
-            None,
-        )
-        pos_out.append((arg_node.arg, metavar_val, is_req))
-    return pos_out
+__all_reexports = (_find_typer_param_call, _is_typer_context_annotation, _extract_typer_positional_args)
 
 
 class _PythonCliExtractor:
@@ -177,6 +105,8 @@ class _PythonCliExtractor:
 
         self.typer_module_aliases: set[str] = set()
         self.typer_class_aliases: set[str] = set()
+        self.typer_option_aliases: set[str] = {"Option"}
+        self.typer_argument_aliases: set[str] = {"Argument"}
         self.click_module_aliases: set[str] = set()
         self.click_group_decorators: set[str] = set()
         self.click_cmd_decorators: set[str] = set()
@@ -212,6 +142,10 @@ class _PythonCliExtractor:
                         self.typer_class_aliases.add(al.asname or al.name)
                     elif al.name == "typer":
                         self.typer_module_aliases.add(al.asname or al.name)
+                    elif al.name == "Option":
+                        self.typer_option_aliases.add(al.asname or al.name)
+                    elif al.name == "Argument":
+                        self.typer_argument_aliases.add(al.asname or al.name)
 
     def _scan_click_aliases(self) -> None:
         for node in ast.walk(self.tree):
@@ -327,7 +261,7 @@ class _PythonCliExtractor:
         rel_dots = len(mod_ref) - len(mod_ref.lstrip("."))
         mod_clean = mod_ref.lstrip(".")
         mod_parts = [p for p in mod_clean.split(".") if p]
-        if not mod_parts:
+        if not mod_parts and rel_dots == 0:
             return None
         repo_res = self.cli_repo_root.resolve()
         candidates: list[Path] = []
@@ -335,9 +269,14 @@ class _PythonCliExtractor:
             rel_base = origin_dir
             for _ in range(rel_dots - 1):
                 rel_base = rel_base.parent
-            rel_sub = Path(*mod_parts)
-            candidates.append(rel_base / rel_sub.with_suffix(".py"))
-            candidates.append(rel_base / rel_sub / "__init__.py")
+            if mod_parts:
+                rel_sub = Path(*mod_parts)
+                candidates.append(rel_base / rel_sub.with_suffix(".py"))
+                candidates.append(rel_base / rel_sub / "__init__.py")
+                if len(mod_parts) == 1:
+                    candidates.append(rel_base / "__init__.py")
+            else:
+                candidates.append(rel_base / "__init__.py")
         else:
             search_bases: list[Path] = []
             for cand_b in (origin_dir, self.cli_file.parent, self.cli_file.parent.parent, repo_res / "src", repo_res):
@@ -469,7 +408,7 @@ class _PythonCliExtractor:
                 and node.func.value.id in target_vars
                 and node.func.attr == "add_typer"
             ):
-                arg0 = node.args[0] if node.args else None
+                arg0 = _extract_first_or_kw_arg(node, "typer_instance")
                 child_var = arg0.id if isinstance(arg0, ast.Name) else None
                 attr_target: tuple[str, str] | None = None
                 if isinstance(arg0, ast.Attribute):
@@ -518,7 +457,6 @@ class _PythonCliExtractor:
                     for c_name, p_list in child_pos.items():
                         sub_found_pos[(sub_name, c_name)] = p_list
                     for gc_grp, gc_set in grandchild_map.items():
-                        grp_set.update(gc_set)
                         nested_sub_found.setdefault((sub_name, gc_grp), set()).update(gc_set)
                     for gc_key, p_list in grandchild_pos.items():
                         sub_found_pos[(sub_name, *gc_key)] = p_list
@@ -545,7 +483,11 @@ class _PythonCliExtractor:
                 if cmd_name:
                     found.add(cmd_name)
                     if fn_arg_name and fn_arg_name in fn_defs_in_scope:
-                        found_pos[cmd_name] = _extract_typer_positional_args(fn_defs_in_scope[fn_arg_name])
+                        found_pos[cmd_name] = _extract_typer_positional_args(
+                            fn_defs_in_scope[fn_arg_name],
+                            option_aliases=self.typer_option_aliases,
+                            argument_aliases=self.typer_argument_aliases,
+                        )
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
                     if (
@@ -558,7 +500,11 @@ class _PythonCliExtractor:
                         cmd_name = _extract_command_name_from_call(dec, node.name)
                         if cmd_name:
                             found.add(cmd_name)
-                            found_pos[cmd_name] = _extract_typer_positional_args(node)
+                            found_pos[cmd_name] = _extract_typer_positional_args(
+                                node,
+                                option_aliases=self.typer_option_aliases,
+                                argument_aliases=self.typer_argument_aliases,
+                            )
                     elif (
                         isinstance(dec, ast.Attribute)
                         and isinstance(dec.value, ast.Name)
@@ -567,7 +513,11 @@ class _PythonCliExtractor:
                     ):
                         c_name = node.name.replace("_", "-")
                         found.add(c_name)
-                        found_pos[c_name] = _extract_typer_positional_args(node)
+                        found_pos[c_name] = _extract_typer_positional_args(
+                            node,
+                            option_aliases=self.typer_option_aliases,
+                            argument_aliases=self.typer_argument_aliases,
+                        )
         return found, sub_found, found_pos, sub_found_pos, nested_sub_found
 
     def _extract_typer_commands(
@@ -584,9 +534,8 @@ class _PythonCliExtractor:
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in typer_app_vars
                 and node.func.attr == "add_typer"
-                and node.args
+                and (arg0 := _extract_first_or_kw_arg(node, "typer_instance")) is not None
             ):
-                arg0 = node.args[0]
                 if isinstance(arg0, ast.Name):
                     sub_var = arg0.id
                     sub_name, _ = self._resolve_sub_typer_name(
@@ -676,7 +625,6 @@ class _PythonCliExtractor:
                                             if (parent_group, es_key[-1]) not in self.sub_pos_args:
                                                 self.sub_pos_args[(parent_group, es_key[-1])] = es_pos
                                         for gc_grp, gc_s in extra_sub.items():
-                                            grp_s.update(gc_s)
                                             self.nested_subcommands_by_group.setdefault(
                                                 (parent_group, gc_grp), set()
                                             ).update(gc_s)
@@ -708,7 +656,6 @@ class _PythonCliExtractor:
                 for c_name, p_list in child_pos.items():
                     self.sub_pos_args[(lazy_cmd, c_name)] = p_list
                 for gc_grp, gc_set in gc_map.items():
-                    grp_set.update(gc_set)
                     self.nested_subcommands_by_group.setdefault((lazy_cmd, gc_grp), set()).update(gc_set)
                 for gc_key, p_list in gc_pos.items():
                     self.sub_pos_args[(lazy_cmd, *gc_key)] = p_list
@@ -805,12 +752,12 @@ class _PythonCliExtractor:
             chain.reverse()
             top_g = chain[0]
             sub_g = chain[1] if len(chain) >= 2 else grp_cmd
-            self.subcommands_by_group.setdefault(top_g, set()).add(grp_cmd)
             if len(chain) >= 2:
                 self.nested_subcommands_by_group.setdefault((top_g, chain[1]), set()).add(grp_cmd)
+            else:
+                self.subcommands_by_group.setdefault(top_g, set()).add(grp_cmd)
             all_subs = set(direct_subs).union(*nested_subs.values()) if nested_subs else set(direct_subs)
             if all_subs:
-                self.subcommands_by_group.setdefault(top_g, set()).update(all_subs)
                 self.nested_subcommands_by_group.setdefault((top_g, sub_g), set()).update(all_subs)
         else:
             self.commands.add(grp_cmd)
@@ -818,7 +765,6 @@ class _PythonCliExtractor:
                 self.subcommands_by_group.setdefault(grp_cmd, set()).update(direct_subs)
             for gc_grp, gc_set in nested_subs.items():
                 self.nested_subcommands_by_group.setdefault((grp_cmd, gc_grp), set()).update(gc_set)
-                self.subcommands_by_group.setdefault(grp_cmd, set()).update(gc_set)
 
     def _extract_click_commands(self) -> None:
         root_click_groups: set[str] = set()
@@ -848,45 +794,27 @@ class _PythonCliExtractor:
                             standalone_click_funcs[node.name] = grp_cmd
                         else:
                             hidden_click_funcs.add(node.name)
-            elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-                if self._is_click_group_ctor(node.value):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            grp_cmd = _extract_command_name_from_call(node.value, target.id)
-                            if grp_cmd:
-                                root_click_groups.add(target.id)
-                                standalone_click_funcs[target.id] = grp_cmd
-                            else:
-                                hidden_click_funcs.add(target.id)
-                elif self._is_click_cmd_ctor(node.value):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name):
-                            cmd_lbl = _extract_command_name_from_call(node.value, target.id)
-                            if cmd_lbl:
-                                standalone_click_funcs[target.id] = cmd_lbl
-                            else:
-                                hidden_click_funcs.add(target.id)
-            elif (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.value, ast.Call)
-                and isinstance(node.target, ast.Name)
-            ):
-                if self._is_click_group_ctor(node.value):
-                    grp_cmd = _extract_command_name_from_call(node.value, node.target.id)
-                    if grp_cmd:
-                        root_click_groups.add(node.target.id)
-                        standalone_click_funcs[node.target.id] = grp_cmd
-                    else:
-                        hidden_click_funcs.add(node.target.id)
-                elif self._is_click_cmd_ctor(node.value):
-                    cmd_lbl = _extract_command_name_from_call(node.value, node.target.id)
-                    if cmd_lbl:
-                        standalone_click_funcs[node.target.id] = cmd_lbl
-                    else:
-                        hidden_click_funcs.add(node.target.id)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
+                t_names = (
+                    [t.id for t in node.targets if isinstance(t, ast.Name)]
+                    if isinstance(node, ast.Assign)
+                    else ([node.target.id] if isinstance(node.target, ast.Name) else [])
+                )
+                is_g = self._is_click_group_ctor(node.value)
+                is_c = not is_g and self._is_click_cmd_ctor(node.value)
+                if is_g or is_c:
+                    for tname in t_names:
+                        lbl = _extract_command_name_from_call(node.value, tname)
+                        if lbl:
+                            if is_g:
+                                root_click_groups.add(tname)
+                            standalone_click_funcs[tname] = lbl
+                        else:
+                            hidden_click_funcs.add(tname)
 
         resolved_sibling_add_cmds: set[int] = set()
         group_parent: dict[str, str] = {}
+        extra_group_aliases: list[tuple[str, str, str]] = []
         sibling_group_mounts: list[tuple[str, str, set[str], dict[str, set[str]]]] = []
         changed = True
         while changed:
@@ -921,10 +849,9 @@ class _PythonCliExtractor:
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id in known_groups
                     and node.func.attr == "add_command"
-                    and node.args
+                    and (first_arg := _extract_first_or_kw_arg(node, "cmd")) is not None
                 ):
                     parent_grp = node.func.value.id
-                    first_arg = node.args[0]
                     explicit_name = _extract_add_command_explicit_name(node)
                     if isinstance(first_arg, ast.Name) and first_arg.id in hidden_click_funcs:
                         resolved_sibling_add_cmds.add(id(node))
@@ -939,6 +866,13 @@ class _PythonCliExtractor:
                         group_parent[target_var] = parent_grp
                         resolved_sibling_add_cmds.add(id(node))
                         changed = True
+                    elif isinstance(first_arg, ast.Name) and first_arg.id in sub_click_groups:
+                        target_var = first_arg.id
+                        grp_cmd = (
+                            explicit_name or standalone_click_funcs.get(target_var) or target_var.replace("_", "-")
+                        )
+                        resolved_sibling_add_cmds.add(id(node))
+                        extra_group_aliases.append((target_var, parent_grp, grp_cmd))
                     elif not (
                         isinstance(first_arg, ast.Name)
                         and (
@@ -968,17 +902,17 @@ class _PythonCliExtractor:
                 self.commands.add(cmd_lbl)
                 return
             chain: list[str] = []
-            cur_v = parent_var
-            seen_v: set[str] = set()
+            cur_v, seen_v = parent_var, set()
             while cur_v in sub_click_groups and cur_v not in seen_v:
                 seen_v.add(cur_v)
                 chain.append(sub_click_groups[cur_v])
                 cur_v = group_parent.get(cur_v, "")
             chain.reverse()
             top_grp = chain[0]
-            self.subcommands_by_group.setdefault(top_grp, set()).add(cmd_lbl)
             if len(chain) >= 2:
                 self.nested_subcommands_by_group.setdefault((top_grp, chain[1]), set()).add(cmd_lbl)
+            else:
+                self.subcommands_by_group.setdefault(top_grp, set()).add(cmd_lbl)
 
         for child_var, grp_cmd in sub_click_groups.items():
             if child_var in group_parent:
@@ -1030,10 +964,10 @@ class _PythonCliExtractor:
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in hidden_click_funcs
                 and node.func.attr == "add_command"
-                and node.args
-                and isinstance(node.args[0], ast.Name)
+                and (first_hid := _extract_first_or_kw_arg(node, "cmd")) is not None
+                and isinstance(first_hid, ast.Name)
             ):
-                mounted_via_add_cmd.add(node.args[0].id)
+                mounted_via_add_cmd.add(first_hid.id)
                 continue
             if (
                 isinstance(node, ast.Call)
@@ -1042,11 +976,10 @@ class _PythonCliExtractor:
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id in all_click_groups
                 and node.func.attr == "add_command"
-                and node.args
+                and (first_arg := _extract_first_or_kw_arg(node, "cmd")) is not None
             ):
                 parent_grp = node.func.value.id
                 explicit_name = _extract_add_command_explicit_name(node)
-                first_arg = node.args[0]
                 if isinstance(first_arg, ast.Name) and first_arg.id in hidden_click_funcs:
                     mounted_via_add_cmd.add(first_arg.id)
                     continue
@@ -1092,6 +1025,25 @@ class _PythonCliExtractor:
                 elif explicit_name:
                     _record_under_parent(parent_grp, explicit_name)
 
+        for target_var, parent_grp, alias_name in extra_group_aliases:
+            primary_name = sub_click_groups.get(target_var)
+            primary_parent = group_parent.get(target_var)
+            if primary_name and primary_parent in sub_click_groups:
+                direct_copy = set(
+                    self.nested_subcommands_by_group.get((sub_click_groups[primary_parent], primary_name), set())
+                )
+                nested_copy: dict[str, set[str]] = {}
+            else:
+                direct_copy = set(self.subcommands_by_group.get(primary_name, set())) if primary_name else set()
+                nested_copy = (
+                    {gc: set(gs) for (tg, gc), gs in self.nested_subcommands_by_group.items() if tg == primary_name}
+                    if primary_name
+                    else {}
+                )
+            self._mount_click_group_subcommands(
+                sub_click_groups, parent_grp, alias_name, direct_copy, nested_copy, group_parent=group_parent
+            )
+
         for fn_name, cmd_name in standalone_click_funcs.items():
             if (
                 fn_name not in all_click_groups
@@ -1128,15 +1080,12 @@ class _PythonCliExtractor:
                 self.nested_subcommands_by_group.setdefault((lazy_cmd, gc_grp), set()).update(gc_set)
 
     def _extract_argparse_commands(self) -> None:
-        for node in ast.walk(self.tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_parser":
-                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    self.commands.add(node.args[0].value)
-                else:
-                    for kw in node.keywords:
-                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                            self.commands.add(kw.value.value)
-                            break
+        cmds, subs, nested = _extract_argparse_cli_commands(self.tree)
+        self.commands.update(cmds)
+        for gk, gv in subs.items():
+            self.subcommands_by_group.setdefault(gk, set()).update(gv)
+        for nk, nv in nested.items():
+            self.nested_subcommands_by_group.setdefault(nk, set()).update(nv)
 
     def extract(self, body: str) -> _PythonCliModel:
         """Run Typer -> Click -> argparse extraction and return the normalized CLI model tuple."""
@@ -1147,7 +1096,10 @@ class _PythonCliExtractor:
             if (self.typer_module_aliases or self.typer_class_aliases)
             else (set(), {}, set())
         )
-        if not typer_app_vars and not any(tok in body for tok in ("===", "|===", "`")):
+        has_structured_cli_body = any(tok in body for tok in ("==", "|===", "`")) or any(
+            line.lstrip().startswith(("* ", "- ")) for line in body.splitlines()
+        )
+        if not typer_app_vars and not has_structured_cli_body:
             return set(), {}, {}, {}, {}, set(), set()
 
         self.sibling_module_aliases, self.imported_symbol_modules = _scan_module_imports(self.tree)

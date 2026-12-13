@@ -316,13 +316,13 @@ Show info.
 === `tool admin`
 * **Sub-commands**:
   - `tool admin users`
-  - `tool admin delete-user`
-  - `tool admin roles`
-  - `tool admin assign`
+  - `tool admin users delete-user`
+  - `tool admin users roles`
+  - `tool admin users roles assign`
   - `tool admin billing`
-  - `tool admin charge`
-  - `tool admin invoices`
-  - `tool admin export`
+  - `tool admin billing charge`
+  - `tool admin billing invoices`
+  - `tool admin billing invoices export`
   - `tool admin deploy`
   - `tool admin unresolved-external`
 
@@ -332,9 +332,9 @@ Show info.
   - `tool db schema migrate`
   - `tool db local-migration`
   - `tool db billing`
-  - `tool db charge`
-  - `tool db invoices`
-  - `tool db export`
+  - `tool db billing charge`
+  - `tool db billing invoices`
+  - `tool db billing invoices export`
   - `tool db leaf-op`
 
 === `tool loop-group`
@@ -348,7 +348,7 @@ Fallback name for unresolved external symbol.
     verify_cli_contract_commands(doc, main_py, report)
     assert report.broken_references == []
 
-    # Hidden commands must never be extracted as required commands
+    # Hidden commands must never be extracted as required commands, and 3-level grandchildren are never flattened
     commands, subs, nested, *_ = _extract_python_cli_model(main_py, clean_body)
     assert "secret-op" not in commands
     assert "secret-info" not in commands
@@ -356,6 +356,9 @@ Fallback name for unresolved external symbol.
     assert "internal-db" not in subs.get("db", set())
     assert "hidden-leaf" not in subs.get("admin", set())
     assert "hidden-decorated" not in subs.get("admin", set())
+    assert "delete-user" not in subs.get("admin", set())
+    assert "charge" not in subs.get("db", set())
+    assert "delete-user" in nested[("admin", "users")]
     assert "charge" in nested[("db", "billing")]
     assert "export" in nested[("db", "billing")]
 

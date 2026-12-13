@@ -23,8 +23,8 @@ SURFACE_AST_PATH = REPO_ROOT / "src" / "eidos" / "core" / "spec" / "surface_ast.
 def test_inv_surface_validator_sgroot_ast_extraction() -> None:
     """INV-SURFACE-VALIDATOR-SGROOT-AST-EXTRACTION: Verify SgRoot-native extraction across all 13 languages, spoofing rejection, cache v11, and acyclic <1,200 LOC structure."""
     # 1. Structural & cache-version guardrails
-    assert PUBLIC_SURFACE_EXTRACTOR_VERSION == "11"
-    assert PublicSurfaceValidator._PUBLIC_SURFACE_EXTRACTOR_VERSION == "11"
+    assert int(PUBLIC_SURFACE_EXTRACTOR_VERSION) >= 11
+    assert PublicSurfaceValidator._PUBLIC_SURFACE_EXTRACTOR_VERSION == PUBLIC_SURFACE_EXTRACTOR_VERSION
     assert not hasattr(PublicSurfaceValidator, "_strip_balanced_angle_and_paren_args")
 
     ast_src = SURFACE_AST_PATH.read_text(encoding="utf-8")

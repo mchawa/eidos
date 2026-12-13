@@ -551,6 +551,44 @@ def _is_module_exports_member(member_node: Any) -> bool:
     )
 
 
+def _collect_js_pattern_names(pattern_node: Any, out: set[str]) -> None:
+    """Recursively collect bound identifier names from JS/TS object/array destructuring patterns."""
+    if pattern_node is None or _is_comment_node(pattern_node):
+        return
+    pk = pattern_node.kind()
+    if pk in ("identifier", "shorthand_property_identifier_pattern"):
+        name = pattern_node.text().strip()
+        if name and name != "default":
+            out.add(name)
+    elif pk == "pair_pattern":
+        _collect_js_pattern_names(pattern_node.field("value"), out)
+    elif pk in ("assignment_pattern", "object_assignment_pattern"):
+        _collect_js_pattern_names(pattern_node.field("left"), out)
+    elif pk in ("rest_pattern", "object_pattern", "array_pattern"):
+        for ch in pattern_node.children():
+            _collect_js_pattern_names(ch, out)
+
+
+def _is_top_level_or_umd_assignment(assign_node: Any) -> bool:
+    """Return True if ``assign_node`` sits at module top level or inside UMD/conditional wrappers (not regular named functions/classes)."""
+    anc = assign_node.parent()
+    while anc is not None:
+        ak = anc.kind()
+        if ak in ("method_definition", "class_declaration", "class"):
+            return False
+        if ak in ("function_declaration", "generator_function_declaration"):
+            return False
+        if ak in ("function_expression", "arrow_function", "generator_function"):
+            # Allow IIFE wrapper: `(function(...) { ... })(...)` or `!(function...)()`
+            p = anc.parent()
+            while p is not None and p.kind() == "parenthesized_expression":
+                p = p.parent()
+            if p is None or p.kind() != "call_expression":
+                return False
+        anc = anc.parent()
+    return True
+
+
 def _record_cjs_rhs_reexports(rhs_node: Any, out: set[str]) -> None:
     """Extract CommonJS re-exported symbol names from a ``module.exports = <rhs>`` value."""
     rhs = _unwrap_js_parens(rhs_node)
@@ -577,11 +615,9 @@ def _record_cjs_rhs_reexports(rhs_node: Any, out: set[str]) -> None:
                 if rname:
                     out.add(rname)
             elif pk == "pair":
-                key = prop.field("key")
-                if key is not None and key.kind() in ("property_identifier", "identifier"):
-                    rname = key.text().strip()
-                    if rname:
-                        out.add(rname)
+                rname = _extract_js_export_name(prop.field("key"))
+                if rname:
+                    out.add(rname)
 
 
 def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[set[str], set[str]]:
@@ -613,6 +649,11 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
                             ename = _extract_js_export_name(id_node)
                             if ename:
                                 reexports.add(ename)
+                    elif ck in ("lexical_declaration", "variable_declaration"):
+                        for decl in ch.find_all(kind="variable_declarator"):
+                            name_n = decl.field("name")
+                            if name_n is not None and name_n.kind() in ("object_pattern", "array_pattern"):
+                                _collect_js_pattern_names(name_n, reexports)
                     elif ck in ("identifier", "type_identifier", "parenthesized_expression"):
                         unwrapped = _unwrap_js_parens(ch)
                         if unwrapped is not None and unwrapped.kind() in ("identifier", "type_identifier"):
@@ -620,17 +661,22 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
                             if ename:
                                 reexports.add(ename)
             if "exports" in source:
-                for stmt in root.children():
-                    if stmt.kind() != "expression_statement":
+                seen_assign_ids: set[int] = set()
+                for assign in root.find_all(kind="assignment_expression"):
+                    if assign.range().start.index in seen_assign_ids or not _is_top_level_or_umd_assignment(assign):
                         continue
-                    assign = next((c for c in stmt.children() if c.kind() == "assignment_expression"), None)
-                    if assign is None:
+                    # Skip nested RHS of an already-processed chained assignment
+                    parent_n = assign.parent()
+                    while parent_n is not None and parent_n.kind() == "parenthesized_expression":
+                        parent_n = parent_n.parent()
+                    if parent_n is not None and parent_n.kind() == "assignment_expression":
                         continue
                     # Unwrap chained CJS assignments (e.g. exports = module.exports = { ... }).
                     lhs_nodes: list[Any] = []
                     cur_assign: Any = assign
                     final_rhs: Any = None
                     while cur_assign is not None and cur_assign.kind() == "assignment_expression":
+                        seen_assign_ids.add(cur_assign.range().start.index)
                         lhs_nodes.append(cur_assign.field("left"))
                         final_rhs = cur_assign.field("right")
                         cur_assign = _unwrap_js_parens(final_rhs)
@@ -638,7 +684,10 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
                         _record_cjs_rhs_reexports(final_rhs, reexports)
                     else:
                         for left in lhs_nodes:
-                            if left is not None and left.kind() == "member_expression":
+                            if left is None:
+                                continue
+                            lk = left.kind()
+                            if lk == "member_expression":
                                 obj = left.field("object")
                                 prop = left.field("property")
                                 is_exports_target = obj is not None and (
@@ -647,6 +696,17 @@ def extract_polyglot_reexport_names_by_scope(source: str, suffix: str) -> tuple[
                                 )
                                 if is_exports_target and prop is not None and prop.kind() == "property_identifier":
                                     rname = prop.text().strip()
+                                    if rname:
+                                        reexports.add(rname)
+                            elif lk == "subscript_expression":
+                                obj = left.field("object")
+                                idx_n = left.field("index")
+                                is_exports_target = obj is not None and (
+                                    (obj.kind() == "identifier" and obj.text().strip() == "exports")
+                                    or _is_module_exports_member(obj)
+                                )
+                                if is_exports_target and idx_n is not None and idx_n.kind() == "string":
+                                    rname = _extract_js_export_name(idx_n)
                                     if rname:
                                         reexports.add(rname)
         return reexports, set(reexports)

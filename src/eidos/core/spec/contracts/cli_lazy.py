@@ -123,9 +123,14 @@ def _extract_lazy_cli_registry_entries(
                 continue
             mod_path = ""
             attr_name = ""
-            if isinstance(v_node, ast.Constant) and isinstance(v_node.value, str) and ":" in v_node.value:
-                raw_mod, raw_attr = v_node.value.split(":", 1)
-                mod_path, attr_name = raw_mod.strip(), raw_attr.strip()
+            if isinstance(v_node, ast.Constant) and isinstance(v_node.value, str):
+                raw_val = v_node.value.strip()
+                if ":" in raw_val:
+                    raw_mod, raw_attr = raw_val.split(":", 1)
+                    mod_path, attr_name = raw_mod.strip(), raw_attr.strip()
+                elif "." in raw_val:
+                    raw_mod, raw_attr = raw_val.rsplit(".", 1)
+                    mod_path, attr_name = raw_mod.strip(), raw_attr.strip()
             elif isinstance(v_node, (ast.Tuple, ast.List)) and len(v_node.elts) >= 2:
                 e0, e1 = v_node.elts[0], v_node.elts[1]
                 if (
@@ -401,7 +406,6 @@ def _extract_click_sibling_details(
                             direct_subs.add(sub_lbl)
                         else:
                             nested_subs.setdefault(nested_groups[parent_id], set()).add(sub_lbl)
-                            direct_subs.add(sub_lbl)
             elif (
                 isinstance(n, ast.Call)
                 and id(n) not in handled_add_calls
@@ -409,12 +413,11 @@ def _extract_click_sibling_details(
                 and isinstance(n.func.value, ast.Name)
                 and n.func.value.id in known
                 and n.func.attr == "add_command"
-                and n.args
+                and (arg0 := _extract_first_or_kw_arg(n, "cmd")) is not None
             ):
                 handled_add_calls.add(id(n))
                 parent_id = n.func.value.id
                 explicit_name = _extract_add_command_explicit_name(n)
-                arg0 = n.args[0]
                 child_direct: set[str] = set()
                 child_nested: dict[str, set[str]] = {}
                 sub_lbl: str | None = None
@@ -466,17 +469,13 @@ def _extract_click_sibling_details(
                         direct_subs.add(sub_lbl)
                         if child_direct:
                             nested_subs.setdefault(sub_lbl, set()).update(child_direct)
-                            direct_subs.update(child_direct)
                         for gc_set in child_nested.values():
                             nested_subs.setdefault(sub_lbl, set()).update(gc_set)
-                            direct_subs.update(gc_set)
                     else:
                         p_grp_name = nested_groups[parent_id]
                         nested_subs.setdefault(p_grp_name, set()).add(sub_lbl)
-                        direct_subs.add(sub_lbl)
                         if child_direct:
                             nested_subs.setdefault(p_grp_name, set()).update(child_direct)
-                            direct_subs.update(child_direct)
 
     return True, True, target_declared_name, target_is_hidden, direct_subs, nested_subs
 
@@ -500,3 +499,228 @@ def _extract_click_sibling_model(
     if not is_valid or is_hidden:
         return False, set(), {}
     return True, direct_subs, nested_subs
+
+
+def _extract_first_or_kw_arg(call_node: ast.Call, kw_name: str) -> ast.expr | None:
+    """Return ``call_node.args[0]`` if present, else the value of keyword argument ``kw_name``."""
+    if call_node.args:
+        return call_node.args[0]
+    for kw in call_node.keywords:
+        if kw.arg == kw_name:
+            return kw.value
+    return None
+
+
+def _extract_argparse_cli_commands(
+    tree: ast.Module,
+) -> tuple[set[str], dict[str, set[str]], dict[tuple[str, str], set[str]]]:
+    """Extract hierarchical argparse subparsers (including ``aliases=[...]`` and nested ``add_subparsers``)."""
+    commands: set[str] = set()
+    subcommands_by_group: dict[str, set[str]] = {}
+    nested_subcommands_by_group: dict[tuple[str, str], set[str]] = {}
+
+    parser_chains: dict[str, list[tuple[str, ...]]] = {}
+    subparsers_parent: dict[str, str] = {}
+
+    def _assign_var(stmt: ast.AST) -> tuple[str | None, ast.Call | None]:
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call) and len(stmt.targets) == 1:
+            if isinstance(stmt.targets[0], ast.Name):
+                return stmt.targets[0].id, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.value, ast.Call) and isinstance(stmt.target, ast.Name):
+            return stmt.target.id, stmt.value
+        return None, None
+
+    def _add_parser_names(call: ast.Call) -> list[str]:
+        names: list[str] = []
+        primary: str | None = None
+        if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+            primary = call.args[0].value.strip()
+        else:
+            for kw in call.keywords:
+                if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    primary = kw.value.value.strip()
+                    break
+        if primary:
+            names.append(primary)
+        for kw in call.keywords:
+            if kw.arg == "aliases" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+                for elt in kw.value.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.strip():
+                        names.append(elt.value.strip())
+        return list(dict.fromkeys(names))
+
+    # Pass 1: record add_subparsers() bindings (sub_var -> owner_parser_var)
+    for node in ast.walk(tree):
+        var_name, call = _assign_var(node)
+        if (
+            var_name
+            and call is not None
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "add_subparsers"
+            and isinstance(call.func.value, ast.Name)
+        ):
+            subparsers_parent[var_name] = call.func.value.id
+
+    # Pass 2: collect add_parser() calls (assigned and unassigned) in source order
+    add_parser_calls: list[tuple[str | None, ast.Call]] = []
+    assigned_call_ids: set[int] = set()
+    for node in ast.walk(tree):
+        var_name, call = _assign_var(node)
+        if var_name and call is not None and isinstance(call.func, ast.Attribute) and call.func.attr == "add_parser":
+            assigned_call_ids.add(id(call))
+            add_parser_calls.append((var_name, call))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and id(node) not in assigned_call_ids
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_parser"
+        ):
+            add_parser_calls.append((None, node))
+
+    def _record_chain(chain: tuple[str, ...]) -> None:
+        if len(chain) == 1:
+            commands.add(chain[0])
+        elif len(chain) == 2:
+            commands.add(chain[0])
+            subcommands_by_group.setdefault(chain[0], set()).add(chain[1])
+        elif len(chain) >= 3:
+            commands.add(chain[0])
+            subcommands_by_group.setdefault(chain[0], set()).add(chain[1])
+            nested_subcommands_by_group.setdefault((chain[0], chain[1]), set()).add(chain[2])
+
+    # Fixed-point resolution across nested parser -> subparsers -> child_parser chains
+    resolved_calls: set[int] = set()
+    for _ in range(len(add_parser_calls) + 2):
+        progressed = False
+        for target_var, call in add_parser_calls:
+            if id(call) in resolved_calls:
+                continue
+            names = _add_parser_names(call)
+            if not names:
+                resolved_calls.add(id(call))
+                continue
+            sp_var = (
+                call.func.value.id
+                if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                else None
+            )
+            owner_parser = subparsers_parent.get(sp_var) if sp_var else None
+            if owner_parser and owner_parser in parser_chains:
+                parent_chains = parser_chains[owner_parser]
+                new_chains: list[tuple[str, ...]] = []
+                for pc in parent_chains:
+                    for nm in names:
+                        ch = (*pc, nm)
+                        _record_chain(ch)
+                        new_chains.append(ch)
+                if target_var:
+                    parser_chains.setdefault(target_var, []).extend(new_chains)
+                resolved_calls.add(id(call))
+                progressed = True
+            elif owner_parser is None or owner_parser not in {tv for tv, _ in add_parser_calls if tv}:
+                new_chains = [(nm,) for nm in names]
+                for ch in new_chains:
+                    _record_chain(ch)
+                if target_var:
+                    parser_chains.setdefault(target_var, []).extend(new_chains)
+                resolved_calls.add(id(call))
+                progressed = True
+        if not progressed:
+            break
+
+    return commands, subcommands_by_group, nested_subcommands_by_group
+
+
+def _find_typer_param_call(
+    node: ast.AST | None,
+    attr_name: str | set[str] | frozenset[str] = "Argument",
+) -> ast.Call | None:
+    """Locate a ``typer.Argument(...)`` or ``typer.Option(...)`` (or aliased) call inside a default or annotation AST."""
+    if node is None:
+        return None
+    names = {attr_name} if isinstance(attr_name, str) else attr_name
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            func_node = child.func
+            if (isinstance(func_node, ast.Attribute) and func_node.attr in names) or (
+                isinstance(func_node, ast.Name) and func_node.id in names
+            ):
+                return child
+    return None
+
+
+def _is_typer_context_annotation(node: ast.AST | None) -> bool:
+    """Return True if a parameter annotation references ``typer.Context`` / ``Context`` (including stringified annotations)."""
+    if node is None:
+        return False
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and child.id == "Context":
+            return True
+        if isinstance(child, ast.Attribute) and child.attr == "Context":
+            return True
+        if isinstance(child, ast.Constant) and isinstance(child.value, str):
+            val = child.value.strip().strip("'\"")
+            if val == "Context" or val.endswith(".Context"):
+                return True
+    return False
+
+
+def _extract_typer_positional_args(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    option_aliases: set[str] | None = None,
+    argument_aliases: set[str] | None = None,
+) -> list[tuple[str, str | None, bool]]:
+    """Extract ``(param_name, metavar, is_required)`` positional argument specs for a Typer command handler."""
+    arg_names = {"Argument"} | (argument_aliases or set())
+    opt_names = {"Option"} | (option_aliases or set())
+    pos_out: list[tuple[str, str | None, bool]] = []
+    args_list = [*fn_node.args.posonlyargs, *fn_node.args.args]
+    defaults_list = list(fn_node.args.defaults)
+    default_offset = len(args_list) - len(defaults_list)
+    param_pairs: list[tuple[ast.arg, ast.expr | None]] = [
+        (arg_node, defaults_list[idx_a - default_offset] if idx_a >= default_offset else None)
+        for idx_a, arg_node in enumerate(args_list)
+    ]
+    param_pairs.extend(zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults, strict=False))
+    for arg_node, def_val in param_pairs:
+        if arg_node.arg in ("self", "cls") or _is_typer_context_annotation(arg_node.annotation):
+            continue
+        arg_call = _find_typer_param_call(def_val, arg_names) if isinstance(def_val, ast.Call) else None
+        from_annotation = False
+        if arg_call is None:
+            arg_call = _find_typer_param_call(arg_node.annotation, arg_names)
+            from_annotation = arg_call is not None
+        if arg_call is None:
+            opt_call = (
+                _find_typer_param_call(def_val, opt_names) if isinstance(def_val, ast.Call) else None
+            ) or _find_typer_param_call(arg_node.annotation, opt_names)
+            if opt_call is None and def_val is None:
+                pos_out.append((arg_node.arg, None, True))
+            continue
+        call_has_default = bool(
+            (arg_call.args and not (isinstance(arg_call.args[0], ast.Constant) and arg_call.args[0].value is Ellipsis))
+            or any(
+                (kw.arg == "default" and not (isinstance(kw.value, ast.Constant) and kw.value.value is Ellipsis))
+                or (kw.arg == "default_factory" and not (isinstance(kw.value, ast.Constant) and kw.value.value is None))
+                for kw in arg_call.keywords
+            )
+        )
+        if from_annotation:
+            param_has_default = def_val is not None and not (
+                isinstance(def_val, ast.Constant) and def_val.value is Ellipsis
+            )
+            is_req = not (param_has_default or call_has_default)
+        else:
+            is_req = not call_has_default
+        metavar_val = next(
+            (
+                kw.value.value
+                for kw in arg_call.keywords
+                if kw.arg == "metavar" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
+            ),
+            None,
+        )
+        pos_out.append((arg_node.arg, metavar_val, is_req))
+    return pos_out
