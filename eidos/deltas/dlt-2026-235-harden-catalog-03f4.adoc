@@ -9,12 +9,14 @@ intent:
 mutations:
   - operation: modify
     target: CMP-MERMAID-VALIDATOR
-    details: "Extract shared pure-stdlib core/spec/mermaid_syntax.py leaf, align extract_mermaid_blocks with spec/parser.py, align _validate_mermaid_structural with Mermaid 12.1.0, write QuickJS bytecode via safe_fs, and keep duplicate uncached batch blocks from_cache=False."
+    details: "Extract shared pure-stdlib core/spec/mermaid_syntax.py leaf, align extract_mermaid_blocks with spec/parser.py, align _validate_mermaid_structural with Mermaid 12.1.0, write QuickJS bytecode via safe_fs, keep duplicate uncached batch blocks from_cache=False, and bind INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY."
     expect:
       frontmatter:
         source_path:
           - "src/eidos/core/spec/mermaid_validator.py"
           - "src/eidos/core/spec/mermaid_syntax.py"
+        invariants.id:
+          - "INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY"
       body:
         contains:
           - "split_mermaid_statements"
@@ -41,14 +43,6 @@ mutations:
       body:
         contains:
           - "core/spec/mermaid_syntax.py"
-  - operation: modify
-    target: CAP-LIVING-SPEC-ENGINE
-    details: "Bump CAP-LIVING-SPEC-ENGINE to 1.37.0 and bind INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY."
-    expect:
-      frontmatter:
-        version: "1.37.0"
-        technical.invariants.id:
-          - "INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY"
   - operation: add
     target: INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY
     details: "Bind INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY to tests/test_catalog_scaffolder_validator_hardening.py::test_inv_catalog_scaffolder_and_mermaid_validator_parity."
@@ -71,9 +65,9 @@ Wave 2 deep auditing of `CMP-LIFECYCLE-SCAFFOLDER`, `CMP-SPEC-VALIDATOR`, and `C
 * Align `extract_mermaid_blocks` with `CMP-SPEC-PARSER` (`match_markdown_fence_open`, closed `////` comments, Asciidoctor `[[anchor]]` / `[mermaid#id]` / `[,mermaid]`), align `_validate_mermaid_structural` with Mermaid 12.1.0, write QuickJS bytecode via `safe_fs`, and fix duplicate batch `from_cache=False`.
 * Harden `CMP-LIFECYCLE-SCAFFOLDER` (`catalog.py`, `scaffolder.py`) for exact-`doc_id`-first resolution, non-UTF-8 / spec-relative `deltas/` / `archive/` reference scanning, single-quoted-token YAML value-fidelity verification, monorepo subproject pruning, ambient-stop `git_stop`, and `cmp-` numeric slugs.
 * Harden `CMP-SPEC-VALIDATOR` (`references.py`, `validator.py`) with unified SpecDelta `.adoc` exemptions, deduplicated broken-reference diagnostics, strict `INV-DESIGN-SCREEN-CLIENT-OWNERSHIP` & `INV-COMPONENT-CENTRALIZATION-MANDATE` checks, `resolved_repo_root` error keying, and `spec_root`-anchored Mermaid cache resolution.
-* Bump `CAP-LIVING-SPEC-ENGINE` to `1.37.0` and add bound `INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY`.
+* Bind `INV-CATALOG-SCAFFOLDER-AND-MERMAID-VALIDATOR-PARITY` on `CMP-MERMAID-VALIDATOR`.
 
 == Implementation Plan
 1. **Shared Mermaid Syntax Leaf & Validator Alignment**: Create `src/eidos/core/spec/mermaid_syntax.py`, rewire `src/eidos/portal/mermaid_sanitize.py` and `src/eidos/core/spec/mermaid_validator.py`, and fix `validate_document` cache resolution in `src/eidos/core/spec/validator.py`.
 2. **Catalog, Scaffolder & Reference Parity**: Update `src/eidos/core/lifecycle/catalog.py`, `src/eidos/core/lifecycle/scaffolder.py`, and `src/eidos/core/spec/references.py`.
-3. **Spec Co-Evolution, Memory Refresh & Bound Tests**: Co-evolve `CMP-MERMAID-VALIDATOR`, `CMP-LIFECYCLE-SCAFFOLDER`, `CMP-SPEC-VALIDATOR`, `CMP-PORTAL-GENERATOR`, `CAP-LIVING-SPEC-ENGINE`, and `MEM-USE-MERMAID-V12-NUMERIC-ENTITIES-IN-EFF5` (non-blocking team memory anchor refresh; no spec mutation), add `tests/test_catalog_scaffolder_validator_hardening.py`, and run `eidos delta verify`, `eidos delta apply`, `eidos validate --fail-on-warnings`, and `eidos drift`.
+3. **Spec Co-Evolution, Memory Refresh & Bound Tests**: Co-evolve `CMP-MERMAID-VALIDATOR`, `CMP-LIFECYCLE-SCAFFOLDER`, `CMP-SPEC-VALIDATOR`, `CMP-PORTAL-GENERATOR`, and `MEM-USE-MERMAID-V12-NUMERIC-ENTITIES-IN-EFF5` (non-blocking team memory anchor refresh; no spec mutation), add `tests/test_catalog_scaffolder_validator_hardening.py`, and run `eidos delta verify`, `eidos delta apply`, `eidos validate --fail-on-warnings`, and `eidos drift`.
