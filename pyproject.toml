@@ -170,6 +170,7 @@ extend-ignore-re = [
 
 [tool.typos.default.extend-words]
 anc = "anc"
+cose = "cose"
 exclud = "exclud"
 invokable = "invokable"
 mis = "mis"

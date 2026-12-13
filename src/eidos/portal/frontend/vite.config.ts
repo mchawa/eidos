@@ -59,6 +59,10 @@ function escapeInlineHeadClose(): Plugin {
 const UNBUNDLED_STUB = path.resolve(import.meta.dirname, "./src/stubs/unbundled-optional-dependency.ts");
 const UNBUNDLED_MERMAID_OPTIONALS = [
   /^elkjs\/lib\/elk\.bundled\.js$/, // `layout: elk` engine (~1.4 MB); dagre is the portal default and what generator.py targets
+  /^cytoscape$/, // Cytoscape layout engine (~450 KB); only used by optional mindmap / architecture-beta diagrams
+  /^cytoscape-cose-bilkent$/, // Optional Cytoscape plugin for mindmap cose-bilkent layout
+  /^cytoscape-fcose$/, // Optional Cytoscape plugin for architecture-beta layout
+  /^katex$/, // Optional KaTeX math renderer (~270 KB); only imported lazily for $$...$$ LaTeX labels
 ];
 
 export default defineConfig({
