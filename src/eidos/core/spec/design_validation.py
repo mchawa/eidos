@@ -156,8 +156,18 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
                         f"{label} has unsupported $type '{tok_type}'"
                     )
                 if "$value" in node:
-                    token_count += 1
-                    return
+                    if not path_prefix:
+                        report.broken_references.append(
+                            f"Invalid W3C DTCG token in {doc_name} ({m_rel}): root object must not declare '$value'"
+                        )
+                    elif node["$value"] is None:
+                        report.broken_references.append(
+                            f"Invalid W3C DTCG token in {doc_name} ({m_rel}): token '{path_prefix}' has null '$value'"
+                        )
+                        return
+                    else:
+                        token_count += 1
+                        return
 
                 child_dicts = {k: v for k, v in node.items() if not str(k).startswith("$") and isinstance(v, dict)}
                 non_meta_scalars = [
@@ -208,12 +218,15 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
             nxt = extends_map.get(curr)
             curr = nxt[0] if nxt else None
 
-    # Enforce INV-DESIGN-SCREEN-CLIENT-OWNERSHIP: every active design/screen (SCR-*) must be claimed by at least one design/client (CLT-*.screens)
+    # Enforce INV-DESIGN-SCREEN-CLIENT-OWNERSHIP: every active design/screen (SCR-*) must be claimed by at least one active design/client (CLT-*.screens)
     claimed_screen_ids: set[str] = set()
     claimed_screen_paths: set[Path] = set()
 
     def _collect_client_screens(clt_doc: SpecDocument) -> None:
         clt_fm = clt_doc.frontmatter or {}
+        clt_status = str(clt_fm.get("status", "active")).strip().lower()
+        if clt_status in inactive_statuses:
+            return
         raw_screens = clt_fm.get("screens")
         if not isinstance(raw_screens, list):
             return

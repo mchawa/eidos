@@ -40,6 +40,7 @@ def enclosing_class_name(node: Any, lang: str = "") -> str | None:
             "record_declaration",
             "class",
             "module",
+            "mod_item",
         ):
             cname = _extract_sg_node_name(anc, lang)
             if cname:
@@ -255,6 +256,48 @@ def extract_ts_test_call_title(c: Any) -> str | None:
     return None
 
 
+_TS_DESCRIBE_FN_RE = re.compile(
+    r"^(?:test\s*\.\s*describe|describe|context|suite|fdescribe)"
+    r"(?:\s*\.\s*(?:only|serial|parallel|concurrent|sequential|fails|shuffle))*"
+    r"(?:$|\s*\.\s*each\s*(?:<|\(|`|$))"
+)
+
+
+def _enclosing_ts_describe_names(call_node: Any) -> list[str]:
+    """Return enclosing ``describe`` / ``test.describe`` / ``context`` / ``suite`` titles from outermost to innermost."""
+    suites: list[str] = []
+    anc = call_node.parent()
+    while anc is not None:
+        if anc.kind() == "call_expression":
+            anc_fn = anc.field("function")
+            if anc_fn is not None:
+                anc_fn_txt = re.sub(r"\s+", " ", anc_fn.text().strip())
+                if _TS_DESCRIBE_FN_RE.match(anc_fn_txt):
+                    args = anc.field("arguments")
+                    if args is not None:
+                        first_arg = next(
+                            (
+                                ch
+                                for ch in args.children()
+                                if ch.kind() not in ("comment", "line_comment", "block_comment")
+                                and ch.text() not in ("(", ")", ",")
+                            ),
+                            None,
+                        )
+                        if first_arg is not None and first_arg.kind() in ("string", "template_string"):
+                            raw_arg = first_arg.text().strip()
+                            if (
+                                len(raw_arg) >= 2
+                                and raw_arg[0] in ("'", '"', "`")
+                                and raw_arg[-1] == raw_arg[0]
+                                and raw_arg[1:-1]
+                            ):
+                                suites.append(raw_arg[1:-1])
+        anc = anc.parent()
+    suites.reverse()
+    return suites
+
+
 def extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, int, str]]:
     """Return (subtest_name, start_line_1based, end_line_1based, full_text) for t.Run/b.Run calls inside a Go test function."""
     subtests: list[tuple[str, int, int, str]] = []
@@ -295,7 +338,12 @@ def extract_go_subtests(fn_node: Any, lines: list[str]) -> list[tuple[str, int, 
     return subtests
 
 
-def iter_test_function_spans(file_path: Path | str, content: str | None = None) -> list[tuple[str, int, int, str]]:
+def iter_test_function_spans(
+    file_path: Path | str,
+    content: str | None = None,
+    *,
+    include_ts_suite_prefix: bool = False,
+) -> list[tuple[str, int, int, str]]:
     """Yield (test_name, line_start, line_end, full_text) for every test function/subtest in file_path."""
     p = Path(file_path)
     lang = AST_LANGUAGE_MAP.get(p.suffix.lower())
@@ -339,6 +387,17 @@ def iter_test_function_spans(file_path: Path | str, content: str | None = None) 
                     start_line = rng.start.line + 1
                     prefix = _extract_preceding_context(lines, start_line)
                     c_text = f"{prefix}\n{c.text()}" if prefix else c.text()
+                    if include_ts_suite_prefix:
+                        suites = _enclosing_ts_describe_names(c)
+                        if suites:
+                            spans.append(
+                                (
+                                    f"{'::'.join(suites)}::{t_title}",
+                                    start_line + line_offset,
+                                    rng.end.line + 1 + line_offset,
+                                    c_text,
+                                )
+                            )
                     spans.append((t_title, start_line + line_offset, rng.end.line + 1 + line_offset, c_text))
         elif sg_lang in ("go", "kotlin", "swift"):
             fn_nodes = node.find_all(kind="function_declaration")

@@ -53,7 +53,7 @@ properties:
           - "w3c_design_tokens"
       manifest:
         type: string
-        pattern: "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))\\S.*$"
+        pattern: "^(?![\\s\\S]*[\\r\\n])(?!/|\\\\|[A-Za-z]:)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))\\S[^\\r\\n]*$"
         description: "Relative path to the W3C tokens JSON file (e.g. 'tokens.json' or 'tokens/brand-overrides.json')."
   theme_capabilities:
     type: object

@@ -42,6 +42,10 @@ _EXACT_ENTITY_ID_RE = re.compile(
     rf"^(?:{_ENTITY_PREFIX_ALT})-[A-Z0-9_-]+$",
     re.IGNORECASE,
 )
+_INLINE_TOMBSTONE_EXEMPTION_RE = re.compile(
+    r"(?:#|//|/\*|--|<!--)\s*eidos:(?:allow-retired|tombstone)\b",
+    re.IGNORECASE,
+)
 _ID_TARGETING_REGEX_RE = re.compile(
     rf"(?:(?<![A-Za-z0-9_])|(?<=\\[bBsSwWdDAZz]))(?:{_ENTITY_PREFIX_ALT})(?:\)|\(\?:|\(){{0,4}}\\?-",
     re.IGNORECASE,
@@ -889,8 +893,8 @@ class AuditEngine:
                             risk_level="low",
                         )
 
-        # 4. Inline Source Code Exemption Annotations
-        if any(ann in line_text or ann in prev_line for ann in ("# eidos:allow-retired", "# eidos:tombstone")):
+        # 4. Inline Source Code Exemption Annotations (polyglot comment prefixes)
+        if _INLINE_TOMBSTONE_EXEMPTION_RE.search(line_text) or _INLINE_TOMBSTONE_EXEMPTION_RE.search(prev_line):
             return AuditFinding(
                 file_path=rel_str,
                 line_number=line_number,

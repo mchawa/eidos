@@ -330,6 +330,8 @@ class ChangelogGenerator:
                     "git",
                     "-c",
                     "core.quotePath=false",
+                    "-c",
+                    "diff.relative=false",
                     "log",
                     "--reverse",
                     "-m",
@@ -398,7 +400,18 @@ class ChangelogGenerator:
 
             # Detect deltas that transitioned to frontmatter status: applied only in the uncommitted working tree
             diff_names_out = subprocess.check_output(
-                ["git", "-c", "core.quotePath=false", "diff", "HEAD", "--name-only", "--", rel_deltas],
+                [
+                    "git",
+                    "-c",
+                    "core.quotePath=false",
+                    "-c",
+                    "diff.relative=false",
+                    "diff",
+                    "HEAD",
+                    "--name-only",
+                    "--",
+                    rel_deltas,
+                ],
                 cwd=self.root,
                 text=True,
                 stderr=subprocess.DEVNULL,
