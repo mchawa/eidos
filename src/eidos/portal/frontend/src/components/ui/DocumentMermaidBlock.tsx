@@ -56,7 +56,7 @@ export function DocumentMermaidBlock({
 
   const handleCopy = () => {
     try {
-      const maybePromise = navigator.clipboard?.writeText(code);
+      const maybePromise = navigator.clipboard?.writeText(safeSource);
       if (maybePromise && typeof maybePromise.catch === "function") {
         maybePromise.catch(() => undefined);
       }

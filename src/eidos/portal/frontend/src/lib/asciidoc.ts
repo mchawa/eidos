@@ -185,14 +185,73 @@ function extractMermaidBlocks(
   }
 }
 
+function normalizeSpecDomId(rawId: string): string {
+  const trimmed = rawId.trim();
+  if (!trimmed) return "";
+  return trimmed.startsWith("spec-") ? trimmed : `spec-${trimmed}`;
+}
+
 function collectOutline(sections: SectionLike[], out: AsciiDocOutlineItem[]): void {
   for (const section of sections) {
     const level = section.getLevel();
-    const id = section.getId();
+    const rawId = section.getId();
+    const id = rawId ? normalizeSpecDomId(rawId) : "";
     if (id && (level === 1 || level === 2)) {
       out.push({ id, text: textOf(section.getTitle() || ""), level: (level + 1) as 2 | 3 });
     }
     if (level < 2) collectOutline(section.getSections(), out);
+  }
+}
+
+const RESERVED_PORTAL_CLASSES = [
+  "heading-anchor-link",
+  "adoc-spec-link",
+  "adoc-external-link",
+  "adoc-copy-btn",
+  "adoc-code-bar",
+  "adoc-code-lang",
+  "adoc-table-scroll",
+  "spec-heading",
+] as const;
+
+function isolateSanitizedDom(root: HTMLElement): void {
+  // 1. Strip reserved portal classes and untrusted data-spec-ref attributes from passthrough markup
+  // before decorate() injects trusted portal controls.
+  const allEls = Array.from(root.querySelectorAll<HTMLElement>("*"));
+  const usedIds = new Set<string>();
+  for (const el of allEls) {
+    for (const cls of RESERVED_PORTAL_CLASSES) {
+      el.classList.remove(cls);
+    }
+    if (el.getAttribute("class") === "") {
+      el.removeAttribute("class");
+    }
+    el.removeAttribute("data-spec-ref");
+    if (el.id && el.id.startsWith("spec-")) {
+      usedIds.add(el.id);
+    }
+  }
+  // 2. Prefix non-spec IDs without colliding with existing spec-* headings or reserved reader IDs.
+  for (const el of allEls) {
+    if (!el.id || el.id.startsWith("spec-")) continue;
+    const base = `spec-${el.id}`;
+    const isHeading = /^H[1-6]$/.test(el.tagName);
+    let candidate = base;
+    if (!isHeading && (usedIds.has(candidate) || candidate === "spec-verified-rules" || candidate === "spec-frontmatter-verified-rules")) {
+      let suffix = 2;
+      while (usedIds.has(`${base}-${suffix}`)) {
+        suffix += 1;
+      }
+      candidate = `${base}-${suffix}`;
+    } else if (usedIds.has(candidate)) {
+      let suffix = 2;
+      while (usedIds.has(`${base}-${suffix}`)) {
+        suffix += 1;
+      }
+      candidate = `${base}-${suffix}`;
+    }
+    el.id = candidate;
+    usedIds.add(candidate);
   }
 }
 
@@ -257,6 +316,10 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
   // Safety net: the reader owns the outline, never an embedded TOC.
   root.querySelector(":scope > #toc")?.remove();
 
+  // Strip untrusted passthrough classes/data-spec-ref and enforce spec- ID prefix isolation
+  // before injecting trusted portal decorations.
+  isolateSanitizedDom(root);
+
   // Strip untrusted passthrough markers unconditionally and convert only verified AST Mermaid blocks
   // into deterministic placeholders before `.adoc-code-bar` decoration runs.
   stripAndReplaceMermaidSlots(root, mermaidRolePrefix, mermaidBlockCount);
@@ -316,10 +379,11 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
 
   root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((a) => {
     if (a.classList.contains("heading-anchor-link")) return;
-    const href = a.getAttribute("href") || "";
+    const rawHref = a.getAttribute("href") || "";
+    const normalizedHref = rawHref.replace(/[\u0000-\u001F]+/g, "").trim();
 
-    if (href.startsWith("#")) {
-      const frag = safeDecodeURIComponent(href.slice(1));
+    if (normalizedHref.startsWith("#")) {
+      const frag = safeDecodeURIComponent(normalizedHref.slice(1));
       if (elById.has(frag)) return; // in-page anchor
       const prefixedFrag = `spec-${frag}`;
       const prefixedEl = elById.get(prefixedFrag);
@@ -341,12 +405,12 @@ function decorate(root: HTMLElement, mermaidRolePrefix: string, mermaidBlockCoun
       return;
     }
 
-    if (isSpecDocumentPath(href)) {
-      markSpecLink(a, href);
+    if (isSpecDocumentPath(normalizedHref)) {
+      markSpecLink(a, normalizedHref);
       return;
     }
 
-    if (/^(?:https?:)?\/\//i.test(href)) {
+    if (/^(?:https?:)?[\/\\]{2}/i.test(normalizedHref) || normalizedHref.startsWith("\\")) {
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.classList.add("adoc-external-link");
