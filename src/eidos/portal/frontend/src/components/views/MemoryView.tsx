@@ -126,10 +126,18 @@ export function MemoryView({
   const rawMemories = data.memories || [];
   const audit = data.memory_audit;
 
+  const prevInitialIdRef = React.useRef<string | null>(initialSelectedId || null);
   React.useEffect(() => {
-    if (initialSelectedId) {
-      setSelectedMemId(initialSelectedId);
+    if (!initialSelectedId) {
+      const hadInitial = prevInitialIdRef.current !== null;
+      prevInitialIdRef.current = null;
+      if (hadInitial) {
+        setSelectedMemId(null);
+      }
+      return;
     }
+    prevInitialIdRef.current = initialSelectedId;
+    setSelectedMemId(initialSelectedId);
   }, [initialSelectedId, initialSelectedNonce]);
 
   const selectedMem = React.useMemo(() => {

@@ -89,17 +89,74 @@ jobs:
             return 0
           }
 
+          verify_all_pr_commits() {
+            local raw_commits commits_json commit_count bad_commit
+            if ! raw_commits=$(gh api --paginate --slurp "repos/${GH_REPO}/pulls/${target_pr_number}/commits"); then
+              echo "Failed to fetch commits for PR #${target_pr_number}; skipping auto-merge."
+              return 1
+            fi
+            if ! commits_json=$(jq -ce 'if (type == "array" and length > 0 and (.[0] | type == "array")) then add else . end | if type == "array" then . else error("expected array") end' <<< "$raw_commits"); then
+              echo "Invalid commits payload for PR #${target_pr_number}; skipping auto-merge."
+              return 1
+            fi
+            if ! commit_count=$(jq -r 'length' <<< "$commits_json"); then
+              echo "Failed to count commits for PR #${target_pr_number}; skipping auto-merge."
+              return 1
+            fi
+            if [ "$commit_count" -eq 0 ]; then
+              echo "PR #${target_pr_number} returned zero commits; skipping auto-merge."
+              return 1
+            fi
+            if ! bad_commit=$(jq -r '
+              [.[] | select(
+                (type != "object") or
+                (.author.type // "") != "Bot" or
+                ((.author.login // "") != "dependabot[bot]" and (.author.login // "") != "github-actions[bot]")
+              )] | .[0] | if . == null then "" else "\(.sha // "unknown") author=\(.author.login // "unknown")(\(.author.type // "unknown"))" end
+            ' <<< "$commits_json"); then
+              echo "Failed to verify commit provenance for PR #${target_pr_number}; skipping auto-merge."
+              return 1
+            fi
+            if [ -n "$bad_commit" ]; then
+              echo "PR #${target_pr_number} contains non-bot commit (${bad_commit}); skipping auto-merge."
+              return 1
+            fi
+            return 0
+          }
+
+          has_blocking_review() {
+            local raw_reviews reviews_json requesting_reviewer
+            if ! raw_reviews=$(gh api --paginate --slurp "repos/${GH_REPO}/pulls/${target_pr_number}/reviews"); then
+              echo "Failed to fetch reviews for PR #${target_pr_number}; skipping auto-merge."
+              return 0
+            fi
+            if ! reviews_json=$(jq -ce 'if (type == "array" and length > 0 and (.[0] | type == "array")) then add else . end | if type == "array" then . else error("expected array") end' <<< "$raw_reviews"); then
+              echo "Invalid reviews payload for PR #${target_pr_number}; skipping auto-merge."
+              return 0
+            fi
+            if ! requesting_reviewer=$(jq -r '
+              [.[] | select((.user.login // "") != "" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))]
+              | group_by(.user.login)
+              | map(max_by(.id) | select(.state == "CHANGES_REQUESTED") | .user.login)
+              | .[0] // empty
+            ' <<< "$reviews_json"); then
+              echo "Failed to evaluate reviews for PR #${target_pr_number}; skipping auto-merge."
+              return 0
+            fi
+            if [ -n "$requesting_reviewer" ]; then
+              echo "PR #${target_pr_number} has active CHANGES_REQUESTED review by '${requesting_reviewer}'; skipping auto-merge."
+              return 0
+            fi
+            return 1
+          }
+
           pr_json=$(gh api "repos/${GH_REPO}/pulls/${target_pr_number}")
           if ! verify_pr_state "$pr_json"; then
             exit 0
           fi
 
-          # Ensure HEAD commit itself was authored by dependabot[bot] or github-actions[bot] (never silently auto-merge manual human commits).
-          commit_json=$(gh api "repos/${GH_REPO}/commits/${HEAD_SHA}")
-          commit_author=$(jq -r '.author.login // empty' <<< "$commit_json")
-          commit_author_type=$(jq -r '.author.type // empty' <<< "$commit_json")
-          if [ "$commit_author_type" != "Bot" ] || { [ "$commit_author" != "dependabot[bot]" ] && [ "$commit_author" != "github-actions[bot]" ]; }; then
-            echo "HEAD commit ${HEAD_SHA} author '${commit_author}' (${commit_author_type}) is not dependabot[bot] or github-actions[bot]; skipping auto-merge."
+          # Ensure EVERY commit on the PR was authored by dependabot[bot] or github-actions[bot] (never silently auto-merge human commits masked behind a bot commit).
+          if ! verify_all_pr_commits; then
             exit 0
           fi
 
@@ -164,7 +221,7 @@ jobs:
             exit 0
           fi
 
-          # 3. Post-CI re-verification (including lazy mergeable_state retry and base freshness on workflow_dispatch).
+          # 3. Post-CI re-verification (all-commit provenance, review state, mergeable_state retry, and base freshness).
           pr_mergeable_state=""
           for merge_attempt in 1 2 3; do
             pr_json=$(gh api "repos/${GH_REPO}/pulls/${target_pr_number}")
@@ -181,8 +238,18 @@ jobs:
             fi
           done
 
-          if [ "$pr_mergeable_state" = "dirty" ]; then
-            echo "PR #${target_pr_number} has merge conflicts (mergeable_state=dirty); skipping auto-merge."
+          if ! verify_all_pr_commits; then
+            exit 0
+          fi
+
+          case "$pr_mergeable_state" in
+            dirty|blocked|behind)
+              echo "PR #${target_pr_number} is not auto-mergeable (mergeable_state=${pr_mergeable_state}); skipping auto-merge."
+              exit 0
+              ;;
+          esac
+
+          if has_blocking_review; then
             exit 0
           fi
 
@@ -212,6 +279,16 @@ jobs:
                 exit 0
               fi
               if ! verify_pr_state "$pr_after"; then
+                exit 0
+              fi
+              after_state=$(jq -r '.mergeable_state // empty' <<< "$pr_after")
+              case "$after_state" in
+                dirty|blocked|behind)
+                  echo "PR #${target_pr_number} transitioned to non-mergeable state (${after_state}); skipping auto-merge."
+                  exit 0
+                  ;;
+              esac
+              if has_blocking_review; then
                 exit 0
               fi
             fi

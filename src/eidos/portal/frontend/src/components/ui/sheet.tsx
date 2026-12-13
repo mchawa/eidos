@@ -1,5 +1,6 @@
 import * as React from "react";
 import { X } from "lucide-react";
+import { useBodyScrollLock } from "@/hooks/useBodyScrollLock";
 import { cn } from "@/lib/utils";
 
 export interface SheetProps {
@@ -31,17 +32,8 @@ export function Sheet({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, onOpenChange]);
 
-  // Lock body scroll when modal is open
-  React.useEffect(() => {
-    if (open) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
-    }
-    return () => {
-      document.body.style.overflow = "";
-    };
-  }, [open]);
+  // Ref-counted body scroll lock (safe across stacked/closed sheets and Full-Page C4)
+  useBodyScrollLock(open);
 
   if (!open) return null;
 

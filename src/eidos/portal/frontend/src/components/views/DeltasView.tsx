@@ -175,12 +175,19 @@ export function DeltasView({
   };
 
   const lastConsumedKeyRef = React.useRef<string>("");
+  const prevInitialDeltaIdRef = React.useRef<string | null>(initialDeltaId || null);
 
   React.useEffect(() => {
     if (!initialDeltaId) {
+      const hadInitial = prevInitialDeltaIdRef.current !== null;
+      prevInitialDeltaIdRef.current = null;
       lastConsumedKeyRef.current = "";
+      if (hadInitial) {
+        setSelectedDeltaId(null);
+      }
       return;
     }
+    prevInitialDeltaIdRef.current = initialDeltaId;
     if (!data.deltas) return;
     const reqKey = `${initialDeltaId.toUpperCase()}@${initialDeltaNonce ?? 0}`;
     if (lastConsumedKeyRef.current === reqKey) return;
