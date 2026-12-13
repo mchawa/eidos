@@ -1170,3 +1170,193 @@ def test_inv_spec_validator_modular_decomposition() -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 fn_loc = (node.end_lineno or node.lineno) - node.lineno + 1
                 assert fn_loc < 500, f"{mod_path.name}::{node.name} exceeded 500 LOC ({fn_loc})"
+
+
+def test_decomposed_backend_submodule_edge_cases(tmp_path: Path) -> None:
+    """Exercise edge-case branches in newly decomposed delta_verifier, surface_extract, and explorations submodules."""
+    import os
+
+    from eidos.core.lifecycle.delta_verifier import (
+        detect_delta_conflicts,
+        is_delta_ready_to_apply,
+        verify_delta_mutations,
+    )
+    from eidos.core.spec.surface_extract import (
+        _iter_public_surface_code_files,
+        _strip_public_surface_generics,
+    )
+    from eidos.portal.explorations import (
+        _extract_subsection_summary,
+        _first_subsection_paragraph,
+        _scan_any_heading_sections,
+    )
+
+    # 1. surface_extract: Rust turbofish `::<Nested<T>>`, spaced/nested `[...]`, and code walker defaults/symlinks.
+    assert _strip_public_surface_generics("Vec::<Option<Vec<u8>>>::new") == "Vec::new"
+    assert _strip_public_surface_generics("Map[ Key[Val] ]") == "Map"
+    assert _strip_public_surface_generics("Array[0]") == "Array[0]"
+
+    walk_root = tmp_path / "surface_walk"
+    walk_root.mkdir()
+    outside = tmp_path / "outside_escape.py"
+    outside.write_text("def escaped(): pass\n", encoding="utf-8")
+    (walk_root / "ok.py").write_text("def ok(): pass\n", encoding="utf-8")
+    try:
+        os.symlink(outside, walk_root / "escape.py")
+        os.symlink(tmp_path / "nonexistent_target.py", walk_root / "broken.py")
+    except OSError:
+        pass
+    walked = _iter_public_surface_code_files(walk_root, allowed_roots=None)
+    assert [p.name for p in walked] == ["ok.py"]
+
+    # 2. explorations: empty bodies, leading/trailing AsciiDoc tables, attribute/comment lines, and nested headings.
+    assert _scan_any_heading_sections("") == []
+    assert _extract_subsection_summary("", "Hypothesis") == ""
+    assert _first_subsection_paragraph("|===\n| A | B\n|===\n") == ""
+    assert (
+        _first_subsection_paragraph(
+            "|===\n| Col |\n|===\n\n[NOTE]\n// skipped comment\n=== Sub\nFirst paragraph line.\n\nSecond ignored.\n"
+        )
+        == "First paragraph line."
+    )
+    assert _first_subsection_paragraph("Lead line.\n|===\n| Cell |\n|===\n") == "Lead line."
+    assert _first_subsection_paragraph("Lead line.\n=== Next\nTrailing.\n") == "Lead line."
+
+    # 3. delta_verifier: remove on capability/policy (active, deprecated, failing expect), is_delta_ready_to_apply
+    #    error-path matching & live schema rejection, and detect_delta_conflicts malformed-doc resilience.
+    eidos_dir = tmp_path / "eidos"
+    (eidos_dir / "business" / "capabilities").mkdir(parents=True)
+    (eidos_dir / "deltas").mkdir(parents=True)
+
+    active_cap = eidos_dir / "business" / "capabilities" / "active.adoc"
+    active_cap.write_text(
+        "---\ntype: business/capability\nid: CAP-ACTIVE\ntitle: Active Cap\nstatus: active\n---\n= Active\n",
+        encoding="utf-8",
+    )
+    dep_cap = eidos_dir / "business" / "capabilities" / "deprecated.adoc"
+    dep_cap.write_text(
+        "---\ntype: business/capability\nid: CAP-DEP\ntitle: Dep Cap\nstatus: deprecated\n---\n= Dep\n",
+        encoding="utf-8",
+    )
+
+    dlt_remove = eidos_dir / "deltas" / "dlt-2026-901-remove-caps.adoc"
+    dlt_remove.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-901-REMOVE-CAPS\n"
+        "title: Remove Capabilities Edge Cases\n"
+        "status: proposed\n"
+        "kind: deprecation\n"
+        "mutations:\n"
+        "  - operation: remove\n"
+        "    target: eidos/business/capabilities/active.adoc\n"
+        "  - operation: remove\n"
+        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "  - operation: remove\n"
+        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "    expect:\n"
+        "      frontmatter:\n"
+        "        status: retired\n"
+        "  - operation: remove\n"
+        "    target: CAP-MISSING\n"
+        "    expect:\n"
+        "      body:\n"
+        "        contains: ['never-there']\n"
+        "  - operation: remove\n"
+        "    target: eidos/architecture/components/missing.adoc\n"
+        "    expect:\n"
+        "      body:\n"
+        "        contains: ['never-there']\n"
+        "---\n"
+        "= SpecDelta\n",
+        encoding="utf-8",
+    )
+    ok_rm, _, rep_rm = verify_delta_mutations(eidos_dir, dlt_remove.as_posix())
+    assert ok_rm is False and rep_rm is not None
+    statuses = [item.status for item in rep_rm.mutations]
+    assert statuses == ["ACTIVE_NOT_DEPRECATED", "DEPRECATED", "UNMODIFIED", "UNMODIFIED", "UNMODIFIED"]
+
+    # is_delta_ready_to_apply: schema_error_paths absolute & relative match, plus schema_error_paths=None invalid doc.
+    dlt_ready = eidos_dir / "deltas" / "dlt-2026-902-ready.adoc"
+    dlt_ready.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-902-READY\n"
+        "title: Ready Delta\n"
+        "status: proposed\n"
+        "kind: deprecation\n"
+        "mutations:\n"
+        "  - operation: remove\n"
+        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "---\n"
+        "= Ready\n",
+        encoding="utf-8",
+    )
+    assert (
+        is_delta_ready_to_apply(
+            eidos_dir,
+            "DLT-2026-902-READY",
+            schema_error_paths=[str(dlt_ready.resolve())],
+        )
+        is None
+    )
+    assert (
+        is_delta_ready_to_apply(
+            eidos_dir,
+            "DLT-2026-902-READY",
+            schema_error_paths=["eidos/deltas/dlt-2026-902-ready.adoc"],
+        )
+        is None
+    )
+
+    dlt_invalid = eidos_dir / "deltas" / "dlt-2026-903-invalid.adoc"
+    dlt_invalid.write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-903-INVALID\n"
+        "title: Invalid Kind Delta\n"
+        "status: proposed\n"
+        "kind: totally-bogus-kind\n"
+        "mutations:\n"
+        "  - operation: remove\n"
+        "    target: eidos/business/capabilities/deprecated.adoc\n"
+        "---\n"
+        "= Invalid\n",
+        encoding="utf-8",
+    )
+    assert is_delta_ready_to_apply(eidos_dir, "DLT-2026-903-INVALID", schema_error_paths=None) is None
+
+    # detect_delta_conflicts: skips README.adoc, non-delta docs, non-list mutations, non-dict items, and empty targets.
+    (eidos_dir / "deltas" / "README.adoc").write_text("= Readme\n", encoding="utf-8")
+    (eidos_dir / "deltas" / "not-a-delta.adoc").write_text(
+        "---\ntype: business/capability\nid: CAP-STRAY\ntitle: Stray\nstatus: active\n---\n= Stray\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "deltas" / "dlt-2026-904-bad-muts.adoc").write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-904-BAD-MUTS\n"
+        "title: Bad Mutations\n"
+        "status: proposed\n"
+        "mutations: not-a-list\n"
+        "---\n"
+        "= Bad\n",
+        encoding="utf-8",
+    )
+    (eidos_dir / "deltas" / "dlt-2026-905-mixed-muts.adoc").write_text(
+        "---\n"
+        "type: delta/mutation\n"
+        "id: DLT-2026-905-MIXED-MUTS\n"
+        "title: Mixed Mutations\n"
+        "status: proposed\n"
+        "mutations:\n"
+        "  - just-a-string\n"
+        "  - operation: modify\n"
+        "    target: ''\n"
+        "---\n"
+        "= Mixed\n",
+        encoding="utf-8",
+    )
+    conflicts = detect_delta_conflicts(eidos_dir, include_blast_radius=False)
+    assert isinstance(conflicts, dict) and conflicts["has_direct_conflicts"] is True
+    assert conflicts["direct_target_conflicts"]
