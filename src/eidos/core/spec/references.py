@@ -451,6 +451,23 @@ def index_catalog_and_sibling_entities(
     return catalog_ids, entity_types, sibling_docs
 
 
+def _is_delta_adoc_ref_exempt(doc_type: str | None, fm: dict[str, Any] | None, ref_val: str) -> bool:
+    """Return True when a missing ``.adoc`` reference inside a SpecDelta is exempt from broken-reference checks."""
+    if doc_type != "delta/mutation":
+        return False
+    fm_dict = fm if isinstance(fm, dict) else {}
+    delta_status = str(fm_dict.get("status") or "").strip().lower()
+    if delta_status in ("applied", "rejected"):
+        return True
+    for mut in fm_dict.get("mutations") or []:
+        if not isinstance(mut, dict):
+            continue
+        op = str(mut.get("operation") or "").strip().lower()
+        if op in ("add", "remove") and str(mut.get("target") or "").strip() == ref_val:
+            return True
+    return False
+
+
 def check_eidos_ref(
     ref_meta: dict[str, Any],
     raw_val: str,
@@ -478,21 +495,7 @@ def check_eidos_ref(
                     report.broken_references.append(msg)
                 return
             if resolved_cand is None:
-                is_delta_exempt = False
-                if doc.doc_type == "delta/mutation":
-                    fm = doc.frontmatter or {}
-                    delta_status = str(fm.get("status") or "").strip().lower()
-                    if delta_status in ("applied", "rejected"):
-                        is_delta_exempt = True
-                    else:
-                        for mut in fm.get("mutations") or []:
-                            if not isinstance(mut, dict):
-                                continue
-                            op = str(mut.get("operation") or "").strip().lower()
-                            if op in ("add", "remove") and str(mut.get("target") or "").strip() == val:
-                                is_delta_exempt = True
-                                break
-                if not is_delta_exempt:
+                if not _is_delta_adoc_ref_exempt(doc.doc_type, doc.frontmatter, val):
                     msg = f"Broken reference in {doc.file_path.name}: cannot locate '{val}'"
                     if msg not in report.broken_references:
                         report.broken_references.append(msg)
@@ -807,6 +810,7 @@ def validate_architectural_invariants(
     fm: dict[str, Any],
     report: ValidationReport | None = None,
     root_dir: Path | None = None,
+    resolved_repo_root: Path | None = None,
 ) -> None:
     """Enforce structural boundary invariants across contracts, dedicated components, screens, memories, and SpecDeltas."""
 
@@ -814,7 +818,11 @@ def validate_architectural_invariants(
         if msg not in doc.errors:
             doc.errors.append(msg)
         if report is not None:
-            err_key = schema_error_key(doc.file_path, root_dir=root_dir)
+            err_key = schema_error_key(
+                doc.file_path,
+                root_dir=root_dir,
+                repo_root=resolved_repo_root,
+            )
             bucket = report.schema_errors.setdefault(err_key, [])
             if msg not in bucket:
                 bucket.append(msg)
@@ -857,22 +865,17 @@ def validate_architectural_invariants(
                 )
     elif dtype == "tech/component":
         if doc.file_path.suffix.lower() == ".adoc":
-            spec_root, repo_root = resolve_spec_and_repo_roots(root_dir, doc.file_path)
+            spec_root, _repo_root = resolve_spec_and_repo_roots(root_dir, doc.file_path)
             res_doc = doc.file_path.resolve()
             try:
-                rel_to_spec = res_doc.relative_to(spec_root.resolve()).parts
+                rel_to_spec = tuple(p.lower() for p in res_doc.relative_to(spec_root.resolve()).parts)
             except ValueError:
                 rel_to_spec = ()
-
-            try:
-                rel_to_repo = res_doc.relative_to(repo_root.resolve()).parts
-            except ValueError:
-                rel_to_repo = rel_to_spec
 
             is_centralized = (
                 len(rel_to_spec) >= 2 and rel_to_spec[0] == "architecture" and rel_to_spec[1] == "components"
             )
-            if not is_centralized or "src" in rel_to_repo:
+            if not is_centralized:
                 _record_err(
                     f"INV-COMPONENT-CENTRALIZATION-MANDATE violation: Component manifest '{doc.doc_id}' must reside "
                     f"centrally in 'eidos/architecture/components/'. Eidos specifications must never be placed inside source code directories."
@@ -886,15 +889,21 @@ def validate_architectural_invariants(
     elif dtype == "design/screen" and doc.file_path.suffix.lower() == ".adoc":
         spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
         res_doc = doc.file_path.resolve()
-        try:
-            rel_to_spec = tuple(p.lower() for p in res_doc.relative_to(spec_root.resolve()).parts)
-        except ValueError:
-            rel_to_spec = ()
-        if not rel_to_spec or rel_to_spec[0] != "design":
+        res_spec_root = spec_root.resolve()
+        in_authoritative_spec_root = False
+        rel_to_spec: tuple[str, ...] = ()
+        if root_dir is not None or res_spec_root != res_doc.parent:
+            try:
+                rel_to_spec = tuple(p.lower() for p in res_doc.relative_to(res_spec_root).parts)
+                in_authoritative_spec_root = True
+            except ValueError:
+                rel_to_spec = ()
+        if not in_authoritative_spec_root:
             lower_parts = tuple(p.lower() for p in res_doc.parts)
             if "design" in lower_parts:
                 design_idx = len(lower_parts) - 1 - lower_parts[::-1].index("design")
-                rel_to_spec = lower_parts[design_idx:]
+                if design_idx == 0 or lower_parts[design_idx - 1] not in ("domains", "archive", "deltas", "memory"):
+                    rel_to_spec = lower_parts[design_idx:]
         is_client_scoped = (
             len(rel_to_spec) >= 5
             and rel_to_spec[0] == "design"
@@ -926,8 +935,11 @@ def check_dict_references(
     root_dir: Path,
     report: ValidationReport,
     doc_type: str | None = None,
+    _root_fm: dict[str, Any] | None = None,
 ) -> None:
     """Recursively check string fields ending in .adoc to verify they exist inside the repository."""
+    if _root_fm is None and isinstance(val, dict):
+        _root_fm = val
     if doc_type is None and isinstance(val, dict):
         raw_type = str(val.get("type") or "").strip()
         if raw_type in ("delta/mutation", "agent/memory"):
@@ -937,7 +949,6 @@ def check_dict_references(
         return
     is_delta = eff_doc_type == "delta/mutation"
     if isinstance(val, dict):
-        delta_status = str(val.get("status") or "").strip().lower() if is_delta else ""
         for k, v in val.items():
             if k in _PROSE_FM_KEYS:
                 continue
@@ -945,8 +956,6 @@ def check_dict_references(
                 if k in ("tombstone", "expect"):
                     continue
                 if k == "mutations":
-                    if delta_status in ("applied", "rejected"):
-                        continue
                     if isinstance(v, list):
                         for mut in v:
                             if isinstance(mut, dict):
@@ -956,19 +965,25 @@ def check_dict_references(
                                         continue
                                     if op not in ("modify", "deprecate"):
                                         continue
-                                    check_dict_references(mv, source_file, root_dir, report, doc_type=eff_doc_type)
+                                    check_dict_references(
+                                        mv, source_file, root_dir, report, doc_type=eff_doc_type, _root_fm=_root_fm
+                                    )
                             else:
-                                check_dict_references(mut, source_file, root_dir, report, doc_type=eff_doc_type)
+                                check_dict_references(
+                                    mut, source_file, root_dir, report, doc_type=eff_doc_type, _root_fm=_root_fm
+                                )
                     continue
-            check_dict_references(v, source_file, root_dir, report, doc_type=eff_doc_type)
+            check_dict_references(v, source_file, root_dir, report, doc_type=eff_doc_type, _root_fm=_root_fm)
     elif isinstance(val, list):
         for item in val:
-            check_dict_references(item, source_file, root_dir, report, doc_type=eff_doc_type)
+            check_dict_references(item, source_file, root_dir, report, doc_type=eff_doc_type, _root_fm=_root_fm)
     elif isinstance(val, str) and val.lower().endswith(".adoc") and not any(ch.isspace() for ch in val):
         resolved_cand, escaped_repo = resolve_contained_adoc_ref(val, source_file, root_dir)
         if escaped_repo:
             msg = f"Broken reference in {source_file.name}: '{val}' resolves outside repository root"
             if msg not in report.broken_references:
                 report.broken_references.append(msg)
-        elif resolved_cand is None:
-            report.broken_references.append(f"Broken reference in {source_file.name}: cannot locate '{val}'")
+        elif resolved_cand is None and not _is_delta_adoc_ref_exempt(eff_doc_type, _root_fm, val):
+            msg = f"Broken reference in {source_file.name}: cannot locate '{val}'"
+            if msg not in report.broken_references:
+                report.broken_references.append(msg)

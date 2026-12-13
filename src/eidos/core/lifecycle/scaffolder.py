@@ -25,6 +25,7 @@ from eidos.core.lifecycle.design_engine import (
 from eidos.core.spec.parser import _parse_spec_content, parse_spec_file, resolve_local_schema_ref
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.assets import render_spec_template
+from eidos.core.workspace.config import _ambient_stop_ancestors, _is_root_mount_exemption
 from eidos.core.workspace.project import (
     _POLYGLOT_TEST_CODE_EXTS,
     STANDARD_EXCLUDED_DIRS,
@@ -35,6 +36,7 @@ from eidos.core.workspace.project import (
     is_polyglot_test_file,
     match_path_pattern,
 )
+from eidos.core.workspace.project_git import discover_nested_subproject_prefixes
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
 from eidos.core.workspace.workspace_context import validate_contained_path
 
@@ -52,12 +54,14 @@ def _scan_live_specs_by_id(eidos_dir: Path) -> dict[str, tuple[Path, str, dict[s
             continue
         if p.name.startswith("_") or p.name.lower() == "readme.adoc":
             continue
-        with contextlib.suppress(ValueError):
+        try:
             rel_parts = p.resolve().relative_to(resolved_root).parts
-            if any(part in (".cache", "deltas", "archive") for part in rel_parts) or (
-                rel_parts and rel_parts[0].lower() == "memory"
-            ):
-                continue
+        except ValueError:
+            continue
+        if any(part in (".cache", "deltas", "archive") for part in rel_parts) or (
+            rel_parts and rel_parts[0].lower() == "memory"
+        ):
+            continue
         doc = parse_spec_file(p)
         if (
             doc.doc_id
@@ -159,10 +163,13 @@ def create_spec(
     body: str
 
     eidos_abs = Path(os.path.normpath(str(eidos_dir if eidos_dir.is_absolute() else (Path.cwd() / eidos_dir))))
-    git_stop = next(
-        (anc for anc in reversed(eidos_abs.parents) if (anc / ".git").exists() and not anc.is_symlink()),
-        None,
-    )
+    stop_ancestors = _ambient_stop_ancestors()
+    git_stop: Path | None = None
+    for anc in reversed(eidos_abs.parents):
+        if anc in stop_ancestors or _is_root_mount_exemption(anc):
+            git_stop = None
+        elif git_stop is None and not anc.is_symlink() and (anc / ".git").exists():
+            git_stop = anc
     eidos_resolved = validate_contained_path(eidos_dir, root=None, stop_at=git_stop, error_cls=ValueError)
 
     specs_by_id = _scan_live_specs_by_id(eidos_dir)
@@ -233,7 +240,7 @@ def create_spec(
             if exact_dom_dir.is_dir():
                 dest_dir = exact_dom_dir / "capabilities"
             else:
-                domain_dirs = [d for d in eidos_dir.glob(f"domains/*{domain_slug}*") if d.is_dir()]
+                domain_dirs = [d for d in sorted(eidos_dir.glob(f"domains/*{domain_slug}*")) if d.is_dir()]
                 dest_dir = domain_dirs[0] / "capabilities" if domain_dirs else exact_dom_dir / "capabilities"
         dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cap-')}.adoc"
         fm = {
@@ -313,7 +320,7 @@ def create_spec(
     elif canonical_key == "component":
         # INV-COMPONENT-CENTRALIZATION-MANDATE: dedicated components live in eidos/architecture/components/
         dest_dir = eidos_dir / "architecture" / "components"
-        dest_file = dest_dir / f"{slug.removeprefix('cmp-')}.adoc"
+        dest_file = dest_dir / f"{_strip_type_prefix(slug, 'cmp-')}.adoc"
         parent_cnt = _first_of_type("tech/container", f"CNT-{project_stem}")
         fm = {
             "type": "tech/component",
@@ -1345,6 +1352,11 @@ def discover_repository_blueprint(
     seen_cnt_ids: set[str] = set()
     seen_ctr_ids: set[str] = set()
     skip_top_non_code = {"docs", "assets", "eidos", "scripts", "examples", "samples"}
+    nested_subproject_prefixes = {
+        pfx.strip("/")
+        for pfx in discover_nested_subproject_prefixes(root)
+        if _safe_resolve_or_none(root / pfx / "eidos") != spec_dir
+    }
 
     for dirpath, dirnames, filenames in os.walk(root):
         cur = Path(dirpath)
@@ -1357,18 +1369,19 @@ def discover_repository_blueprint(
             if child.is_symlink():
                 continue
             child_res = _safe_resolve_or_none(child)
+            child_rel = d if cur_rel == "." else f"{cur_rel}/{d}"
             if (
                 child_res is None
                 or not child_res.is_relative_to(root)
                 or d in STANDARD_EXCLUDED_DIRS
                 or d.startswith(".")
                 or child_res == spec_dir
+                or child_rel in nested_subproject_prefixes
                 or is_dotnet_bin_dir(child)
             ):
                 continue
             if _is_test_dir_segment(d, allow_root_names=(cur == root)):
-                test_rel = d if cur_rel == "." else f"{cur_rel}/{d}"
-                test_roots.append(test_rel)
+                test_roots.append(child_rel)
                 continue
             pruned_dirs.append(d)
         dirnames[:] = pruned_dirs

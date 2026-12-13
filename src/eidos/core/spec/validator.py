@@ -209,7 +209,11 @@ class SpecValidator:
 
             blocks = extract_mermaid_blocks(doc.body)
             if blocks:
-                cache_dir = (root_dir.resolve() / ".cache") if root_dir is not None and root_dir.is_dir() else None
+                cache_dir: Path | None = None
+                if root_dir is not None and root_dir.is_dir():
+                    spec_root, _ = resolve_spec_and_repo_roots(root_dir, doc.file_path)
+                    if spec_root.is_dir():
+                        cache_dir = spec_root.resolve() / ".cache"
                 results, _ = validate_mermaid_blocks(blocks, cache_dir=cache_dir)
                 for res in results:
                     if not res.is_valid:
@@ -637,6 +641,7 @@ class SpecValidator:
             root_dir,
             fast_pathed_applied_deltas=fast_pathed_applied_deltas,
             checks=checks,
+            resolved_repo_root=resolved_repo_root,
         )
         if check_import_boundaries and resolved_root == spec_root and checks.import_boundaries != "off":
             self._validate_directory_import_boundaries(
@@ -655,6 +660,7 @@ class SpecValidator:
         fast_pathed_applied_deltas: set[str] | None = None,
         *,
         checks: DriftChecksConfig | None = None,
+        resolved_repo_root: Path | None = None,
     ):
         """Ensure all relative file links in YAML frontmatters and entity ID cross-references resolve."""
         eff_checks = checks or DriftChecksConfig()
@@ -672,6 +678,7 @@ class SpecValidator:
                     root_dir,
                     entity_types,
                     deprecated_severity=eff_checks.deprecated_references,
+                    resolved_repo_root=resolved_repo_root,
                 )
         finally:
             self._sibling_entity_docs = prev_sibling_docs or {}
@@ -689,6 +696,7 @@ class SpecValidator:
         entity_types: dict[str, str] | None = None,
         *,
         deprecated_severity: str = "warn",
+        resolved_repo_root: Path | None = None,
     ):
         """Validate semantic entity ID references via schema-driven x-eidos-ref annotations."""
         fm = doc.frontmatter or {}
@@ -705,7 +713,9 @@ class SpecValidator:
                 root_dir=root_dir,
                 deprecated_severity=deprecated_severity,
             )
-        self._validate_architectural_invariants(doc, fm, report, root_dir=root_dir)
+        self._validate_architectural_invariants(
+            doc, fm, report, root_dir=root_dir, resolved_repo_root=resolved_repo_root
+        )
 
     def _validate_schema_references(
         self,
@@ -806,9 +816,12 @@ class SpecValidator:
         fm: dict[str, Any],
         report: ValidationReport | None = None,
         root_dir: Path | None = None,
+        resolved_repo_root: Path | None = None,
     ) -> None:
         """Enforce structural boundary invariants across contracts, dedicated components, and composable SpecDeltas."""
-        validate_architectural_invariants(doc, fm, report=report, root_dir=root_dir)
+        validate_architectural_invariants(
+            doc, fm, report=report, root_dir=root_dir, resolved_repo_root=resolved_repo_root
+        )
 
     def _check_dict_references(
         self,

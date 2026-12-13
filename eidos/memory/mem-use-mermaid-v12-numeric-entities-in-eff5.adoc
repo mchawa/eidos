@@ -7,10 +7,13 @@ status: active
 summary: "Use Mermaid numeric entities (#35;, #59;, #60;, #62;, #34;) instead of HTML named entities in sequenceDiagram prose, and strip YAML frontmatter plus %%{...}%% directives inside one fixed-point loop."
 targets:
   entities:
+    - CMP-MERMAID-VALIDATOR
     - CMP-PORTAL-ASSETS
     - CMP-PORTAL-GENERATOR
   paths:
+    - src/eidos/core/spec/mermaid_syntax.py
     - src/eidos/portal/mermaid.py
+    - src/eidos/portal/mermaid_sanitize.py
     - src/eidos/portal/frontend/src/lib/mermaid.ts
 verified_at: "2026-12-08"
 verified_commit: 40b8c1e8b54615f4dd479d659d82d5bab00c9096
