@@ -34,7 +34,7 @@ export function ContractPillList({
   tone,
   onInspectContract,
 }: ContractPillListProps) {
-  const list = contractRefs || [];
+  const list = Array.isArray(contractRefs) ? contractRefs : [];
   return (
     <div className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1">
       <p className="font-semibold text-foreground">{heading}</p>

@@ -471,6 +471,8 @@ def _build_portal_architecture_payload(
         pc_path = str(pc.get("path") or "") or None
         target_cnt = comp_to_cnt.get(pc["id"]) or resolve_ref_id(p_fm.get("container", ""), source_file_path=pc_path)
         comp_resp = extract_asciidoc_section_summary(pc.get("body", ""), r"^Responsibility$")
+        raw_p_invs = p_fm.get("invariants")
+        raw_p_decs = p_fm.get("decisions")
         comp_item_dict = {
             "id": pc["id"],
             "title": p_fm.get("title", pc["id"]),
@@ -481,13 +483,31 @@ def _build_portal_architecture_payload(
             "domain": resolve_ref_id(p_fm.get("domain", ""), source_file_path=pc_path) if p_fm.get("domain") else "",
             "dependencies": list(ast_consumes_by_comp.get(pc["id"], [])),
             "consumes_components": list(ast_consumes_by_comp.get(pc["id"], [])),
-            "invariants": p_fm.get("invariants", []),
-            "decisions": p_fm.get("decisions", []),
+            "invariants": [x for x in raw_p_invs if isinstance(x, dict)] if isinstance(raw_p_invs, list) else [],
+            "decisions": [x for x in raw_p_decs if isinstance(x, dict)] if isinstance(raw_p_decs, list) else [],
             "status": p_fm.get("status", "active"),
             "description": pc.get("body", ""),
         }
         if target_cnt:
             components_by_container.setdefault(target_cnt, []).append(comp_item_dict)
+
+    def _coerce_contract_refs(raw_val: Any, source_file_path: str | None) -> list[str]:
+        if isinstance(raw_val, str):
+            val = raw_val.strip()
+            return [resolve_ref_id(val, source_file_path=source_file_path)] if val else []
+        if not isinstance(raw_val, list):
+            return []
+        refs: list[str] = []
+        for item in raw_val:
+            if isinstance(item, str):
+                s = item.strip()
+                if s:
+                    refs.append(resolve_ref_id(s, source_file_path=source_file_path))
+            elif isinstance(item, dict):
+                raw_id = item.get("id")
+                if isinstance(raw_id, str) and raw_id.strip():
+                    refs.append(resolve_ref_id(raw_id.strip(), source_file_path=source_file_path))
+        return refs
 
     components: list[dict[str, Any]] = []
     for c in specs_by_type.get("tech/container", []):
@@ -506,14 +526,13 @@ def _build_portal_architecture_payload(
         norm_ctrs: dict[str, Any] = {}
         if isinstance(raw_ctrs, dict):
             for ck, cv in raw_ctrs.items():
-                if ck in ("provides", "consumes") and isinstance(cv, list):
-                    norm_ctrs[ck] = [
-                        resolve_ref_id(str(item), source_file_path=c_path) if isinstance(item, str) else item
-                        for item in cv
-                    ]
+                if ck in ("provides", "consumes"):
+                    norm_ctrs[ck] = _coerce_contract_refs(cv, c_path)
                 else:
                     norm_ctrs[ck] = cv
 
+        raw_c_invs = fm.get("invariants")
+        raw_c_decs = fm.get("decisions")
         comp_dict = {
             "id": c["id"],
             "title": fm.get("title", c["id"]),
@@ -529,8 +548,27 @@ def _build_portal_architecture_payload(
                 "external_services": [],
             },
             "contracts": norm_ctrs,
-            "invariants": fm.get("invariants", []),
-            "decisions": fm.get("decisions", []),
+            "invariants": [x for x in raw_c_invs if isinstance(x, dict)] if isinstance(raw_c_invs, list) else [],
+            "decisions": [
+                {
+                    **x,
+                    **(
+                        {
+                            "rejected_alternatives": [
+                                ra for ra in x["rejected_alternatives"] if isinstance(ra, (dict, str))
+                            ]
+                            if isinstance(x.get("rejected_alternatives"), list)
+                            else []
+                        }
+                        if "rejected_alternatives" in x
+                        else {}
+                    ),
+                }
+                for x in raw_c_decs
+                if isinstance(x, dict)
+            ]
+            if isinstance(raw_c_decs, list)
+            else [],
             "tier": fm.get("tier"),
             "description": c["body"],
         }
@@ -601,7 +639,7 @@ def _build_portal_business_payload(
         raw_tech = c.get("technical")
         tech_dict = raw_tech if isinstance(raw_tech, dict) else {}
         raw_cap_invs = tech_dict.get("invariants")
-        c["invariants"] = raw_cap_invs if isinstance(raw_cap_invs, list) else []
+        c["invariants"] = [x for x in raw_cap_invs if isinstance(x, dict)] if isinstance(raw_cap_invs, list) else []
         capabilities.append(c)
 
     personas: list[dict[str, Any]] = []
@@ -1358,8 +1396,6 @@ def _extract_design_systems(
                 if isinstance(raw_clt, str) and raw_clt.strip():
                     st_copy["client"] = _res(raw_clt, source_file_path=fl_path) or raw_clt.strip()
                 steps.append(st_copy)
-            else:
-                steps.append(st)
         body = fl.get("body", "")
         mermaid_steps = [s for s in steps if isinstance(s, dict)]
         mermaid = _extract_or_generate_flow_mermaid(
@@ -1391,6 +1427,9 @@ def _extract_design_systems(
     for uic in specs_by_type.get("design/ui-component", []):
         fm = uic["frontmatter"]
         uic_path = str(uic.get("path") or "") or None
+        raw_variants = fm.get("variants")
+        raw_states = fm.get("states")
+        raw_uic_invs = fm.get("invariants")
         ui_components.append(
             {
                 "id": uic["id"],
@@ -1399,9 +1438,11 @@ def _extract_design_systems(
                 or default_ds_id,
                 "category": fm.get("category", "layouts"),
                 "status": fm.get("status", "active"),
-                "variants": fm.get("variants", []),
-                "states": fm.get("states", []),
-                "invariants": fm.get("invariants", []),
+                "variants": raw_variants if isinstance(raw_variants, list) else [],
+                "states": raw_states if isinstance(raw_states, list) else [],
+                "invariants": [x for x in raw_uic_invs if isinstance(x, dict)]
+                if isinstance(raw_uic_invs, list)
+                else [],
                 "body": uic["body"],
             }
         )
@@ -1413,6 +1454,8 @@ def _extract_design_systems(
         scr_id = scr["id"]
         raw_states = fm.get("states", [])
         states = raw_states if isinstance(raw_states, list) else []
+        raw_slots = fm.get("slots")
+        slots = raw_slots if isinstance(raw_slots, dict) else {}
         mermaid_state = _generate_screen_state_mermaid(scr_id, states, [])
         owning_client = scr_to_client.get(scr_id, "N/A")
         screens.append(
@@ -1423,7 +1466,7 @@ def _extract_design_systems(
                 "client": owning_client,
                 "system_ref": clt_to_ds.get(owning_client, default_ds_id),
                 "states": states,
-                "slots": fm.get("slots", {}),
+                "slots": slots,
                 "capabilities": scr_to_caps.get(scr_id, []),
                 "mermaid": mermaid_state,
                 "body": scr.get("body", ""),

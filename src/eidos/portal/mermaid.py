@@ -549,7 +549,8 @@ def _generate_c4_containers_mermaid(
     for c in components:
         c_node = _sanitize_mermaid_node_id(c["id"])
         deps = c.get("dependencies", {})
-        ext_list = deps.get("external_services", []) if isinstance(deps, dict) else []
+        raw_ext = deps.get("external_services") if isinstance(deps, dict) else None
+        ext_list = raw_ext if isinstance(raw_ext, list) else []
 
         for ext in ext_list:
             raw_name = str(ext).strip()
@@ -623,9 +624,24 @@ def _generate_c4_containers_mermaid(
         src_id = c["id"]
         src_node = _sanitize_mermaid_node_id(src_id)
         deps = c.get("dependencies", {})
-        int_deps = deps.get("internal_containers", []) if isinstance(deps, dict) else []
+        raw_int_deps = deps.get("internal_containers") if isinstance(deps, dict) else None
+        int_deps = raw_int_deps if isinstance(raw_int_deps, list) else []
         src_contracts = c.get("contracts", {})
-        consumes = src_contracts.get("consumes", []) if isinstance(src_contracts, dict) else []
+        raw_consumes = src_contracts.get("consumes") if isinstance(src_contracts, dict) else None
+        consumes = (
+            [
+                (str(item.get("id") or "") if isinstance(item, dict) else str(item)).split("(", 1)[0].strip()
+                for item in raw_consumes
+                if item is not None
+            ]
+            if isinstance(raw_consumes, list)
+            else (
+                [raw_consumes.split("(", 1)[0].strip()]
+                if isinstance(raw_consumes, str) and raw_consumes.strip()
+                else []
+            )
+        )
+        consumes = [x for x in consumes if x]
 
         for dep_item in int_deps:
             tgt_id = str(dep_item).strip()
@@ -640,7 +656,21 @@ def _generate_c4_containers_mermaid(
             tgt_c = comps_by_id[tgt_id]
             tgt_node = _sanitize_mermaid_node_id(tgt_id)
             tgt_contracts = tgt_c.get("contracts", {})
-            tgt_provides = tgt_contracts.get("provides", []) if isinstance(tgt_contracts, dict) else []
+            raw_tgt_provides = tgt_contracts.get("provides") if isinstance(tgt_contracts, dict) else None
+            tgt_provides = (
+                [
+                    (str(item.get("id") or "") if isinstance(item, dict) else str(item)).split("(", 1)[0].strip()
+                    for item in raw_tgt_provides
+                    if item is not None
+                ]
+                if isinstance(raw_tgt_provides, list)
+                else (
+                    [raw_tgt_provides.split("(", 1)[0].strip()]
+                    if isinstance(raw_tgt_provides, str) and raw_tgt_provides.strip()
+                    else []
+                )
+            )
+            tgt_provides = [x for x in tgt_provides if x]
 
             # 1. Matching consumed contract or target-provided contract
             matching_contracts = [ctr for ctr in consumes if ctr in tgt_provides]
@@ -798,8 +828,15 @@ def _generate_c4_component_mermaid(
 
     # Provided contracts
     contracts_cfg = component.get("contracts") or {}
-    provides = (contracts_cfg.get("provides") or []) if isinstance(contracts_cfg, dict) else []
+    raw_provides = contracts_cfg.get("provides") if isinstance(contracts_cfg, dict) else None
+    provides = (
+        raw_provides
+        if isinstance(raw_provides, list)
+        else ([raw_provides] if isinstance(raw_provides, str) and raw_provides.strip() else [])
+    )
     for raw_ctr in provides:
+        if raw_ctr is None:
+            continue
         ctr_id = (str(raw_ctr.get("id") or "") if isinstance(raw_ctr, dict) else str(raw_ctr)).split("(", 1)[0].strip()
         if not ctr_id:
             continue
