@@ -8,6 +8,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.iac import (
+    IAC_CONFIG_EXTS as IAC_CONFIG_EXTS,
+)
+from eidos.core.index.ast.iac import (
+    IAC_CONFIG_SYMBOL_KINDS,
+    extract_iac_config_symbols,
+)
+from eidos.core.index.ast.iac import (
+    STRUCTURAL_CONFIG_EXTS as STRUCTURAL_CONFIG_EXTS,
+)
+from eidos.core.index.ast.iac import (
+    YAML_CONFIG_EXTS as YAML_CONFIG_EXTS,
+)
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.ast.preprocess import (
     _RUST_LIFETIME_AT_START_RE,
@@ -235,7 +248,12 @@ def public_symbol_map(
     """
     p = Path(file_path)
     suffix = p.suffix.lower()
-    if content is None or suffix not in _AST_DIFF_EXTS:
+    if content is None:
+        return {}
+    if suffix in STRUCTURAL_CONFIG_EXTS:
+        syms = _symbols if _symbols is not None else extract_iac_config_symbols(p, content)
+        return _build_overload_safe_symbol_map(syms)
+    if suffix not in _AST_DIFF_EXTS:
         return {}
     syms = _symbols if _symbols is not None else get_ast_indexer().extract_symbols(p, content)
     return _build_overload_safe_symbol_map(
@@ -253,7 +271,11 @@ def boundary_symbol_map(
     """Map ``(kind, parent_symbol, name) -> signature`` of package/contract boundary symbols in one file version (DLT-2026-081)."""
     p = Path(file_path)
     suffix = p.suffix.lower()
-    if content is None or suffix not in _AST_DIFF_EXTS:
+    if content is None:
+        return {}
+    if suffix in STRUCTURAL_CONFIG_EXTS:
+        return public_symbol_map(content, p, _symbols=_symbols)
+    if suffix not in _AST_DIFF_EXTS:
         return {}
     py_dunder_all: set[str] | None = None
     reexported: dict[tuple[str, str, str], str] = {}
@@ -703,7 +725,7 @@ def _canonicalize_overload_maps_for_diff(
     for sym_map in (old_map, new_map):
         by_scope: dict[tuple[str, str], list[str]] = {}
         for kind, parent, raw_name in sym_map:
-            if kind in ("http_endpoint", "http_request"):
+            if kind in ("http_endpoint", "http_request") or kind in IAC_CONFIG_SYMBOL_KINDS:
                 continue
             by_scope.setdefault((kind, parent), []).append(raw_name)
             if "(" not in raw_name and "<" not in raw_name and "#" not in raw_name:
@@ -726,6 +748,10 @@ def _canonicalize_overload_maps_for_diff(
             if kind in ("http_endpoint", "http_request"):
                 groups[key] = [(key, sig)]
                 continue
+            if kind in IAC_CONFIG_SYMBOL_KINDS:
+                base = re.sub(r"#\d+$", "", raw_name) or raw_name
+                groups.setdefault((kind, parent, base), []).append((key, sig))
+                continue
             base = _split_overload_base_name(raw_name, known_bases_by_scope.get((kind, parent), set()))
             groups.setdefault((kind, parent, base), []).append((key, sig))
 
@@ -734,13 +760,50 @@ def _canonicalize_overload_maps_for_diff(
     for fam_key in set(old_groups) | set(new_groups):
         o_items = old_groups.get(fam_key, [])
         n_items = new_groups.get(fam_key, [])
+        kind, parent, base = fam_key
+        if kind in IAC_CONFIG_SYMBOL_KINDS:
+            if len(o_items) <= 1 and len(n_items) <= 1:
+                for _, sig in o_items:
+                    old_out[(kind, parent, base)] = sig
+                for _, sig in n_items:
+                    new_out[(kind, parent, base)] = sig
+                continue
+            o_rem = sorted(sig for _, sig in o_items)
+            n_rem = sorted(sig for _, sig in n_items)
+            matched_sigs: list[str] = []
+            n_unmatched: list[str] = []
+            o_counts: dict[str, int] = {}
+            for s in o_rem:
+                o_counts[s] = o_counts.get(s, 0) + 1
+            for s in n_rem:
+                if o_counts.get(s, 0) > 0:
+                    matched_sigs.append(s)
+                    o_counts[s] -= 1
+                else:
+                    n_unmatched.append(s)
+            o_unmatched: list[str] = []
+            for s, cnt in sorted(o_counts.items()):
+                o_unmatched.extend([s] * cnt)
+            slot = 1
+            for s in matched_sigs:
+                k_slot = (kind, parent, base if slot == 1 else f"{base}#{slot}")
+                old_out[k_slot] = s
+                new_out[k_slot] = s
+                slot += 1
+            for idx_u in range(max(len(o_unmatched), len(n_unmatched))):
+                k_slot = (kind, parent, base if slot == 1 else f"{base}#{slot}")
+                if idx_u < len(o_unmatched):
+                    old_out[k_slot] = o_unmatched[idx_u]
+                if idx_u < len(n_unmatched):
+                    new_out[k_slot] = n_unmatched[idx_u]
+                slot += 1
+            continue
         if len(o_items) <= 1 and len(n_items) <= 1:
             for k, sig in o_items:
                 old_out[k] = sig
             for k, sig in n_items:
                 new_out[k] = sig
             continue
-        kind, parent, base = fam_key
         for side_items, target_out in ((o_items, old_out), (n_items, new_out)):
             if not side_items:
                 continue
@@ -798,10 +861,16 @@ def diff_public_symbols(
     """Compute added / removed / signature-changed public symbols between two file versions.
 
     ``None`` content is treated as an empty file (so every public symbol of an added file is ``added``).
-    Files without AST support (non-code extensions) yield an empty diff.
+    Files without AST or structural-config support yield an empty diff.
     """
     p = Path(file_path)
     suffix = p.suffix.lower()
+    if suffix in STRUCTURAL_CONFIG_EXTS:
+        old_syms = extract_iac_config_symbols(p, old_content) if old_content is not None else []
+        new_syms = extract_iac_config_symbols(p, new_content) if new_content is not None else []
+        old_map = public_symbol_map(old_content, p, _symbols=old_syms)
+        new_map = public_symbol_map(new_content, p, _symbols=new_syms)
+        return diff_symbol_maps(old_map, new_map, old_boundary_map=old_map, new_boundary_map=new_map)
     if suffix not in _AST_DIFF_EXTS:
         return PublicSymbolDiff()
     indexer = get_ast_indexer()
@@ -820,14 +889,16 @@ def has_structural_changes(
     new_content: str | None,
     file_path: Path | str,
 ) -> tuple[bool, list[str]]:
-    """Determine if a file change alters public structural symbols (DLT-2026-028).
+    """Determine if a file change alters public structural symbols (DLT-2026-028, DLT-2026-242).
 
     Returns (is_structural, reasons).
     - File additions and deletions are always structural.
-    - For source code files (.py, .ts, .tsx, .js, .jsx, .go, .rs, .java):
+    - For source code files (.py, .ts, .tsx, .js, .jsx, .go, .rs, .java, ...):
       compares public classes, functions, and methods and their signatures.
       Body-only edits inside existing functions or private _helpers return (False, []).
-    - For non-AST schema/config files (e.g., .yaml, .json): any content change is structural.
+    - For structural IaC/YAML files (.tf, .tofu, .hcl, .yaml, .yml):
+      compares HCL block/policy addresses and YAML keys/child-key-sets/K8s resources.
+    - For non-AST schema/config files (e.g., .json, .toml): any content change is structural.
     """
     p = Path(file_path)
     if old_content is None:
@@ -837,7 +908,8 @@ def has_structural_changes(
     if old_content == new_content:
         return False, []
 
-    if p.suffix.lower() not in _AST_DIFF_EXTS:
+    suffix = p.suffix.lower()
+    if suffix not in _AST_DIFF_EXTS and suffix not in STRUCTURAL_CONFIG_EXTS:
         return True, [f"modified '{p.name}'"]
 
     reasons = diff_public_symbols(old_content, new_content, p).reasons()

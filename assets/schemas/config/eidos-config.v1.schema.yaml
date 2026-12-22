@@ -103,6 +103,10 @@ properties:
         $ref: "#/$defs/glob_list"
         default: []
         description: "Repository-relative glob patterns suppressed from code_files drift checks (never suppresses living specs, deltas, memories, tests, or onboarding files)."
+      structural_globs:
+        $ref: "#/$defs/glob_list"
+        default: []
+        description: "Repository-relative glob patterns activating structural HCL/YAML extraction and drift detection (e.g. charts/**/values*.yaml, .gitlab-ci.yml, .gitlab/ci/*.yml, deploy/k8s/**/*.yaml); .tf/.tofu/.hcl files outside test directories are governed by default."
       checks:
         type: object
         additionalProperties: false

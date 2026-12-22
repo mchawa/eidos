@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.iac import _EXCLUDED_CONFIG_FILENAMES as _EXCLUDED_FILENAMES
+from eidos.core.index.ast.iac import YAML_CONFIG_EXTS
 from eidos.core.index.graph.storage import (
     _advisory_db_lock,
     _immediate_write_transaction,
@@ -18,9 +20,12 @@ from eidos.core.index.graph.storage import (
 )
 from eidos.core.index.sync.cochange import is_cochange_dirty
 from eidos.core.index.sync.code_graph import (
+    _BINARY_OR_ARCHIVE_EXTS,
     _CODE_EXTS,
     _check_polyglot_manifests_dirty,
     _CodeOwnershipResolver,
+    _extract_explicit_dot_dirs,
+    _is_structural_config_eligible,
     _normalize_rel_path,
     index_source_file,
     store_code_symbols,
@@ -72,39 +77,7 @@ from eidos.core.workspace.project import (
     match_path_pattern,
 )
 
-_GOVERNED_TEXT_EXTS = _CODE_EXTS | frozenset({".md", ".toml", ".json", ".yaml", ".yml"})
-
-_BINARY_OR_ARCHIVE_EXTS = frozenset(
-    {
-        ".pyc",
-        ".db",
-        ".sqlite",
-        ".sqlite3",
-        ".lock",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".ico",
-        ".wasm",
-        ".gz",
-        ".tar",
-        ".zip",
-        ".tgz",
-    }
-)
-
-_EXCLUDED_FILENAMES = frozenset(
-    {
-        "pnpm-lock.yaml",
-        "package-lock.json",
-        "yarn.lock",
-        "Cargo.lock",
-        "uv.lock",
-        "poetry.lock",
-        "composer.lock",
-        "Gemfile.lock",
-    }
-)
+_GOVERNED_TEXT_EXTS = _CODE_EXTS | frozenset({".md", ".toml", ".json", ".yaml", ".yml", ".tf", ".tofu", ".hcl"})
 
 
 _json_dumps = json_dumps
@@ -324,23 +297,24 @@ def _extract_test_include_targets(
     return dirs, files
 
 
-def _is_governed_source_file(path_str: str) -> bool:
+def _is_governed_source_file(path_str: str, *, allow_dotfile: bool = False) -> bool:
     """Return True if ``path_str`` has a governed source/text extension and is not a lockfile or archive."""
     slash = path_str.rfind("/")
     if "\\" in path_str:
         slash = max(slash, path_str.rfind("\\"))
     base = path_str[slash + 1 :] if slash >= 0 else path_str
-    if not base or base[0] == "." or base in _EXCLUDED_FILENAMES:
+    if not base or (base[0] == "." and not allow_dotfile) or base.lower() in _EXCLUDED_FILENAMES:
         return False
-    dot = base.rfind(".")
+    check_base = base[1:] if base[0] == "." else base
+    dot = check_base.rfind(".")
     if dot <= 0:
         return False
-    ext = base[dot:].lower()
+    ext = check_base[dot:].lower()
     if ext not in _GOVERNED_TEXT_EXTS:
         return False
-    if base.find(".") == dot:
+    if check_base.find(".") == dot:
         return True
-    parts = base.lower().split(".")[1:-1]
+    parts = check_base.lower().split(".")[1:-1]
     return not any(f".{p}" in _BINARY_OR_ARCHIVE_EXTS for p in parts)
 
 
@@ -384,11 +358,31 @@ def reconcile_code_ownership(
     )
     root_res = index.root.resolve()
     ws_exclude = cfg.workspace.exclude
+    structural_globs = cfg.drift.structural_globs
     nested_roots = set(discover_nested_subproject_roots(index.root, repo_config=cfg))
     nested_prefixes = discover_nested_subproject_prefixes(index.root, repo_config=cfg)
     candidates: dict[str, Path] = {}
     pkg_dirs = resolver.package_dirs()
-    for pkg in sorted(pkg_dirs):
+    allowed_dot_dirs = _extract_explicit_dot_dirs((*pkg_dirs, *resolver.declared_files(), *structural_globs))
+    extra_scan_dirs: set[str] = set(pkg_dirs)
+    extra_declared_files: set[str] = set()
+    for raw_sg in structural_globs:
+        for exp_sg in expand_brace_globs(raw_sg.replace("\\", "/")):
+            clean_sg = exp_sg.strip()
+            if not clean_sg or _is_absolute_or_drive_path(clean_sg):
+                continue
+            if any(ch in clean_sg for ch in "*?["):
+                pref_parts = [pt for pt in clean_sg.split("/") if pt]
+                lit = []
+                for pt in pref_parts:
+                    if any(ch in pt for ch in "*?["):
+                        break
+                    lit.append(pt)
+                if lit:
+                    extra_scan_dirs.add("/".join(lit))
+            else:
+                extra_declared_files.add(clean_sg)
+    for pkg in sorted(extra_scan_dirs):
         if _is_absolute_or_drive_path(pkg) or pkg.upper() in _PLACEHOLDER_PATHS:
             continue
         abs_pkg = _safe_resolve_or_none(root_res / pkg)
@@ -405,7 +399,7 @@ def reconcile_code_ownership(
                 child = Path(dirpath) / d
                 if (
                     d in STANDARD_EXCLUDED_DIRS
-                    or d.startswith(".")
+                    or (d.startswith(".") and d not in allowed_dot_dirs)
                     or _is_symlink_or_junction(child)
                     or (res_child := _safe_resolve_or_none(child)) is None
                     or res_child in nested_roots
@@ -421,9 +415,10 @@ def reconcile_code_ownership(
                         continue
                 next_dirs.append(d)
             dirnames[:] = next_dirs
+            in_allowed_dot = bool(allowed_dot_dirs) and any(seg in allowed_dot_dirs for seg in Path(dirpath).parts)
             for fn in sorted(filenames):
                 p_file = Path(dirpath) / fn
-                if not _is_governed_source_file(fn):
+                if not _is_governed_source_file(fn, allow_dotfile=in_allowed_dot):
                     continue
                 if (
                     _resolve_contained_code_file(
@@ -446,7 +441,7 @@ def reconcile_code_ownership(
         for exp_s in expand_brace_globs(str(r[0]))
         if not any(ch in exp_s for ch in "*?")
     }
-    declared_and_spec = resolver.declared_files() | spec_files
+    declared_and_spec = resolver.declared_files() | spec_files | extra_declared_files
     for rel_code in sorted(set(manifest) | declared_and_spec):
         if not rel_code or rel_code.upper() in _PLACEHOLDER_PATHS or _is_absolute_or_drive_path(rel_code):
             continue
@@ -477,7 +472,9 @@ def reconcile_code_ownership(
             cand_rel, cand_path = _normalize_rel_path(rel_code), p_known
         else:
             cand_rel, cand_path = norm_rel, abs_known
-        if cand_rel not in candidates and _is_governed_source_file(cand_path.name):
+        if cand_rel not in candidates and _is_governed_source_file(
+            cand_path.name, allow_dotfile=(rel_code in declared_and_spec or bool(structural_globs))
+        ):
             candidates[cand_rel] = cand_path
 
     # Bidirectional reclassification: demote code/test rows back to code/source when workspace.tests config excludes them,
@@ -527,6 +524,7 @@ def reconcile_code_ownership(
                     hashlib.sha256(raw_bytes).hexdigest(),
                     resolver,
                     raw_bytes=raw_bytes,
+                    repo_config=cfg,
                 )
                 for owner_id in resolver.owners(rel_test):
                     _record_owner(owner_id)
@@ -576,6 +574,8 @@ def reconcile_code_ownership(
             continue
         owners = resolver.owners(rel_code)
         stored: set[str] | None = None
+        is_yaml_cfg = os.path.splitext(rel_code)[1].lower() in YAML_CONFIG_EXTS
+        cfg_eligible = _is_structural_config_eligible(rel_code, resolver, repo_config=cfg)
         if rel_code in manifest and manifest[rel_code] == (owners[0] if owners else "source"):
             stored = {
                 r[0]
@@ -583,7 +583,9 @@ def reconcile_code_ownership(
                     "SELECT DISTINCT entity_id FROM code_symbols WHERE file_path = ? AND is_test = 0;", (rel_code,)
                 )
             }
-            if not stored or stored == set(owners):
+            if (stored == set(owners) and not (is_yaml_cfg and stored and not cfg_eligible)) or (
+                not stored and not (owners and cfg_eligible)
+            ):
                 continue
         if stored is None:
             stored = {
@@ -611,6 +613,7 @@ def reconcile_code_ownership(
             hashlib.sha256(raw_bytes).hexdigest(),
             resolver,
             raw_bytes=raw_bytes,
+            repo_config=cfg,
         )
     return changed_owner_ids
 
@@ -777,6 +780,11 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             test_binding_paths.add(cleaned_sym)
         else:
             source_mapping_paths.add(cleaned_sym)
+    for raw_sg in cfg.drift.structural_globs:
+        cleaned_sg = str(raw_sg or "").strip()
+        if cleaned_sg and not _is_absolute_or_drive_path(cleaned_sg):
+            source_mapping_paths.add(cleaned_sg)
+    allowed_dot_dirs = _extract_explicit_dot_dirs(source_mapping_paths)
 
     for raw_pp in sorted(source_mapping_paths):
         for exp_pp in expand_brace_globs(raw_pp.replace("\\", "/")):
@@ -885,7 +893,10 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         for pref, pref_cmp in top_code_prefixes:
             if abs_cmp.startswith(pref_cmp):
                 sub_parts = abs_path[len(pref) :].split(os.sep)[:-1]
-                if not any(part in excluded_dirs or part.startswith(".") for part in sub_parts):
+                if not any(
+                    part in excluded_dirs or (part.startswith(".") and part not in allowed_dot_dirs)
+                    for part in sub_parts
+                ):
                     return True
         return False
 
@@ -898,16 +909,18 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             return
         if ws_exclude and rel_d and rel_d != "." and _is_dir_excluded_by_patterns(rel_d, ws_exclude):
             return
+        in_allowed_dot = bool(allowed_dot_dirs) and any(seg in allowed_dot_dirs for seg in Path(rel_d).parts)
         try:
             with os.scandir(norm_dir) as it:
                 for entry in it:
                     name = entry.name
-                    if name.startswith(".") or name in excluded_dirs:
+                    if name in excluded_dirs:
                         continue
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if (
-                                _is_symlink_or_junction_entry(entry)
+                                (name.startswith(".") and name not in allowed_dot_dirs)
+                                or _is_symlink_or_junction_entry(entry)
                                 or os.path.normpath(entry.path) in nested_dir_strs
                                 or is_dotnet_bin_dir(Path(entry.path))
                             ):
@@ -918,7 +931,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
                             continue
                     except OSError:
                         continue
-                    if not _is_governed_source_file(name):
+                    if not _is_governed_source_file(name, allow_dotfile=in_allowed_dot):
                         continue
                     full_file = entry.path
                     try:
@@ -1038,7 +1051,7 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
         norm_full = os.path.normpath(full_pp if use_sym else str(res_f))
         if (
             not _is_covered_by_top_code_dirs(norm_full)
-            and _is_governed_source_file(norm_full)
+            and _is_governed_source_file(norm_full, allow_dotfile=True)
             and os.path.isfile(norm_full)
         ):
             try:
@@ -1121,7 +1134,10 @@ def check_index_dirty(index: Any) -> tuple[bool, list[Path], list[Path]]:
             has_code = cursor.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;").fetchone()
             needs_ast_fts_enrichment = has_code is not None
         const_row = cursor.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
-        if const_row is None or const_row[0] != "1":
+        iac_row = cursor.execute("SELECT value FROM metadata WHERE key = 'ast_iac_config_indexed';").fetchone()
+        if iac_row is None or iac_row[0] != "1":
+            needs_ast_constants_backfill = True
+        elif const_row is None or const_row[0] != "1":
             has_code_c = cursor.execute(
                 "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
             ).fetchone()

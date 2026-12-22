@@ -606,6 +606,7 @@ def validate_config_data(data: Any, *, repo_root: Path | None = None) -> list[st
     dr_sec = data.get("drift")
     if isinstance(dr_sec, dict):
         glob_fields.append(("drift.ignore_paths", dr_sec.get("ignore_paths")))
+        glob_fields.append(("drift.structural_globs", dr_sec.get("structural_globs")))
     for field_name, raw_list in glob_fields:
         if isinstance(raw_list, list):
             for pat in raw_list:

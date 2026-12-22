@@ -14,11 +14,22 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from eidos.core.index.ast.iac import (
+    _EXCLUDED_CONFIG_FILENAMES,
+    IAC_CONFIG_EXTS,
+    STRUCTURAL_CONFIG_EXTS,
+    YAML_CONFIG_EXTS,
+    _is_leaf_config_source_pattern,
+)
 from eidos.core.index.graph.storage import is_active_entity_status
 from eidos.core.index.sync.code_graph import resolve_unindexed_file_owners
-from eidos.core.workspace.config import CONFIG_FILENAME, EidosConfig, load_repo_config_with_errors
+from eidos.core.spec.parser import extract_frontmatter
+from eidos.core.workspace.config import CONFIG_FILENAME, EidosConfig, expand_brace_globs, load_repo_config_with_errors
 from eidos.core.workspace.project import (
     STANDARD_EXCLUDED_DIRS,
+    _is_test_dir_segment,
+    _safe_is_dir,
+    _safe_is_file,
     _safe_resolve_or_none,
     discover_container_package_paths,
     discover_nested_subproject_prefixes,
@@ -662,6 +673,72 @@ def _is_onboarding_governance_file(parts: list[str]) -> bool:
     )
 
 
+def _discover_leaf_config_source_patterns(
+    eidos_dir: Path,
+    *,
+    repo_root: Path | None = None,
+    exts: frozenset[str] = STRUCTURAL_CONFIG_EXTS,
+) -> tuple[str, ...]:
+    """Collect active ``CMP-*``/``CNT-*`` ``source_path`` patterns whose leaf explicitly targets ``exts``."""
+    if not _safe_is_dir(eidos_dir):
+        return ()
+    resolved_root: Path | None = None
+    if repo_root is not None:
+        resolved_root = _safe_resolve_or_none(repo_root)
+        resolved_eidos = _safe_resolve_or_none(eidos_dir)
+        if (
+            resolved_root is None
+            or resolved_eidos is None
+            or not resolved_eidos.is_relative_to(resolved_root)
+            or find_symlink_ancestor(eidos_dir, repo_root=resolved_root) is not None
+        ):
+            return ()
+    arch_dir = eidos_dir / "architecture"
+    if not _safe_is_dir(arch_dir) or arch_dir.is_symlink():
+        return ()
+    if resolved_root is not None:
+        res_arch = _safe_resolve_or_none(arch_dir)
+        if res_arch is None or not res_arch.is_relative_to(resolved_root):
+            return ()
+    patterns: list[str] = []
+    seen: set[str] = set()
+    for subdir_name in ("components", "containers"):
+        sub = arch_dir / subdir_name
+        if not _safe_is_dir(sub) or sub.is_symlink():
+            continue
+        if resolved_root is not None:
+            res_sub = _safe_resolve_or_none(sub)
+            if res_sub is None or not res_sub.is_relative_to(resolved_root):
+                continue
+        with contextlib.suppress(OSError):
+            for spec_file in sorted(sub.glob("*.adoc")):
+                if spec_file.name.startswith("_") or spec_file.name.lower() == "readme.adoc":
+                    continue
+                if not _safe_is_file(spec_file) or spec_file.is_symlink():
+                    continue
+                raw_text = spec_file.read_text(encoding="utf-8", errors="replace")
+                fm, _, _ = extract_frontmatter(raw_text)
+                if not isinstance(fm, dict):
+                    continue
+                if str(fm.get("type", "")).strip() not in ("tech/component", "tech/container"):
+                    continue
+                if not is_active_entity_status(str(fm.get("status", "active"))):
+                    continue
+                src_val = fm.get("source_path")
+                items = [src_val] if isinstance(src_val, str) else (src_val if isinstance(src_val, list) else [])
+                for raw_item in items:
+                    if not isinstance(raw_item, str):
+                        continue
+                    cand = raw_item.strip().strip("\"'").strip()
+                    if not cand:
+                        continue
+                    for branch in expand_brace_globs(cand):
+                        if branch not in seen and _is_leaf_config_source_pattern(branch, exts=exts):
+                            seen.add(branch)
+                            patterns.append(branch)
+    return tuple(patterns)
+
+
 def classify_changed_files(
     files: list[str],
     repo_root: Path | None = None,
@@ -671,6 +748,7 @@ def classify_changed_files(
     repo_config: EidosConfig | None = None,
     git_repo_root: Path | None = None,
     source_ref: str | None = None,
+    owned_yaml_patterns: Iterable[str] | None = None,
 ) -> ChangedFilesClassification:
     """Classify file paths into code, living specs, deltas, tests, docs, and other."""
     classification = ChangedFilesClassification()
@@ -727,13 +805,32 @@ def classify_changed_files(
     )
     ws_exclude = cfg.workspace.exclude
     ignore_paths = cfg.drift.ignore_paths
+    structural_globs = cfg.drift.structural_globs
 
     eff_pkg_paths = (
         list(package_paths) if package_paths is not None else _discover_container_package_paths(resolved_eidos)
     )
+    if owned_yaml_patterns is not None:
+        eff_owned_cfg_patterns = tuple(
+            branch
+            for raw_p in owned_yaml_patterns
+            if str(raw_p).strip()
+            for branch in expand_brace_globs(str(raw_p).strip())
+            if _is_leaf_config_source_pattern(branch, exts=STRUCTURAL_CONFIG_EXTS)
+        )
+    elif repo_root is not None or eidos_dir is not None:
+        eff_owned_cfg_patterns = _discover_leaf_config_source_patterns(
+            resolved_eidos,
+            repo_root=effective_root,
+            exts=STRUCTURAL_CONFIG_EXTS,
+        )
+    else:
+        eff_owned_cfg_patterns = ()
 
     candidate_attr_paths: list[str] = []
-    parsed_files: list[tuple[str, Path, Path, list[str], bool, list[str], bool, bool, bool, bool, bool, bool]] = []
+    parsed_files: list[
+        tuple[str, Path, Path, list[str], bool, list[str], bool, bool, bool, bool, bool, bool, bool]
+    ] = []
     for f_str in files:
         norm_f_str = f_str.replace("\\", "/")
         f = Path(norm_f_str)
@@ -771,6 +868,32 @@ def classify_changed_files(
             )
         )
         is_doc = sfx in {".md", ".rst"} or (bool(parts and parts[0] == "docs") and sfx in _DOCS_STATIC_EXTENSIONS)
+        is_excluded_lockfile = f.name.lower() in _EXCLUDED_CONFIG_FILENAMES
+        matches_structural_glob = bool(
+            structural_globs
+            and not is_in_eidos
+            and not is_excluded_lockfile
+            and is_excluded_by_config(rel_str_norm, structural_globs)
+        )
+        matches_owned_cfg = bool(
+            sfx in STRUCTURAL_CONFIG_EXTS
+            and eff_owned_cfg_patterns
+            and not is_in_eidos
+            and not is_excluded_lockfile
+            and is_excluded_by_config(rel_str_norm, eff_owned_cfg_patterns)
+        )
+        in_test_dir_for_iac = any(
+            _is_test_dir_segment(seg, allow_root_names=(idx == 0)) for idx, seg in enumerate(parts[:-1])
+        )
+        is_structural_iac = (
+            sfx in IAC_CONFIG_EXTS
+            and not is_excluded_lockfile
+            and (matches_structural_glob or matches_owned_cfg or not in_test_dir_for_iac)
+        )
+        is_structural_yaml = (
+            sfx in YAML_CONFIG_EXTS and not is_excluded_lockfile and (matches_structural_glob or matches_owned_cfg)
+        )
+        is_governed_code = (sfx in code_extensions) or is_structural_iac or is_structural_yaml
         parsed_files.append(
             (
                 f_str,
@@ -785,6 +908,7 @@ def classify_changed_files(
                 is_drift_ignored,
                 is_test,
                 is_doc,
+                is_governed_code,
             )
         )
 
@@ -793,7 +917,7 @@ def classify_changed_files(
             and not is_eidos_spec
             and not is_ws_excluded
             and not is_std_excluded
-            and (is_test or (not is_doc and not is_drift_ignored and sfx in code_extensions))
+            and (is_test or (not is_doc and not is_drift_ignored and is_governed_code))
         ):
             candidate_attr_paths.append(rel_str_norm)
 
@@ -823,6 +947,7 @@ def classify_changed_files(
         is_drift_ignored,
         is_test,
         is_doc,
+        is_governed_code,
     ) in parsed_files:
         sfx = f.suffix.lower()
         if is_repo_config or f.name == ".gitkeep" or (is_in_eidos and any(p.startswith(".") for p in sub_parts)):
@@ -856,7 +981,7 @@ def classify_changed_files(
             classification.doc_files.append(f_str)
             continue
 
-        if sfx in code_extensions and not is_std_excluded and not is_drift_ignored and not is_vendored:
+        if is_governed_code and not is_std_excluded and not is_drift_ignored and not is_vendored:
             classification.code_files.append(f_str)
             continue
 

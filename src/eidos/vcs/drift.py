@@ -44,6 +44,7 @@ from eidos.vcs.diff import (
     POLYGLOT_TEST_PATTERNS,
     ChangedFilesClassification,
     GitResolutionError,
+    _discover_leaf_config_source_patterns,
     _get_file_versions,
     _get_files_versions_batch,
     _resolve_base_and_merge_base,
@@ -566,6 +567,28 @@ def _build_drift_eval_context(
     return ctx, snap_tmpdir
 
 
+def _classify_drift_changes(base_ctx: DriftEvalContext, changed_files: list[str]) -> ChangedFilesClassification:
+    """Classify changed files using snapshot-isolated container package paths and leaf YAML source patterns."""
+    eval_eidos_ok = base_ctx.eval_eidos.exists() and not base_ctx.eidos_symlink_or_escape
+    head_pkg_paths = discover_container_package_paths(base_ctx.eval_eidos) if eval_eidos_ok else None
+    head_owned_yaml_patterns = (
+        _discover_leaf_config_source_patterns(base_ctx.eval_eidos, repo_root=base_ctx.eval_root)
+        if eval_eidos_ok
+        else ()
+    )
+    cls_kwargs: dict[str, Any] = {
+        "repo_root": base_ctx.eval_root,
+        "eidos_dir": base_ctx.eval_eidos,
+        "package_paths": head_pkg_paths,
+        "repo_config": base_ctx.eval_config,
+        "git_repo_root": base_ctx.snap_git_root,
+        "source_ref": base_ctx.snap_source_ref,
+    }
+    if "owned_yaml_patterns" in inspect.signature(classify_changed_files).parameters:
+        cls_kwargs["owned_yaml_patterns"] = head_owned_yaml_patterns
+    return classify_changed_files(changed_files, **cls_kwargs)
+
+
 def detect_drift(
     repo_root: Path,
     base_ref: str | None = None,
@@ -614,20 +637,7 @@ def detect_drift(
                 merge_base=base_ctx.resolved_merge_base,
             )
 
-        head_pkg_paths = (
-            discover_container_package_paths(base_ctx.eval_eidos)
-            if (base_ctx.eval_eidos.exists() and not base_ctx.eidos_symlink_or_escape)
-            else None
-        )
-        classification = classify_changed_files(
-            changed_files,
-            repo_root=base_ctx.eval_root,
-            eidos_dir=base_ctx.eval_eidos,
-            package_paths=head_pkg_paths,
-            repo_config=base_ctx.eval_config,
-            git_repo_root=base_ctx.snap_git_root,
-            source_ref=base_ctx.snap_source_ref,
-        )
+        classification = _classify_drift_changes(base_ctx, changed_files)
 
         prefetched_versions: dict[str, tuple[str | None, str | None]] = {}
         batch_candidates = list(

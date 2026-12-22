@@ -99,6 +99,8 @@ _SUPPORTED_SG_LANGS = frozenset(
         "ruby",
         "php",
         "swift",
+        "hcl",
+        "yaml",
     }
 )
 _HASH_COMMENT_EXTS = frozenset({".py", ".pyi", ".rb", ".sh", ".yaml", ".yml", ".toml"})

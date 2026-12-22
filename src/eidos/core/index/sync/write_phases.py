@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.iac import STRUCTURAL_CONFIG_EXTS
 from eidos.core.index.ast.indexer import get_ast_indexer
 from eidos.core.index.graph.fts_query import compound_identifier_subtokens, expand_architectural_synonyms
 from eidos.core.index.graph.storage import get_cached_spec_document, json_dumps, parse_json_dict
@@ -92,6 +93,7 @@ class _SyncWriteContext:
     specs_deleted: bool = False
     code_deleted: bool = False
     const_marker_missing: bool = False
+    iac_marker_missing: bool = False
     needs_const_backfill: bool = False
     spec_updates: list[Path] = field(default_factory=list)
     code_updates: list[Path] = field(default_factory=list)
@@ -175,21 +177,29 @@ def _collect_and_evict_spec_updates(ctx: _SyncWriteContext) -> None:
                 if res_sp is not None and res_sp not in seen_spec_paths:
                     ctx.to_update.append(sp)
                     seen_spec_paths.add(res_sp)
-    const_meta_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
-    ctx.const_marker_missing = const_meta_row is None or const_meta_row[0] != "1"
+    meta_rows = dict(
+        conn.execute(
+            "SELECT key, value FROM metadata WHERE key IN ('ast_constants_indexed', 'ast_iac_config_indexed');"
+        ).fetchall()
+    )
+    ctx.const_marker_missing = meta_rows.get("ast_constants_indexed") != "1"
+    ctx.iac_marker_missing = meta_rows.get("ast_iac_config_indexed") != "1"
     has_indexed_code_source = (
         conn.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;").fetchone() is not None
     )
-    ctx.needs_const_backfill = ctx.const_marker_missing and has_indexed_code_source
+    ctx.needs_const_backfill = (ctx.const_marker_missing or ctx.iac_marker_missing) and has_indexed_code_source
     if ctx.needs_const_backfill and not ctx.force:
         seen_code_paths = {
             resolved
             for p in ctx.to_update
             if p.suffix != ".adoc" and (resolved := _safe_resolve_or_none(p)) is not None
         }
+        iac_only_backfill = ctx.iac_marker_missing and not ctx.const_marker_missing
         for (src_rel,) in conn.execute(
             "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' ORDER BY rel_path;"
         ).fetchall():
+            if iac_only_backfill and os.path.splitext(src_rel)[1].lower() not in STRUCTURAL_CONFIG_EXTS:
+                continue
             src_path = ctx.index.root / src_rel
             if _safe_is_file(src_path):
                 resolved_src = _safe_resolve_or_none(src_path)
@@ -743,10 +753,12 @@ def _index_code_and_test_updates(ctx: _SyncWriteContext) -> None:
             if prev_code_owners != new_code_owners:
                 ctx.ownership_changed_ids.update(prev_code_owners | new_code_owners)
             _delete_test_binding_artifacts(conn, rel_p)
-            index_source_file(conn, ctx.ast_idx, p, rel_p, mtime, sha, ctx.resolver, raw_bytes=raw_bytes)
+            index_source_file(
+                conn, ctx.ast_idx, p, rel_p, mtime, sha, ctx.resolver, raw_bytes=raw_bytes, repo_config=ctx.cfg
+            )
             ctx.processed_code.add(rel_p)
 
-    if ctx.force or ctx.spec_updates or ctx.specs_deleted or ctx.config_changed:
+    if ctx.force or ctx.spec_updates or ctx.specs_deleted or ctx.config_changed or ctx.iac_marker_missing:
         reconciled_ids = ctx.reconcile_code_ownership_fn(
             ctx.index, conn, ctx.ast_idx, ctx.resolver, ctx.processed_code, repo_config=ctx.cfg
         )
@@ -794,27 +806,18 @@ def _rebuild_graphs_and_fts_projection(ctx: _SyncWriteContext) -> None:
 
     fts_enrich_meta = conn.execute("SELECT value FROM metadata WHERE key = 'ast_fts_symbols_enriched';").fetchone()
     needs_fts_backfill = fts_enrich_meta is None or fts_enrich_meta[0] != "1"
-    if (
+    full_fts_rebuild = bool(
         ctx.force
-        or ctx.spec_updates
         or ctx.specs_deleted
-        or ctx.processed_code
-        or ctx.ownership_changed_ids
         or ctx.code_deleted
         or ctx.config_changed
         or needs_fts_backfill
         or ctx.needs_const_backfill
-    ):
+        or ctx.iac_marker_missing
+    )
+    if full_fts_rebuild or ctx.spec_updates or ctx.processed_code or ctx.ownership_changed_ids:
         fts_target_ids: set[str] | None = None
-        if not (
-            ctx.force
-            or ctx.specs_deleted
-            or ctx.code_deleted
-            or ctx.any_doc_id_renamed
-            or ctx.config_changed
-            or needs_fts_backfill
-            or ctx.needs_const_backfill
-        ):
+        if not (full_fts_rebuild or ctx.any_doc_id_renamed):
             fts_target_ids = set(ctx.updated_spec_doc_ids) | ctx.ownership_changed_ids
             if ctx.processed_code:
                 for fp in ctx.processed_code:
@@ -847,6 +850,8 @@ def _rebuild_graphs_and_fts_projection(ctx: _SyncWriteContext) -> None:
             conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_fts_symbols_enriched', '1');")
         if ctx.const_marker_missing or ctx.force:
             conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_constants_indexed', '1');")
+        if ctx.iac_marker_missing or ctx.force:
+            conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('ast_iac_config_indexed', '1');")
 
     if ctx.spec_updates:
         conn.execute(

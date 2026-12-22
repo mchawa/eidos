@@ -382,6 +382,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
             warn_only=bool(dr["warn_only"]),
             fail_on_warnings=bool(dr["fail_on_warnings"]),
             ignore_paths=tuple(str(x).strip() for x in dr["ignore_paths"]),
+            structural_globs=tuple(str(x).strip() for x in dr["structural_globs"]),
             checks=DriftChecksConfig(
                 mermaid=str(dr_checks["mermaid"]),
                 import_boundaries=str(dr_checks["import_boundaries"]),

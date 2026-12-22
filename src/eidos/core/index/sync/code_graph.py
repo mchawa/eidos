@@ -11,6 +11,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.iac import (
+    IAC_CONFIG_EXTS,
+    STRUCTURAL_CONFIG_EXTS,
+    YAML_CONFIG_EXTS,
+    _is_leaf_config_source_pattern,
+    extract_iac_config_symbols,
+)
 from eidos.core.index.ast.indexer import AstGrepIndexer
 from eidos.core.index.ast.preprocess import CodeSymbol
 from eidos.core.index.graph.storage import (
@@ -116,11 +123,30 @@ from eidos.core.workspace.project import (
     expand_brace_globs,
     extract_entity_paths,
     is_dotnet_bin_dir,
+    is_excluded_by_config,
     is_polyglot_test_file,
     match_path_pattern,
 )
 
 _FILE_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{3,}")
+_BINARY_OR_ARCHIVE_EXTS: frozenset[str] = frozenset(
+    {
+        ".pyc",
+        ".db",
+        ".sqlite",
+        ".sqlite3",
+        ".lock",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".ico",
+        ".wasm",
+        ".gz",
+        ".tar",
+        ".zip",
+        ".tgz",
+    }
+)
 
 _json_dumps = json_dumps
 
@@ -397,6 +423,48 @@ class _CodeOwnershipResolver:
             self._inactive_packages,
         )
 
+    def has_leaf_yaml_claim(self, rel_path: str) -> bool:
+        """Return True when an active spec explicitly claims ``rel_path`` via a leaf ``.yaml``/``.yml`` pattern."""
+        rel = _normalize_rel_path(rel_path)
+        if posixpath.splitext(rel)[1].lower() not in YAML_CONFIG_EXTS:
+            return False
+        if rel in self._active_declared_by:
+            return True
+        for pat, _eid in (*self._active_component_patterns, *self._active_owned):
+            if _is_leaf_config_source_pattern(pat, YAML_CONFIG_EXTS) and match_path_pattern(rel, pat) > 0:
+                return True
+        return False
+
+
+def _is_structural_config_eligible(
+    rel_path: str,
+    resolver: _CodeOwnershipResolver,
+    repo_config: Any = None,
+) -> bool:
+    """Return True when ``rel_path`` is eligible for HCL/YAML structural symbol extraction during index sync."""
+    rel = _normalize_rel_path(rel_path)
+    suffix = posixpath.splitext(rel)[1].lower()
+    if suffix in IAC_CONFIG_EXTS:
+        return True
+    if suffix not in YAML_CONFIG_EXTS:
+        return False
+    structural_globs = tuple(getattr(getattr(repo_config, "drift", None), "structural_globs", ()) or ())
+    if structural_globs and is_excluded_by_config(rel, structural_globs):
+        return True
+    return resolver.has_leaf_yaml_claim(rel)
+
+
+def _extract_explicit_dot_dirs(patterns: Sequence[str] | set[str] | tuple[str, ...]) -> set[str]:
+    """Extract non-excluded dot-directory segment names explicitly referenced in ``patterns`` (e.g. ``.gitlab``)."""
+    dot_dirs: set[str] = set()
+    for raw_pat in patterns:
+        for exp_pat in expand_brace_globs(str(raw_pat or "").replace("\\", "/")):
+            parts = [pt for pt in exp_pat.strip().split("/") if pt and pt != "."]
+            for seg in parts[:-1]:
+                if seg.startswith(".") and seg not in STANDARD_EXCLUDED_DIRS and not any(ch in seg for ch in "*?["):
+                    dot_dirs.add(seg)
+    return dot_dirs
+
 
 def store_code_symbols(
     conn: sqlite3.Connection,
@@ -483,28 +551,36 @@ def restore_code_mappings(conn: sqlite3.Connection, entity_id: str) -> None:
         if fm:
             patterns = [exp_pat for raw_pat in extract_entity_paths(fm) for exp_pat in expand_brace_globs(str(raw_pat))]
 
-    cand_files = [
+    sym_files = {
         r[0]
         for r in conn.execute(
-            """
-            SELECT DISTINCT file_path FROM code_symbols WHERE entity_id = ? AND is_test = 0
-            UNION
-            SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' AND doc_id = ?;
-            """,
-            (entity_id, entity_id),
+            "SELECT DISTINCT file_path FROM code_symbols WHERE entity_id = ? AND is_test = 0;", (entity_id,)
         ).fetchall()
         if r[0]
-    ]
-    valid_files = [
-        fp
-        for fp in cand_files
-        if os.path.splitext(fp)[1].lower() in _CODE_EXTS and any(match_path_pattern(fp, pat) > 0 for pat in patterns)
-    ]
-    for fp in valid_files:
-        conn.execute(
-            "INSERT OR IGNORE INTO symbol_mappings (symbol, entity_id, kind) VALUES (?, ?, 'source_path');",
-            (fp, entity_id),
-        )
+    }
+    indexed_files = {
+        r[0]
+        for r in conn.execute(
+            "SELECT rel_path FROM indexed_files WHERE doc_type = 'code/source' AND doc_id = ?;", (entity_id,)
+        ).fetchall()
+        if r[0]
+    }
+    leaf_yaml_pats = [pat for pat in patterns if _is_leaf_config_source_pattern(pat, YAML_CONFIG_EXTS)]
+    for fp in sorted(sym_files | indexed_files):
+        sfx = os.path.splitext(fp)[1].lower()
+        if sfx in _CODE_EXTS or sfx in IAC_CONFIG_EXTS:
+            matched = any(match_path_pattern(fp, pat) > 0 for pat in patterns)
+        elif sfx in YAML_CONFIG_EXTS:
+            matched = (fp in sym_files and any(match_path_pattern(fp, pat) > 0 for pat in patterns)) or any(
+                match_path_pattern(fp, pat) > 0 for pat in leaf_yaml_pats
+            )
+        else:
+            matched = False
+        if matched:
+            conn.execute(
+                "INSERT OR IGNORE INTO symbol_mappings (symbol, entity_id, kind) VALUES (?, ?, 'source_path');",
+                (fp, entity_id),
+            )
 
 
 _SOURCE_AST_MEM_CACHE: dict[tuple[Any, ...], tuple[list[Any], list[tuple[str, int]], list[Any]]] = {}
@@ -563,12 +639,19 @@ def index_source_file(
     sha: str,
     resolver: _CodeOwnershipResolver,
     raw_bytes: bytes | None = None,
+    *,
+    repo_config: Any = None,
 ) -> None:
-    """Index one non-test source or governed text file for all its resolved owners (one AST parse)."""
+    """Index one non-test source or governed text/IaC file for all its resolved owners (one AST parse)."""
     owners = resolver.owners(rel_path)
     owner_ids = set(owners)
-    is_ast_code = path.suffix.lower() in _CODE_EXTS
-    keep = (resolver.declared_owners(rel_path) | owner_ids) if is_ast_code else resolver.declared_owners(rel_path)
+    suffix = path.suffix.lower()
+    is_ast_code = suffix in _CODE_EXTS
+    is_iac_config = suffix in STRUCTURAL_CONFIG_EXTS and _is_structural_config_eligible(
+        rel_path, resolver, repo_config=repo_config
+    )
+    is_symbol_source = is_ast_code or is_iac_config
+    keep = (resolver.declared_owners(rel_path) | owner_ids) if is_symbol_source else resolver.declared_owners(rel_path)
     for stale in conn.execute(
         "SELECT entity_id FROM symbol_mappings WHERE symbol = ? AND kind = 'source_path';", (rel_path,)
     ).fetchall():
@@ -577,7 +660,7 @@ def index_source_file(
                 "DELETE FROM symbol_mappings WHERE symbol = ? AND entity_id = ? AND kind = 'source_path';",
                 (rel_path, stale["entity_id"]),
             )
-    if is_ast_code:
+    if is_symbol_source:
         for entity_id in sorted(owner_ids):
             conn.execute(
                 "INSERT OR IGNORE INTO symbol_mappings (symbol, entity_id, kind) VALUES (?, ?, 'source_path');",
@@ -643,6 +726,12 @@ def index_source_file(
             )
             if cache_key is not None:
                 _SOURCE_AST_MEM_CACHE[cache_key] = (symbols, imports, references)
+    elif owners and is_iac_config:
+        symbols = extract_iac_config_symbols(path, content)
+        for sym in symbols:
+            sym.file_path = rel_path
+        imports = []
+        references = []
     else:
         symbols = []
         imports = []

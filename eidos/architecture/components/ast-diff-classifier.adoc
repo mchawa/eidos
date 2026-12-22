@@ -5,19 +5,33 @@ title: AstDiffClassifier
 container: CNT-EIDOS-INDEX
 status: active
 source_path: src/eidos/core/index/ast_diff.py
+decisions:
+  - id: DEC-AST-IAC-CONFIG-STRUCTURAL-BOUNDARY
+    title: "Extract HCL and Dual-Mode YAML Structural Symbols Behind Dedicated Extension/Kind Sets and Leaf-Scoped drift.structural_globs"
+    decision: "Implement HCL (.tf, .tofu, .hcl) and YAML (.yaml, .yml) structural extraction in a dedicated <1,200 LOC leaf module src/eidos/core/index/ast/iac.py routed strictly through parse_sg_root(source, 'hcl'|'yaml') in ast/lexers.py; keep IAC_CONFIG_EXTS and YAML_CONFIG_EXTS separate from AST_DIFF_EXTS and _CODE_EXTS; emit dedicated non-colliding IAC_CONFIG_SYMBOL_KINDS with is_boundary_export=True exempted from overload-suffix stripping and constant RHS normalization; support both key-addressed YAML (with sorted immediate child-key-set signatures) and multi-document Kubernetes-style YAML (scalar apiVersion + kind + metadata.name -> <kind>.<metadata.name>, skipping Go-templated unquoted {{ / }} or ERROR documents); wire STRUCTURAL_CONFIG_EXTS across public_symbol_map, boundary_symbol_map, diff_public_symbols, and has_structural_changes while keeping non-AST formats (.json, .toml) on the any-change fallback; govern non-test .tf/.tofu/.hcl by default and activate .yaml/.yml strictly via drift.structural_globs or active CMP-*/CNT-* leaf-YAML source_path patterns."
+    rationale: "Reuses bundled ast-grep-py Tree-sitter grammars with zero new dependencies, avoids breaking PublicSurfaceValidator/consumers/hotspots/test-discovery invariants tied to AST_DIFF_EXTS and _CODE_EXTS, prevents 'import'/'variable' collisions and coarse-directory YAML floods, preserves 1-hop is_anchored enforcement via boundary_symbol_map, and keeps decomposed orchestrator modules strictly < 1,200 LOC."
+    rejected_alternatives:
+      - option: "Add .tf, .hcl, .yaml, and .yml directly to AST_LANGUAGE_MAP and AST_DIFF_EXTS"
+        reason_rejected: "Couples non-code IaC/YAML files into PublicSurfaceValidator, reverse-import consumers, hotspot scoring, and polyglot test discovery."
+      - option: "Reuse CodeSymbol kinds 'import' and 'variable' for HCL blocks"
+        reason_rejected: "Collides with SQLite code_symbols import queries and ast_diff constant RHS stripping."
+      - option: "Auto-activate YAML extraction for coarse container/component directory source_path prefixes"
+        reason_rejected: "Floods code_files with unrelated schema and fixture YAML files."
+    graduated_from: DLT-2026-242-ADD-FIRST-AE21
 ---
 = Component: AstDiffClassifier
 :toc: left
 
 == Responsibility
-Classifies structural public/boundary code symbol diffs (`PublicSymbolDiff`, `has_structural_changes`) and frontend design token / UI contract changes (`classify_design_changes`) across polyglot file revisions for `CNT-EIDOS-VCS` drift detection and `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`.
+Classifies structural public/boundary code symbol diffs (`PublicSymbolDiff`, `has_structural_changes`), structural IaC/YAML config diffs (`STRUCTURAL_CONFIG_EXTS`), and frontend design token / UI contract changes (`classify_design_changes`) across polyglot file revisions for `CNT-EIDOS-VCS` drift detection and `CMP-ARCHITECTURE-BOUNDARY-VALIDATOR`.
 
 == Key Responsibilities & Collaborators
 * **Overload-Safe Public & Boundary Symbol Diffing (`ast_diff.py`, `INV-VCS-DRIFT-CONTAINMENT-AND-AST-PARITY`)**: Builds overload-disambiguated `(kind, parent_symbol, name) -> signature` maps (`public_symbol_map`, `boundary_symbol_map`, including wildcard barrel re-exports for Python `from <mod> import *`, TS/JS `export * from "<mod>"`, and Rust scoped-list `pub use <prefix>::{*};` declarations) across 17 languages (`AST_DIFF_EXTS`), normalizes prose-only CLI help keyword string literals (`help`, `rich_help_panel`, `short_help`, `epilog`) inside Python Typer/Click descriptors (`Option`, `Argument`, `command`, `callback`, `group`) via Python AST before comparing signatures so wording-only CLI help edits classify as body-only while flag/default/parameter edits remain structural, computes added/removed/changed/boundary-export deltas (`diff_symbol_maps`, `diff_public_symbols`), and determines whether a file edit alters public structural surface vs. body-only implementation (`has_structural_changes`).
+* **First-Class IaC & YAML Structural Config Diffing (`ast_diff.py`, `DEC-AST-IAC-CONFIG-STRUCTURAL-BOUNDARY`, `INV-AST-IAC-CONFIG-EXTRACTION`)**: Exposes `IAC_CONFIG_EXTS` (`.tf`, `.tofu`, `.hcl`), `YAML_CONFIG_EXTS` (`.yaml`, `.yml`), and `STRUCTURAL_CONFIG_EXTS` disjoint from `AST_DIFF_EXTS`, exempts `IAC_CONFIG_SYMBOL_KINDS` from `_canonicalize_overload_maps_for_diff`, and diffs extracted HCL/YAML symbols across `public_symbol_map`, `boundary_symbol_map`, `diff_public_symbols`, and `has_structural_changes` while retaining the any-change fallback for non-AST config extensions (`.json`, `.toml`).
 * **Frontend Design Token & UI Contract Classification**: Inspects CSS/SCSS/Sass/Less/TSX/JSX/Vue/Svelte revisions (`STYLE_EXTS`) via `classify_design_changes` with quote- and parenthesis-aware custom-property and preprocessor-variable scanning (preserving semicolons inside CSS data-URI values and supporting semicolon-free indented `.sass` token declarations) to distinguish design token edits (`token`), exported component prop/route/slot contract edits (`ui_contract`), and non-structural edits (`body_only`).
 
 == Public Surface
-* `AST_DIFF_EXTS`, `STYLE_EXTS`, `PublicSymbolDiff`
+* `AST_DIFF_EXTS`, `IAC_CONFIG_EXTS`, `YAML_CONFIG_EXTS`, `STRUCTURAL_CONFIG_EXTS`, `STYLE_EXTS`, `PublicSymbolDiff`
 * `public_symbol_map(content: str | None, file_path: Path | str, *, _symbols: list[CodeSymbol] | None = None) -> dict[tuple[str, str, str], str]`
 * `boundary_symbol_map(content: str | None, file_path: Path | str, *, _symbols: list[CodeSymbol] | None = None) -> dict[tuple[str, str, str], str]`
 * `diff_symbol_maps(old_map: dict[tuple[str, str, str], str], new_map: dict[tuple[str, str, str], str], *, old_boundary_map: dict[tuple[str, str, str], str] | None = None, new_boundary_map: dict[tuple[str, str, str], str] | None = None) -> PublicSymbolDiff`
@@ -26,4 +40,4 @@ Classifies structural public/boundary code symbol diffs (`PublicSymbolDiff`, `ha
 * `classify_design_changes(old_content: str | None, new_content: str | None, file_path: Path | str) -> tuple[str, list[str]]`
 
 == Design Constraints & Operational Notes
-* **Acyclic Index Directionality (`DEC-ARCH-MODULAR-COMPONENT-COHESION`)**: Depends unidirectionally on `CMP-AST-SYMBOL-INDEXER` (`ast/indexer.py` / `ast/preprocess.py`) for symbol extraction without introducing reverse static imports back into `CMP-AST-SYMBOL-INDEXER`.
+* **Acyclic Index Directionality (`DEC-ARCH-MODULAR-COMPONENT-COHESION`)**: Depends unidirectionally on `CMP-AST-SYMBOL-INDEXER` (`ast/indexer.py` / `ast/preprocess.py` / `ast/iac.py`) for symbol extraction without introducing reverse static imports back into `CMP-AST-SYMBOL-INDEXER`.
