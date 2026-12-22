@@ -369,25 +369,33 @@ def evaluate_import_boundaries(
                 }
             )
 
-    pair_eval: dict[tuple[str, str], tuple[set[str], str, dict[int, str]]] = {}
+    def _coupling_site_key(r: Any) -> tuple[str, int, str, str]:
+        return (
+            str(r["src_file"] or ""),
+            int(r["line_start"] or 0),
+            str(r["target_ref"] or ""),
+            str(r["provenance"] or ""),
+        )
+
+    pair_eval: dict[tuple[str, str], tuple[set[str], str, dict[tuple[str, int, str, str], str]]] = {}
 
     def _record_pair_eval(
         pair_key: tuple[str, str],
         rule_name: str,
         spec_rel: str,
-        row_idx: int | None = None,
+        site_key: tuple[str, int, str, str] | None = None,
         ev: str | None = None,
     ) -> None:
         entry = pair_eval.get(pair_key)
         if entry is None:
             rule_set: set[str] = set()
-            ev_map: dict[int, str] = {}
+            ev_map: dict[tuple[str, int, str, str], str] = {}
             pair_eval[pair_key] = (rule_set, spec_rel, ev_map)
         else:
             rule_set, _existing_spec, ev_map = entry
         rule_set.add(rule_name)
-        if row_idx is not None and ev is not None:
-            ev_map[row_idx] = ev
+        if site_key is not None and ev is not None:
+            ev_map[site_key] = ev
 
     # (a) Component-level CMP-*.import_boundary rules
     for src_cmp, (cmp_rel, cmp_fp, ib) in sorted(cmp_bounds.items()):
@@ -395,11 +403,12 @@ def evaluate_import_boundaries(
         deny_ids = {_res_id(x, cmp_fp) for x in ib.deny if x}
         allow_has_cmp = any(x.startswith("CMP-") for x in allow_ids)
         src_parent_cnt = cmp_to_cnt.get(src_cmp, "")
-        for r_idx, r in enumerate(coupling_rows):
+        for r in coupling_rows:
             if r["source_entity_id"] != src_cmp:
                 continue
             dst_ent = str(r["target_entity_id"] or "")
             dst_cnt = str(r["target_cnt_id"] or "")
+            site_key = _coupling_site_key(r)
             ev = f"{r['src_file']}:{r['line_start']} -> {r['target_ref']}"
             if dst_ent in deny_ids:
                 if (src_cmp, dst_ent) in ratchet_map:
@@ -408,7 +417,7 @@ def evaluate_import_boundaries(
                     target_key = dst_cnt
                 else:
                     target_key = dst_ent
-                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, r_idx, ev)
+                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, site_key, ev)
             elif dst_cnt and dst_cnt != src_parent_cnt and dst_cnt in deny_ids:
                 if dst_ent and (src_cmp, dst_ent) in ratchet_map:
                     target_key = dst_ent
@@ -416,7 +425,7 @@ def evaluate_import_boundaries(
                     target_key = dst_cnt
                 else:
                     target_key = dst_cnt
-                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, r_idx, ev)
+                _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.deny", cmp_rel, site_key, ev)
             elif allow_ids:
                 same_cnt = bool(src_parent_cnt and dst_cnt == src_parent_cnt)
                 if same_cnt and not allow_has_cmp:
@@ -428,15 +437,15 @@ def evaluate_import_boundaries(
                         target_key = dst_cnt
                     else:
                         target_key = dst_ent if (allow_has_cmp or not dst_cnt) else dst_cnt
-                    _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.allow", cmp_rel, r_idx, ev)
+                    _record_pair_eval((src_cmp, target_key), f"{src_cmp}.import_boundary.allow", cmp_rel, site_key, ev)
 
     # (b), (c), (d) Cross-container rules: CNT-*.import_boundary -> ARCH-*.tier_rules -> enforce_declared_containers
-    cnt_coupling_rows: dict[tuple[str, str], list[tuple[int, Any]]] = {}
-    for r_idx, r in enumerate(coupling_rows):
+    cnt_coupling_rows: dict[tuple[str, str], list[Any]] = {}
+    for r in coupling_rows:
         s_cnt = str(r["source_cnt_id"] or "")
         d_cnt = str(r["target_cnt_id"] or "")
         if s_cnt.startswith("CNT-") and d_cnt.startswith("CNT-") and s_cnt != d_cnt:
-            cnt_coupling_rows.setdefault((s_cnt, d_cnt), []).append((r_idx, r))
+            cnt_coupling_rows.setdefault((s_cnt, d_cnt), []).append(r)
 
     ratchet_cnt_pairs: set[tuple[str, str]] = set()
     for r_src, r_dst in ratchet_map:
@@ -489,9 +498,10 @@ def evaluate_import_boundaries(
 
             # Partition coupling rows into the most specific matching ratchet bucket:
             # (src_cmp, dst_cmp) -> (src_cmp, d_cnt) -> (s_cnt, dst_cmp) -> (s_cnt, d_cnt).
-            for r_idx, r in cnt_coupling_rows.get((s_cnt, d_cnt), []):
+            for r in cnt_coupling_rows.get((s_cnt, d_cnt), []):
                 src_ent = str(r["source_entity_id"] or "")
                 dst_ent = str(r["target_entity_id"] or "")
+                site_key = _coupling_site_key(r)
                 ev = f"{r['src_file']}:{r['line_start']} -> {r['target_ref']}"
                 matched_key: tuple[str, str] | None = None
                 for cand_key in (
@@ -504,11 +514,11 @@ def evaluate_import_boundaries(
                         matched_key = cand_key
                         break
                 bucket_key = matched_key or (s_cnt, d_cnt)
-                _record_pair_eval(bucket_key, violated_rule, violated_spec, r_idx, ev)
+                _record_pair_eval(bucket_key, violated_rule, violated_spec, site_key, ev)
 
-    for (b_src, b_dst), (rule_names, spec_rel, ev_by_row_idx) in sorted(pair_eval.items()):
-        if ev_by_row_idx or (b_src, b_dst) in ratchet_map:
-            ev_list = [ev for _, ev in sorted(ev_by_row_idx.items())]
+    for (b_src, b_dst), (rule_names, spec_rel, ev_by_site) in sorted(pair_eval.items()):
+        if ev_by_site or (b_src, b_dst) in ratchet_map:
+            ev_list = [ev for _, ev in sorted(ev_by_site.items())]
             _evaluate_pair(b_src, b_dst, ", ".join(sorted(rule_names)), spec_rel, ev_list)
 
     # Emit ratchet_shrink_candidates for any remaining ratchet_baseline entries with fewer observed couplings
@@ -522,7 +532,7 @@ def evaluate_import_boundaries(
                 c_allow = {_res_id(x, c_fp) for x in c_ib.allow if x}
                 c_deny = {_res_id(x, c_fp) for x in c_ib.deny if x}
                 c_allow_has_cmp = any(a.startswith("CMP-") for a in c_allow)
-                obs_rem = 0
+                obs_sites: set[tuple[str, int, str, str]] = set()
                 for r in coupling_rows:
                     if r["source_entity_id"] != r_src:
                         continue
@@ -537,20 +547,25 @@ def evaluate_import_boundaries(
                         if not (same_c and not c_allow_has_cmp):
                             is_not_allowed = de not in c_allow and (not dc or dc not in c_allow)
                     if is_denied or is_not_allowed:
-                        obs_rem += 1
+                        obs_sites.add(_coupling_site_key(r))
+                obs_rem = len(obs_sites)
             else:
-                obs_rem = sum(
-                    1
-                    for r in coupling_rows
-                    if r["source_entity_id"] == r_src
-                    and (r["target_entity_id"] == r_dst or r["target_cnt_id"] == r_dst)
+                obs_rem = len(
+                    {
+                        _coupling_site_key(r)
+                        for r in coupling_rows
+                        if r["source_entity_id"] == r_src
+                        and (r["target_entity_id"] == r_dst or r["target_cnt_id"] == r_dst)
+                    }
                 )
         else:
-            obs_rem = sum(
-                1
-                for r in coupling_rows
-                if str(r["source_cnt_id"] or "") == r_src
-                and (str(r["target_cnt_id"] or "") == r_dst or str(r["target_entity_id"] or "") == r_dst)
+            obs_rem = len(
+                {
+                    _coupling_site_key(r)
+                    for r in coupling_rows
+                    if str(r["source_cnt_id"] or "") == r_src
+                    and (str(r["target_cnt_id"] or "") == r_dst or str(r["target_entity_id"] or "") == r_dst)
+                }
             )
         if obs_rem < max_imp:
             shrink_candidates.append(

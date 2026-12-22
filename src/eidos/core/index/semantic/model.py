@@ -443,7 +443,7 @@ class SemanticEmbeddingEngine:
         if self._tokenizer is not None and self._session is not None:
             return
         ort: Any = importlib.import_module("onnxruntime")
-        from tokenizers import Tokenizer
+        tok_mod: Any = importlib.import_module("tokenizers")
 
         tok_path = self.model_dir / "tokenizer.json"
         onnx_path = self.model_dir / self.onnx_rel_path
@@ -452,17 +452,28 @@ class SemanticEmbeddingEngine:
                 f"Harrier ONNX artifacts not found under '{self.model_dir}'. Run 'eidos index semantic setup' first."
             )
 
-        tokenizer = Tokenizer.from_file(str(tok_path))
+        tokenizer = tok_mod.Tokenizer.from_file(str(tok_path))
         # CRITICAL (EXP-2026-009 Spike 1): /model/st/pool_0/lasttoken_gather gathers at ReduceSum(attention_mask) - 1,
         # which strictly requires right-padding so the trailing <|endoftext|> (151643) token sits at sum(mask) - 1.
-        tokenizer.enable_padding(
-            direction="right",
-            pad_id=HARRIER_PAD_TOKEN_ID,
-            pad_token=HARRIER_PAD_TOKEN,
-        )
         # Bound document tokenization to HARRIER_DOC_MAX_LENGTH (4096), covering 100% of sliceable specs losslessly
         # while capping multi-spike exploration logs (DLT-2026-116-BOUND-SEMANTIC-893D).
-        tokenizer.enable_truncation(max_length=HARRIER_DOC_MAX_LENGTH)
+        if callable(getattr(tokenizer, "enable_padding", None)):
+            # tokenizers 0.x API
+            tokenizer.enable_padding(
+                direction="right",
+                pad_id=HARRIER_PAD_TOKEN_ID,
+                pad_token=HARRIER_PAD_TOKEN,
+            )
+            tokenizer.enable_truncation(max_length=HARRIER_DOC_MAX_LENGTH)
+        else:
+            # tokenizers 1.x API: Tokenizer is an editable spec; compile() returns CompiledTokenizer with encode_batch()
+            tokenizer.padding = tok_mod.Padding(
+                direction="right",
+                pad_id=HARRIER_PAD_TOKEN_ID,
+                pad_token=HARRIER_PAD_TOKEN,
+            )
+            tokenizer.truncation = tok_mod.Truncation(max_length=HARRIER_DOC_MAX_LENGTH)
+            tokenizer = tokenizer.compile()
 
         sess_opts = ort.SessionOptions()
         cpu_threads = min(8, max(1, (os.cpu_count() or 4) // 2))

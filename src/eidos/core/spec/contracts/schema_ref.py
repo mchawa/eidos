@@ -241,9 +241,10 @@ def is_multi_verb_backtick_match(raw_backtick: str, path_group: str) -> bool:
     if path_group != "/":
         return False
     inner = raw_backtick[1:-1].strip()
-    return bool(re.fullmatch(r"[A-Za-z,\s/]+", inner)) and all(
-        w.upper() in _HTTP_VERBS for w in re.findall(r"[A-Za-z]+", inner)
-    )
+    if not re.fullmatch(r"[A-Za-z,\s/]+", inner):
+        return False
+    verbs = re.findall(r"[A-Za-z]+", inner)
+    return len(verbs) >= 2 and all(w.upper() in _HTTP_VERBS for w in verbs)
 
 
 def _has_comma_outside_delimiters(path: str) -> bool:

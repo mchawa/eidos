@@ -897,3 +897,56 @@ def test_source_rpc_trpc_composition_and_python_fn_ref_registration() -> None:
     rpc_broken_src = "def broken_syntax(:\n    pass\nserver.register_method(fallback_ping)\nserver.register_method(mod.fallback_pong)\n"
     fallback_methods = set(extract_json_rpc_methods_from_text(".py", rpc_broken_src))
     assert {"fallback_ping", "fallback_pong"} <= fallback_methods
+
+
+def test_backticked_root_route_not_skipped_as_multi_verb(tmp_path: Path) -> None:
+    """Backticked root routes like `GET /` must not be misclassified as multi-verb separators."""
+    assert not is_multi_verb_backtick_match("`GET /`", "/")
+    assert not is_multi_verb_backtick_match("`POST /`", "/")
+    assert not is_multi_verb_backtick_match("`DELETE /`", "/")
+    assert not is_multi_verb_backtick_match("`GET / (v1)`", "/")
+    assert is_multi_verb_backtick_match("`GET / POST`", "/")
+    assert is_multi_verb_backtick_match("`GET / POST / PUT`", "/")
+    assert is_multi_verb_backtick_match("`GET / TRACE`", "/")
+
+    validator = ContractParityValidator()
+    assert validator._extract_documented_rest_http_routes("== Protocol\n* `GET /`\n") == {("GET", "/"): None}
+    assert validator._extract_documented_rest_http_routes(
+        "== Protocol\n|===\n| Endpoint | Notes\n| Root probe (`GET /`) | Health\n|===\n"
+    ) == {("GET", "/"): None}
+    assert validator._extract_documented_rest_http_routes("== Protocol\n* Supports `GET / POST` methods.\n") == {}
+
+    # OpenAPI parity must also accept backticked root route `GET /` without false drift
+    oa_file = tmp_path / "root_openapi.yaml"
+    oa_file.write_text(
+        "openapi: '3.0.3'\npaths:\n  '/':\n    get:\n      responses:\n        '200':\n          description: ok\n",
+        encoding="utf-8",
+    )
+    rep = ValidationReport()
+    validator._verify_rest_openapi_contract(
+        _make_contract_doc(
+            tmp_path,
+            "CTR-ROOT-OA",
+            "openapi",
+            "= Root API\n\n== Endpoints\n* `GET /` returns service status.\n",
+            spec_file="root_openapi.yaml",
+        ),
+        oa_file,
+        rep,
+    )
+    assert rep.broken_references == []
+
+    # And a phantom backticked `DELETE /` must be extracted and caught (not silently skipped)
+    rep_bad = ValidationReport()
+    validator._verify_rest_openapi_contract(
+        _make_contract_doc(
+            tmp_path,
+            "CTR-ROOT-OA-BAD",
+            "openapi",
+            "= Root API\n\n== Endpoints\n* `GET /`\n* `DELETE /`\n",
+            spec_file="root_openapi.yaml",
+        ),
+        oa_file,
+        rep_bad,
+    )
+    assert any("'DELETE /'" in msg for msg in rep_bad.broken_references)

@@ -251,6 +251,293 @@ def test_bug_24_cmp_import_boundary_aggregates_deny_and_allow_for_ratchet(tmp_pa
         idx.close()
 
 
+def test_import_boundary_ratchet_deduplicates_same_import_site(tmp_path: Path) -> None:
+    """Multiple code_couplings rows from one import statement (e.g. C# namespace fan-out) count as one site."""
+    repo = tmp_path / "csharp_ratchet_dedup_repo"
+    eidos_dir = repo / "eidos"
+
+    _write(
+        eidos_dir / "system.adoc",
+        "---\ntype: product/system\nid: SYS-CS\ntitle: CS App\nstatus: active\n---\n= CS App\n",
+    )
+    arch_path = _write(
+        eidos_dir / "architecture" / "architecture.adoc",
+        "---\ntype: tech/architecture\nid: ARCH-CS\ntitle: Arch\nstatus: active\n---\n= Arch\n",
+    )
+    _write(
+        eidos_dir / "architecture" / "containers" / "gateways.adoc",
+        "---\n"
+        "id: CNT-GW\n"
+        "type: tech/container\n"
+        "title: Gateways\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: .NET\n"
+        "tier: service\n"
+        "source_path: src/gw\n"
+        "---\n\n= Gateways\n",
+    )
+    _write(
+        eidos_dir / "architecture" / "containers" / "core.adoc",
+        "---\n"
+        "id: CNT-CORE\n"
+        "type: tech/container\n"
+        "title: Core\n"
+        "status: active\n"
+        "container_type: library\n"
+        "runtime: .NET\n"
+        "tier: core\n"
+        "source_path: src/core\n"
+        "---\n\n= Core\n",
+    )
+    _write(
+        eidos_dir / "architecture" / "components" / "gw-helper.adoc",
+        "---\n"
+        "id: CMP-GW-HELPER\n"
+        "type: tech/component\n"
+        "title: GW Helper\n"
+        "status: active\n"
+        "container: CNT-GW\n"
+        "source_path: src/gw/helper.cs\n"
+        "---\n\n= GW Helper\n",
+    )
+    _write(
+        eidos_dir / "architecture" / "components" / "core-kernel.adoc",
+        "---\n"
+        "id: CMP-CORE-KERNEL\n"
+        "type: tech/component\n"
+        "title: Core Kernel\n"
+        "status: active\n"
+        "container: CNT-CORE\n"
+        "source_path: src/core/kernel.cs\n"
+        "---\n\n= Core Kernel\n",
+    )
+    _write(
+        eidos_dir / "architecture" / "components" / "core-models.adoc",
+        "---\n"
+        "id: CMP-CORE-MODELS\n"
+        "type: tech/component\n"
+        "title: Core Models\n"
+        "status: active\n"
+        "container: CNT-CORE\n"
+        "source_path: src/core/models.cs\n"
+        "---\n\n= Core Models\n",
+    )
+    _write(repo / "src" / "gw" / "helper.cs", "namespace Gw;\n")
+    _write(repo / "src" / "core" / "kernel.cs", "namespace Core.Common;\n")
+    _write(repo / "src" / "core" / "models.cs", "namespace Core.Common;\n")
+
+    idx = get_architectural_index(repo_root=repo, eidos_dir=eidos_dir)
+    try:
+        sync_index(idx)
+        conn = idx._get_connection()
+
+        # Single `using Core.Common;` at helper.cs:4 fans out to 3 target entities inside CNT-CORE,
+        # plus one distinct site at helper.cs:5 (`namespace:Core.Other`).
+        conn.execute("DELETE FROM code_couplings;")
+        conn.executemany(
+            "INSERT INTO code_couplings "
+            "(source_entity_id, target_entity_id, source_cnt_id, target_cnt_id, "
+            "provenance, src_file, line_start, target_ref) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+            [
+                (
+                    "CMP-GW-HELPER",
+                    "CMP-CORE-KERNEL",
+                    "CNT-GW",
+                    "CNT-CORE",
+                    "ast_import",
+                    "src/gw/helper.cs",
+                    4,
+                    "namespace:Core.Common",
+                ),
+                (
+                    "CMP-GW-HELPER",
+                    "CMP-CORE-MODELS",
+                    "CNT-GW",
+                    "CNT-CORE",
+                    "ast_import",
+                    "src/gw/helper.cs",
+                    4,
+                    "namespace:Core.Common",
+                ),
+                (
+                    "CMP-GW-HELPER",
+                    "CNT-CORE",
+                    "CNT-GW",
+                    "CNT-CORE",
+                    "ast_import",
+                    "src/gw/helper.cs",
+                    4,
+                    "namespace:Core.Common",
+                ),
+                (
+                    "CMP-GW-HELPER",
+                    "CMP-CORE-KERNEL",
+                    "CNT-GW",
+                    "CNT-CORE",
+                    "ast_import",
+                    "src/gw/helper.cs",
+                    5,
+                    "namespace:Core.Other",
+                ),
+            ],
+        )
+        conn.commit()
+
+        def _load_docs(
+            *,
+            max_imports: int,
+            enforce_tier_deny: bool = True,
+            cmp_deny_core: bool = False,
+        ) -> list[SpecDocument]:
+            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.adoc"))]
+            out: list[SpecDocument] = []
+            for d in docs:
+                if d.file_path.resolve() == arch_path.resolve():
+                    fm = dict(d.frontmatter)
+                    ib_cfg: dict[str, object] = {
+                        "ratchet_baseline": [
+                            {
+                                "source": "CNT-GW",
+                                "target": "CNT-CORE",
+                                "max_imports": max_imports,
+                                "reason": "Legacy namespace coupling",
+                            }
+                        ]
+                    }
+                    if enforce_tier_deny:
+                        ib_cfg["tier_rules"] = {"service": {"deny": ["core"]}}
+                    fm["import_boundaries"] = ib_cfg
+                    out.append(
+                        SpecDocument(
+                            file_path=d.file_path,
+                            frontmatter=fm,
+                            body=d.body,
+                            doc_type=d.doc_type,
+                            doc_id=d.doc_id,
+                            title=d.title,
+                        )
+                    )
+                elif cmp_deny_core and d.doc_id == "CMP-GW-HELPER":
+                    fm = dict(d.frontmatter)
+                    fm["import_boundary"] = {"deny": ["CNT-CORE"]}
+                    out.append(
+                        SpecDocument(
+                            file_path=d.file_path,
+                            frontmatter=fm,
+                            body=d.body,
+                            doc_type=d.doc_type,
+                            doc_id=d.doc_id,
+                            title=d.title,
+                        )
+                    )
+                else:
+                    out.append(d)
+            return out
+
+        # 1. Container-level ratchet: 4 raw rows collapse to 2 distinct import sites
+        v_ok, s_ok = evaluate_import_boundaries(eidos_dir, repo_root=repo, documents=_load_docs(max_imports=2))
+        assert v_ok == []
+        assert s_ok == []
+
+        v_over, s_over = evaluate_import_boundaries(eidos_dir, repo_root=repo, documents=_load_docs(max_imports=1))
+        assert len(v_over) == 1
+        assert v_over[0]["observed_imports"] == 2
+        assert v_over[0]["evidence"] == [
+            "src/gw/helper.cs:4 -> namespace:Core.Common",
+            "src/gw/helper.cs:5 -> namespace:Core.Other",
+        ]
+        assert s_over == []
+
+        v_shrink, s_shrink = evaluate_import_boundaries(eidos_dir, repo_root=repo, documents=_load_docs(max_imports=3))
+        assert v_shrink == []
+        assert len(s_shrink) == 1
+        assert s_shrink[0]["observed_imports"] == 2
+        assert s_shrink[0]["suggested_max_imports"] == 2
+
+        # 2. Component-level CMP-*.import_boundary.deny against CNT-CORE also deduplicates to 2 sites
+        v_cmp, _ = evaluate_import_boundaries(
+            eidos_dir, repo_root=repo, documents=_load_docs(max_imports=2, enforce_tier_deny=False, cmp_deny_core=True)
+        )
+        assert len(v_cmp) == 1
+        assert v_cmp[0]["source"] == "CMP-GW-HELPER"
+        assert v_cmp[0]["target"] == "CNT-CORE"
+        assert v_cmp[0]["observed_imports"] == 2
+
+        # 3. Fallback obs_rem shrink-candidate loop (when no boundary rule fires on CNT-GW -> CNT-CORE)
+        # must also count 2 distinct sites (not 4 raw rows), emitting a shrink candidate for max_imports=3.
+        v_fb, s_fb = evaluate_import_boundaries(
+            eidos_dir, repo_root=repo, documents=_load_docs(max_imports=3, enforce_tier_deny=False)
+        )
+        assert v_fb == []
+        assert len(s_fb) == 1
+        assert s_fb[0]["observed_imports"] == 2
+        assert s_fb[0]["suggested_max_imports"] == 2
+
+        # 4. Fallback obs_rem for CMP-source ratchet entries (without and with cmp_bounds) also deduplicates sites
+        def _load_cmp_ratchet_docs(*, max_imports: int, allow_only_unrelated: bool = False) -> list[SpecDocument]:
+            docs = [parse_spec_file(fp) for fp in sorted(eidos_dir.rglob("*.adoc"))]
+            out: list[SpecDocument] = []
+            for d in docs:
+                if d.file_path.resolve() == arch_path.resolve():
+                    fm = dict(d.frontmatter)
+                    fm["import_boundaries"] = {
+                        "ratchet_baseline": [
+                            {
+                                "source": "CMP-GW-HELPER",
+                                "target": "CNT-CORE",
+                                "max_imports": max_imports,
+                                "reason": "Legacy component namespace coupling",
+                            }
+                        ]
+                    }
+                    out.append(
+                        SpecDocument(
+                            file_path=d.file_path,
+                            frontmatter=fm,
+                            body=d.body,
+                            doc_type=d.doc_type,
+                            doc_id=d.doc_id,
+                            title=d.title,
+                        )
+                    )
+                elif allow_only_unrelated and d.doc_id == "CMP-GW-HELPER":
+                    fm = dict(d.frontmatter)
+                    fm["import_boundary"] = {"allow": ["CNT-CORE"]}
+                    out.append(
+                        SpecDocument(
+                            file_path=d.file_path,
+                            frontmatter=fm,
+                            body=d.body,
+                            doc_type=d.doc_type,
+                            doc_id=d.doc_id,
+                            title=d.title,
+                        )
+                    )
+                else:
+                    out.append(d)
+            return out
+
+        v_cmp_fb, s_cmp_fb = evaluate_import_boundaries(
+            eidos_dir, repo_root=repo, documents=_load_cmp_ratchet_docs(max_imports=3)
+        )
+        assert v_cmp_fb == []
+        assert len(s_cmp_fb) == 1
+        assert s_cmp_fb[0]["observed_imports"] == 2
+        assert s_cmp_fb[0]["suggested_max_imports"] == 2
+
+        v_cmp_allow_fb, s_cmp_allow_fb = evaluate_import_boundaries(
+            eidos_dir, repo_root=repo, documents=_load_cmp_ratchet_docs(max_imports=3, allow_only_unrelated=True)
+        )
+        assert v_cmp_allow_fb == []
+        assert len(s_cmp_allow_fb) == 1
+        assert s_cmp_allow_fb[0]["observed_imports"] == 0
+        assert s_cmp_allow_fb[0]["action"] == "remove_entry"
+    finally:
+        idx.close()
+
+
 def test_bug_25_rest_http_notes_cross_ref_does_not_leak_row_auth() -> None:
     """Bug 25: Primary route rows do not leak row_auth onto cross-referenced routes in Notes columns."""
     body = (

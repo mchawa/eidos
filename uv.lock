@@ -269,7 +269,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7.0" },
     { name = "quickjs-ng", specifier = ">=0.18.0.2" },
     { name = "rich", specifier = ">=13.7.0" },
-    { name = "tokenizers", marker = "extra == 'semantic'", specifier = ">=0.20.0" },
+    { name = "tokenizers", marker = "extra == 'semantic'", specifier = ">=0.20.0,<1.0" },
     { name = "typer", specifier = ">=0.12.0" },
 ]
 provides-extras = ["semantic"]

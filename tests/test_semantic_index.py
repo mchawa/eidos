@@ -2207,3 +2207,146 @@ def test_track4_semantic_model_id_post_migration_fresh_path_and_delta_prefix(
     p230 = find_spec_by_id_or_path(repo_eidos, "DLT-2026-230")
     assert p226 is not None and "sgroot-ast-chokepoint" in p226.name
     assert p230 is not None and "simplify-semantic-embedding-sync" in p230.name
+
+
+def test_semantic_embedding_engine_supports_tokenizers_v1_api(tmp_path: Path, monkeypatch) -> None:
+    """Verify SemanticEmbeddingEngine works with tokenizers 1.x (Padding, Truncation, compile().encode_batch)."""
+    import struct
+    import types
+
+    from eidos.core.index.semantic import (
+        HARRIER_DOC_MAX_LENGTH,
+        HARRIER_EMBEDDING_DIM,
+        HARRIER_PAD_TOKEN,
+        HARRIER_PAD_TOKEN_ID,
+        SemanticEmbeddingEngine,
+    )
+
+    m_dir = tmp_path / "harrier_v1_tok"
+    (m_dir / "onnx").mkdir(parents=True)
+    (m_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (m_dir / "onnx" / "model_quantized.onnx").write_bytes(b"q")
+
+    recorded: dict[str, object] = {}
+
+    class _FakePadding:
+        def __init__(self, *, direction: str, pad_id: int, pad_token: str) -> None:
+            self.direction = direction
+            self.pad_id = pad_id
+            self.pad_token = pad_token
+
+    class _FakeTruncation:
+        def __init__(self, *, max_length: int) -> None:
+            self.max_length = max_length
+
+    class _FakeCompiledTokenizer:
+        def __init__(self, padding: _FakePadding | None, truncation: _FakeTruncation | None) -> None:
+            self.padding = padding
+            self.truncation = truncation
+
+        def encode_batch(self, texts: list[str]) -> list[types.SimpleNamespace]:
+            recorded["encoded_texts"] = list(texts)
+            return [types.SimpleNamespace(ids=[10, 20, HARRIER_PAD_TOKEN_ID], attention_mask=[1, 1, 1]) for _ in texts]
+
+    class _FakeV1Tokenizer:
+        """Mimics tokenizers 1.0 Tokenizer: no enable_padding, enable_truncation, or encode_batch."""
+
+        def __init__(self) -> None:
+            self._padding: _FakePadding | None = None
+            self._truncation: _FakeTruncation | None = None
+
+        @classmethod
+        def from_file(cls, path: str) -> "_FakeV1Tokenizer":
+            recorded["from_file"] = path
+            return cls()
+
+        @property
+        def padding(self) -> _FakePadding | None:
+            return self._padding
+
+        @padding.setter
+        def padding(self, value: _FakePadding | None) -> None:
+            if value is not None and not isinstance(value, _FakePadding):
+                raise TypeError("expected Padding instance")
+            self._padding = value
+
+        @property
+        def truncation(self) -> _FakeTruncation | None:
+            return self._truncation
+
+        @truncation.setter
+        def truncation(self, value: _FakeTruncation | None) -> None:
+            if value is not None and not isinstance(value, _FakeTruncation):
+                raise TypeError("expected Truncation instance")
+            self._truncation = value
+
+        def compile(self) -> _FakeCompiledTokenizer:
+            recorded["compiled"] = True
+            recorded["padding"] = self._padding
+            recorded["truncation"] = self._truncation
+            return _FakeCompiledTokenizer(self._padding, self._truncation)
+
+    class _FakeSessionOptions:
+        intra_op_num_threads = 1
+        enable_cpu_mem_arena = True
+        enable_mem_pattern = True
+        graph_optimization_level = 0
+
+    class _FakeInferenceSession:
+        def __init__(self, _path: str, sess_options=None, providers=None) -> None:
+            self.sess_options = sess_options
+            self.providers = providers
+
+        def run(self, _outputs: list[str], feeds: dict[str, object]) -> list[list[list[float]]]:
+            n = len(feeds["input_ids"])  # type: ignore[arg-type]
+            return [[[1.0] + [0.0] * (HARRIER_EMBEDDING_DIM - 1) for _ in range(n)]]
+
+    class _FakeVec:
+        def __init__(self, rows: list[list[float]]) -> None:
+            self.rows = rows
+            self.shape = (len(rows), len(rows[0]) if rows else 0)
+
+        def __truediv__(self, _other: object) -> "_FakeVec":
+            return self
+
+        def __getitem__(self, idx: int) -> types.SimpleNamespace:
+            row = self.rows[idx]
+            return types.SimpleNamespace(tobytes=lambda: struct.pack(f"<{len(row)}f", *row))
+
+    fake_ort = types.ModuleType("onnxruntime")
+    fake_ort.SessionOptions = _FakeSessionOptions  # type: ignore[attr-defined]
+    fake_ort.GraphOptimizationLevel = types.SimpleNamespace(ORT_ENABLE_ALL=99, ORT_ENABLE_BASIC=1)  # type: ignore[attr-defined]
+    fake_ort.InferenceSession = _FakeInferenceSession  # type: ignore[attr-defined]
+
+    fake_tok = types.ModuleType("tokenizers")
+    fake_tok.Tokenizer = _FakeV1Tokenizer  # type: ignore[attr-defined]
+    fake_tok.Padding = _FakePadding  # type: ignore[attr-defined]
+    fake_tok.Truncation = _FakeTruncation  # type: ignore[attr-defined]
+
+    fake_np = types.ModuleType("numpy")
+    fake_np.int64 = "int64"  # type: ignore[attr-defined]
+    fake_np.float32 = "float32"  # type: ignore[attr-defined]
+    fake_np.array = lambda seq, dtype=None: list(seq)  # type: ignore[attr-defined]
+    fake_np.asarray = lambda arr, dtype=None: _FakeVec(arr)  # type: ignore[attr-defined]
+    fake_np.ascontiguousarray = lambda v, dtype=None: v  # type: ignore[attr-defined]
+    fake_np.clip = lambda norms, a_min=None, a_max=None: norms  # type: ignore[attr-defined]
+    fake_np.linalg = types.SimpleNamespace(norm=lambda v, axis=None, keepdims=False: [[1.0] for _ in v.rows])  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    monkeypatch.setitem(sys.modules, "tokenizers", fake_tok)
+    monkeypatch.setitem(sys.modules, "numpy", fake_np)
+
+    eng = SemanticEmbeddingEngine(m_dir, onnx_rel_path="onnx/model_quantized.onnx")
+    blobs = eng.encode_texts(["semantic search query"], is_query=True)
+    assert len(blobs) == 1
+    assert len(blobs[0]) == HARRIER_EMBEDDING_DIM * 4
+    assert recorded["compiled"] is True
+    pad = recorded["padding"]
+    trunc = recorded["truncation"]
+    assert isinstance(pad, _FakePadding)
+    assert pad.direction == "right"
+    assert pad.pad_id == HARRIER_PAD_TOKEN_ID
+    assert pad.pad_token == HARRIER_PAD_TOKEN
+    assert isinstance(trunc, _FakeTruncation)
+    assert trunc.max_length == HARRIER_DOC_MAX_LENGTH
+    assert isinstance(eng._tokenizer, _FakeCompiledTokenizer)
