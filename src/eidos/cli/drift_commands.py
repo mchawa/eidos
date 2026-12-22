@@ -31,6 +31,7 @@ from eidos.core.workspace.project import (
     is_safe_git_ref,
 )
 from eidos.vcs import GitResolutionError, detect_drift
+from eidos.vcs.cross_layer import CROSS_LAYER_REL_PRIORITY
 from eidos.vcs.snapshot import _load_head_commit_config
 
 _DEFAULT_DETECT_DRIFT = detect_drift
@@ -142,6 +143,7 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "ratchet_shrink_candidates": result.ratchet_shrink_candidates,
         "ready_to_apply_deltas": result.ready_to_apply_deltas,
         "untouched_consumers": result.untouched_consumers,
+        "cross_layer_review": result.cross_layer_review,
         "affected_memories": result.affected_memories,
         "affected_tests": result.affected_tests,
     }
@@ -374,6 +376,30 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
             console.print(
                 f"  [dim]... and {len(result.untouched_consumers) - 15} more (use --json for full list)[/dim]"
             )
+
+    if result.cross_layer_review:
+        console.print("\n[bold cyan]→ Cross-Layer Specs to Review (Advisory):[/bold cyan]")
+        for clr in result.cross_layer_review[:15]:
+            tid = escape(str(clr.get("target_id") or ""))
+            tpath = escape(str(clr.get("target_path") or ""))
+            reason = escape(str(clr.get("reason") or ""))
+            trigs = clr.get("triggers") or []
+            all_changes: list[str] = []
+            for t in trigs:
+                for ch in t.get("changes") or []:
+                    ch_str = str(ch)
+                    if ch_str not in all_changes:
+                        all_changes.append(ch_str)
+            if all_changes:
+                ch_preview = ", ".join(all_changes[:3]) + (
+                    f" (+{len(all_changes) - 3})" if len(all_changes) > 3 else ""
+                )
+                ch_badge = f" [dim]{escape('[' + ch_preview + ']')}[/dim]"
+            else:
+                ch_badge = ""
+            console.print(f"  [cyan]• {tid}[/cyan] ({tpath}) — {reason}{ch_badge}")
+        if len(result.cross_layer_review) > 15:
+            console.print(f"  [dim]... and {len(result.cross_layer_review) - 15} more (use --json for full list)[/dim]")
 
     if result.affected_memories:
         console.print("\n[bold cyan]→ Team Operational Memories Affected by Diff (Advisory):[/bold cyan]")
@@ -627,6 +653,29 @@ def drift_cmd(
                     for p in project_entries
                     for r in p.get("remediation_suggestions", [])
                 ],
+                "cross_layer_review": sorted(
+                    [
+                        {
+                            **clr,
+                            "project_root": p["project_root"],
+                            "target_path": prefix_project_path(p["project_root"], str(clr.get("target_path") or "")),
+                            "triggers": [
+                                {
+                                    **t,
+                                    "spec_path": prefix_project_path(p["project_root"], str(t.get("spec_path") or "")),
+                                }
+                                for t in (clr.get("triggers") or [])
+                            ],
+                        }
+                        for p in project_entries
+                        for clr in p.get("cross_layer_review", [])
+                    ],
+                    key=lambda item: (
+                        CROSS_LAYER_REL_PRIORITY.get(str(item.get("relationship") or ""), 99),
+                        str(item.get("project_root") or ""),
+                        str(item.get("target_id") or ""),
+                    ),
+                ),
                 "affected_tests": sorted(
                     [
                         {

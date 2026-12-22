@@ -39,6 +39,7 @@ from eidos.core.workspace.project import (
     normalize_rel_path,
 )
 from eidos.vcs.consumers import find_untouched_consumers
+from eidos.vcs.cross_layer import find_cross_layer_review
 from eidos.vcs.diff import (
     POLYGLOT_TEST_PATTERNS,
     ChangedFilesClassification,
@@ -107,6 +108,7 @@ __all__ = [
     "detect_orphan_invariants",
     "extract_invariants_and_verify",
     "find_affected_memories",
+    "find_cross_layer_review",
     "find_untouched_consumers",
     "generate_remediation_prompt",
     "get_git_diff_files",
@@ -138,6 +140,7 @@ class DriftCheckResult:
     ratchet_shrink_candidates: list[dict[str, Any]] = field(default_factory=list)
     ready_to_apply_deltas: list[dict[str, Any]] = field(default_factory=list)
     untouched_consumers: list[dict[str, Any]] = field(default_factory=list)
+    cross_layer_review: list[dict[str, Any]] = field(default_factory=list)
     affected_memories: list[dict[str, Any]] = field(default_factory=list)
     affected_tests: list[dict[str, Any]] = field(default_factory=list)
     remediation_suggestions: list[str] = field(default_factory=list)
@@ -731,6 +734,17 @@ def detect_drift(
             symbol_diffs=code_stage.symbol_diffs,
             all_changed_files=changed_files,
         )
+        cross_layer_review = (
+            []
+            if ctx.eidos_symlink_or_escape
+            else find_cross_layer_review(
+                idx=ctx.idx,
+                spec_files=classification.spec_files,
+                fetch_versions=ctx.fetch_versions,
+                all_changed_files=changed_files,
+                remap_path=ctx.remap_path,
+            )
+        )
 
         mem_dir_prefix_low = f"{ctx.eidos_rel_prefix.lower().strip('/')}/memory/"
         non_memory_changed_paths = [
@@ -824,6 +838,7 @@ def detect_drift(
             ratchet_shrink_candidates=validation_stage.ratchet_shrink_candidates,
             ready_to_apply_deltas=validation_stage.ready_to_apply_deltas,
             untouched_consumers=untouched_consumers,
+            cross_layer_review=cross_layer_review,
             affected_memories=affected_memories,
             affected_tests=affected_tests,
             remediation_suggestions=remediation,

@@ -7402,3 +7402,464 @@ def test_stacked_applied_deltas_superseded_by_later_delta_verified_at_apply_comm
     assert head_sha == c2 and len(order) == 2
     assert _find_delta_apply_commit(repo, c0, head_sha, "", order) is None
     assert _find_delta_apply_commit(repo, c0, head_sha, "eidos/deltas/nonexistent.adoc", order) is None
+
+
+def test_drift_cross_layer_review_advisory(tmp_path: Path, monkeypatch) -> None:
+    """Verify INV-DRIFT-CROSS-LAYER-REVIEW: 1-hop cross-layer ripple nudges in detect_drift and eidos drift."""
+    import subprocess
+
+    import orjson
+    from typer.testing import CliRunner
+
+    from eidos.cli.main import app
+    from eidos.core.lifecycle.initializer import init_repository
+    from eidos.vcs.cross_layer import _detect_spec_trigger
+    from eidos.vcs.drift import detect_drift
+
+    repo = tmp_path / "cross_layer_repo"
+    init_repository(repo, title="cross-layer-test")
+    eidos_dir = repo / "eidos"
+
+    cnt_dir = eidos_dir / "architecture" / "containers"
+    cmp_dir = eidos_dir / "architecture" / "components"
+    ctr_dir = eidos_dir / "architecture" / "contracts"
+    dom_dir = eidos_dir / "domains" / "security"
+    cap_dir = dom_dir / "capabilities"
+    for d in (cnt_dir, cmp_dir, ctr_dir, cap_dir, repo / "src" / "auth", repo / "src" / "ci"):
+        d.mkdir(parents=True, exist_ok=True)
+
+    (dom_dir / "domain.adoc").write_text(
+        "---\ntype: product/domain\nid: DOM-SECURITY\ntitle: Security Domain\nstatus: active\nclassification: core\n---\n= Security Domain\n",
+        encoding="utf-8",
+    )
+    cnt_auth = cnt_dir / "auth.adoc"
+    cnt_auth.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-AUTH\n"
+        "title: Auth Container\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: Go 1.23\n"
+        "source_path: src/auth\n"
+        "contracts:\n"
+        "  provides:\n"
+        "    - CTR-SSO\n"
+        "---\n= Container: Auth\n",
+        encoding="utf-8",
+    )
+    cnt_ci = cnt_dir / "ci.adoc"
+    cnt_ci.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-CI\n"
+        "title: CI Container\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: Python 3.12\n"
+        "source_path: src/ci\n"
+        "contracts:\n"
+        "  consumes:\n"
+        "    - CTR-SSO\n"
+        "---\n= Container: CI\n",
+        encoding="utf-8",
+    )
+    ctr_sso = ctr_dir / "sso.adoc"
+    ctr_sso.write_text(
+        "---\n"
+        "type: tech/contract\n"
+        "id: CTR-SSO\n"
+        "title: SSO Contract\n"
+        "status: active\n"
+        "version: '1.0.0'\n"
+        "container: CNT-AUTH\n"
+        "protocol: rest_http\n"
+        "---\n= Contract: SSO\n",
+        encoding="utf-8",
+    )
+    cmp_vault = cmp_dir / "vault.adoc"
+    vault_base = (
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-VAULT\n"
+        "title: Vault Integration\n"
+        "status: active\n"
+        "version: '1.0.0'\n"
+        "container: CNT-AUTH\n"
+        "decisions:\n"
+        "  - id: DEC-VAULT-OIDC\n"
+        "    title: OIDC Token Binding\n"
+        "    decision: Issue short-lived OIDC tokens.\n"
+        "    rationale: Avoid static credentials.\n"
+        "---\n= Component: Vault Integration\n\nInitial prose.\n"
+    )
+    cmp_vault.write_text(vault_base, encoding="utf-8")
+    (cmp_dir / "unrelated.adoc").write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-UNRELATED\n"
+        "title: Unrelated Helper\n"
+        "status: active\n"
+        "container: CNT-AUTH\n"
+        "---\n= Component: Unrelated Helper\n\nNo shared contract or decision citation.\n",
+        encoding="utf-8",
+    )
+    (cmp_dir / "keycloak.adoc").write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-KEYCLOAK\n"
+        "title: Keycloak Workforce\n"
+        "status: active\n"
+        "container: CNT-CI\n"
+        "---\n= Component: Keycloak Workforce\n\nAligns token claims with DEC-VAULT-OIDC.\n",
+        encoding="utf-8",
+    )
+    (cmp_dir / "deprecated.adoc").write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-DEPRECATED\n"
+        "title: Retired Legacy Auth\n"
+        "status: deprecated\n"
+        "container: CNT-AUTH\n"
+        "---\n= Component: Retired Legacy Auth\n\nMentions DEC-VAULT-OIDC historically.\n",
+        encoding="utf-8",
+    )
+    (cap_dir / "sso.adoc").write_text(
+        "---\n"
+        "type: product/capability\n"
+        "id: CAP-SSO\n"
+        "title: Single Sign-On\n"
+        "domain: DOM-SECURITY\n"
+        "status: active\n"
+        "technical:\n"
+        "  containers:\n"
+        "    - CNT-AUTH\n"
+        "  components:\n"
+        "    - CMP-VAULT\n"
+        "  contracts:\n"
+        "    - CTR-SSO\n"
+        "---\n= Capability: Single Sign-On\n",
+        encoding="utf-8",
+    )
+
+    def _git(*args: str) -> str:
+        proc = subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    _git("init", "-b", "main")
+    _git("config", "user.email", "dev@eidos.dev")
+    _git("config", "user.name", "Dev")
+    _git("add", ".")
+    _git("commit", "-m", "chore: initial living specs")
+    base_sha = _git("rev-parse", "HEAD")
+
+    # 1. Prose-only edit produces no cross_layer_review nudges
+    cmp_vault.write_text(vault_base + "\nClarified non-semantic prose.\n", encoding="utf-8")
+    res_prose = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert res_prose.is_clean is True, (
+        res_prose.validation_errors,
+        res_prose.uncovered_invariants,
+        res_prose.orphan_invariants,
+    )
+    assert res_prose.cross_layer_review == []
+
+    # 2. Brand-new spec with a decision produces no cross_layer_review nudges
+    cmp_vault.write_text(vault_base, encoding="utf-8")
+    cmp_new = cmp_dir / "brand_new.adoc"
+    cmp_new.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-BRAND-NEW\n"
+        "title: Brand New\n"
+        "status: active\n"
+        "container: CNT-AUTH\n"
+        "decisions:\n"
+        "  - id: DEC-BRAND-NEW\n"
+        "    title: Initial\n"
+        "    decision: Start fresh.\n"
+        "    rationale: New component.\n"
+        "---\n= Brand New\n",
+        encoding="utf-8",
+    )
+    res_new = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert res_new.is_clean is True
+    assert res_new.cross_layer_review == []
+    cmp_new.unlink()
+
+    # 3. Malformed YAML on modified spec does NOT emit a false "removed" trigger
+    assert _detect_spec_trigger("eidos/architecture/components/vault.adoc", vault_base, "---\n: [broken\n---\n") is None
+
+    # 4. Semantic DEC-* modification + version bump on CMP-VAULT surfaces priority-ranked 1-hop neighbors
+    vault_v2 = vault_base.replace("version: '1.0.0'", "version: '1.1.0'").replace(
+        "Issue short-lived OIDC tokens.",
+        "Issue short-lived OIDC tokens bound to job SHA.",
+    )
+    cmp_vault.write_text(vault_v2, encoding="utf-8")
+    res_mod = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert res_mod.is_clean is True
+    assert res_mod.drift_detected is False
+
+    by_id = {item["target_id"]: item for item in res_mod.cross_layer_review}
+    assert by_id["CMP-KEYCLOAK"]["relationship"] == "direct_reference"
+    assert "DEC-VAULT-OIDC" in by_id["CMP-KEYCLOAK"]["reason"]
+    assert by_id["CTR-SSO"]["relationship"] == "contract_neighbor"
+    assert by_id["CNT-CI"]["relationship"] == "shared_contract_sibling"
+    assert by_id["CNT-AUTH"]["relationship"] == "owning_container"
+    assert by_id["CAP-SSO"]["relationship"] == "bound_capability"
+    # Priority ordering: direct_reference comes before contract_neighbor, shared_contract_sibling, owning_container, bound_capability
+    ordered_ids = [item["target_id"] for item in res_mod.cross_layer_review]
+    assert ordered_ids.index("CMP-KEYCLOAK") < ordered_ids.index("CTR-SSO") < ordered_ids.index("CNT-CI")
+    assert ordered_ids.index("CNT-CI") < ordered_ids.index("CNT-AUTH") < ordered_ids.index("CAP-SSO")
+    # Self, unrelated same-container sibling, and deprecated targets are excluded
+    assert "CMP-VAULT" not in by_id
+    assert "CMP-UNRELATED" not in by_id
+    assert "CMP-DEPRECATED" not in by_id
+    # Trigger metadata records exact changes
+    trig_changes = by_id["CMP-KEYCLOAK"]["triggers"][0]["changes"]
+    assert "version:1.0.0->1.1.0" in trig_changes
+    assert "decision_modified:DEC-VAULT-OIDC" in trig_changes
+
+    # 5. CLI --json, Rich output, and --fail-on-warnings remain strictly non-blocking (exit code 0)
+    runner = CliRunner()
+    monkeypatch.chdir(repo)
+    cli_json = runner.invoke(app, ["drift", "--uncommitted", "--fail-on-warnings", "--json"])
+    assert cli_json.exit_code == 0, cli_json.stdout
+    payload = orjson.loads(cli_json.stdout)
+    assert payload["is_clean"] is True
+    assert any(x["target_id"] == "CMP-KEYCLOAK" for x in payload["cross_layer_review"])
+
+    cli_rich = runner.invoke(app, ["drift", "--uncommitted", "--fail-on-warnings"])
+    assert cli_rich.exit_code == 0, cli_rich.stdout
+    norm_rich = " ".join(cli_rich.stdout.split())
+    assert "Cross-Layer Specs to Review (Advisory):" in norm_rich
+    assert "CMP-KEYCLOAK" in norm_rich
+    assert "CTR-SSO" in norm_rich
+
+    # 6. Also editing CTR-SSO excludes CTR-SSO from targets and triggers CTR-* -> CNT-* neighbor nudges
+    ctr_sso.write_text(
+        ctr_sso.read_text(encoding="utf-8").replace("version: '1.0.0'", "version: '2.0.0'"), encoding="utf-8"
+    )
+    res_both = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    both_ids = {item["target_id"]: item for item in res_both.cross_layer_review}
+    assert "CTR-SSO" not in both_ids
+    assert both_ids["CNT-AUTH"]["relationship"] == "contract_neighbor"
+    assert both_ids["CNT-CI"]["relationship"] == "contract_neighbor"
+    assert {"CMP-VAULT", "CTR-SSO"} == {t["entity_id"] for t in both_ids["CNT-AUTH"]["triggers"]}
+    _git("checkout", "--", "eidos/architecture/contracts/sso.adoc")
+
+    # 7. Commit-range (--base/--head) snapshot run remaps all paths without leaking tmp snapshot dirs
+    _git("add", ".")
+    _git("commit", "-m", "feat: update CMP-VAULT OIDC decision")
+    head_sha = _git("rev-parse", "HEAD")
+    res_range = detect_drift(repo_root=repo, eidos_dir=eidos_dir, base_ref=base_sha, head_ref=head_sha)
+    assert res_range.is_clean is True
+    assert any(x["target_id"] == "CMP-KEYCLOAK" for x in res_range.cross_layer_review)
+    for item in res_range.cross_layer_review:
+        assert item["target_path"].startswith("eidos/")
+        for trig in item["triggers"]:
+            assert trig["spec_path"].startswith("eidos/")
+
+    # 8. Pure git mv rename produces zero false "removed" triggers
+    _git("mv", "eidos/architecture/components/vault.adoc", "eidos/architecture/components/vault_renamed.adoc")
+    res_mv = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    assert res_mv.cross_layer_review == []
+    _git("reset", "--hard", "HEAD")
+
+    # 9. Deleting CMP-VAULT uses fallback_owner_ref to nudge former CNT-AUTH + specs citing removed DEC-VAULT-OIDC
+    cmp_vault.unlink()
+    res_del = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    del_by_id = {item["target_id"]: item for item in res_del.cross_layer_review}
+    assert "CNT-AUTH" in del_by_id
+    assert "CMP-KEYCLOAK" in del_by_id
+    assert "status:active->removed" in del_by_id["CNT-AUTH"]["triggers"][0]["changes"]
+    assert "decision_removed:DEC-VAULT-OIDC" in del_by_id["CMP-KEYCLOAK"]["triggers"][0]["changes"]
+    _git("checkout", "--", "eidos/architecture/components/vault.adoc")
+
+    # 9b. Status change, direct entity-ID prose reference (without hijacking CAP-SSO bound_capability),
+    # decision_added/decision_removed, container reparenting, rename+edit, in-place id change,
+    # deleted CTR-* fallback, and excluded target types (delta/mutation, agent/memory, product/exploration)
+    dlt_dir = eidos_dir / "deltas"
+    mem_dir = eidos_dir / "memory"
+    exp_dir = eidos_dir / "explorations"
+    for d in (dlt_dir, mem_dir, exp_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (cmp_dir / "prose_ref.adoc").write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-PROSE-REF\n"
+        "title: Prose Referencer\n"
+        "status: active\n"
+        "container: CNT-CI\n"
+        "---\n= Component: Prose Referencer\n\nCoordinates directly with CMP-VAULT for token exchange.\n",
+        encoding="utf-8",
+    )
+    (mem_dir / "mem-vault-note-1234.adoc").write_text(
+        "---\n"
+        "type: agent/memory\n"
+        "id: MEM-VAULT-NOTE-1234\n"
+        "title: Vault Note\n"
+        "status: active\n"
+        "kind: gotcha\n"
+        "summary: Mentions DEC-VAULT-OIDC and CMP-VAULT.\n"
+        "---\n= Memory: Vault Note\n\nMentions DEC-VAULT-OIDC and CMP-VAULT.\n",
+        encoding="utf-8",
+    )
+    (exp_dir / "exp-vault-1234.adoc").write_text(
+        "---\n"
+        "type: product/exploration\n"
+        "id: EXP-VAULT-1234\n"
+        "title: Vault Spike\n"
+        "status: active\n"
+        "---\n= Exploration: Vault Spike\n\nExplores DEC-VAULT-OIDC and CMP-VAULT.\n",
+        encoding="utf-8",
+    )
+    _git("add", ".")
+    _git("commit", "-m", "chore: add prose ref and excluded target types")
+
+    # Status change + decision_added + decision_removed + container reparenting (CNT-AUTH -> CNT-CI)
+    cmp_vault.write_text(
+        "---\n"
+        "type: tech/component\n"
+        "id: CMP-VAULT\n"
+        "title: Vault Integration\n"
+        "status: draft\n"
+        "version: '1.1.0'\n"
+        "container: CNT-CI\n"
+        "decisions:\n"
+        "  - id: DEC-VAULT-ROTATION\n"
+        "    title: Key Rotation\n"
+        "    decision: Rotate keys daily.\n"
+        "    rationale: Limit blast radius.\n"
+        "---\n= Component: Vault Integration\n\nReparented to CNT-CI.\n",
+        encoding="utf-8",
+    )
+    res_reparent = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    rep_ids = {item["target_id"]: item for item in res_reparent.cross_layer_review}
+    # CMP-PROSE-REF matches via prose CMP-VAULT (direct_reference), while CAP-SSO remains bound_capability
+    assert rep_ids["CMP-PROSE-REF"]["relationship"] == "direct_reference"
+    assert "CMP-VAULT" in rep_ids["CMP-PROSE-REF"]["reason"]
+    assert rep_ids["CAP-SSO"]["relationship"] == "bound_capability"
+    # Both old owning container (via fallback_owner_ref) and new owning container are nudged
+    assert "CNT-AUTH" in rep_ids
+    assert "CNT-CI" in rep_ids
+    rep_changes = rep_ids["CMP-PROSE-REF"]["triggers"][0]["changes"]
+    assert "status:active->draft" in rep_changes
+    assert "decision_added:DEC-VAULT-ROTATION" in rep_changes
+    assert "decision_removed:DEC-VAULT-OIDC" in rep_changes
+    assert "container:CNT-AUTH->CNT-CI" in rep_changes
+    # Excluded target types never appear
+    assert "MEM-VAULT-NOTE-1234" not in rep_ids
+    assert "EXP-VAULT-1234" not in rep_ids
+    _git("checkout", "--", "eidos/architecture/components/vault.adoc")
+
+    # Rename WITH semantic edit pairs by identity and triggers without false "removed"
+    _git("mv", "eidos/architecture/components/vault.adoc", "eidos/architecture/components/vault_v2.adoc")
+    vault_moved = cmp_dir / "vault_v2.adoc"
+    vault_moved.write_text(
+        vault_moved.read_text(encoding="utf-8").replace("version: '1.1.0'", "version: '1.2.0'"),
+        encoding="utf-8",
+    )
+    res_mv_edit = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    mv_ids = {item["target_id"]: item for item in res_mv_edit.cross_layer_review}
+    assert mv_ids["CMP-PROSE-REF"]["relationship"] == "direct_reference"
+    assert mv_ids["CMP-PROSE-REF"]["triggers"][0]["changes"] == ["version:1.1.0->1.2.0"]
+    assert mv_ids["CMP-PROSE-REF"]["triggers"][0]["spec_path"] == "eidos/architecture/components/vault_v2.adoc"
+    _git("reset", "--hard", "HEAD")
+
+    # In-place id rename treats previous entity ID (CMP-VAULT) as removed so prose referencers are nudged
+    cmp_vault.write_text(
+        cmp_vault.read_text(encoding="utf-8").replace("id: CMP-VAULT", "id: CMP-SECRETS"),
+        encoding="utf-8",
+    )
+    res_id_swap = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    swap_ids = {item["target_id"]: item for item in res_id_swap.cross_layer_review}
+    assert swap_ids["CMP-PROSE-REF"]["relationship"] == "direct_reference"
+    assert swap_ids["CMP-PROSE-REF"]["triggers"][0]["entity_id"] == "CMP-VAULT"
+    assert "status:active->removed" in swap_ids["CMP-PROSE-REF"]["triggers"][0]["changes"]
+    _git("checkout", "--", "eidos/architecture/components/vault.adoc")
+
+    # Deleting CTR-SSO uses fallback_owner_ref to nudge former owning CNT-AUTH and consuming CNT-CI
+    ctr_sso.unlink()
+    res_del_ctr = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    del_ctr_ids = {item["target_id"]: item for item in res_del_ctr.cross_layer_review}
+    assert del_ctr_ids["CNT-AUTH"]["relationship"] == "contract_neighbor"
+    assert del_ctr_ids["CNT-CI"]["relationship"] == "contract_neighbor"
+    _git("checkout", "--", "eidos/architecture/contracts/sso.adoc")
+
+    # 10. Removing a contract binding on CNT-CI uses fallback_contract_refs to still nudge CTR-SSO and CNT-AUTH
+    cnt_ci.write_text(
+        "---\n"
+        "type: tech/container\n"
+        "id: CNT-CI\n"
+        "title: CI Container\n"
+        "status: active\n"
+        "container_type: service\n"
+        "runtime: Python 3.12\n"
+        "source_path: src/ci\n"
+        "---\n= Container: CI\n",
+        encoding="utf-8",
+    )
+    res_unbind = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
+    unbind_ids = {item["target_id"]: item for item in res_unbind.cross_layer_review}
+    assert unbind_ids["CTR-SSO"]["relationship"] == "contract_neighbor"
+    assert unbind_ids["CNT-AUTH"]["relationship"] == "shared_contract_sibling"
+    assert "contracts_changed" in unbind_ids["CTR-SSO"]["triggers"][0]["changes"]
+
+    # 11. Monorepo multi-project JSON aggregation prefixes paths, globally sorts by priority, and stays non-blocking under --fail-on-warnings
+    mono = tmp_path / "mono_cross_layer"
+    mono.mkdir()
+
+    def _git_mono(*args: str) -> str:
+        proc = subprocess.run(["git", *args], cwd=mono, check=True, capture_output=True, text=True)
+        return proc.stdout.strip()
+
+    for pkg_name, pid in (("pkg_a", "A"), ("pkg_b", "B")):
+        pkg_root = mono / "packages" / pkg_name
+        init_repository(pkg_root, title=f"pkg-{pid.lower()}")
+        ed = pkg_root / "eidos"
+        (pkg_root / "src" / "core").mkdir(parents=True, exist_ok=True)
+        (ed / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
+        (ed / "architecture" / "components").mkdir(parents=True, exist_ok=True)
+        (ed / "architecture" / "containers" / "core.adoc").write_text(
+            f"---\ntype: tech/container\nid: CNT-{pid}-CORE\ntitle: Core {pid}\nstatus: active\n"
+            f"container_type: service\nruntime: Python 3.12\nsource_path: src/core\n---\n= Core {pid}\n",
+            encoding="utf-8",
+        )
+        (ed / "architecture" / "components" / "svc.adoc").write_text(
+            f"---\ntype: tech/component\nid: CMP-{pid}-SVC\ntitle: Svc {pid}\nstatus: active\n"
+            f"version: '1.0.0'\ncontainer: CNT-{pid}-CORE\n---\n= Svc {pid}\n",
+            encoding="utf-8",
+        )
+    # Add a direct_reference target in pkg_b (rank 0) which must sort ahead of pkg_a's owning_container (rank 3)
+    (mono / "packages" / "pkg_b" / "eidos" / "architecture" / "components" / "ref.adoc").write_text(
+        "---\ntype: tech/component\nid: CMP-B-REF\ntitle: Ref B\nstatus: active\n"
+        "container: CNT-B-CORE\n---\n= Ref B\n\nCalls CMP-B-SVC directly.\n",
+        encoding="utf-8",
+    )
+
+    _git_mono("init", "-b", "main")
+    _git_mono("config", "user.email", "dev@eidos.dev")
+    _git_mono("config", "user.name", "Dev")
+    _git_mono("add", ".")
+    _git_mono("commit", "-m", "chore: initial monorepo")
+
+    for pkg_name in ("pkg_a", "pkg_b"):
+        svc_p = mono / "packages" / pkg_name / "eidos" / "architecture" / "components" / "svc.adoc"
+        svc_p.write_text(
+            svc_p.read_text(encoding="utf-8").replace("version: '1.0.0'", "version: '1.1.0'"), encoding="utf-8"
+        )
+
+    monkeypatch.chdir(mono)
+    mono_res = runner.invoke(app, ["drift", "--uncommitted", "--fail-on-warnings", "--json"])
+    assert mono_res.exit_code == 0, mono_res.stdout
+    mono_payload = orjson.loads(mono_res.stdout)
+    assert mono_payload["is_clean"] is True
+    mono_order = [item["target_id"] for item in mono_payload["cross_layer_review"]]
+    assert mono_order[0] == "CMP-B-REF"
+    assert mono_order.index("CMP-B-REF") < mono_order.index("CNT-A-CORE")
+    mono_clr = {item["target_id"]: item for item in mono_payload["cross_layer_review"]}
+    assert mono_clr["CNT-A-CORE"]["project_root"] == "packages/pkg_a"
+    assert mono_clr["CNT-A-CORE"]["target_path"] == "packages/pkg_a/eidos/architecture/containers/core.adoc"
+    assert mono_clr["CNT-A-CORE"]["triggers"][0]["spec_path"] == "packages/pkg_a/eidos/architecture/components/svc.adoc"
+    assert mono_clr["CNT-B-CORE"]["project_root"] == "packages/pkg_b"
+    assert mono_clr["CNT-B-CORE"]["target_path"] == "packages/pkg_b/eidos/architecture/containers/core.adoc"
