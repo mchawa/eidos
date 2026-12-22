@@ -593,9 +593,11 @@ def _build_portal_memory_payload(
         "stale": 0,
         "expired": 0,
         "unverifiable": 0,
+        "untargeted": 0,
         "stale_memories": [],
         "expired_memories": [],
         "unverifiable_memories": [],
+        "untargeted_memories": [],
         "duplicate_pairs": [],
         "spec_overlaps": [],
     }
@@ -648,7 +650,7 @@ def _build_portal_memory_payload(
             entries=listed_memories,
             conn=arch_idx._get_connection(),
         )
-        for list_key in ("stale_memories", "expired_memories", "unverifiable_memories"):
+        for list_key in ("stale_memories", "expired_memories", "unverifiable_memories", "untargeted_memories"):
             norm_items: list[dict[str, Any]] = []
             for item in raw_audit.get(list_key) or []:
                 if not isinstance(item, dict):

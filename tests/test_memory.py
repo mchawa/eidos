@@ -1436,3 +1436,217 @@ def test_memory_deep_review_hardening_regressions(tmp_path: Path) -> None:
     assert any(m["id"] == "MEM-MALFORMED-9999" for m in pdata["memories"])
     assert pdata["validation"]["is_clean"] is False  # schema error reported cleanly without HTTP 500
     malformed.unlink()
+
+
+def test_untargeted_memory_advisory_in_audit_doctor_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Active untargeted memories emit non-blocking advisories in memory add/audit/doctor/portal without failing validate."""
+    import eidos.cli.doctor_commands as doc_cmd_mod
+    from eidos.portal.generator import get_portal_data
+
+    monkeypatch.setattr(
+        doc_cmd_mod,
+        "check_cli_update_status",
+        lambda **_kw: {
+            "status": "up_to_date",
+            "installed_version": "0.48.0",
+            "latest_version": "0.48.0",
+            "update_available": False,
+            "upgrade_command": None,
+            "status_text": "Installed: v0.48.0 (up to date)",
+        },
+    )
+
+    repo = tmp_path / "untargeted_mem_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@eidos.dev")
+    _git(repo, "config", "user.name", "Test")
+    init_repository(repo, title="Untargeted Memory Repo")
+    eidos_dir = repo / "eidos"
+    (repo / "src" / "harbor").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "harbor" / "registry.py").write_text("REGISTRY = 'harbor'\n", encoding="utf-8")
+    (eidos_dir / "architecture" / "containers" / "cnt-harbor.adoc").write_text(
+        "---\ntype: tech/container\nid: CNT-HARBOR\ntitle: Harbor\nstatus: active\n"
+        "container_type: service\nruntime: Python 3.12\nsource_path: src/harbor\n---\n= Harbor\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "initial")
+
+    cli = CliRunner()
+
+    # 0. Empty memories: doctor and portal fallback both report untargeted == 0
+    res_doc_empty = cli.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
+    assert res_doc_empty.exit_code == 0, res_doc_empty.stdout
+    assert orjson.loads(res_doc_empty.stdout)["checks"]["team_memories"]["untargeted"] == 0
+    pdata_empty = get_portal_data(eidos_dir)
+    assert pdata_empty["memory_audit"]["untargeted"] == 0
+    assert pdata_empty["memory_audit"]["untargeted_memories"] == []
+
+    # 1. `eidos memory add` without targets prints non-blocking Rich advisory hint (with --from-diff)
+    res_add = cli.invoke(
+        app,
+        [
+            "memory",
+            "add",
+            "--path",
+            str(eidos_dir),
+            "--title",
+            "Harbor robot cannot create project robot",
+            "--guidance",
+            "Use system admin credentials instead of project robot accounts.",
+            "--no-semantic",
+        ],
+    )
+    assert res_add.exit_code == 0, res_add.stdout
+    assert "No targets anchored" in res_add.stdout
+    assert "--from-diff" in res_add.stdout
+
+    # Anchored `eidos memory add` omits the untargeted hint; entity-only memory also counts as targeted
+    res_add_anchored = cli.invoke(
+        app,
+        [
+            "memory",
+            "add",
+            "--path",
+            str(eidos_dir),
+            "--title",
+            "Anchored Harbor note",
+            "--guidance",
+            "Keep registry.py TLS enabled.",
+            "--file",
+            "src/harbor/registry.py",
+            "--no-semantic",
+        ],
+    )
+    assert res_add_anchored.exit_code == 0, res_add_anchored.stdout
+    assert "No targets anchored" not in res_add_anchored.stdout
+
+    add_memory(
+        eidos_dir,
+        title="Entity-only Harbor note",
+        guidance="Applies to CNT-HARBOR.",
+        entities=["CNT-HARBOR"],
+        use_semantic=False,
+    )
+    # Untargeted draft and archived memories must not be flagged as active untargeted
+    add_memory(
+        eidos_dir,
+        title="Draft untargeted note",
+        guidance="Work in progress note.",
+        status="draft",
+        use_semantic=False,
+    )
+    archived_mem = add_memory(
+        eidos_dir,
+        title="Archived untargeted note",
+        guidance="Retired note.",
+        use_semantic=False,
+    )
+    archive_memory(eidos_dir, archived_mem["id"], reason="Superseded")
+
+    # 2. `eidos memory audit` JSON and Rich report the 1 untargeted active memory
+    res_audit_json = cli.invoke(app, ["memory", "audit", "--path", str(eidos_dir), "--no-semantic", "--json"])
+    assert res_audit_json.exit_code == 0, res_audit_json.stdout
+    audit_payload = orjson.loads(res_audit_json.stdout)
+    assert audit_payload["active"] == 3
+    assert audit_payload["fresh"] == 3
+    assert audit_payload["untargeted"] == 1
+    assert len(audit_payload["untargeted_memories"]) == 1
+    untargeted_id = audit_payload["untargeted_memories"][0]["id"]
+    assert "HARBOR-ROBOT" in untargeted_id
+    assert "targets.entities" in audit_payload["untargeted_memories"][0]["reason"]
+
+    res_audit_rich = cli.invoke(app, ["memory", "audit", "--path", str(eidos_dir), "--no-semantic"])
+    assert res_audit_rich.exit_code == 0, res_audit_rich.stdout
+    assert "Untargeted (Global)" in res_audit_rich.stdout
+    assert "UNTARGETED" in res_audit_rich.stdout and untargeted_id in res_audit_rich.stdout
+
+    # `eidos memory update` on an untargeted memory prints --file or --entity (never nonexistent --from-diff)
+    res_upd_untargeted = cli.invoke(
+        app,
+        [
+            "memory",
+            "update",
+            untargeted_id,
+            "--path",
+            str(eidos_dir),
+            "--guidance",
+            "Use system admin credentials instead of project robot accounts (updated).",
+            "--no-semantic",
+        ],
+    )
+    assert res_upd_untargeted.exit_code == 0, res_upd_untargeted.stdout
+    upd_out = " ".join(res_upd_untargeted.stdout.split())
+    assert "No targets anchored" in upd_out
+    assert "--file or --entity" in upd_out
+    assert "--from-diff" not in upd_out
+
+    # 3. `eidos doctor` surfaces untargeted count while staying clean & non-blocking
+    res_doc = cli.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
+    assert res_doc.exit_code == 0, res_doc.stdout
+    doc_payload = orjson.loads(res_doc.stdout)
+    assert doc_payload["healthy"] is True
+    tm = doc_payload["checks"]["team_memories"]
+    assert tm["ok"] is True
+    assert tm["status"] == "clean"
+    assert tm["untargeted"] == 1
+    assert "1 untargeted/global" in tm["detail"]
+
+    res_doc_rich = cli.invoke(app, ["doctor", "--path", str(eidos_dir)])
+    assert res_doc_rich.exit_code == 0, res_doc_rich.stdout
+    doc_rich_flat = " ".join(res_doc_rich.stdout.replace("│", " ").split())
+    assert "untargeted/global" in doc_rich_flat
+
+    # 4. `eidos validate --fail-on-warnings` stays clean (INV-AGENT-MEMORY-SCHEMA-ISOLATION)
+    res_val = cli.invoke(app, ["validate", str(eidos_dir), "--fail-on-warnings", "--json"])
+    assert res_val.exit_code == 0, res_val.stdout
+
+    # 5. Portal payload exposes normalized untargeted_memories
+    pdata = get_portal_data(eidos_dir)
+    assert pdata["memory_audit"]["untargeted"] == 1
+    assert len(pdata["memory_audit"]["untargeted_memories"]) == 1
+    assert pdata["memory_audit"]["untargeted_memories"][0]["id"] == untargeted_id
+
+    # 6. `doctor` needs_review + untargeted uses semicolon separation so freshness counts stay disjoint
+    stale_mem = add_memory(
+        eidos_dir,
+        title="Missing target file note",
+        guidance="Stale path.",
+        paths=["src/harbor/missing.py"],
+        use_semantic=False,
+    )
+    res_doc_rev = cli.invoke(app, ["doctor", "--path", str(eidos_dir), "--json"])
+    assert res_doc_rev.exit_code == 0, res_doc_rev.stdout
+    tm_rev = orjson.loads(res_doc_rev.stdout)["checks"]["team_memories"]
+    assert tm_rev["status"] == "needs_review"
+    assert tm_rev["untargeted"] == 1
+    assert "; 1 untargeted/global)" in tm_rev["detail"]
+    archive_memory(eidos_dir, stale_mem["id"], reason="cleanup")
+
+    # 7. Whitespace-only / malformed targets count as untargeted
+    from eidos.core.lifecycle.memory import _has_memory_targets
+
+    assert _has_memory_targets({"targets": {"entities": ["  "], "paths": [""]}}) is False
+    assert _has_memory_targets({"targets": {"entities": 123, "paths": True}}) is False
+    assert _has_memory_targets({"targets": {"entities": ["CNT-HARBOR"]}}) is True
+
+    # 8. Once anchored via `eidos memory update`, untargeted drops to 0 and CLI omits hint
+    res_upd_anchored = cli.invoke(
+        app,
+        [
+            "memory",
+            "update",
+            untargeted_id,
+            "--path",
+            str(eidos_dir),
+            "--file",
+            "src/harbor/registry.py",
+            "--no-semantic",
+        ],
+    )
+    assert res_upd_anchored.exit_code == 0, res_upd_anchored.stdout
+    assert "No targets anchored" not in res_upd_anchored.stdout
+    audit_after = audit_memories(eidos_dir, check_overlaps=False, use_semantic=False)
+    assert audit_after["untargeted"] == 0
+    assert audit_after["untargeted_memories"] == []

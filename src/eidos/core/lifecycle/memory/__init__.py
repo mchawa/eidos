@@ -1089,6 +1089,18 @@ def promote_memory(
     }
 
 
+def _has_memory_targets(entry: dict[str, Any]) -> bool:
+    """Return True when a memory entry declares at least one non-empty entity or path anchor."""
+    raw_targets = entry.get("targets")
+    if not isinstance(raw_targets, dict):
+        return False
+    entities = raw_targets.get("entities")
+    paths = raw_targets.get("paths")
+    has_entities = isinstance(entities, list) and any(isinstance(x, str) and x.strip() for x in entities)
+    has_paths = isinstance(paths, list) and any(isinstance(x, str) and x.strip() for x in paths)
+    return has_entities or has_paths
+
+
 def audit_memories(
     eidos_dir: Path,
     *,
@@ -1098,7 +1110,7 @@ def audit_memories(
     entries: list[dict[str, Any]] | None = None,
     conn: Any = None,
 ) -> dict[str, Any]:
-    """Run a deterministic, strictly non-blocking freshness, duplicate, and spec-overlap audit over ``eidos/memory/``."""
+    """Run a deterministic, strictly non-blocking freshness, targeting, duplicate, and spec-overlap audit over ``eidos/memory/``."""
     resolved_entries = (
         list(entries)
         if entries is not None
@@ -1120,6 +1132,19 @@ def audit_memories(
         {"id": e["id"], "title": e["title"], "reason": e["freshness_reason"], "relative_path": e["relative_path"]}
         for e in active_entries
         if e["freshness"] == "unverifiable"
+    ]
+    untargeted_list = [
+        {
+            "id": e["id"],
+            "title": e["title"],
+            "reason": (
+                "no targets.entities or targets.paths "
+                "(global-only; skipped by 'eidos drift' and subject to global context cap)"
+            ),
+            "relative_path": e["relative_path"],
+        }
+        for e in active_entries
+        if not _has_memory_targets(e)
     ]
 
     dup_pairs: list[dict[str, Any]] = []
@@ -1153,9 +1178,11 @@ def audit_memories(
         "stale": len(stale_list),
         "expired": len(expired_list),
         "unverifiable": len(unverifiable_list),
+        "untargeted": len(untargeted_list),
         "stale_memories": stale_list,
         "expired_memories": expired_list,
         "unverifiable_memories": unverifiable_list,
+        "untargeted_memories": untargeted_list,
         "duplicate_pairs": dup_pairs,
         "spec_overlaps": spec_overlaps,
     }

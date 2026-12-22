@@ -4,7 +4,7 @@ description: "Core Eidos workflow for repositories with eidos/: context slicing,
 license: MIT
 metadata:
   author: mchawa
-  version: "5.0.0"
+  version: "5.0.1"
   min_cli_version: "0.41.0"
 ---
 # Eidos: Master Architecture & Engineering Orchestrator

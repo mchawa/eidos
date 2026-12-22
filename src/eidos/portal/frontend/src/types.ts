@@ -432,9 +432,11 @@ export interface PortalMemoryAudit {
   stale: number;
   expired: number;
   unverifiable: number;
+  untargeted?: number;
   stale_memories: PortalMemoryAuditItem[];
   expired_memories: PortalMemoryAuditItem[];
   unverifiable_memories: PortalMemoryAuditItem[];
+  untargeted_memories?: PortalMemoryAuditItem[];
   duplicate_pairs: PortalMemoryDuplicatePair[];
   spec_overlaps: PortalMemorySpecOverlap[];
 }

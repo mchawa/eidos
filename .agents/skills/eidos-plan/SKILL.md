@@ -4,7 +4,7 @@ description: "Planned-mode workflows: technical explorations (EXP-*), SpecDeltas
 license: MIT
 metadata:
   author: mchawa
-  version: "5.0.0"
+  version: "5.0.1"
   min_cli_version: "0.41.0"
 ---
 # Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)

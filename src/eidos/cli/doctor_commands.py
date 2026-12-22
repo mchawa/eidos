@@ -22,7 +22,7 @@ from eidos.cli._shared import (
 from eidos.cli._workspace import has_eidos_markers, resolve_cli_workspace
 from eidos.core.index.graph.graph_index import get_architectural_index
 from eidos.core.lifecycle.delta_engine import is_delta_ready_to_apply, list_deltas
-from eidos.core.lifecycle.memory import list_memories
+from eidos.core.lifecycle.memory import _has_memory_targets, list_memories
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.config import CONFIG_FILENAME
 from eidos.core.workspace.project import _has_symlink_loop, find_git_root
@@ -161,6 +161,7 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
             "stale": 0,
             "expired": 0,
             "unverifiable": 0,
+            "untargeted": 0,
             "detail": "No active team memories (capture gotchas via 'eidos memory add')",
         }
 
@@ -175,6 +176,7 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
             "stale": 0,
             "expired": 0,
             "unverifiable": 0,
+            "untargeted": 0,
             "detail": f"Unable to inspect team memories ({exc})",
         }
     total_active = len(entries)
@@ -187,6 +189,7 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
             "stale": 0,
             "expired": 0,
             "unverifiable": 0,
+            "untargeted": 0,
             "detail": "No active team memories (capture gotchas via 'eidos memory add')",
         }
 
@@ -194,6 +197,7 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
     stale = sum(1 for e in entries if e.get("freshness") == "stale")
     expired = sum(1 for e in entries if e.get("freshness") == "expired")
     unverifiable = sum(1 for e in entries if e.get("freshness") == "unverifiable")
+    untargeted = sum(1 for e in entries if not _has_memory_targets(e))
     needs_review = stale + expired + unverifiable
 
     if needs_review > 0:
@@ -204,6 +208,7 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
             parts.append(f"{expired} expired")
         if unverifiable:
             parts.append(f"{unverifiable} unverifiable")
+        untargeted_suffix = f"; {untargeted} untargeted/global" if untargeted else ""
         return {
             "ok": True,
             "status": "needs_review",
@@ -212,11 +217,19 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
             "stale": stale,
             "expired": expired,
             "unverifiable": unverifiable,
+            "untargeted": untargeted,
             "detail": (
-                f"{total_active} active ({', '.join(parts)}) — run 'eidos memory audit' or 'eidos memory verify <ID>'"
+                f"{total_active} active ({', '.join(parts)}{untargeted_suffix}) "
+                "— run 'eidos memory audit' or 'eidos memory verify <ID>'"
             ),
         }
 
+    detail = f"{total_active} active ({fresh} fresh)"
+    if untargeted:
+        detail = (
+            f"{total_active} active ({fresh} fresh; {untargeted} untargeted/global — "
+            "run 'eidos memory audit' to anchor component-specific notes)"
+        )
     return {
         "ok": True,
         "status": "clean",
@@ -225,7 +238,8 @@ def _check_team_memories(eidos_dir: Path, specs_exist: bool) -> dict[str, Any]:
         "stale": 0,
         "expired": 0,
         "unverifiable": 0,
-        "detail": f"{total_active} active ({fresh} fresh)",
+        "untargeted": untargeted,
+        "detail": detail,
     }
 
 

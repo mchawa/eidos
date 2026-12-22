@@ -4,7 +4,7 @@ description: "Author and edit Eidos living specs (DOM-*, CAP-*, PER-*, POL-*, CN
 license: MIT
 metadata:
   author: mchawa
-  version: "5.0.0"
+  version: "5.0.1"
   min_cli_version: "0.41.0"
 ---
 # Eidos Specification & Invariant Authoring (`eidos-spec`)
@@ -274,7 +274,7 @@ protocol: openapi # openapi | rest_http | protobuf | graphql | asyncapi | json_s
 ### 3.5 Embedded Architectural Decisions (`decisions:` Frontmatter Block)
 
 Record non-obvious trade-offs and rejected alternatives in the `decisions:` array on any living specification (`product/*`, `tech/*`, `design/*`):
-* **Required fields per entry**: `id` (`DEC-*`), `title`, `decision`, `rationale`, and `rejected_alternatives` (`[{ option, reason_rejected }]`), plus optional `graduated_from` (`EXP-*` or `DLT-*`).
+* **Fields per entry**: required `id` (`DEC-*`), `title`, `decision`, `rationale`; optional (strongly recommended) `rejected_alternatives` (`[{ option, reason_rejected }]`); optional `graduated_from` (`EXP-*`, `DLT-*`, or `MEM-*`).
 
 ---
 

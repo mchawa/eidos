@@ -28,6 +28,7 @@ from eidos.cli._workspace import (
     route_git_diff_workspaces,
 )
 from eidos.core.lifecycle.memory import (
+    _has_memory_targets,
     add_memory,
     archive_memory,
     audit_memories,
@@ -52,6 +53,7 @@ def _print_memory_write_summary(
     *,
     action_label: str,
     include_freshness: bool = False,
+    supports_from_diff: bool = True,
 ) -> None:
     """Render shared Rich confirmation and overlap warnings for ``memory add`` and ``memory update``."""
     console.print(f"[bold green]✓ {action_label}:[/bold green] [cyan]{rich_escape(str(res['id']))}[/cyan]")
@@ -64,6 +66,12 @@ def _print_memory_write_summary(
     if res.get("inferred_entities"):
         console.print(
             f"  Auto-anchored entities: [cyan]{rich_escape(', '.join(str(e) for e in res['inferred_entities']))}[/cyan]"
+        )
+    if not _has_memory_targets(res):
+        target_flags = "--file, --entity, or --from-diff" if supports_from_diff else "--file or --entity"
+        console.print(
+            "  [dim]Note: No targets anchored (global-only; skipped by 'eidos drift'). "
+            f"Pass {target_flags} if component-specific.[/dim]"
         )
     warnings = res.get("warnings") or {}
     for dup in warnings.get("duplicate_memories") or []:
@@ -333,7 +341,12 @@ def memory_update_cmd(
         echo_json(res)
         return
 
-    _print_memory_write_summary(res, action_label="Updated team memory", include_freshness=True)
+    _print_memory_write_summary(
+        res,
+        action_label="Updated team memory",
+        include_freshness=True,
+        supports_from_diff=False,
+    )
 
 
 @memory_app.command("list")
@@ -567,6 +580,7 @@ def memory_audit_cmd(
         ("Archived", "archived"),
     ):
         table.add_row(label, str(report[key]))
+    table.add_row("Untargeted (Global)", str(report["untargeted"]))
     table.add_row("Duplicate Pairs", str(len(report["duplicate_pairs"])))
     table.add_row("Formal Spec Overlaps", str(len(report["spec_overlaps"])))
     console.print(table)
@@ -576,6 +590,10 @@ def memory_audit_cmd(
         console.print(f"  [yellow]EXPIRED[/yellow] {rich_escape(str(item['id']))}: {rich_escape(str(item['reason']))}")
     for item in report["unverifiable_memories"]:
         console.print(f"  [dim]UNVERIFIABLE[/dim] {rich_escape(str(item['id']))}: {rich_escape(str(item['reason']))}")
+    for item in report["untargeted_memories"]:
+        console.print(
+            f"  [yellow]UNTARGETED[/yellow] {rich_escape(str(item['id']))}: {rich_escape(str(item['reason']))}"
+        )
     for dup in report["duplicate_pairs"]:
         console.print(
             f"  [yellow]DUPLICATE[/yellow] {rich_escape(str(dup['memory_a']))} <-> {rich_escape(str(dup['memory_b']))} ({dup['method']}={dup['score']})"

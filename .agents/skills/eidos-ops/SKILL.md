@@ -4,7 +4,7 @@ description: "Repository bootstrap, brownfield extraction (eidos init, eidos spe
 license: MIT
 metadata:
   author: mchawa
-  version: "5.0.0"
+  version: "5.0.1"
   min_cli_version: "0.41.0"
 ---
 # Eidos Operations: Bootstrap, Brownfield Extraction, Index & Web Portal (`eidos-ops`)
