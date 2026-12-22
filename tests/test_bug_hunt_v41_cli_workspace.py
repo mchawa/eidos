@@ -640,6 +640,15 @@ def test_bug_3_8_repo_map_preserves_brackets_and_rich_cli_outputs_escape_markup(
             }
         ],
         untouched_consumers=[],
+        cross_layer_review=[
+            {
+                "target_id": "CMP-[/cyan]",
+                "target_path": "eidos/pages/[id]/spec.adoc",
+                "relationship": "direct_reference",
+                "reason": "references [/bold] decision [id]",
+                "triggers": [{"entity_id": "CMP-[id]", "changes": ["version:1.0.0->[/dim]"]}],
+            }
+        ],
         affected_memories=[],
         affected_tests=[],
     )

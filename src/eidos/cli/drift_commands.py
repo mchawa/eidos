@@ -143,7 +143,7 @@ def _build_drift_json_payload(result: Any) -> dict[str, Any]:
         "ratchet_shrink_candidates": result.ratchet_shrink_candidates,
         "ready_to_apply_deltas": result.ready_to_apply_deltas,
         "untouched_consumers": result.untouched_consumers,
-        "cross_layer_review": result.cross_layer_review,
+        "cross_layer_review": getattr(result, "cross_layer_review", []),
         "affected_memories": result.affected_memories,
         "affected_tests": result.affected_tests,
     }
@@ -377,9 +377,10 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
                 f"  [dim]... and {len(result.untouched_consumers) - 15} more (use --json for full list)[/dim]"
             )
 
-    if result.cross_layer_review:
+    cross_layer_review = getattr(result, "cross_layer_review", [])
+    if cross_layer_review:
         console.print("\n[bold cyan]→ Cross-Layer Specs to Review (Advisory):[/bold cyan]")
-        for clr in result.cross_layer_review[:15]:
+        for clr in cross_layer_review[:15]:
             tid = escape(str(clr.get("target_id") or ""))
             tpath = escape(str(clr.get("target_path") or ""))
             reason = escape(str(clr.get("reason") or ""))
@@ -398,8 +399,8 @@ def _render_rich_drift_report(result: Any, eff_fail_on_warnings: bool) -> None:
             else:
                 ch_badge = ""
             console.print(f"  [cyan]• {tid}[/cyan] ({tpath}) — {reason}{ch_badge}")
-        if len(result.cross_layer_review) > 15:
-            console.print(f"  [dim]... and {len(result.cross_layer_review) - 15} more (use --json for full list)[/dim]")
+        if len(cross_layer_review) > 15:
+            console.print(f"  [dim]... and {len(cross_layer_review) - 15} more (use --json for full list)[/dim]")
 
     if result.affected_memories:
         console.print("\n[bold cyan]→ Team Operational Memories Affected by Diff (Advisory):[/bold cyan]")
