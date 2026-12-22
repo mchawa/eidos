@@ -11,6 +11,7 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS
 from eidos.core.index.ast.indexer import CodeSymbol, get_ast_indexer
 from eidos.core.index.graph.storage import (
     NON_AST_SYMBOL_KINDS as _NON_AST_SYMBOL_KINDS,
@@ -655,15 +656,18 @@ def generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) 
     source files are never re-parsed.
     """
     indexer = get_ast_indexer()
+    excluded_kinds = ("import", "namespace", "http_endpoint", "http_request", *sorted(IAC_CONFIG_SYMBOL_KINDS))
+    ph_excl = ",".join("?" for _ in excluded_kinds)
     rows = conn.execute(
-        """
+        f"""
         SELECT file_path, entity_id, symbol, kind, parent_symbol, line_start, line_end, signature
         FROM code_symbols
         WHERE is_primary = 1
           AND is_test = 0
-          AND kind NOT IN ('import', 'namespace', 'http_endpoint', 'http_request')
+          AND kind NOT IN ({ph_excl})
         ORDER BY file_path, id;
-        """
+        """,
+        excluded_kinds,
     ).fetchall()
 
     symbols_by_file: dict[str, list[Any]] = {}

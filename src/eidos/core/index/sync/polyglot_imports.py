@@ -58,6 +58,9 @@ _GOVERNED_NON_CODE_EXTS = frozenset(
         ".sh",
         ".ps1",
         ".bat",
+        ".tf",
+        ".tofu",
+        ".hcl",
     }
 )
 _KNOWN_FILE_EXTS = _CODE_EXTS | _GOVERNED_NON_CODE_EXTS

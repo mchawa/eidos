@@ -781,8 +781,13 @@ def test_has_structural_changes_unchanged_after_refactor():
     assert has_structural_changes(old, old.replace("return 0", "return 5"), "mod.py") == (False, [])
     assert has_structural_changes(None, new, "mod.py") == (True, ["added file 'mod.py'"])
     assert has_structural_changes(old, None, "mod.py") == (True, ["deleted file 'mod.py'"])
-    assert has_structural_changes("a: 1\n", "a: 2\n", "cfg.yaml") == (True, ["modified 'cfg.yaml'"])
+    assert has_structural_changes('{"a": 1}\n', '{"a": 2}\n', "cfg.json") == (True, ["modified 'cfg.json'"])
+    assert not diff_public_symbols('{"a": 1}\n', '{"a": 2}\n', "cfg.json")
+    assert has_structural_changes("a = 1\n", "a = 2\n", "cfg.toml") == (True, ["modified 'cfg.toml'"])
+    # YAML now uses structural AST extraction: scalar-only edits stay body-only while key changes are structural
+    assert has_structural_changes("a: 1\n", "a: 2\n", "cfg.yaml") == (False, [])
     assert not diff_public_symbols("a: 1\n", "a: 2\n", "cfg.yaml")
+    assert has_structural_changes("a: 1\n", "a: 1\nb: 2\n", "cfg.yaml") == (True, ["added config_key 'b'"])
 
 
 def test_polyglot_language_native_visibility_rules():

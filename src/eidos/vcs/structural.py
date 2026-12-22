@@ -17,6 +17,12 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.ast.iac import (
+    _STALE_SYMBOL_FILE_EXTS,
+    IAC_CONFIG_SYMBOL_KINDS,
+    STRUCTURAL_CONFIG_EXTS,
+    extract_iac_config_symbols,
+)
 from eidos.core.index.graph.storage import json_dumps
 from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
 from eidos.core.workspace.project import has_brace_glob, match_path_pattern, normalize_rel_path
@@ -100,10 +106,14 @@ def _strip_overload_suffix(raw_name: str) -> str:
 
 
 def _clean_symbol_name(diff: Any, key: tuple[Any, ...]) -> str:
-    """Resolve a qualified symbol name from a symbol-map key, stripping overload suffixes only from the leaf name."""
+    """Resolve a qualified symbol name from a symbol-map key, stripping overload suffixes only from code leaf names."""
     if len(key) >= 3:
+        kind = str(key[0]).strip() if key[0] else ""
         parent = str(key[1]).strip() if key[1] else ""
-        clean_base = _strip_overload_suffix(str(key[2]))
+        raw_leaf = str(key[2]).strip()
+        clean_base = (
+            re.sub(r"#\d+$", "", raw_leaf) if kind in IAC_CONFIG_SYMBOL_KINDS else _strip_overload_suffix(raw_leaf)
+        )
         try:
             return str(diff.qualified_name((key[0], parent, clean_base, *key[3:]))).strip()
         except (AttributeError, TypeError, ValueError, IndexError, KeyError):
@@ -147,18 +157,21 @@ class _SymbolMapCache:
     def supports(cf: str) -> bool:
         from eidos.core.index.ast_diff import AST_DIFF_EXTS
 
-        return Path(cf).suffix.lower() in AST_DIFF_EXTS
+        suffix = Path(cf).suffix.lower()
+        return suffix in AST_DIFF_EXTS or suffix in STRUCTURAL_CONFIG_EXTS
 
     def versions_of(self, cf: str) -> tuple[str | None, str | None]:
         return self._versions.get(cf, (None, None))
 
     def get_raw_symbols(self, cf: str, side: int) -> list[Any]:
-        """Cached raw ``extract_symbols()`` list of ``cf`` at ``side`` (0 = old, 1 = new)."""
+        """Cached raw symbol list of ``cf`` at ``side`` (0 = old, 1 = new)."""
         key = (cf, side)
         if key not in self._raw_symbols:
             content = self.versions_of(cf)[side]
             if content is None or not self.supports(cf):
                 self._raw_symbols[key] = []
+            elif Path(cf).suffix.lower() in STRUCTURAL_CONFIG_EXTS:
+                self._raw_symbols[key] = extract_iac_config_symbols(Path(cf), content)
             else:
                 from eidos.core.index.ast.indexer import get_ast_indexer
 
@@ -400,7 +413,12 @@ def _filter_sibling_relocated_symbols(
     sibling_imported: set[str] = set()
     has_smap = smap is not None and smap.supports(cf)
     old_defs = {
-        _strip_overload_suffix(str(k[2] if len(k) >= 3 else k[-1])) for k in (smap.get(cf, 0) if has_smap else ())
+        (
+            re.sub(r"#\d+$", "", str(k[2]).strip())
+            if (len(k) >= 3 and str(k[0]) in IAC_CONFIG_SYMBOL_KINDS)
+            else _strip_overload_suffix(str(k[2] if len(k) >= 3 else k[-1]))
+        )
+        for k in (smap.get(cf, 0) if has_smap else ())
     }
     old_boundary = smap.get_boundary(cf, 0) if (has_smap and hasattr(smap, "get_boundary")) else {}
     import_only_removed = {s for s in removed_symbol_names if ("export", "", s) in old_boundary and s not in old_defs}
@@ -416,7 +434,11 @@ def _filter_sibling_relocated_symbols(
             for key in sym_map:
                 parent = str(key[1]) if len(key) >= 3 and key[1] else ""
                 raw_name = str(key[2]) if len(key) >= 3 else str(key[-1])
-                base = _strip_overload_suffix(raw_name)
+                base = (
+                    re.sub(r"#\d+$", "", raw_name.strip())
+                    if (len(key) >= 3 and str(key[0]) in IAC_CONFIG_SYMBOL_KINDS)
+                    else _strip_overload_suffix(raw_name)
+                )
                 if base:
                     present_in_siblings.add(base)
                     if parent:
@@ -452,7 +474,8 @@ def _filter_sibling_relocated_symbols(
                     if leaf := str(r["symbol"] or "").strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1].rsplit("/", 1)[-1]:
                         sibling_imported.add(leaf)
                     continue
-                sym = _strip_overload_suffix(str(r["symbol"] or ""))
+                raw_sym = str(r["symbol"] or "").strip()
+                sym = raw_sym if str(r["kind"] or "") in IAC_CONFIG_SYMBOL_KINDS else _strip_overload_suffix(raw_sym)
                 parent = str(r["parent_symbol"] or "")
                 if sym:
                     present_in_siblings.add(sym)
@@ -530,86 +553,6 @@ def _declared_source_patterns(frontmatter: dict[str, Any]) -> list[str]:
     return patterns
 
 
-_STALE_SYMBOL_FILE_EXTS = frozenset(
-    {
-        "py",
-        "pyi",
-        "ts",
-        "tsx",
-        "mts",
-        "cts",
-        "js",
-        "jsx",
-        "mjs",
-        "cjs",
-        "java",
-        "kt",
-        "kts",
-        "rs",
-        "go",
-        "cs",
-        "csx",
-        "php",
-        "rb",
-        "c",
-        "h",
-        "cc",
-        "hh",
-        "cpp",
-        "hpp",
-        "cxx",
-        "hxx",
-        "swift",
-        "scala",
-        "sh",
-        "bash",
-        "zsh",
-        "ps1",
-        "bat",
-        "cmd",
-        "lua",
-        "zig",
-        "ex",
-        "exs",
-        "erl",
-        "dart",
-        "css",
-        "scss",
-        "sass",
-        "less",
-        "html",
-        "htm",
-        "xml",
-        "svg",
-        "vue",
-        "svelte",
-        "proto",
-        "graphql",
-        "gql",
-        "sql",
-        "prisma",
-        "tf",
-        "hcl",
-        "adoc",
-        "asciidoc",
-        "md",
-        "markdown",
-        "rst",
-        "txt",
-        "pdf",
-        "json",
-        "jsonc",
-        "json5",
-        "yaml",
-        "yml",
-        "toml",
-        "ini",
-        "cfg",
-        "conf",
-        "env",
-        "csv",
-    }
-)
 _TRAILING_FILE_EXT_RE = re.compile(r"^(?:\.[A-Za-z0-9_-]+)*\.([A-Za-z0-9]+)(?![A-Za-z0-9_(])")
 
 
@@ -733,11 +676,18 @@ class _SpecDiffInspector:
         added = list((Counter(_normalized_body_lines(new_body)) - Counter(_normalized_body_lines(old_body))).elements())
         added += [_canonical(v) for k, v in new_fm.items() if _canonical(v) != _canonical(old_fm.get(k))]
         needles = {cf, Path(cf).name, *symbol_names, *(boundary_symbol_names or ())}
-        needles.update(n.replace(".", "::") for n in list(needles) if "." in n and n not in (cf, Path(cf).name))
+        needles.update(
+            n.replace(".", "::")
+            for n in list(needles)
+            if "." in n and n not in (cf, Path(cf).name) and not any(ch in n for ch in (":", "/", "*"))
+        )
         patterns = [
-            re.compile(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])")
+            re.compile(
+                rf"(?<![A-Za-z0-9_./:-]){re.escape(n)}(?![A-Za-z0-9_/*\[\-]|:[A-Za-z0-9_/*.-])"
+                if any(ch in n for ch in (":", "/", "*"))
+                else rf"(?<![A-Za-z0-9_-]){re.escape(n)}(?![A-Za-z0-9_\[\-]|:[A-Za-z0-9_/*.-])"
+            )
             for n in sorted(needles)
-            for _ in (0,)
             if n and len(n) >= _MIN_ANCHOR_LEN
         ]
         return any(p.search(line) for line in added for p in patterns)
@@ -772,21 +722,24 @@ class _SpecDiffInspector:
             if not raw_sym or len(raw_sym) < _MIN_ANCHOR_LEN:
                 continue
             cand_syms = [raw_sym]
-            if "." in raw_sym:
+            if "." in raw_sym and not any(ch in raw_sym for ch in (":", "/", "*")):
                 cand_syms.append(raw_sym.replace(".", "::"))
             for sym in cand_syms:
-                is_compound = "_" in sym or "." in sym or "::" in sym or any(c.isupper() for c in sym)
-                compound_pat = re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}(?![A-Za-z0-9_/-])")
+                has_prose_delim = any(ch in sym for ch in ("_", ".", "::", ":", "/"))
+                is_compound = has_prose_delim or "-" in sym or any(c.isupper() for c in sym)
+                compound_pat = re.compile(
+                    rf"(?<![A-Za-z0-9_./:-]){re.escape(sym)}(?![A-Za-z0-9_/*\[\-]|:[A-Za-z0-9_/*.-])"
+                )
                 matched = False
                 for span in spans:
                     s_clean = span.strip()
-                    if s_clean == sym or re.search(rf"(?<![A-Za-z0-9_./-]){re.escape(sym)}\s*\(", s_clean):
+                    if s_clean == sym or re.search(rf"(?<![A-Za-z0-9_./:-]){re.escape(sym)}\s*\(", s_clean):
                         matched = True
                         break
                     if is_compound and _has_non_filename_symbol_match(s_clean, compound_pat):
                         matched = True
                         break
-                if not matched and ("_" in sym or "." in sym or "::" in sym):
+                if not matched and has_prose_delim:
                     matched = any(_has_non_filename_symbol_match(line, compound_pat) for line in lines)
                 if matched:
                     return True

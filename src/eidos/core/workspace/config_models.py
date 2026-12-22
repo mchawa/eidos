@@ -114,6 +114,7 @@ version: 1
 #   warn_only: false
 #   fail_on_warnings: false
 #   ignore_paths: []
+#   structural_globs: []           # opt-in IaC/YAML globs for structural drift (e.g. charts/**/values*.yaml, .gitlab/ci/*.yml)
 #   checks:
 #     mermaid: error               # error | warn | off
 #     import_boundaries: error     # error | warn | off
@@ -235,6 +236,7 @@ class DriftConfig:
     warn_only: bool = False
     fail_on_warnings: bool = False
     ignore_paths: tuple[str, ...] = ()
+    structural_globs: tuple[str, ...] = ()
     checks: DriftChecksConfig = field(default_factory=DriftChecksConfig)
 
     def to_dict(self) -> dict[str, Any]:
@@ -244,6 +246,7 @@ class DriftConfig:
             "warn_only": self.warn_only,
             "fail_on_warnings": self.fail_on_warnings,
             "ignore_paths": list(self.ignore_paths),
+            "structural_globs": list(self.structural_globs),
             "checks": self.checks.to_dict(),
         }
 
@@ -473,6 +476,7 @@ _ALL_LEAF_KEYS: tuple[str, ...] = (
     "drift.warn_only",
     "drift.fail_on_warnings",
     "drift.ignore_paths",
+    "drift.structural_globs",
     "drift.checks.mermaid",
     "drift.checks.import_boundaries",
     "drift.checks.public_surface",

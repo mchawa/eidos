@@ -11,6 +11,8 @@ from eidos.core.index.ast.constants import (
     _compact_variable_signature,
     extract_polyglot_constants_and_types,
 )
+from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS as IAC_CONFIG_SYMBOL_KINDS
+from eidos.core.index.ast.iac import extract_iac_config_symbols as extract_iac_config_symbols
 from eidos.core.index.ast.imports import BaseAstIndexer as BaseAstIndexer
 from eidos.core.index.ast.php import extract_php_symbols
 from eidos.core.index.ast.preprocess import (
@@ -28,42 +30,24 @@ from eidos.core.index.ast.preprocess import (
     _strip_nested_square_brackets,
     parse_sg_root,
 )
-from eidos.core.index.ast.preprocess import (
-    INV_OR_POL_TOKEN_RE as INV_OR_POL_TOKEN_RE,
-)
-from eidos.core.index.ast.preprocess import (
-    INVARIANT_PATTERN as INVARIANT_PATTERN,
-)
-from eidos.core.index.ast.preprocess import (
-    MAX_REFS_PER_FILE as MAX_REFS_PER_FILE,
-)
-from eidos.core.index.ast.preprocess import (
-    POLICY_PATTERN as POLICY_PATTERN,
-)
-from eidos.core.index.ast.preprocess import (
-    CodeSymbol as CodeSymbol,
-)
-from eidos.core.index.ast.preprocess import (
-    SymbolReference as SymbolReference,
-)
-from eidos.core.index.ast.preprocess import (
-    TestFunctionBinding as TestFunctionBinding,
-)
+from eidos.core.index.ast.preprocess import INV_OR_POL_TOKEN_RE as INV_OR_POL_TOKEN_RE
+from eidos.core.index.ast.preprocess import INVARIANT_PATTERN as INVARIANT_PATTERN
+from eidos.core.index.ast.preprocess import MAX_REFS_PER_FILE as MAX_REFS_PER_FILE
+from eidos.core.index.ast.preprocess import POLICY_PATTERN as POLICY_PATTERN
+from eidos.core.index.ast.preprocess import CodeSymbol as CodeSymbol
+from eidos.core.index.ast.preprocess import SymbolReference as SymbolReference
+from eidos.core.index.ast.preprocess import TestFunctionBinding as TestFunctionBinding
 from eidos.core.index.ast.preprocess import (
     _extract_python_dunder_all_from_source as _extract_python_dunder_all_from_source,
 )
-from eidos.core.index.ast.preprocess import (
-    _strip_commented_out_code_blocks as _strip_commented_out_code_blocks,
-)
+from eidos.core.index.ast.preprocess import _strip_commented_out_code_blocks as _strip_commented_out_code_blocks
 from eidos.core.index.ast.preprocess import (
     _strip_leading_decorators_from_signature as _strip_leading_decorators_from_signature,
 )
 from eidos.core.index.ast.preprocess import (
     classify_python_module_constant_or_type as classify_python_module_constant_or_type,
 )
-from eidos.core.index.ast.preprocess import (
-    is_valid_reference_name as is_valid_reference_name,
-)
+from eidos.core.index.ast.preprocess import is_valid_reference_name as is_valid_reference_name
 from eidos.core.index.ast.references import (
     enclosing_caller_symbol,
     extract_callee_leaf,
@@ -1167,6 +1151,9 @@ _LAZY_AST_DIFF_EXPORTS = frozenset(
     {
         "AST_DIFF_EXTS",
         "_AST_DIFF_EXTS",
+        "IAC_CONFIG_EXTS",
+        "YAML_CONFIG_EXTS",
+        "STRUCTURAL_CONFIG_EXTS",
         "STYLE_EXTS",
         "PublicSymbolDiff",
         "public_symbol_map",

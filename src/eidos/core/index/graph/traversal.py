@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS
 from eidos.core.index.ast.indexer import AstGrepIndexer
 from eidos.core.index.graph.hotspots import (
     DEFAULT_HOTSPOTS_LIMIT,
@@ -43,20 +44,25 @@ from eidos.core.workspace.project import (
     parse_test_binding,
 )
 
-_NON_PATH_SYMBOL_KINDS: frozenset[str] = frozenset(
-    {
-        "class",
-        "function",
-        "method",
-        "interface",
-        "struct",
-        "enum",
-        "type",
-        "constant",
-        "variable",
-        "property",
-        "enum_case",
-    }
+_IAC_KIND_SQL = ", ".join(f"'{k}'" for k in sorted(IAC_CONFIG_SYMBOL_KINDS))
+
+_NON_PATH_SYMBOL_KINDS: frozenset[str] = (
+    frozenset(
+        {
+            "class",
+            "function",
+            "method",
+            "interface",
+            "struct",
+            "enum",
+            "type",
+            "constant",
+            "variable",
+            "property",
+            "enum_case",
+        }
+    )
+    | IAC_CONFIG_SYMBOL_KINDS
 )
 
 _DOUBLE_COLON_QUAL_SQL = (
@@ -953,6 +959,9 @@ _FILE_QUERY_EXTS = frozenset(
         ".yml",
         ".json",
         ".toml",
+        ".tf",
+        ".tofu",
+        ".hcl",
         ".md",
         ".sh",
         ".sql",
@@ -997,7 +1006,7 @@ def resolve_symbol_or_path_in_db(
         while clean.startswith("./"):
             clean = clean[2:]
         clean = clean.rstrip("/")
-        is_explicit_path = "::" not in clean and "/" in clean
+        is_explicit_path = "::" not in clean and not clean.startswith("path:") and "/" in clean
         is_file_query = is_explicit_path or ("::" not in clean and Path(clean).suffix.lower() in _FILE_QUERY_EXTS)
 
     clean_alt = _alternate_qualified_symbol(clean)
@@ -1031,9 +1040,9 @@ def resolve_symbol_or_path_in_db(
                OR (('eidos/' || s.symbol = ? OR s.symbol = 'eidos/' || ?) AND s.kind IN ('specification_file', 'contract_path'))
                OR (? = 1 AND rtrim(s.symbol, '/') != '' AND ? LIKE '%/' || {esc_sym} ESCAPE '\\' AND s.kind IN ('source_path', 'inferred_path', 'specification_file'))
                OR ((? LIKE '%.' || {esc_sym} ESCAPE '\\' OR ? LIKE '%::' || {esc_sym} ESCAPE '\\')
-                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case'))
+                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case', {_IAC_KIND_SQL}))
                OR ((substr(s.symbol, -(length(?) + 1)) = ? COLLATE NOCASE OR substr(s.symbol, -(length(?) + 1)) = ? COLLATE NOCASE)
-                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case'))
+                   AND s.kind IN ('class', 'function', 'method', 'interface', 'struct', 'enum', 'constant', 'type', 'property', 'enum_case', {_IAC_KIND_SQL}))
                OR ((s.symbol = ? OR ? LIKE {esc_sym} || '::%' ESCAPE '\\') AND s.kind = 'test_binding')
             ORDER BY
                 CASE WHEN LOWER(COALESCE(e.status, 'active')) IN ('deprecated', 'archived', 'rejected', 'superseded', 'retired') THEN 1 ELSE 0 END,

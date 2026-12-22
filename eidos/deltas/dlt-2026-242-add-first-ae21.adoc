@@ -2,24 +2,10 @@
 type: delta/mutation
 id: DLT-2026-242-ADD-FIRST-AE21
 title: "Add First-Class IaC and YAML Structural Extraction"
-status: proposed
+status: applied
 intent:
   kind: feature
   motivation: "Enable deterministic structural symbol extraction and Spec-to-Code drift detection for OpenTofu/Terraform/Vault HCL (.tf, .tofu, .hcl) and structured YAML (Helm values*.yaml, GitLab/GitHub CI, Docker Compose, and Kubernetes/ArgoCD/Crossplane manifests) using the bundled ast-grep-py hcl and yaml Tree-sitter grammars with zero new dependencies, opt-in drift.structural_globs scoping, and full knowledge-graph indexing."
-decisions:
-  - id: DEC-AST-IAC-CONFIG-STRUCTURAL-BOUNDARY
-    title: "Extract HCL and Dual-Mode YAML Structural Symbols Behind Dedicated Extension/Kind Sets and Leaf-Scoped drift.structural_globs"
-    decision: "Implement HCL (.tf, .tofu, .hcl) and YAML (.yaml, .yml) structural extraction in a dedicated <1,200 LOC leaf module src/eidos/core/index/ast/iac.py routed strictly through parse_sg_root(source, 'hcl'|'yaml') in ast/lexers.py; keep IAC_CONFIG_EXTS and YAML_CONFIG_EXTS separate from AST_DIFF_EXTS and _CODE_EXTS; emit dedicated non-colliding IAC_CONFIG_SYMBOL_KINDS (hcl_resource, hcl_data, hcl_module, hcl_variable, hcl_output, hcl_provider, hcl_removed, hcl_moved, hcl_import, hcl_check, hcl_ephemeral, vault_policy_path, k8s_resource, config_key) with is_boundary_export=True and exempt them from overload-suffix stripping and constant RHS normalization; handle both key-addressed YAML (top-level keys with sorted immediate child-key-set signatures to detect nested additions such as GitLab CI id_tokens:) and multi-document Kubernetes-style YAML (scalar apiVersion + kind + metadata.name -> <kind>.<metadata.name>, skipping Go-templated documents with unquoted {{ or }} or ERROR nodes) per document; update public_symbol_map, boundary_symbol_map, diff_public_symbols, and has_structural_changes to classify .yaml/.yml structurally while keeping non-AST formats (.json, .toml) on the any-change fallback; govern non-test .tf/.tofu/.hcl by default and activate .yaml/.yml strictly when matched by drift.structural_globs in eidos/eidos.yaml or by an active CMP-*/CNT-* source_path whose leaf explicitly targets .yaml/.yml (never coarse directory prefixes)."
-    rationale: "Reuses bundled ast-grep-py Tree-sitter grammars with zero new dependencies, avoids breaking PublicSurfaceValidator/consumers/hotspots/test-discovery invariants tied to AST_DIFF_EXTS and _CODE_EXTS, prevents code-import ('import') and constant-RHS ('variable') collisions, avoids coarse-directory YAML floods (including assets/schemas/*.yaml) and test-fixture .tf drift, preserves 1-hop is_anchored enforcement via boundary_symbol_map, and keeps indexer.py, structural.py, drift_stages.py, write_phases.py, and dirty.py strictly < 1,200 LOC."
-    rejected_alternatives:
-      - option: "Add .tf, .hcl, .yaml, and .yml directly to AST_LANGUAGE_MAP and AST_DIFF_EXTS"
-        reason_rejected: "Couples non-code IaC/YAML files into PublicSurfaceValidator, untouched-consumer reverse imports, hotspot scoring, and polyglot test discovery, and causes noisy unmapped-code drift on unrelated YAML files across existing repositories."
-      - option: "Reuse CodeSymbol kinds 'import' and 'variable' for HCL blocks"
-        reason_rejected: "Collides with SQLite code_symbols import queries across code_graph.py, consumers.py, traversal.py, and fts_query.py, and causes ast_diff.py::_normalize_constant_signature_for_diff to strip RHS type/default details after '='."
-      - option: "Auto-activate YAML extraction for any file under a coarse CNT-*/CMP-* directory source_path (e.g. src/ or assets/schemas/)"
-        reason_rejected: "Promotes unrelated schema/fixture YAML files into code_files and creates false drift on container-owned directories whose YAML files are not governed IaC/CI specs."
-      - option: "Restrict YAML extraction exclusively to top-level keys without child-key signatures or Kubernetes kind/metadata.name addressing"
-        reason_rejected: "Misses nested security/structural keys inside existing jobs (e.g. GitLab CI id_tokens:) and fails to distinguish adding or deleting multi-document Kubernetes/ArgoCD resources that share identical top-level apiVersion/kind/metadata/spec keys."
 mutations:
   - operation: modify
     target: CMP-AST-SYMBOL-INDEXER

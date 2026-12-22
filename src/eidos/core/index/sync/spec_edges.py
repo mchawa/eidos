@@ -13,6 +13,7 @@ from typing import Any
 
 import orjson
 
+from eidos.core.index.ast.iac import IAC_CONFIG_SYMBOL_KINDS as _IAC_CONFIG_SYMBOL_KINDS
 from eidos.core.index.ast.indexer import extract_test_file_cache_payload
 from eidos.core.index.ast.preprocess import matches_bound_test_symbol
 from eidos.core.index.graph.fts_query import compound_identifier_subtokens
@@ -1482,6 +1483,7 @@ _DEFINED_FTS_SYMBOL_KINDS = (
     "variable",
     "constant",
     "type",
+    *sorted(_IAC_CONFIG_SYMBOL_KINDS),
 )
 _ENTRYPOINT_FTS_FILE_STEMS = frozenset({"__init__", "index", "main", "mod", "lib", "route", "page", "layout"})
 _GENERIC_FTS_PARENT_DIRS = frozenset({"src", "lib", "app", "pkg", "internal", "cmd"})

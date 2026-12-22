@@ -228,9 +228,12 @@ def _sync_index_locked(
                 "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
             ).fetchone() is not None
             const_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_constants_indexed';").fetchone()
-            needs_const_fast = (const_fast_row is None or const_fast_row[0] != "1") and conn.execute(
-                "SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;"
-            ).fetchone() is not None
+            iac_fast_row = conn.execute("SELECT value FROM metadata WHERE key = 'ast_iac_config_indexed';").fetchone()
+            needs_const_fast = (iac_fast_row is None or iac_fast_row[0] != "1") or (
+                (const_fast_row is None or const_fast_row[0] != "1")
+                and conn.execute("SELECT 1 FROM indexed_files WHERE doc_type = 'code/source' LIMIT 1;").fetchone()
+                is not None
+            )
             composer_dirty, _ = _check_php_composer_dirty(conn, index.root, ws_exclude, repo_config=cfg)
             manifests_dirty, _ = _check_polyglot_manifests_dirty(
                 conn, index.root.resolve(), ws_exclude, repo_config=cfg
