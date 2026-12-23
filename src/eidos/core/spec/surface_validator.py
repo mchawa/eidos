@@ -1,4 +1,4 @@
-"""Scoped == Public Surface polyglot AST & inheritance parity validator (CMP-ARCHITECTURE-BOUNDARY-VALIDATOR)."""
+"""Scoped ## Public Surface polyglot AST & inheritance parity validator (CMP-ARCHITECTURE-BOUNDARY-VALIDATOR)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from eidos.core.spec.contracts.schema import (
     strip_fenced_code_blocks,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.parser import scan_asciidoc_h2_sections, strip_asciidoc_comments
+from eidos.core.spec.parser import scan_markdown_h2_sections, strip_markdown_comments
 from eidos.core.spec.surface_ast import (
     _extract_python_ast_base_name,
     extract_polyglot_base_classes,
@@ -72,16 +72,16 @@ from eidos.core.workspace.project import (
 
 
 class PublicSurfaceValidator:
-    """Verifies backticked == Public Surface symbols in active CNT-* and CMP-* specs against disk ASTs."""
+    """Verifies backticked ## Public Surface symbols in active CNT-* and CMP-* specs against disk ASTs."""
 
     @staticmethod
     def _resolve_source_path(repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:
-        """Resolve a non-.adoc source path or glob pattern (including {a,b} brace globs) against repo_root or root_dir."""
+        """Resolve a non-spec source path or glob pattern (including {a,b} brace globs) against repo_root or root_dir."""
         return resolve_source_path(repo_root, root_dir, raw_path)
 
     @staticmethod
-    def _strip_asciidoc_comments(body: str) -> str:
-        return strip_asciidoc_comments(body)
+    def _strip_markdown_comments(body: str) -> str:
+        return strip_markdown_comments(body)
 
     _PUBLIC_SURFACE_CACHE_MAX_ENTRIES: ClassVar[int] = 8192
     _PUBLIC_SURFACE_EXTRACTOR_VERSION: ClassVar[str] = PUBLIC_SURFACE_EXTRACTOR_VERSION
@@ -544,9 +544,9 @@ class PublicSurfaceValidator:
         *,
         repo_symbol_acc: dict[str, Any] | None = None,
     ) -> None:
-        """Verify that backticked code symbols under '== Public Surface' in CMP-*/CNT-* specs exist in their source_path."""
-        clean_body = self._strip_asciidoc_comments(doc.body or "")
-        sections, _ = scan_asciidoc_h2_sections(clean_body)
+        """Verify that backticked code symbols under '## Public Surface' in CMP-*/CNT-* specs exist in their source_path."""
+        clean_body = self._strip_markdown_comments(doc.body or "")
+        sections, _ = scan_markdown_h2_sections(clean_body)
         ps_bodies = [content for heading, content in sections if re.match(r"^Public Surface\b", heading.strip())]
         if not ps_bodies:
             return
@@ -876,7 +876,7 @@ class PublicSurfaceValidator:
                 seen_missing.add(ident)
                 kind_label = "Component" if doc.doc_type == "tech/component" else "Container"
                 report.broken_references.append(
-                    f"Public surface drift in {doc.file_path.name}: {kind_label} '{doc.doc_id}' documents symbol '{ident}' under '== Public Surface' which does not exist in its source_path"
+                    f"Public surface drift in {doc.file_path.name}: {kind_label} '{doc.doc_id}' documents symbol '{ident}' under '## Public Surface' which does not exist in its source_path"
                 )
             else:
                 matched_surface_count += 1
@@ -885,7 +885,7 @@ class PublicSurfaceValidator:
                         matched_entries.add(raw_sp)
 
         # Advisory Check 1 (DLT-2026-143): flag code-bearing source_path entries on multi-entry CMP-* specs
-        # that contribute 0 == Public Surface symbols, have no intra-component import linkage, and are not
+        # that contribute 0 ## Public Surface symbols, have no intra-component import linkage, and are not
         # explicitly cited in the component specification body.
         code_bearing_entries = [(raw_sp, ef) for raw_sp, ef in entry_files if ef]
         if doc.doc_type == "tech/component" and len(code_bearing_entries) >= 2 and matched_surface_count > 0:
@@ -900,7 +900,7 @@ class PublicSurfaceValidator:
                 if any(tok and tok in clean_body for tok in entry_path_tokens):
                     continue
                 report.warnings.append(
-                    f"Over-scoped source_path in {doc.file_path.name}: Component '{doc.doc_id}' includes '{raw_sp}' which contributes 0 symbols to '== Public Surface' and has no intra-component import linkage to its other source_path entries"
+                    f"Over-scoped source_path in {doc.file_path.name}: Component '{doc.doc_id}' includes '{raw_sp}' which contributes 0 symbols to '## Public Surface' and has no intra-component import linkage to its other source_path entries"
                 )
 
     def check_overlapping_component_source_paths(
@@ -953,9 +953,9 @@ class PublicSurfaceValidator:
 
     @classmethod
     def _extract_prose_symbol_candidates(cls, doc: SpecDocument) -> list[tuple[str, str, str, str, bool]]:
-        """Extract high-precision explicit code references (Type.member, Type::member, func(...)) outside '== Public Surface'."""
-        clean_body = cls._strip_asciidoc_comments(doc.body or "")
-        sections, _ = scan_asciidoc_h2_sections(clean_body)
+        """Extract high-precision explicit code references (Type.member, Type::member, func(...)) outside '## Public Surface'."""
+        clean_body = cls._strip_markdown_comments(doc.body or "")
+        sections, _ = scan_markdown_h2_sections(clean_body)
         without_ps = "\n".join(
             content for heading, content in sections if not re.match(r"^Public Surface\b", heading.strip())
         )
@@ -968,7 +968,7 @@ class PublicSurfaceValidator:
 
         for raw_line in stripped.splitlines():
             line = raw_line.strip()
-            if not line or line.startswith(("==", "|===", "[", ":")):
+            if not line or line.startswith("#"):
                 continue
             for m in bt_re.finditer(raw_line):
                 span = m.group(1).strip()
@@ -1062,7 +1062,7 @@ class PublicSurfaceValidator:
         report: ValidationReport,
         repo_symbol_acc: dict[str, Any],
     ) -> None:
-        """Conservatively verify explicit prose code references outside '== Public Surface' via 2-tier lazy AST lookup (DLT-2026-143)."""
+        """Conservatively verify explicit prose code references outside '## Public Surface' via 2-tier lazy AST lookup (DLT-2026-143)."""
         pending: list[tuple[SpecDocument, str, str, str, str, bool]] = []
         for doc in docs:
             for kind, display, cls_part, mem_part, has_call in self._extract_prose_symbol_candidates(doc):
@@ -1095,5 +1095,5 @@ class PublicSurfaceValidator:
         for doc, _kind, display, _cls_part, _mem_part, _has_call in pending:
             kind_label = "Component" if doc.doc_type == "tech/component" else "Container"
             report.warnings.append(
-                f"Prose symbol drift in {doc.file_path.name}: {kind_label} '{doc.doc_id}' references '{display}' outside '== Public Surface' which does not exist in the repository AST symbol catalog"
+                f"Prose symbol drift in {doc.file_path.name}: {kind_label} '{doc.doc_id}' references '{display}' outside '## Public Surface' which does not exist in the repository AST symbol catalog"
             )

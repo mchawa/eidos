@@ -122,7 +122,7 @@ def _resolve_php_fqcn_query(conn: sqlite3.Connection, raw_query: str) -> str | N
     if "\\" not in raw or raw.startswith((".\\", "..\\")) or (len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":"):
         return None
     cand = raw.lstrip("\\")
-    if not cand or cand.lower().endswith(".adoc"):
+    if not cand or cand.lower().endswith(".md"):
         return None
     if "::" not in cand and Path(cand.replace("\\", "/")).suffix.lower() in _FILE_QUERY_EXTS:
         return None
@@ -205,7 +205,7 @@ def resolve_blast_radius_targets(
         while clean_path.startswith("./"):
             clean_path = clean_path[2:]
         clean_path = clean_path.strip("/")
-    if php_fqcn is None and clean_path and clean_path.lower().endswith(".adoc"):
+    if php_fqcn is None and clean_path and clean_path.lower().endswith(".md"):
         esc_clean = escape_sql_like(clean_path)
         spec_rows = conn.execute(
             """
@@ -327,7 +327,7 @@ def _extract_symbol_query_targets(
 ) -> tuple[set[str], list[tuple[str, str, str]]]:
     """Return ``(bare_symbols, qualified_specs)`` for raw blast-radius inputs that resolve to exact AST code symbols.
 
-    Entity IDs, ``.adoc`` spec paths, and file paths are ignored so symbol-reference projection runs strictly on
+    Entity IDs, ``.md`` spec paths, and file paths are ignored so symbol-reference projection runs strictly on
     symbol-scoped queries. Each ``qualified_specs`` item is ``(full_query, parent_symbol, leaf_symbol)``.
     """
     bare_symbols: set[str] = set()
@@ -401,7 +401,7 @@ def _extract_symbol_query_targets(
         while clean.startswith("./"):
             clean = clean[2:]
         clean = clean.strip("/")
-        if not clean or clean.lower().endswith(".adoc") or "/" in clean:
+        if not clean or clean.lower().endswith(".md") or "/" in clean:
             continue
         if "::" not in clean and Path(clean).suffix.lower() in _FILE_QUERY_EXTS:
             exact_file_row = conn.execute(
@@ -954,7 +954,7 @@ _FILE_QUERY_EXTS = frozenset(
         ".cc",
         ".cxx",
         ".hxx",
-        ".adoc",
+        ".md",
         ".yaml",
         ".yml",
         ".json",
@@ -962,7 +962,6 @@ _FILE_QUERY_EXTS = frozenset(
         ".tf",
         ".tofu",
         ".hcl",
-        ".md",
         ".sh",
         ".sql",
         ".html",
@@ -1576,7 +1575,7 @@ def compute_delta_impact_in_db(
     return derived_affects, derived_blast_radius
 
 
-_PUBLIC_SURFACE_HEADING_RE = re.compile(r"^==+\s+Public\s+Surface\b", re.MULTILINE | re.IGNORECASE)
+_PUBLIC_SURFACE_HEADING_RE = re.compile(r"^##+\s+Public\s+Surface\b", re.MULTILINE | re.IGNORECASE)
 
 
 def _pct(numerator: int, denominator: int) -> float:

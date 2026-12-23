@@ -16,7 +16,7 @@ from eidos.core.spec.contracts.cli import (
 from eidos.core.spec.contracts.parity import ContractParityValidator
 from eidos.core.spec.contracts.schema import (
     _match_triple_or_raw_quote_end,
-    iter_asciidoc_section_rows,
+    iter_markdown_section_rows,
     strip_c_comments,
     verify_avro_contract,
     verify_sql_ddl_contract,
@@ -53,7 +53,7 @@ def _make_contract_doc(
     body: str,
 ) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_id=doc_id,
         doc_type="tech/contract",
         frontmatter={
@@ -78,8 +78,8 @@ def test_bug_01_validator_rejects_symlinked_eidos_and_ancestor_dirs_with_config(
     # 1. External symlink: repo/eidos -> outside/eidos (with valid eidos.yaml)
     outside_eidos = tmp_path / "outside" / "eidos"
     _write(
-        outside_eidos / "system.adoc",
-        "---\ntype: product/system\nid: SYS-EXT\ntitle: External\nstatus: active\narchetypes: [service]\n---\n= External\n",
+        outside_eidos / "system.md",
+        "---\ntype: product/system\nid: SYS-EXT\ntitle: External\nstatus: active\narchetypes: [service]\n---\n# External\n",
     )
     _write(outside_eidos / "eidos.yaml", "version: 1\n")
 
@@ -110,8 +110,8 @@ def test_bug_01_validator_rejects_symlinked_eidos_and_ancestor_dirs_with_config(
     (repo_in / ".git").mkdir(parents=True)
     real_eidos = repo_in / "real_eidos"
     _write(
-        real_eidos / "system.adoc",
-        "---\ntype: product/system\nid: SYS-IN\ntitle: Internal\nstatus: active\narchetypes: [service]\n---\n= Internal\n",
+        real_eidos / "system.md",
+        "---\ntype: product/system\nid: SYS-IN\ntitle: Internal\nstatus: active\narchetypes: [service]\n---\n# Internal\n",
     )
     _write(real_eidos / "eidos.yaml", "version: 1\n")
     (repo_in / "eidos").symlink_to(real_eidos, target_is_directory=True)
@@ -126,8 +126,8 @@ def test_bug_01_validator_rejects_symlinked_eidos_and_ancestor_dirs_with_config(
     (repo_anc / ".git").mkdir(parents=True)
     real_sub_eidos = repo_anc / "real_sub" / "eidos"
     _write(
-        real_sub_eidos / "system.adoc",
-        "---\ntype: product/system\nid: SYS-ANC\ntitle: Ancestor\nstatus: active\narchetypes: [service]\n---\n= Ancestor\n",
+        real_sub_eidos / "system.md",
+        "---\ntype: product/system\nid: SYS-ANC\ntitle: Ancestor\nstatus: active\narchetypes: [service]\n---\n# Ancestor\n",
     )
     _write(real_sub_eidos / "eidos.yaml", "version: 1\n")
     (repo_anc / "link_sub").symlink_to(repo_anc / "real_sub", target_is_directory=True)
@@ -141,8 +141,8 @@ def test_bug_01_validator_rejects_symlinked_eidos_and_ancestor_dirs_with_config(
     norm_repo_real = real_ambient / "repo_norm"
     (norm_repo_real / ".git").mkdir(parents=True)
     _write(
-        norm_repo_real / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-NORM\ntitle: Normal\nstatus: active\narchetypes: [service]\n---\n= Normal\n",
+        norm_repo_real / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-NORM\ntitle: Normal\nstatus: active\narchetypes: [service]\n---\n# Normal\n",
     )
     _write(norm_repo_real / "eidos" / "eidos.yaml", "version: 1\n")
     sym_ambient = tmp_path / "sym_ambient"
@@ -155,8 +155,8 @@ def test_bug_01_validator_rejects_symlinked_eidos_and_ancestor_dirs_with_config(
     # 5. Normal non-symlink repo without .git directly under tmp_path passes cleanly
     plain_repo = tmp_path / "plain_repo"
     _write(
-        plain_repo / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-PLAIN\ntitle: Plain\nstatus: active\narchetypes: [service]\n---\n= Plain\n",
+        plain_repo / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-PLAIN\ntitle: Plain\nstatus: active\narchetypes: [service]\n---\n# Plain\n",
     )
     _write(plain_repo / "eidos" / "eidos.yaml", "version: 1\n")
     rep_plain = validator.validate_directory(plain_repo / "eidos")
@@ -165,63 +165,63 @@ def test_bug_01_validator_rejects_symlinked_eidos_and_ancestor_dirs_with_config(
 
 
 # ---------------------------------------------------------------------------
-# Bug 22: Path traversal & out-of-repo .adoc read/cache containment
+# Bug 22: Path traversal & out-of-repo .md read/cache containment
 # ---------------------------------------------------------------------------
 
 
 def test_bug_22_adoc_references_enforce_repo_root_containment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bug 22: _check_eidos_ref and _check_dict_references reject escaping paths without reading or caching them."""
     outside_secret = _write(
-        tmp_path / "outside" / "secret.adoc",
+        tmp_path / "outside" / "secret.md",
         "---\ntype: tech/container\nid: CNT-SECRET\ntitle: Secret\nstatus: active\n"
-        "container_type: service\nruntime: Python\n---\n= Secret\n",
+        "container_type: service\nruntime: Python\n---\n# Secret\n",
     )
 
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     eidos_dir = repo / "eidos"
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-APP\ntitle: App\nstatus: active\n---\n= App\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-APP\ntitle: App\nstatus: active\n---\n# App\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "cnt-api.adoc",
+        eidos_dir / "architecture" / "containers" / "cnt-api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
-        "container_type: service\nruntime: Python\n---\n= API\n",
+        "container_type: service\nruntime: Python\n---\n# API\n",
     )
     # Symlink inside eidos/ pointing outside repo_root
-    escape_link = eidos_dir / "architecture" / "containers" / "escape_link.adoc"
+    escape_link = eidos_dir / "architecture" / "containers" / "escape_link.md"
     escape_link.symlink_to(outside_secret)
 
     # Valid relative component reference inside repo_root
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-valid.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-valid.md",
         "---\ntype: tech/component\nid: CMP-VALID\ntitle: Valid\nstatus: active\n"
-        "container: ../containers/cnt-api.adoc\n---\n= Valid\n",
+        "container: ../containers/cnt-api.md\n---\n# Valid\n",
     )
     # Attack 1: Absolute path outside repo_root
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-abs.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-abs.md",
         f"---\ntype: tech/component\nid: CMP-ABS\ntitle: Abs\nstatus: active\n"
-        f"container: {outside_secret}\n---\n= Abs\n",
+        f"container: {outside_secret}\n---\n# Abs\n",
     )
     # Attack 2: Relative traversal escaping repo_root
     rel_escape = os.path.relpath(outside_secret, eidos_dir / "architecture" / "components").replace("\\", "/")
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-trav.adoc",
-        f"---\ntype: tech/component\nid: CMP-TRAV\ntitle: Trav\nstatus: active\ncontainer: {rel_escape}\n---\n= Trav\n",
+        eidos_dir / "architecture" / "components" / "cmp-trav.md",
+        f"---\ntype: tech/component\nid: CMP-TRAV\ntitle: Trav\nstatus: active\ncontainer: {rel_escape}\n---\n# Trav\n",
     )
     # Attack 3: Symlink inside repo escaping outside repo_root
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-sym.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-sym.md",
         "---\ntype: tech/component\nid: CMP-SYM\ntitle: Sym\nstatus: active\n"
-        "container: ../containers/escape_link.adoc\n---\n= Sym\n",
+        "container: ../containers/escape_link.md\n---\n# Sym\n",
     )
     # Missing in-repo relative reference should report normal 'cannot locate'
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-miss.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-miss.md",
         "---\ntype: tech/component\nid: CMP-MISS\ntitle: Miss\nstatus: active\n"
-        "container: ../containers/does-not-exist.adoc\n---\n= Miss\n",
+        "container: ../containers/does-not-exist.md\n---\n# Miss\n",
     )
 
     real_get_cached = storage_mod.get_cached_spec_document
@@ -237,16 +237,16 @@ def test_bug_22_adoc_references_enforce_repo_root_containment(tmp_path: Path, mo
     report = validator.validate_directory(eidos_dir, check_import_boundaries=False)
 
     assert outside_secret.resolve() not in read_targets
-    assert any("cmp-abs.adoc" in e and "outside repository root" in e for e in report.broken_references)
-    assert any("cmp-trav.adoc" in e and "outside repository root" in e for e in report.broken_references)
-    assert any("cmp-sym.adoc" in e and "outside repository root" in e for e in report.broken_references)
-    assert any("cmp-miss.adoc" in e and "cannot locate" in e for e in report.broken_references)
-    assert not any("cmp-valid.adoc" in e for e in report.broken_references)
+    assert any("cmp-abs.md" in e and "outside repository root" in e for e in report.broken_references)
+    assert any("cmp-trav.md" in e and "outside repository root" in e for e in report.broken_references)
+    assert any("cmp-sym.md" in e and "outside repository root" in e for e in report.broken_references)
+    assert any("cmp-miss.md" in e and "cannot locate" in e for e in report.broken_references)
+    assert not any("cmp-valid.md" in e for e in report.broken_references)
 
     # Direct _check_eidos_ref call also rejects escaping path without calling get_cached_spec_document
     direct_report = ValidationReport()
     direct_doc = SpecDocument(
-        file_path=eidos_dir / "architecture" / "components" / "cmp-direct.adoc",
+        file_path=eidos_dir / "architecture" / "components" / "cmp-direct.md",
         doc_id="CMP-DIRECT",
         doc_type="tech/component",
         frontmatter={"type": "tech/component", "id": "CMP-DIRECT", "container": str(outside_secret)},
@@ -287,15 +287,14 @@ def test_bug_23_sql_ddl_supports_schema_qualified_and_base_object_names(tmp_path
         "CTR-SQL-QUAL",
         "sql_ddl",
         "schema.sql",
-        "= Billing Schema\n\n== Tables\n"
-        "|===\n"
-        "| Table | Description\n"
-        "| `billing.invoice_ledger` | Invoice ledger\n"
-        "| `analytics.revenue_summary` | Revenue view\n"
-        "| `public.audit_log` | Audit log\n"
-        "| `dbo.OrderItems` | Order items\n"
-        "| `prod.billing.payments` | Payments\n"
-        "|===\n",
+        "# Billing Schema\n\n## Tables\n"
+        "| Table | Description |\n"
+        "| --- | --- |\n"
+        "| `billing.invoice_ledger` | Invoice ledger |\n"
+        "| `analytics.revenue_summary` | Revenue view |\n"
+        "| `public.audit_log` | Audit log |\n"
+        "| `dbo.OrderItems` | Order items |\n"
+        "| `prod.billing.payments` | Payments |\n",
     )
     rep_qual = ValidationReport()
     verify_sql_ddl_contract(doc_qual, sql_file, rep_qual)
@@ -307,15 +306,14 @@ def test_bug_23_sql_ddl_supports_schema_qualified_and_base_object_names(tmp_path
         "CTR-SQL-BASE",
         "sql_ddl",
         "schema.sql",
-        "= Billing Schema\n\n== Tables\n"
-        "|===\n"
-        "| Table | Description\n"
-        "| `invoice_ledger` | Invoice ledger\n"
-        "| `revenue_summary` | Revenue view\n"
-        "| `audit_log` | Audit log\n"
-        "| `OrderItems` | Order items\n"
-        "| `payments` | Payments\n"
-        "|===\n",
+        "# Billing Schema\n\n## Tables\n"
+        "| Table | Description |\n"
+        "| --- | --- |\n"
+        "| `invoice_ledger` | Invoice ledger |\n"
+        "| `revenue_summary` | Revenue view |\n"
+        "| `audit_log` | Audit log |\n"
+        "| `OrderItems` | Order items |\n"
+        "| `payments` | Payments |\n",
     )
     rep_base = ValidationReport()
     verify_sql_ddl_contract(doc_base, sql_file, rep_base)
@@ -327,14 +325,13 @@ def test_bug_23_sql_ddl_supports_schema_qualified_and_base_object_names(tmp_path
         "CTR-SQL-DRIFT",
         "sql_ddl",
         "schema.sql",
-        "= Billing Schema\n\n== Tables\n"
-        "|===\n"
-        "| Table | Description\n"
-        "| `other.invoice_ledger` | Wrong schema\n"
-        "| `analytics.revenue_summary` | Revenue view\n"
-        "| `public.audit_log` | Audit log\n"
-        "| `dbo.OrderItems` | Order items\n"
-        "|===\n",
+        "# Billing Schema\n\n## Tables\n"
+        "| Table | Description |\n"
+        "| --- | --- |\n"
+        "| `other.invoice_ledger` | Wrong schema |\n"
+        "| `analytics.revenue_summary` | Revenue view |\n"
+        "| `public.audit_log` | Audit log |\n"
+        "| `dbo.OrderItems` | Order items |\n",
     )
     rep_drift = ValidationReport()
     verify_sql_ddl_contract(doc_drift, sql_file, rep_drift)
@@ -352,7 +349,7 @@ def test_bug_23_sql_ddl_supports_schema_qualified_and_base_object_names(tmp_path
         "CTR-SQL-DUAL",
         "sql_ddl",
         "dual.sql",
-        "= Ledger\n\n== Tables\n|===\n| Table | Purpose\n| `billing.event_ledger` | Billing rows\n|===\n",
+        "# Ledger\n\n## Tables\n| Table | Purpose |\n| --- | --- |\n| `billing.event_ledger` | Billing rows |\n",
     )
     rep_dual = ValidationReport()
     verify_sql_ddl_contract(doc_dual, dual_sql, rep_dual)
@@ -386,7 +383,7 @@ def test_bug_24_avro_avsc_enum_symbols_and_avdl_fields_enums_oneway(tmp_path: Pa
         "CTR-AVSC-MIN",
         "avro",
         "invoice.avsc",
-        "= Invoice Event\n\n== Schema\n"
+        "# Invoice Event\n\n## Schema\n"
         "Record `com.acme.billing.InvoiceEvent` has `invoiceId` and `status` (`InvoiceStatus`).\n",
     )
     rep_avsc_min = ValidationReport()
@@ -399,9 +396,9 @@ def test_bug_24_avro_avsc_enum_symbols_and_avdl_fields_enums_oneway(tmp_path: Pa
         "CTR-AVSC-SYMS",
         "avro",
         "invoice.avsc",
-        "= Invoice Event\n\n== Schema\n"
+        "# Invoice Event\n\n## Schema\n"
         "Record `InvoiceEvent` has `invoiceId` and `status` (`InvoiceStatus`).\n\n"
-        "|===\n| Symbol | Meaning\n| `DRAFT` | Initial\n| `PAID` | Settled\n|===\n",
+        "| Symbol | Meaning |\n| --- | --- |\n| `DRAFT` | Initial |\n| `PAID` | Settled |\n",
     )
     rep_avsc_syms = ValidationReport()
     verify_avro_contract(doc_avsc_syms, avsc_file, rep_avsc_syms)
@@ -412,9 +409,9 @@ def test_bug_24_avro_avsc_enum_symbols_and_avdl_fields_enums_oneway(tmp_path: Pa
         "CTR-AVSC-PHANTOM",
         "avro",
         "invoice.avsc",
-        "= Invoice Event\n\n== Schema\n"
+        "# Invoice Event\n\n## Schema\n"
         "Record `InvoiceEvent` has `invoiceId` and `status` (`InvoiceStatus`).\n\n"
-        "|===\n| Symbol | Meaning\n| `DRAFT` | Initial\n| `GHOST_STATE` | Removed\n|===\n",
+        "| Symbol | Meaning |\n| --- | --- |\n| `DRAFT` | Initial |\n| `GHOST_STATE` | Removed |\n",
     )
     rep_avsc_phantom = ValidationReport()
     verify_avro_contract(doc_avsc_phantom, avsc_file, rep_avsc_phantom)
@@ -449,21 +446,19 @@ def test_bug_24_avro_avsc_enum_symbols_and_avdl_fields_enums_oneway(tmp_path: Pa
         "CTR-AVDL-OK",
         "avro",
         "billing.avdl",
-        "= Billing IDL\n\n== Protocol\n"
+        "# Billing IDL\n\n## Protocol\n"
         "Defines `BillingProtocol`, `LedgerState`, `InvoiceRecord`, `BillingFault`, `getState`, and `emitAuditEvent`.\n\n"
-        "|===\n"
-        "| Field | Description\n"
-        "| `invoiceId` | Primary ID\n"
-        "| `memo` | Optional note\n"
-        "| `totalAmount` | Decimal total\n"
-        "| `tags` | Labels\n"
-        "| `errorCode` | Fault code\n"
-        "|===\n\n"
-        "|===\n"
-        "| Symbol | Description\n"
-        "| `OPEN` | Open ledger\n"
-        "| `CLOSED` | Closed ledger\n"
-        "|===\n",
+        "| Field | Description |\n"
+        "| --- | --- |\n"
+        "| `invoiceId` | Primary ID |\n"
+        "| `memo` | Optional note |\n"
+        "| `totalAmount` | Decimal total |\n"
+        "| `tags` | Labels |\n"
+        "| `errorCode` | Fault code |\n\n"
+        "| Symbol | Description |\n"
+        "| --- | --- |\n"
+        "| `OPEN` | Open ledger |\n"
+        "| `CLOSED` | Closed ledger |\n",
     )
     rep_avdl_ok = ValidationReport()
     verify_avro_contract(doc_avdl_ok, avdl_file, rep_avdl_ok)
@@ -475,7 +470,7 @@ def test_bug_24_avro_avsc_enum_symbols_and_avdl_fields_enums_oneway(tmp_path: Pa
         "CTR-AVDL-DRIFT",
         "avro",
         "billing.avdl",
-        "= Billing IDL\n\n== Protocol\n"
+        "# Billing IDL\n\n## Protocol\n"
         "Defines `BillingProtocol`, `LedgerState`, `InvoiceRecord`, `BillingFault`, and `message getState`.\n"
         "Also calls `message ghostNotify`.\n",
     )
@@ -516,7 +511,7 @@ def test_bug_25_ts_interfaces_and_types_with_default_generic_params(tmp_path: Pa
         "CTR-TS-MISS",
         "code_interface",
         "repository.ts",
-        "= Repo\n\n== Interface\nExposes `Repository`, `Wrapper`, `Extended`, `UnionAlias`, `SimpleAlias`.\n",
+        "# Repo\n\n## Interface\nExposes `Repository`, `Wrapper`, `Extended`, `UnionAlias`, `SimpleAlias`.\n",
     )
     rep_missing = ValidationReport()
     verify_code_interface_contract(doc_missing, ts_file, rep_missing)
@@ -531,7 +526,7 @@ def test_bug_25_ts_interfaces_and_types_with_default_generic_params(tmp_path: Pa
         "CTR-TS-OK",
         "code_interface",
         "repository.ts",
-        "= Repo\n\n== Interface\n"
+        "# Repo\n\n## Interface\n"
         "Types: `Repository`, `Wrapper`, `Extended`, `UnionAlias`, `SimpleAlias`.\n"
         "Methods: `find`, `save`, `wrap`, `unwrap`, `execute`.\n",
     )
@@ -568,7 +563,7 @@ def test_bug_26_go_generic_exported_and_private_jvm_cs_interface_helpers(tmp_pat
         "CTR-GO-OK",
         "code_interface",
         "store.go",
-        "= Store\n\n== Interface\n`Store`: `Get`, `Save`. `Codec`: `Encode`.\n",
+        "# Store\n\n## Interface\n`Store`: `Get`, `Save`. `Codec`: `Encode`.\n",
     )
     rep_go = ValidationReport()
     verify_code_interface_contract(doc_go, go_file, rep_go)
@@ -579,7 +574,7 @@ def test_bug_26_go_generic_exported_and_private_jvm_cs_interface_helpers(tmp_pat
         "CTR-GO-MISS",
         "code_interface",
         "store.go",
-        "= Store\n\n== Interface\n`Store` only.\n",
+        "# Store\n\n## Interface\n`Store` only.\n",
     )
     rep_go_miss = ValidationReport()
     verify_code_interface_contract(doc_go_miss, go_file, rep_go_miss)
@@ -606,7 +601,7 @@ def test_bug_26_go_generic_exported_and_private_jvm_cs_interface_helpers(tmp_pat
         "CTR-JAVA-OK",
         "code_interface",
         "BillingService.java",
-        "= Billing\n\n== Interface\n`BillingService`: `createInvoice`, `createDraft`, `createDefault`.\n",
+        "# Billing\n\n## Interface\n`BillingService`: `createInvoice`, `createDraft`, `createDefault`.\n",
     )
     rep_java = ValidationReport()
     verify_code_interface_contract(doc_java, java_file, rep_java)
@@ -628,7 +623,7 @@ def test_bug_26_go_generic_exported_and_private_jvm_cs_interface_helpers(tmp_pat
         "CTR-CS-OK",
         "code_interface",
         "IBillingGateway.cs",
-        "= Gateway\n\n== Interface\n`IBillingGateway`: `CreateAsync`, `GetAsync`, `CreateDefault`.\n",
+        "# Gateway\n\n## Interface\n`IBillingGateway`: `CreateAsync`, `GetAsync`, `CreateDefault`.\n",
     )
     rep_cs = ValidationReport()
     verify_code_interface_contract(doc_cs, cs_file, rep_cs)
@@ -654,7 +649,7 @@ def test_bug_26_go_generic_exported_and_private_jvm_cs_interface_helpers(tmp_pat
         "CTR-KT-OK",
         "code_interface",
         "PaymentGateway.kt",
-        "= Payment\n\n== Interface\n`PaymentGateway`: `charge`, `publicAfterExprPrivate`, `refund`.\n",
+        "# Payment\n\n## Interface\n`PaymentGateway`: `charge`, `publicAfterExprPrivate`, `refund`.\n",
     )
     rep_kt = ValidationReport()
     verify_code_interface_contract(doc_kt, kt_file, rep_kt)
@@ -666,7 +661,7 @@ def test_bug_26_go_generic_exported_and_private_jvm_cs_interface_helpers(tmp_pat
         "CTR-KT-MISS",
         "code_interface",
         "PaymentGateway.kt",
-        "= Payment\n\n== Interface\n`PaymentGateway`: `charge`, `refund`.\n",
+        "# Payment\n\n## Interface\n`PaymentGateway`: `charge`, `refund`.\n",
     )
     rep_kt_miss = ValidationReport()
     verify_code_interface_contract(doc_kt_miss, kt_file, rep_kt_miss)
@@ -783,11 +778,11 @@ def test_bug_28_multi_file_click_add_command_resolves_sibling_modules(tmp_path: 
 
     # 1. Accurate contract documenting mounted alias `ship`, `health-check`, `ping`, `admin`, and `admin reset-db` -> zero drift
     ok_body = (
-        "= App CLI\n\n== Commands\n\n"
-        "=== `app ship`\nDeploy release.\n\n"
-        "=== `app health-check`\nCheck health.\n\n"
-        "=== `app ping`\nPing server.\n\n"
-        "=== `app admin`\nAdmin group.\n\n"
+        "# App CLI\n\n## Commands\n\n"
+        "### `app ship`\nDeploy release.\n\n"
+        "### `app health-check`\nCheck health.\n\n"
+        "### `app ping`\nPing server.\n\n"
+        "### `app admin`\nAdmin group.\n\n"
         "* **Sub-commands**:\n"
         "  - `app admin reset-db` — Reset database\n"
         "  - `app admin users promote` — Promote user\n"
@@ -821,11 +816,11 @@ def test_bug_28_multi_file_click_add_command_resolves_sibling_modules(tmp_path: 
         "CTR-CLICK-DRIFT",
         "cli_args",
         "src/app/cli",
-        "= App CLI\n\n== Commands\n\n"
-        "=== `app deploy-cmd`\nOld unaliased name.\n\n"
-        "=== `app health-check`\nCheck health.\n\n"
-        "=== `app ping`\nPing server.\n\n"
-        "=== `app admin`\nAdmin group.\n\n"
+        "# App CLI\n\n## Commands\n\n"
+        "### `app deploy-cmd`\nOld unaliased name.\n\n"
+        "### `app health-check`\nCheck health.\n\n"
+        "### `app ping`\nPing server.\n\n"
+        "### `app admin`\nAdmin group.\n\n"
         "* **Sub-commands**:\n"
         "  - `app admin users promote` — Promote user\n"
         "  - `app admin ghost-sub` — Phantom subcommand\n",
@@ -886,12 +881,11 @@ def test_bug_29_csharp_signalr_hub_ignores_nested_record_and_dto_declarations(tm
         "CTR-WS-OK",
         "websocket",
         "ChatHub.cs",
-        "= Chat Hub\n\n== Hub Methods\n"
-        "|===\n"
-        "| Event | Auth | Description\n"
-        '| `SendMessage` | `[Authorize(Policy = "CanSend")]` | Broadcast message\n'
-        "| `GetRecordAsync` | — | Fetch record DTO\n"
-        "|===\n",
+        "# Chat Hub\n\n## Hub Methods\n"
+        "| Event | Auth | Description |\n"
+        "| --- | --- | --- |\n"
+        '| `SendMessage` | `[Authorize(Policy = "CanSend")]` | Broadcast message |\n'
+        "| `GetRecordAsync` | — | Fetch record DTO |\n",
     )
     rep_ok = ValidationReport()
     verify_websocket_contract(
@@ -908,12 +902,11 @@ def test_bug_29_csharp_signalr_hub_ignores_nested_record_and_dto_declarations(tm
         "CTR-WS-AUTH",
         "websocket",
         "ChatHub.cs",
-        "= Chat Hub\n\n== Hub Methods\n"
-        "|===\n"
-        "| Event | Auth | Description\n"
-        "| `SendMessage` | `[AllowAnonymous]` | Broadcast message\n"
-        "| `GetRecordAsync` | — | Fetch record DTO\n"
-        "|===\n",
+        "# Chat Hub\n\n## Hub Methods\n"
+        "| Event | Auth | Description |\n"
+        "| --- | --- | --- |\n"
+        "| `SendMessage` | `[AllowAnonymous]` | Broadcast message |\n"
+        "| `GetRecordAsync` | — | Fetch record DTO |\n",
     )
     rep_bad_auth = ValidationReport()
     verify_websocket_contract(
@@ -944,17 +937,16 @@ def test_bug_30_proto_python_protocol_reverse_scoping_and_asyncapi_extensions(tm
         "CTR-PY-OK",
         "python_protocol",
         "store_proto.py",
-        "= Store Protocol\n\n"
-        "== Interface\n"
+        "# Store Protocol\n\n"
+        "## Interface\n"
         "`StoreProtocol` exposes `def fetch(self, key: str)`. "
         "Unlike `def legacy_pull(self)`, this protocol is read-only.\n\n"
-        "[source,python]\n"
-        "----\n"
+        "```python\n"
         "def example_wrapper(self, key: str): return self.fetch(key)\n"
-        "----\n\n"
-        "== Non-Goals\n"
+        "```\n\n"
+        "## Non-Goals\n"
         "Does not provide `def bulk_delete(self)`.\n\n"
-        "== Changelog\n"
+        "## Changelog\n"
         "Removed `def deprecated_v1(self)` in v2.\n",
     )
     rep_py_ok = ValidationReport()
@@ -967,7 +959,7 @@ def test_bug_30_proto_python_protocol_reverse_scoping_and_asyncapi_extensions(tm
         "CTR-PY-PHANTOM",
         "python_protocol",
         "store_proto.py",
-        "= Store Protocol\n\n== Interface\n"
+        "# Store Protocol\n\n## Interface\n"
         "`StoreProtocol` provides `def fetch(self, key: str)` and `def ghost_write(self, key: str)`.\n",
     )
     rep_py_phantom = ValidationReport()
@@ -990,17 +982,17 @@ def test_bug_30_proto_python_protocol_reverse_scoping_and_asyncapi_extensions(tm
         "CTR-PROTO-OK",
         "grpc_proto",
         "billing.proto",
-        "= Billing gRPC\n\n"
-        "== Interface\n"
+        "# Billing gRPC\n\n"
+        "## Interface\n"
         "`service BillingService` exposes `rpc GetInvoice` using `message GetInvoiceRequest`, "
         "`message InvoiceReply`, and `enum InvoiceStatus`. "
         "Unlike `rpc LegacyCharge` and `message LegacyPayload`, this RPC is idempotent.\n\n"
         "```protobuf\n"
         "// Example: `rpc ExampleRpc` and `message ExampleMsg`\n"
         "```\n\n"
-        "== Non-Goals\n"
+        "## Non-Goals\n"
         "Excludes `service AdminService` and `enum AdminRole`.\n\n"
-        "== Changelog\n"
+        "## Changelog\n"
         "Removed `rpc DeprecatedRefund` and `message OldReceipt`.\n",
     )
     rep_proto_ok = ValidationReport()
@@ -1013,7 +1005,7 @@ def test_bug_30_proto_python_protocol_reverse_scoping_and_asyncapi_extensions(tm
         "CTR-PROTO-PHANTOM",
         "grpc_proto",
         "billing.proto",
-        "= Billing gRPC\n\n== Interface\n"
+        "# Billing gRPC\n\n## Interface\n"
         "`service BillingService` exposes `rpc GetInvoice` and `rpc PhantomRpc` "
         "with `message GetInvoiceRequest`, `message InvoiceReply`, `enum InvoiceStatus`, and `message PhantomMsg`.\n",
     )
@@ -1043,7 +1035,7 @@ def test_bug_30_proto_python_protocol_reverse_scoping_and_asyncapi_extensions(tm
         "CTR-ASYNC-OK",
         "asyncapi",
         "events.asyncapi.yaml",
-        "= Billing Events\n\n== Channels & Operations\n"
+        "# Billing Events\n\n## Channels & Operations\n"
         "Publishes to `channel billing.invoice.paid` via `operation publishInvoicePaid`.\n",
     )
     rep_async_ok = ValidationReport()
@@ -1056,7 +1048,7 @@ def test_bug_30_proto_python_protocol_reverse_scoping_and_asyncapi_extensions(tm
         "CTR-ASYNC-MISS",
         "asyncapi",
         "events.asyncapi.yaml",
-        "= Billing Events\n\n== Channels & Operations\nPublishes to `channel billing.invoice.paid`.\n",
+        "# Billing Events\n\n## Channels & Operations\nPublishes to `channel billing.invoice.paid`.\n",
     )
     rep_async_miss = ValidationReport()
     parity._verify_asyncapi_contract(doc_async_miss, asyncapi_file, rep_async_miss)
@@ -1134,7 +1126,7 @@ def test_f15_trpc_merge_routers_quoted_keys_and_wrapped_sub_routers(tmp_path: Pa
         "CTR-TRPC-F15-OK",
         "trpc",
         "appRouter.ts",
-        "= App tRPC\n\n== Procedures\n"
+        "# App tRPC\n\n## Procedures\n"
         "* `query health`\n"
         "* `query users.list`\n"
         "* `mutation users.create`\n"
@@ -1155,7 +1147,7 @@ def test_f15_trpc_merge_routers_quoted_keys_and_wrapped_sub_routers(tmp_path: Pa
         "CTR-TRPC-F15-PARTIAL",
         "trpc",
         "appRouter.ts",
-        "= App tRPC\n\n== Procedures\n* `query health`\n* `query users.list`\n",
+        "# App tRPC\n\n## Procedures\n* `query health`\n* `query users.list`\n",
     )
     rep_partial = ValidationReport()
     verify_trpc_contract(doc_partial, router_ts, rep_partial)
@@ -1236,7 +1228,7 @@ def test_f16_csharp_six_quote_single_line_raw_string_not_misparsed_as_empty(tmp_
         "CTR-CS-F16",
         "code_interface",
         "ISixQuoteStore.cs",
-        "= Store\n\n* `interface ISixQuoteStore`\n* `method Render`\n",
+        "# Store\n\n* `interface ISixQuoteStore`\n* `method Render`\n",
     )
     rep_miss = ValidationReport()
     verify_code_interface_contract(doc_miss, cs_iface, rep_miss)
@@ -1252,7 +1244,7 @@ def test_f17_rest_http_prose_route_auth_does_not_leak_across_same_line_routes(tm
     """F17: Prose routes on the same line bound their auth snippets and truncate before contrast cues."""
     parity = ContractParityValidator()
     body = (
-        "== Endpoints\n"
+        "## Endpoints\n"
         '* `GET /health` (public) and `POST /orders` (`[Authorize(Roles = "Admin")]`)\n'
         "* `POST /pay` (`[Authorize]`) and `GET /ping` (`[AllowAnonymous]`)\n"
         '* `GET /status` is open, unlike admin routes requiring `[Authorize(Roles = "Admin")]` such as `POST /admin`.\n'
@@ -1294,7 +1286,7 @@ def test_f17_rest_http_prose_route_auth_does_not_leak_across_same_line_routes(tm
         "CTR-REST-F17",
         "rest_http",
         "OrdersController.cs",
-        "= Orders API\n\n== Endpoints\n"
+        "# Orders API\n\n## Endpoints\n"
         '* `GET /health` (public) and `POST /orders` (`[Authorize(Roles = "Admin")]`)\n'
         "* `POST /pay` (`[Authorize]`) and `GET /ping` (`[AllowAnonymous]`)\n",
     )
@@ -1304,53 +1296,35 @@ def test_f17_rest_http_prose_route_auth_does_not_leak_across_same_line_routes(tm
 
 
 # ---------------------------------------------------------------------------
-# F18: _parse_asciidoc_table_block preserves [Authorize]/[AllowAnonymous] on cell continuations
+# F18: iter_markdown_section_rows preserves [Authorize]/[AllowAnonymous] and skips fenced code
 # ---------------------------------------------------------------------------
 
 
-def test_f18_asciidoc_table_continuation_preserves_auth_attributes_skips_directives(tmp_path: Path) -> None:
-    """F18: AsciiDoc table cell continuations preserve C# attribute annotations while skipping AsciiDoc directives."""
+def test_f18_markdown_table_preserves_auth_attributes_skips_fenced_code(tmp_path: Path) -> None:
+    """F18: Markdown pipe tables preserve C# attribute annotations while skipping fenced code examples."""
     parity = ContractParityValidator()
     tbl_body = (
-        "== Endpoints\n"
-        '[cols="1,2,2", options="header"]\n'
-        "|===\n"
-        "| Method | Path | Auth\n\n"
-        "| `GET`\n"
-        "| `/orders`\n"
-        "a|\n"
-        "[NOTE]\n"
-        "Requires admin policy.\n\n"
-        "[source,csharp]\n"
-        "----\n"
+        "## Endpoints\n\n"
+        "```csharp\n"
         '[Authorize(Policy = "FakeInFence")]\n'
-        "----\n\n"
-        "[.lead]\n"
-        "[#auth-attr]\n"
-        "[%collapsible]\n"
-        '[cols="1,1"]\n'
-        '[options="header"]\n'
-        '[Authorize(Policy = "Admin")]\n\n'
-        "| `POST` | `/deploy` |\n"
-        '[Authorize(Roles = "Ops")]\n'
-        "| `GET`\n"
-        "| `/health`\n"
-        "a|\n"
-        "[WARNING]\n"
-        "[AllowAnonymous]\n"
-        "|===\n"
+        "```\n\n"
+        "| Method | Path | Auth |\n"
+        "| --- | --- | --- |\n"
+        '| `GET` | `/orders` | Requires admin policy. `[Authorize(Policy = "Admin")]` |\n'
+        '| `POST` | `/deploy` | `[Authorize(Roles = "Ops")]` |\n'
+        "| `GET` | `/health` | `[AllowAnonymous]` |\n"
     )
-    rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(tbl_body) if cells]
+    rows = [cells for _, cells, _, _ in iter_markdown_section_rows(tbl_body) if cells]
     assert rows == [
         ["Method", "Path", "Auth"],
-        ["GET", "/orders", 'Requires admin policy. [Authorize(Policy = "Admin")]'],
+        ["GET", "/orders", 'Requires admin policy. `[Authorize(Policy = "Admin")]`'],
         ["POST", "/deploy", '[Authorize(Roles = "Ops")]'],
         ["GET", "/health", "[AllowAnonymous]"],
     ]
 
-    # Also verify non-auth C# attributes like [HttpGet("/orders")] are preserved on continuations
-    http_attr_tbl = '|===\n| Endpoint | Attribute\n| Orders |\n[HttpGet("/orders")]\n|===\n'
-    http_rows = [cells for _, cells, _, _ in iter_asciidoc_section_rows(http_attr_tbl) if cells]
+    # Also verify non-auth C# attributes like [HttpGet("/orders")] are preserved in GFM table cells
+    http_attr_tbl = '| Endpoint | Attribute |\n| --- | --- |\n| Orders | `[HttpGet("/orders")]` |\n'
+    http_rows = [cells for _, cells, _, _ in iter_markdown_section_rows(http_attr_tbl) if cells]
     assert http_rows == [["Endpoint", "Attribute"], ["Orders", '[HttpGet("/orders")]']]
 
     routes = parity._extract_documented_rest_http_routes(tbl_body)
@@ -1492,16 +1466,16 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     validator = SpecValidator()
     sys_adoc = (
         "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\narchetypes: [service]\n---\n"
-        "= Test System\n"
+        "# Test System\n"
     )
 
     # 1. Valid non-git repo under symlinked mount parent (BOTH with and without eidos.yaml)
     real_amb = tmp_path / "real_amb"
     plain_with_cfg = real_amb / "plain_with_cfg"
-    _write(plain_with_cfg / "eidos" / "system.adoc", sys_adoc)
+    _write(plain_with_cfg / "eidos" / "system.md", sys_adoc)
     _write(plain_with_cfg / "eidos" / "eidos.yaml", "version: 1\n")
     plain_no_cfg = real_amb / "plain_no_cfg"
-    _write(plain_no_cfg / "eidos" / "system.adoc", sys_adoc)
+    _write(plain_no_cfg / "eidos" / "system.md", sys_adoc)
     sym_amb = tmp_path / "sym_amb"
     sym_amb.symlink_to(real_amb, target_is_directory=True)
 
@@ -1518,14 +1492,14 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     # 2. Valid symlinked git repo root (BOTH with and without eidos.yaml, passing root or eidos/)
     real_git_cfg = tmp_path / "real_git_cfg"
     (real_git_cfg / ".git").mkdir(parents=True)
-    _write(real_git_cfg / "eidos" / "system.adoc", sys_adoc)
+    _write(real_git_cfg / "eidos" / "system.md", sys_adoc)
     _write(real_git_cfg / "eidos" / "eidos.yaml", "version: 1\n")
     sym_git_cfg = tmp_path / "sym_git_cfg"
     sym_git_cfg.symlink_to(real_git_cfg, target_is_directory=True)
 
     real_git_nocfg = tmp_path / "real_git_nocfg"
     (real_git_nocfg / ".git").mkdir(parents=True)
-    _write(real_git_nocfg / "eidos" / "system.adoc", sys_adoc)
+    _write(real_git_nocfg / "eidos" / "system.md", sys_adoc)
     sym_git_nocfg = tmp_path / "sym_git_nocfg"
     sym_git_nocfg.symlink_to(real_git_nocfg, target_is_directory=True)
 
@@ -1536,7 +1510,7 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
 
     # 3. External symlink: repo/eidos -> outside/eidos (WITH and WITHOUT eidos.yaml)
     outside_nocfg = tmp_path / "outside_nocfg" / "eidos"
-    _write(outside_nocfg / "system.adoc", sys_adoc)
+    _write(outside_nocfg / "system.md", sys_adoc)
     repo_ext_nocfg = tmp_path / "repo_ext_nocfg"
     (repo_ext_nocfg / ".git").mkdir(parents=True)
     (repo_ext_nocfg / "eidos").symlink_to(outside_nocfg, target_is_directory=True)
@@ -1560,7 +1534,7 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     # 4. In-repo eidos symlink: repo/eidos -> repo/real_eidos (WITHOUT eidos.yaml)
     repo_in_nocfg = tmp_path / "repo_in_nocfg"
     (repo_in_nocfg / ".git").mkdir(parents=True)
-    _write(repo_in_nocfg / "real_eidos" / "system.adoc", sys_adoc)
+    _write(repo_in_nocfg / "real_eidos" / "system.md", sys_adoc)
     (repo_in_nocfg / "eidos").symlink_to(repo_in_nocfg / "real_eidos", target_is_directory=True)
 
     for target in (repo_in_nocfg / "eidos", repo_in_nocfg):
@@ -1571,7 +1545,7 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     # 5. In-repo ancestor symlink: repo/link_sub -> repo/real_sub (WITHOUT eidos.yaml)
     repo_anc_nocfg = tmp_path / "repo_anc_nocfg"
     (repo_anc_nocfg / ".git").mkdir(parents=True)
-    _write(repo_anc_nocfg / "real_sub" / "eidos" / "system.adoc", sys_adoc)
+    _write(repo_anc_nocfg / "real_sub" / "eidos" / "system.md", sys_adoc)
     (repo_anc_nocfg / "link_sub").symlink_to(repo_anc_nocfg / "real_sub", target_is_directory=True)
 
     rep_anc = validator.validate_directory(repo_anc_nocfg / "link_sub" / "eidos")
@@ -1603,7 +1577,7 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     # 8. External symlink in non-git repo pointing to directory where spec_root == resolved_repo_root fails closed
     outside_flat = tmp_path / "outside_flat"
     (outside_flat / "src").mkdir(parents=True)
-    _write(outside_flat / "system.adoc", sys_adoc)
+    _write(outside_flat / "system.md", sys_adoc)
     repo_nogit_ext = tmp_path / "repo_nogit_ext"
     repo_nogit_ext.mkdir()
     (repo_nogit_ext / "eidos").symlink_to(outside_flat, target_is_directory=True)
@@ -1616,7 +1590,7 @@ def test_finding_04_validator_symlink_mount_git_root_and_zero_config_symlinks(tm
     (outer_git / ".git").mkdir(parents=True)
     nested_real_git = outer_git / "nested_real_git"
     (nested_real_git / ".git").mkdir(parents=True)
-    _write(nested_real_git / "eidos" / "system.adoc", sys_adoc)
+    _write(nested_real_git / "eidos" / "system.md", sys_adoc)
     _write(nested_real_git / "eidos" / "eidos.yaml", "version: 1\n")
     nested_sym_git = outer_git / "nested_sym_git"
     nested_sym_git.symlink_to(nested_real_git, target_is_directory=True)
@@ -1664,7 +1638,7 @@ def test_finding_06_avro_avdl_decimal_and_union_messages(tmp_path: Path) -> None
         "CTR-AVDL-F6-OK",
         "avro",
         "ledger.avdl",
-        "= Ledger IDL\n\n== Protocol\n"
+        "# Ledger IDL\n\n## Protocol\n"
         "Defines `LedgerProtocol`, `Status`, `Hash16`, `Invoice`, `LedgerFault`.\n"
         "Messages: `getTotal`, `findInvoice`, `recordCharge`, `listTotals`, `getBalance`.\n",
     )
@@ -1678,7 +1652,7 @@ def test_finding_06_avro_avdl_decimal_and_union_messages(tmp_path: Path) -> None
         "CTR-AVDL-F6-MISS",
         "avro",
         "ledger.avdl",
-        "= Ledger IDL\n\n== Protocol\nDefines `LedgerProtocol`, `Status`, `Hash16`, `Invoice`, `LedgerFault`.\n",
+        "# Ledger IDL\n\n## Protocol\nDefines `LedgerProtocol`, `Status`, `Hash16`, `Invoice`, `LedgerFault`.\n",
     )
     rep_miss = ValidationReport()
     verify_avro_contract(doc_miss, avdl_file, rep_miss)
@@ -1713,7 +1687,7 @@ def test_finding_07_sql_ddl_colliding_table_names_across_schemas_not_masked(tmp_
         "CTR-SQL-F7-MASK",
         "sql_ddl",
         "multi_schema.sql",
-        "= Multi Schema\n\n== Tables\n"
+        "# Multi Schema\n\n## Tables\n"
         "Each `event_ledger` row is stored in `billing.Event_Ledger`. "
         "All `billing.payments` records land in `prod.billing.payments` and roll up into `revenue_summary`.\n",
     )
@@ -1735,7 +1709,7 @@ def test_finding_07_sql_ddl_colliding_table_names_across_schemas_not_masked(tmp_
         "CTR-SQL-F7-UNQUAL",
         "sql_ddl",
         "unqual_collide.sql",
-        "= Ledger\n\n== Tables\n|===\n| Table\n| `event_ledger`\n|===\n",
+        "# Ledger\n\n## Tables\n| Table |\n| --- |\n| `event_ledger` |\n",
     )
     rep_unqual = ValidationReport()
     verify_sql_ddl_contract(doc_unqual, sql_unqual, rep_unqual)
@@ -1751,7 +1725,7 @@ def test_finding_07_sql_ddl_colliding_table_names_across_schemas_not_masked(tmp_
         "CTR-SQL-F7-DUP",
         "sql_ddl",
         "migrations",
-        "= Analytics\n\n== Views\nExposes `daily_totals`.\n",
+        "# Analytics\n\n## Views\nExposes `daily_totals`.\n",
     )
     rep_dup = ValidationReport()
     verify_sql_ddl_contract(doc_dup, mig_dir, rep_dup)
@@ -1793,7 +1767,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-TS-F10-MISS",
         "code_interface",
         "event_bus.ts",
-        "= Event Bus\n\n== Interface\n`EventBus` and `Dispatcher`.\n",
+        "# Event Bus\n\n## Interface\n`EventBus` and `Dispatcher`.\n",
     )
     rep_ts_miss = ValidationReport()
     verify_code_interface_contract(doc_ts_miss, ts_file, rep_ts_miss)
@@ -1805,7 +1779,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-TS-F10-OK",
         "code_interface",
         "event_bus.ts",
-        "= Event Bus\n\n== Interface\n`EventBus`: `publish`, `subscribe`. `Dispatcher`: `dispatch`.\n",
+        "# Event Bus\n\n## Interface\n`EventBus`: `publish`, `subscribe`. `Dispatcher`: `dispatch`.\n",
     )
     rep_ts_ok = ValidationReport()
     verify_code_interface_contract(doc_ts_ok, ts_file, rep_ts_ok)
@@ -1828,7 +1802,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-CS-F10-OK",
         "code_interface",
         "IOrderGateway.cs",
-        "= Order Gateway\n\n== Interface\n`IOrderGateway`: `SubmitAsync`, `CancelAsync`.\n",
+        "# Order Gateway\n\n## Interface\n`IOrderGateway`: `SubmitAsync`, `CancelAsync`.\n",
     )
     rep_cs_ok = ValidationReport()
     verify_code_interface_contract(doc_cs_ok, cs_file, rep_cs_ok)
@@ -1839,7 +1813,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-CS-F10-MISS",
         "code_interface",
         "IOrderGateway.cs",
-        "= Order Gateway\n\n== Interface\n`IOrderGateway`: `SubmitAsync`.\n",
+        "# Order Gateway\n\n## Interface\n`IOrderGateway`: `SubmitAsync`.\n",
     )
     rep_cs_miss = ValidationReport()
     verify_code_interface_contract(doc_cs_miss, cs_file, rep_cs_miss)
@@ -1869,7 +1843,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-JAVA-F10-OK",
         "code_interface",
         "LedgerApi.java",
-        "= Ledger API\n\n== Interface\n`LedgerApi`: `postEntry`.\n",
+        "# Ledger API\n\n## Interface\n`LedgerApi`: `postEntry`.\n",
     )
     rep_java_ok = ValidationReport()
     verify_code_interface_contract(doc_java_ok, java_file, rep_java_ok)
@@ -1911,7 +1885,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-KT-F10-OK",
         "code_interface",
         "RetryGateway.kt",
-        "= Retry Gateway\n\n== Interface\n`RetryGateway`: `charge`, `defaultDelay`, `refund`.\n",
+        "# Retry Gateway\n\n## Interface\n`RetryGateway`: `charge`, `defaultDelay`, `refund`.\n",
     )
     rep_kt_ok = ValidationReport()
     verify_code_interface_contract(doc_kt_ok, kt_file, rep_kt_ok)
@@ -1922,7 +1896,7 @@ def test_finding_10_source_interface_generics_cs_modifiers_jvm_visibility_kotlin
         "CTR-KT-F10-MISS",
         "code_interface",
         "RetryGateway.kt",
-        "= Retry Gateway\n\n== Interface\n`RetryGateway`: `charge`.\n",
+        "# Retry Gateway\n\n## Interface\n`RetryGateway`: `charge`.\n",
     )
     rep_kt_miss = ValidationReport()
     verify_code_interface_contract(doc_kt_miss, kt_file, rep_kt_miss)
@@ -2029,16 +2003,16 @@ def test_finding_11_click_sibling_group_ctor_and_local_hidden_commands(tmp_path:
     )
 
     ok_body = (
-        "= App CLI\n\n== Commands\n\n"
-        "=== `app deploy`\nDeploy app.\n\n"
-        "=== `app admin-ops`\nAdmin operations.\n\n"
+        "# App CLI\n\n## Commands\n\n"
+        "### `app deploy`\nDeploy app.\n\n"
+        "### `app admin-ops`\nAdmin operations.\n\n"
         "* **Sub-commands**:\n"
         "  - `app admin-ops reset-db` — Reset database\n"
         "  - `app admin-ops users promote` — Promote user\n\n"
-        "=== `app ops-tools`\nOps tools.\n\n"
+        "### `app ops-tools`\nOps tools.\n\n"
         "* **Sub-commands**:\n"
         "  - `app ops-tools inspect-cache` — Inspect cache\n\n"
-        "=== `app custom-ops`\nCustom ops.\n\n"
+        "### `app custom-ops`\nCustom ops.\n\n"
         "* **Sub-commands**:\n"
         "  - `app custom-ops prune-logs` — Prune logs\n"
     )
@@ -2081,12 +2055,12 @@ def test_finding_11_click_sibling_group_ctor_and_local_hidden_commands(tmp_path:
         "CTR-CLICK-F11-MISS",
         "cli_args",
         "src/app/cli",
-        "= App CLI\n\n== Commands\n\n"
-        "=== `app deploy`\nDeploy app.\n\n"
-        "=== `app admin-ops`\nAdmin ops.\n\n"
+        "# App CLI\n\n## Commands\n\n"
+        "### `app deploy`\nDeploy app.\n\n"
+        "### `app admin-ops`\nAdmin ops.\n\n"
         "* **Sub-commands**:\n"
         "  - `app admin-ops users promote` — Promote user\n\n"
-        "=== `app ops-tools`\nOps tools.\n\n"
+        "### `app ops-tools`\nOps tools.\n\n"
         "* **Sub-commands**:\n"
         "  - `app ops-tools ghost-tool` — Phantom subcommand\n",
     )

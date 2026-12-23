@@ -175,15 +175,7 @@ def test_bug_5_humanize_explicit_mermaid_sanitizes_sequence_aliases_and_flowchar
     assert "&#x27;" not in humanized_flow
 
     # End-to-end via _extract_or_generate_flow_mermaid on an authored sequenceDiagram body
-    body = (
-        "= Flow\n\n"
-        "[mermaid]\n"
-        "----\n"
-        "sequenceDiagram\n"
-        "  participant CLT_WEB as CLT-WEB\n"
-        "  CLT_WEB->>CLT_WEB: Ping\n"
-        "----\n"
-    )
+    body = "# Flow\n\n```mermaid\nsequenceDiagram\n  participant CLT_WEB as CLT-WEB\n  CLT_WEB->>CLT_WEB: Ping\n```\n"
     extracted = _extract_or_generate_flow_mermaid(
         "FLOW-EXPLICIT",
         "cross_client",
@@ -196,14 +188,14 @@ def test_bug_5_humanize_explicit_mermaid_sanitizes_sequence_aliases_and_flowchar
 
 
 def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
-    """Bug 7: Inline AsciiDoc bold `**Exit Criteria**` must populate exit_criteria (unit + real repo)."""
+    """Bug 7: Inline Markdown bold `**Exit Criteria**` must populate exit_criteria (unit + real repo)."""
     body_double_star = (
-        "= Exploration: Sidebar Layout\n\n"
-        "== Questions & Spikes\n"
-        "* **Questions to Answer**:\n"
+        "# Exploration: Sidebar Layout\n\n"
+        "## Questions & Spikes\n"
+        "- **Questions to Answer**:\n"
         "  - Does a sidebar help?\n"
-        "* **Exit Criteria**: Max duration `3_days`; Lighthouse Performance > 95.\n\n"
-        "== Findings & Learnings\n"
+        "- **Exit Criteria**: Max duration `3_days`; Lighthouse Performance > 95.\n\n"
+        "## Findings & Learnings\n"
         "Sidebar layout improved discovery.\n"
     )
     ec_double, _, _ = _extract_exploration_fields(
@@ -216,8 +208,8 @@ def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
     )
     assert ec_double == ["Max duration `3_days`; Lighthouse Performance > 95."]
 
-    # Single-star inline form and nested bullet form continue to work
-    body_single_nested = "== Questions\n* *Exit Criteria*:\n** Latency < 10ms\n** Zero regressions\n"
+    # Nested Markdown bullet form continues to work
+    body_single_nested = "## Questions\n- **Exit Criteria**:\n  - Latency < 10ms\n  - Zero regressions\n"
     ec_single, _, _ = _extract_exploration_fields(
         fm={},
         body=body_single_nested,
@@ -229,7 +221,7 @@ def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
     assert ec_single == ["Latency < 10ms", "Zero regressions"]
 
     # Dash bullet form with double-star bold
-    body_dash = "== Plan\n- **Exit Criteria:** Ship prototype in 2 days.\n"
+    body_dash = "## Plan\n- **Exit Criteria:** Ship prototype in 2 days.\n"
     ec_dash, _, _ = _extract_exploration_fields(
         fm={},
         body=body_dash,
@@ -241,7 +233,7 @@ def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
     assert ec_dash == ["Ship prototype in 2 days."]
 
     # Table cell containing `*Exit Criteria Verification*` must not false-match as inline Exit Criteria
-    body_table_only = "== Notes\n|===\n| *Exit Criteria Verification*\n|===\n"
+    body_table_only = "## Notes\n| *Exit Criteria Verification* |\n| --- |\n"
     ec_table, _, _ = _extract_exploration_fields(
         fm={},
         body=body_table_only,
@@ -264,12 +256,12 @@ def test_bug_7_exploration_inline_double_star_exit_criteria_extracted() -> None:
 
 
 def test_bug_8c_exploration_resulting_deltas_resolves_adoc_paths_to_canonical_ids(tmp_path: Path) -> None:
-    """Bug 8c: decision.resulting_deltas .adoc path refs must resolve to canonical DLT-* IDs."""
+    """Bug 8c: decision.resulting_deltas .md path refs must resolve to canonical DLT-* IDs."""
     eidos_dir = tmp_path / "eidos"
     (eidos_dir / "deltas" / "archive").mkdir(parents=True)
     (eidos_dir / "explorations").mkdir(parents=True)
 
-    (eidos_dir / "deltas" / "dlt-2026-001-billing.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-001-billing.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001-BILLING\n"
@@ -280,10 +272,10 @@ def test_bug_8c_exploration_resulting_deltas_resolves_adoc_paths_to_canonical_id
         "  motivation: Enable invoice export.\n"
         "mutations: []\n"
         "---\n"
-        "= SpecDelta: Add Billing Export\n",
+        "# SpecDelta: Add Billing Export\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "archive" / "dlt-2026-002-ledger.adoc").write_text(
+    (eidos_dir / "deltas" / "archive" / "dlt-2026-002-ledger.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-002-LEDGER\n"
@@ -294,10 +286,10 @@ def test_bug_8c_exploration_resulting_deltas_resolves_adoc_paths_to_canonical_id
         "  motivation: Ensure ledger consistency.\n"
         "mutations: []\n"
         "---\n"
-        "= SpecDelta: Harden Ledger\n",
+        "# SpecDelta: Harden Ledger\n",
         encoding="utf-8",
     )
-    (eidos_dir / "explorations" / "exp-2026-001.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-2026-001.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-2026-001\n"
@@ -306,16 +298,16 @@ def test_bug_8c_exploration_resulting_deltas_resolves_adoc_paths_to_canonical_id
         "decision:\n"
         "  outcome: adopted\n"
         "  resulting_deltas:\n"
-        "    - ../deltas/dlt-2026-001-billing.adoc\n"
-        "    - eidos/deltas/archive/dlt-2026-002-ledger.adoc\n"
+        "    - ../deltas/dlt-2026-001-billing.md\n"
+        "    - eidos/deltas/archive/dlt-2026-002-ledger.md\n"
         "    - DLT-2026-001-BILLING\n"
         "---\n"
-        "= Exploration: Billing Export Spike\n\n"
-        "== Core Hypothesis\n"
+        "# Exploration: Billing Export Spike\n\n"
+        "## Core Hypothesis\n"
         "Exporting CSV ledgers reduces reconciliation time.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "explorations" / "exp-2026-002.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-2026-002.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-2026-002\n"
@@ -323,10 +315,10 @@ def test_bug_8c_exploration_resulting_deltas_resolves_adoc_paths_to_canonical_id
         "status: adopted\n"
         "decision:\n"
         "  outcome: adopted\n"
-        "  resulting_deltas: ../deltas/dlt-2026-001-billing.adoc\n"
+        "  resulting_deltas: ../deltas/dlt-2026-001-billing.md\n"
         "---\n"
-        "= Exploration: Single String Delta Ref Spike\n\n"
-        "== Core Hypothesis\n"
+        "# Exploration: Single String Delta Ref Spike\n\n"
+        "## Core Hypothesis\n"
         "Single string path ref also resolves cleanly.\n",
         encoding="utf-8",
     )
@@ -339,12 +331,12 @@ def test_bug_8c_exploration_resulting_deltas_resolves_adoc_paths_to_canonical_id
     assert exp1["decision"]["resulting_deltas"] == ["DLT-2026-001-BILLING", "DLT-2026-002-LEDGER"]
     assert "DLT-2026-001-BILLING" in exp1["recommendation"]
     assert "DLT-2026-002-LEDGER" in exp1["recommendation"]
-    assert ".adoc" not in exp1["recommendation"]
+    assert ".md" not in exp1["recommendation"]
 
     exp2 = exps["EXP-2026-002"]
     assert exp2["resulting_deltas"] == ["DLT-2026-001-BILLING"]
     assert exp2["decision"]["resulting_deltas"] == ["DLT-2026-001-BILLING"]
-    assert ".adoc" not in exp2["recommendation"]
+    assert ".md" not in exp2["recommendation"]
 
 
 def test_review_finding_07_all_mermaid_generators_avoid_html_apostrophe_entity() -> None:

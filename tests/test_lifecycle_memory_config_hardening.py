@@ -10,7 +10,7 @@ Covers:
 5. AuditEngine: removal of blanket test_audit.py filename auto-approval.
 6. Monorepo --from-diff routing: exclude_memory=True ignores uncommitted memory files in other roots.
 7. Plugin companion skill discovery: eidos-spec-only installation detected with skew reporting.
-8. Archiver: bare sibling .adoc frontmatter reference rewritten to ../sibling.adoc.
+8. Archiver: bare sibling .md frontmatter reference rewritten to ../sibling.md.
 9. Fail-closed invalid EIDOS_NO_UPDATE_CHECK even when EIDOS_FORCE_UPDATE_CHECK=1.
 10. DesignEngine: post-prefix empty alphanumeric slug rejection across ui-component/screen/client/flow.
 """
@@ -25,7 +25,7 @@ import pytest
 from typer.testing import CliRunner
 
 from eidos.cli.main import app
-from eidos.core.lifecycle.archiver import _rewrite_adoc_path_ref
+from eidos.core.lifecycle.archiver import _rewrite_spec_path_ref
 from eidos.core.lifecycle.audit import AuditEngine
 from eidos.core.lifecycle.changelog import ChangelogGenerator
 from eidos.core.lifecycle.design_engine import build_design_spec
@@ -33,9 +33,9 @@ from eidos.core.lifecycle.memory import (
     add_memory,
     audit_memories,
     detect_memory_overlaps,
-    sanitize_memory_asciidoc_body,
+    sanitize_memory_markdown_body,
 )
-from eidos.core.spec.parser import match_markdown_fence_open, strip_asciidoc_fenced_blocks
+from eidos.core.spec.parser import match_markdown_fence_open, strip_markdown_fenced_blocks
 from eidos.core.workspace.config import load_repo_config_with_errors
 from eidos.plugin.agents_md import project_agents_md_block, project_claude_import_block
 from eidos.plugin.managed_block import BlockStatus
@@ -78,7 +78,7 @@ def _init_git_repo(repo: Path) -> None:
 
 def _write_applied_delta(deltas_dir: Path, delta_id: str, title: str, status: str = "applied") -> Path:
     deltas_dir.mkdir(parents=True, exist_ok=True)
-    path = deltas_dir / f"{delta_id.lower()}.adoc"
+    path = deltas_dir / f"{delta_id.lower()}.md"
     path.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -201,7 +201,7 @@ def test_memory_small_corpus_duplicate_and_spec_overlap_detection(tmp_path: Path
     eidos_dir = tmp_path / "eidos"
     pol_dir = eidos_dir / "policies"
     pol_dir.mkdir(parents=True)
-    (pol_dir / "pol-strict-migrations.adoc").write_text(
+    (pol_dir / "pol-strict-migrations.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-STRICT-MIGRATIONS\n"
@@ -210,7 +210,7 @@ def test_memory_small_corpus_duplicate_and_spec_overlap_detection(tmp_path: Path
         "enforcement: hard\n"
         "status: active\n"
         "---\n"
-        "= Policy: Database Schema Migration Safety\n\n"
+        "# Policy: Database Schema Migration Safety\n\n"
         "Always run database schema migrations inside explicit transactions with rollback verification before deploying workers.\n",
         encoding="utf-8",
     )
@@ -268,7 +268,7 @@ def test_memory_small_corpus_duplicate_and_spec_overlap_detection(tmp_path: Path
 
 def test_shared_commonmark_fence_rejects_inline_tildes_and_backtick_info(tmp_path: Path) -> None:
     """Inline ~~~...~~~ spans never open unclosed fences across SpecParser, managed_block, and memory sanitization."""
-    from eidos.core.spec.parser import scan_asciidoc_h2_sections
+    from eidos.core.spec.parser import scan_markdown_h2_sections
 
     assert match_markdown_fence_open("~~~deleted~~~") is None
     assert match_markdown_fence_open("```python`extra") is None
@@ -277,16 +277,16 @@ def test_shared_commonmark_fence_rejects_inline_tildes_and_backtick_info(tmp_pat
     assert match_markdown_fence_open("    ```python", max_indent=3) is None
     assert match_markdown_fence_open("\t```python", max_indent=3) is None
 
-    # SpecParser strip_asciidoc_fenced_blocks & scan_asciidoc_h2_sections keep text/headings before a later ~~~ block
-    sample_doc = "~~~strike~~~\n== Real Heading\nVisible line after inline tilde\n~~~\ncode block\n~~~\n"
-    stripped = strip_asciidoc_fenced_blocks(sample_doc)
+    # SpecParser strip_markdown_fenced_blocks & scan_markdown_h2_sections keep text/headings before a later ~~~ block
+    sample_doc = "~~~strike~~~\n## Real Heading\nVisible line after inline tilde\n~~~\ncode block\n~~~\n"
+    stripped = strip_markdown_fenced_blocks(sample_doc)
     assert "Visible line after inline tilde" in stripped
     assert "code block" not in stripped
-    sections, _ = scan_asciidoc_h2_sections(sample_doc)
+    sections, _ = scan_markdown_h2_sections(sample_doc)
     assert any(h == "Real Heading" for h, _ in sections)
 
     # Memory sanitizer keeps text after inline ~~~foo~~~ as prose (not an unclosed [source] block)
-    sanitized = sanitize_memory_asciidoc_body("~~~deprecated~~~\nKeep this guidance visible.\n")
+    sanitized = sanitize_memory_markdown_body("~~~deprecated~~~\nKeep this guidance visible.\n")
     assert "[source" not in sanitized
     assert "Keep this guidance visible." in sanitized
 
@@ -328,7 +328,7 @@ def test_audit_does_not_blanket_exempt_user_test_audit_filename(tmp_path: Path) 
     deltas_dir.mkdir(parents=True)
     tests_dir.mkdir(parents=True)
 
-    (deltas_dir / "dlt-2026-233-retire.adoc").write_text(
+    (deltas_dir / "dlt-2026-233-retire.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-233-RETIRE\n"
@@ -344,7 +344,7 @@ def test_audit_does_not_blanket_exempt_user_test_audit_filename(tmp_path: Path) 
         "  search_tokens:\n"
         "    - legacy_widget_runner\n"
         "---\n"
-        "= Retire Legacy Engine\n",
+        "# Retire Legacy Engine\n",
         encoding="utf-8",
     )
     (tests_dir / "test_audit.py").write_text(
@@ -382,7 +382,7 @@ def test_monorepo_memory_add_from_diff_ignores_other_root_memory_files(
 
     # Modify api source code + create an uncommitted memory file in web
     (tmp_path / "packages" / "api" / "app.py").write_text("x = 2\n", encoding="utf-8")
-    (web_eidos / "memory" / "mem-unrelated-1234.adoc").write_text("draft\n", encoding="utf-8")
+    (web_eidos / "memory" / "mem-unrelated-1234.md").write_text("draft\n", encoding="utf-8")
 
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(
@@ -401,7 +401,7 @@ def test_monorepo_memory_add_from_diff_ignores_other_root_memory_files(
     )
     assert result.exit_code == 0, result.output
     assert (api_eidos / "memory").exists()
-    created_files = list((api_eidos / "memory").glob("mem-*.adoc"))
+    created_files = list((api_eidos / "memory").glob("mem-*.md"))
     assert len(created_files) == 1
 
 
@@ -424,17 +424,17 @@ def test_companion_only_eidos_skill_discovery_and_skew(tmp_path: Path) -> None:
 
 
 def test_archiver_rewrites_bare_sibling_adoc_reference(tmp_path: Path) -> None:
-    """_rewrite_adoc_path_ref rewrites bare sibling .adoc refs to ../sibling.adoc when moving to archive/."""
+    """_rewrite_adoc_path_ref rewrites bare sibling .md refs to ../sibling.md when moving to archive/."""
     eidos_dir = tmp_path / "eidos"
     deltas_dir = eidos_dir / "deltas"
     archive_dir = deltas_dir / "archive"
     archive_dir.mkdir(parents=True)
-    source_file = deltas_dir / "dlt-old.adoc"
-    new_source_file = archive_dir / "dlt-old.adoc"
-    sibling_file = deltas_dir / "sibling.adoc"
-    sibling_file.write_text("= Sibling\n", encoding="utf-8")
-    parent_file = eidos_dir / "parent.adoc"
-    parent_file.write_text("= Parent\n", encoding="utf-8")
+    source_file = deltas_dir / "dlt-old.md"
+    new_source_file = archive_dir / "dlt-old.md"
+    sibling_file = deltas_dir / "sibling.md"
+    sibling_file.write_text("# Sibling\n", encoding="utf-8")
+    parent_file = eidos_dir / "parent.md"
+    parent_file.write_text("# Parent\n", encoding="utf-8")
 
     kw = {
         "source_file": source_file,
@@ -443,11 +443,11 @@ def test_archiver_rewrites_bare_sibling_adoc_reference(tmp_path: Path) -> None:
         "spec_root": eidos_dir.resolve(),
         "repo_root": tmp_path.resolve(),
     }
-    assert _rewrite_adoc_path_ref("sibling.adoc", **kw) == "../sibling.adoc"
-    assert _rewrite_adoc_path_ref("./sibling.adoc", **kw) == "../sibling.adoc"
-    assert _rewrite_adoc_path_ref("../parent.adoc", **kw) == "../../parent.adoc"
-    assert _rewrite_adoc_path_ref("eidos/deltas/other.adoc", **kw) == "eidos/deltas/other.adoc"
-    assert _rewrite_adoc_path_ref("https://example.com/a.adoc", **kw) == "https://example.com/a.adoc"
+    assert _rewrite_spec_path_ref("sibling.md", **kw) == "../sibling.md"
+    assert _rewrite_spec_path_ref("./sibling.md", **kw) == "../sibling.md"
+    assert _rewrite_spec_path_ref("../parent.md", **kw) == "../../parent.md"
+    assert _rewrite_spec_path_ref("eidos/deltas/other.md", **kw) == "eidos/deltas/other.md"
+    assert _rewrite_spec_path_ref("https://example.com/a.md", **kw) == "https://example.com/a.md"
 
 
 def test_invalid_eidos_no_update_check_fails_closed_even_with_force(

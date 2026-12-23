@@ -902,14 +902,14 @@ def test_deep_review_subsystem_3_scaffolder_catalog_delta_and_changelog_edge_cas
     eidos_dir = tmp_path / "eidos"
 
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "cmp-aaa.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "cmp-aaa.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-AAA\n"
         "title: Alpha Component\n"
         "responsibility: Sorts before containers.\n"
         "---\n"
-        "= Alpha Component\n",
+        "# Alpha Component\n",
         encoding="utf-8",
     )
     create_spec(eidos_dir, "container", "CNT-ZZZ", title="Zeta Container")
@@ -917,7 +917,7 @@ def test_deep_review_subsystem_3_scaffolder_catalog_delta_and_changelog_edge_cas
     ctr_doc = parse_spec_file(ctr_path)
     assert ctr_doc.frontmatter.get("container") == "CNT-ZZZ"
 
-    sample_fm = '---\ntitle: "Channel #general & #alerts"\nstatus:\n---\n= Sample\n'
+    sample_fm = '---\ntitle: "Channel #general & #alerts"\nstatus:\n---\n# Sample\n'
     updated_fm = _set_frontmatter_scalar(sample_fm, "title", '"Updated #channel"')
     updated_fm = _set_frontmatter_scalar(updated_fm, "status", "approved")
     assert 'title: "Updated #channel"' in updated_fm
@@ -964,7 +964,7 @@ def test_delta_engine_all_mutation_families_and_helpers(tmp_path):
     # eidos:fixture
     init_repository(tmp_path, title="all-mutations-test")
     eidos_dir = tmp_path / "eidos"
-    arch_file = eidos_dir / "architecture" / "system-architecture.adoc"
+    arch_file = eidos_dir / "architecture" / "system-architecture.md"
     arch_file.write_text(
         "---\n"
         "type: tech/architecture\n"
@@ -974,7 +974,7 @@ def test_delta_engine_all_mutation_families_and_helpers(tmp_path):
         "  actors:\n"
         "    - PER-DEV\n"
         "---\n"
-        "= Test Technical Architecture\n",
+        "# Test Technical Architecture\n",
         encoding="utf-8",
     )
 
@@ -1034,7 +1034,7 @@ def test_delta_engine_all_mutation_families_and_helpers(tmp_path):
         "  - operation: remove\n"
         "    target: POL-901-DELETE\n"
         "---\n"
-        "= Mutation Families Wave 1\n",
+        "# Mutation Families Wave 1\n",
         encoding="utf-8",
     )
 
@@ -1070,16 +1070,16 @@ def test_delta_engine_all_mutation_families_and_helpers(tmp_path):
 
     assert _extract_mutation_target({"operation": "modify", "target": "CNT-999-CORE"}) == "CNT-999-CORE"
     assert (
-        _extract_mutation_target({"operation": "modify", "target": "architecture/containers/svc.adoc"})
-        == "architecture/containers/svc.adoc"
+        _extract_mutation_target({"operation": "modify", "target": "architecture/containers/svc.md"})
+        == "architecture/containers/svc.md"
     )
     assert _extract_mutation_target({"operation": "modify"}) == "unspecified_target"
 
-    empty_doc = _parse_spec_content(eidos_dir / "system.adoc", "   ")
+    empty_doc = _parse_spec_content(eidos_dir / "system.md", "   ")
     assert empty_doc.doc_type == "product/system"
-    no_fm_doc = _parse_spec_content(eidos_dir / "bad.adoc", "= No Frontmatter\n")
+    no_fm_doc = _parse_spec_content(eidos_dir / "bad.md", "# No Frontmatter\n")
     assert len(no_fm_doc.errors) == 1
-    bad_yaml_doc = _parse_spec_content(eidos_dir / "bad.adoc", "---\n: [broken\n---\n= Body\n")
+    bad_yaml_doc = _parse_spec_content(eidos_dir / "bad.md", "---\n: [broken\n---\n# Body\n")
     assert any("Frontmatter parse error" in e for e in bad_yaml_doc.errors)
 
     specs_by_id, _ = _build_spec_catalog(eidos_dir)
@@ -1123,9 +1123,9 @@ def test_delta_engine_git_baseline_and_catalog_helpers(tmp_path):
     doc_pol.frontmatter["invariants"] = [{"id": "INV-BASE-001", "rule": "Rule 1", "test_binding": "N/A"}]
     pol_file.write_text(dump_spec_document(doc_pol.frontmatter, doc_pol.body), encoding="utf-8")
 
-    str_inv_pol = eidos_dir / "policies" / "pol-str-inv.adoc"
+    str_inv_pol = eidos_dir / "policies" / "pol-str-inv.md"
     str_inv_pol.write_text(
-        "---\ntype: product/policy\nid: POL-STR\ntitle: Str\ninvariants:\n  - INV-STR-ONLY\n---\n= Str\n",
+        "---\ntype: product/policy\nid: POL-STR\ntitle: Str\ninvariants:\n  - INV-STR-ONLY\n---\n# Str\n",
         encoding="utf-8",
     )
     _, inv_map = _build_spec_catalog_with_invariants(eidos_dir)
@@ -1179,8 +1179,8 @@ def test_delta_engine_git_baseline_and_catalog_helpers(tmp_path):
     )
 
     assert list_deltas(tmp_path / "no_such_eidos") == []
-    note_in_deltas = eidos_dir / "deltas" / "note.adoc"
-    note_in_deltas.write_text("---\ntype: product/policy\nid: POL-NOTE\n---\n= Note\n", encoding="utf-8")
+    note_in_deltas = eidos_dir / "deltas" / "note.md"
+    note_in_deltas.write_text("---\ntype: product/policy\nid: POL-NOTE\n---\n# Note\n", encoding="utf-8")
     assert list_deltas(eidos_dir, status_filter="applied") == []
     note_in_deltas.unlink()
 
@@ -1199,10 +1199,10 @@ def test_dlt_2026_079_structured_expect_assertions_and_diagnostics(tmp_path):
     cmp_router_doc.frontmatter["source_path"] = ["src/api/router.py", "src/api/middleware.py", "src/api/ratelimit.py"]
     cmp_router_body = (
         f"{cmp_router_doc.body.rstrip()}\n\n"
-        "// COMMENTED_SECRET_TOKEN\n"
-        "////\n"
+        "<!-- COMMENTED_SECRET_TOKEN -->\n"
+        "<!--\n"
         "BLOCK_COMMENTED_TOKEN\n"
-        "////\n"
+        "-->\n"
         "Active endpoint routing and rate limit enforcement.\n"
     )
     cmp_router_path.write_text(dump_spec_document(cmp_router_doc.frontmatter, cmp_router_body), encoding="utf-8")
@@ -1316,7 +1316,7 @@ def test_dlt_2026_080_cross_ref_collision_resolution_and_cli_slug(tmp_path):
     subprocess.run(["git", "checkout", "-b", "feat/parallel-branch"], cwd=tmp_path, check=True, capture_output=True)
     d1 = create_delta(eidos_dir, "DLT-2026-001", title="Parallel Branch Feature")
     assert d1.name.startswith("dlt-2026-001-parallel-branch-")
-    assert d1.name.endswith(".adoc")
+    assert d1.name.endswith(".md")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(
         ["git", "commit", "-m", "Add DLT-2026-001 on parallel branch"], cwd=tmp_path, check=True, capture_output=True
@@ -1330,7 +1330,7 @@ def test_dlt_2026_080_cross_ref_collision_resolution_and_cli_slug(tmp_path):
     assert resolved_explicit != parse_spec_file(d1).doc_id if d1.exists() else True
 
     d2 = create_delta(eidos_dir, "DLT-2026-001", title="Main Branch Feature")
-    assert d2.name == f"{resolved_explicit.lower()}.adoc"
+    assert d2.name == f"{resolved_explicit.lower()}.md"
     assert d2.name != d1.name
 
     cli_runner = CliRunner()
@@ -1340,7 +1340,7 @@ def test_dlt_2026_080_cross_ref_collision_resolution_and_cli_slug(tmp_path):
     )
     assert res.exit_code == 0, res.stdout
     assert "dlt-2026-002-zero-config-" in res.stdout.lower()
-    assert any(p.name.startswith("dlt-2026-002-zero-config-") for p in (eidos_dir / "deltas").glob("*.adoc"))
+    assert any(p.name.startswith("dlt-2026-002-zero-config-") for p in (eidos_dir / "deltas").glob("*.md"))
 
 
 def test_dlt_2026_083_baseline_retention_across_schema_rebuild(tmp_path):
@@ -1416,7 +1416,7 @@ def test_catalog_and_delta_engine_edge_cases(tmp_path):
 
     refs = find_references_to_spec(eidos_dir, "CNT-API", cnt_path)
     assert cap_path.resolve() in refs
-    assert find_spec_by_id_or_path(eidos_dir, "architecture/containers/api.adoc") == cnt_path.resolve()
+    assert find_spec_by_id_or_path(eidos_dir, "architecture/containers/api.md") == cnt_path.resolve()
 
     dlt_file = create_delta(eidos_dir, "DLT-2026-050", title="Deprecate API Cap")
     ok_bad, msg_bad, _, _ = set_delta_status(eidos_dir, "DLT-2026-050", "not_a_status")
@@ -1446,7 +1446,7 @@ def test_catalog_and_delta_engine_edge_cases(tmp_path):
     assert len(summary["by_status"]["applied"]) == 1
 
     stripped = _strip_spec_comments(
-        "---\n# fm comment\nid: CNT-1\n---\n////\nblock comment\n////\n// line comment\nReal body\n"
+        "---\n# fm comment\nid: CNT-1\n---\n<!--\nblock comment\n-->\n<!-- line comment -->\nReal body\n"
     )
     assert "# fm comment" not in stripped
     assert "block comment" not in stripped
@@ -1629,7 +1629,7 @@ def test_component_invariant_git_baseline_and_pre_create_precedence(tmp_path):
 
 
 def test_delta_and_exploration_archive_lifecycle(tmp_path: Path):
-    """Verify INV-DELTA-EXPLORATION-ARCHIVE-LEDGER: subdirectory partitioning, .adoc slimming, and cross-ref integrity."""
+    """Verify INV-DELTA-EXPLORATION-ARCHIVE-LEDGER: subdirectory partitioning, .md slimming, and cross-ref integrity."""
     import pytest
 
     from eidos.core.index.graph.graph_index import get_architectural_index
@@ -1672,9 +1672,9 @@ def test_delta_and_exploration_archive_lifecycle(tmp_path: Path):
             }
         ]
         body = (
-            f"= SpecDelta: Historical Delta {i}\n\n"
-            f"== Motivation & Problem Statement\nMotivation for {dlt_id} {distinct_tokens[i]}.\n\n"
-            f"== Architectural Design\nVerbose design scaffolding for {dlt_id} that gets slimmed.\n"
+            f"# SpecDelta: Historical Delta {i}\n\n"
+            f"## Motivation & Problem Statement\nMotivation for {dlt_id} {distinct_tokens[i]}.\n\n"
+            f"## Architectural Design\nVerbose design scaffolding for {dlt_id} that gets slimmed.\n"
         )
         d_file.write_text(dump_spec_document(doc.frontmatter, body), encoding="utf-8")
 
@@ -1693,13 +1693,13 @@ def test_delta_and_exploration_archive_lifecycle(tmp_path: Path):
             "resulting_deltas": [dlt_ids[i]],
         }
         body = (
-            f"= Exploration: Spike {i}\n\n"
-            f"== Core Hypothesis\nWe believe spike {i} improves latency.\n\n"
+            f"# Exploration: Spike {i}\n\n"
+            f"## Core Hypothesis\nWe believe spike {i} improves latency.\n\n"
             f"Second paragraph of hypothesis for spike {i}.\n\n"
-            f"== Experiment Design & Methodology\nVerbose experiment tables and logs to strip.\n\n"
-            f"== Findings & Learnings\n* Observed 3x speedup in spike {i}.\n* Verified memory bounds.\n\n"
-            f"=== Benchmark Breakdown\nDetailed sub-section retained in archive for spike {i}.\n\n"
-            f"== Decision & Next Steps\nGraduated to {dlt_ids[i]}.\n"
+            f"## Experiment Design & Methodology\nVerbose experiment tables and logs to strip.\n\n"
+            f"## Findings & Learnings\n* Observed 3x speedup in spike {i}.\n* Verified memory bounds.\n\n"
+            f"### Benchmark Breakdown\nDetailed sub-section retained in archive for spike {i}.\n\n"
+            f"## Decision & Next Steps\nGraduated to {dlt_ids[i]}.\n"
         )
         e_file.write_text(dump_spec_document(doc.frontmatter, body), encoding="utf-8")
 
@@ -1731,19 +1731,19 @@ def test_delta_and_exploration_archive_lifecycle(tmp_path: Path):
     # Verify archived files exist and were slimmed
     arch_dlt_1 = eidos_dir / "deltas" / "archive" / dlt_files[1].name
     arch_dlt_2 = eidos_dir / "deltas" / "archive" / dlt_files[2].name
-    arch_exp_1 = eidos_dir / "explorations" / "archive" / "exp-2026-001.adoc"
+    arch_exp_1 = eidos_dir / "explorations" / "archive" / "exp-2026-001.md"
     assert arch_dlt_1.exists() and arch_dlt_2.exists()
     assert arch_exp_1.exists()
     assert not dlt_files[1].exists()
-    assert not (eidos_dir / "explorations" / "exp-2026-001.adoc").exists()
+    assert not (eidos_dir / "explorations" / "exp-2026-001.md").exists()
 
     # Verify active and recent terminal artifacts remain in hot directories
     assert active_dlt.exists()
     assert dlt_files[3].exists()
     assert dlt_files[4].exists()
     assert active_exp.exists()
-    assert (eidos_dir / "explorations" / "exp-2026-002.adoc").exists()
-    assert (eidos_dir / "explorations" / "exp-2026-003.adoc").exists()
+    assert (eidos_dir / "explorations" / "exp-2026-002.md").exists()
+    assert (eidos_dir / "explorations" / "exp-2026-003.md").exists()
 
     # Verify slimmed SpecDelta frontmatter & body (no applied_commit / release_tag stamped in frontmatter)
     parsed_arch_dlt = parse_spec_file(arch_dlt_1)
@@ -1756,11 +1756,11 @@ def test_delta_and_exploration_archive_lifecycle(tmp_path: Path):
 
     # Verify slimmed Exploration body retains full multi-line Core Hypothesis, bullet lists, and === subheadings
     parsed_arch_exp = parse_spec_file(arch_exp_1)
-    assert "== Core Hypothesis" in parsed_arch_exp.body
+    assert "## Core Hypothesis" in parsed_arch_exp.body
     assert "Second paragraph of hypothesis for spike 1." in parsed_arch_exp.body
-    assert "== Findings & Learnings" in parsed_arch_exp.body
+    assert "## Findings & Learnings" in parsed_arch_exp.body
     assert "* Verified memory bounds." in parsed_arch_exp.body
-    assert "=== Benchmark Breakdown" in parsed_arch_exp.body
+    assert "### Benchmark Breakdown" in parsed_arch_exp.body
     assert "Detailed sub-section retained in archive for spike 1." in parsed_arch_exp.body
     assert "Verbose experiment tables" not in parsed_arch_exp.body
 
@@ -1836,12 +1836,12 @@ def test_delta_show_active_and_archived_cli(tmp_path):
     active_doc.frontmatter["mutations"] = [
         {"operation": "modify", "target": "CNT-SHOW", "details": "Inspect active delta via CLI."}
     ]
-    active_body = "= Active Show Delta\n\n== Problem Statement\n[source,yaml]\n----\nstatus: proposed\n----\n"
+    active_body = "# Active Show Delta\n\n## Problem Statement\n```yaml\nstatus: proposed\n```\n"
     active_dlt.write_text(dump_spec_document(active_doc.frontmatter, active_body), encoding="utf-8")
 
     arch_dir = eidos_dir / "deltas" / "archive"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    arch_dlt = arch_dir / "dlt-2026-002-archived-show.adoc"
+    arch_dlt = arch_dir / "dlt-2026-002-archived-show.md"
     arch_dlt.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -1855,7 +1855,7 @@ def test_delta_show_active_and_archived_cli(tmp_path):
         "  - operation: add\n"
         "    target: CNT-SHOW\n"
         "---\n"
-        "= Archived Show Delta\n\nRetained summary.\n",
+        "# Archived Show Delta\n\nRetained summary.\n",
         encoding="utf-8",
     )
 
@@ -1867,13 +1867,13 @@ def test_delta_show_active_and_archived_cli(tmp_path):
     assert active_payload["status"] == "proposed"
     assert active_payload["is_archived"] is False
     assert active_payload["mutations"][0]["target"] == "CNT-SHOW"
-    assert "[source,yaml]" in active_payload["body"]
+    assert "```yaml" in active_payload["body"]
 
     res_active_rich = runner.invoke(app, ["delta", "show", active_id, "--path", str(eidos_dir)])
     assert res_active_rich.exit_code == 0, res_active_rich.output
     assert active_id in res_active_rich.output
     assert "CNT-SHOW" in res_active_rich.output
-    assert "[source,yaml]" in res_active_rich.output
+    assert "```yaml" in res_active_rich.output
 
     # 2. Archived SpecDelta via prefix and explicit path in --json and Rich modes
     res_arch_json = runner.invoke(app, ["delta", "show", "DLT-2026-002", "--path", str(eidos_dir), "--json"])
@@ -1955,8 +1955,8 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
     exp_f = create_spec(eidos_dir, "exploration", "EXP-2026-010", "Inline Labels Spike")
     exp_f.write_text(
         "---\ntype: product/exploration\nid: EXP-2026-010\ntitle: Inline Labels Spike\nstatus: discarded\n"
-        "decision:\n  outcome: discarded\n---\n= Spike\n\n"
-        "*Hypothesis:* Inline hypothesis paragraph.\n\n*Findings:* Inline findings paragraph.\n",
+        "decision:\n  outcome: discarded\n---\n# Spike\n\n"
+        "- **Hypothesis:** Inline hypothesis paragraph.\n\n- **Findings:** Inline findings paragraph.\n",
         encoding="utf-8",
     )
     exp_arch_res = archive_explorations(eidos_dir, keep_recent=0)
@@ -1971,7 +1971,7 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
     pol_f = create_spec(eidos_dir, "policy", "POL-LC-001", "Lifecycle Pol")
     pol_f.write_text(
         "---\ntype: product/policy\nid: POL-LC-001\ntitle: Lifecycle Pol\nstatus: draft\ncategory: quality\n"
-        "invariants:\n  - id: INV-" + "LC-KEEP\n    rule: Keep rule.\n    test_binding: TBD\n---\n= Pol\n",
+        "invariants:\n  - id: INV-" + "LC-KEEP\n    rule: Keep rule.\n    test_binding: TBD\n---\n# Pol\n",
         encoding="utf-8",
     )
 
@@ -1988,7 +1988,7 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
     assert not ok_pol_st
 
     # Verify matrix of invariant & spec operations in verify_delta_mutations
-    dlt_matrix = eidos_dir / "deltas" / "dlt-2026-020-matrix.adoc"
+    dlt_matrix = eidos_dir / "deltas" / "dlt-2026-020-matrix.md"
     dlt_matrix.parent.mkdir(parents=True, exist_ok=True)
     dlt_matrix.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-020\ntitle: Matrix\nstatus: proposed\n"
@@ -2000,7 +2000,7 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
         "  - operation: modify\n    target: INV-" + "LC-MISSING\n"
         "  - operation: deprecate\n    target: CAP-LC-001\n"
         "  - operation: modify\n    target: SYS-SYSTEM\n"
-        "---\n= Matrix\n",
+        "---\n# Matrix\n",
         encoding="utf-8",
     )
     ver_ok, _, ver_rep = verify_delta_mutations(eidos_dir, "DLT-2026-020")
@@ -2025,13 +2025,13 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
         "graduated_from: EXP-2026-010\n"
         "intent:\n  kind: enabler\n  motivation: Deprecate CAP-LC-001.\n"
         "decisions:\n  - id: DEC-001\n    title: Deprecate\n    decision: Mark deprecated.\n    rationale: Superseded.\n"
-        "tombstone:\n  allowed_reasons:\n    - path: eidos/capabilities/cap-lc-001.adoc\n      reason: Retained deprecated spec.\n"
+        "tombstone:\n  allowed_reasons:\n    - path: eidos/capabilities/cap-lc-001.md\n      reason: Retained deprecated spec.\n"
         "mutations:\n"
         "  - operation: deprecate\n    target: CAP-LC-001\n"
         "  - operation: remove\n    target: INV-" + "LC-GONE\n"
         "  - operation: add\n    target: INV-" + "LC-KEEP\n"
         "  - operation: modify\n    target: INV-" + "LC-KEEP\n"
-        "    expect:\n      frontmatter:\n        rule: Keep rule.\n---\n= CLI Flow\n",
+        "    expect:\n      frontmatter:\n        rule: Keep rule.\n---\n# CLI Flow\n",
         encoding="utf-8",
     )
 
@@ -2080,10 +2080,10 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
     assert runner.invoke(app, ["delta", "apply", "DLT-2026-021", "--path", str(eidos_dir), "--json"]).exit_code == 0
 
     # Audit NO_DELETIONS + ERROR + deprecation audit via CLI
-    dlt_add_only = eidos_dir / "deltas" / "dlt-2026-022-add.adoc"
+    dlt_add_only = eidos_dir / "deltas" / "dlt-2026-022-add.md"
     dlt_add_only.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-022\ntitle: Add Only\nstatus: proposed\n"
-        "intent:\n  kind: feature\n  motivation: Add DOM.\nmutations:\n  - operation: add\n    target: DOM-CORE-LC\n---\n= Add\n",
+        "intent:\n  kind: feature\n  motivation: Add DOM.\nmutations:\n  - operation: add\n    target: DOM-CORE-LC\n---\n# Add\n",
         encoding="utf-8",
     )
     assert runner.invoke(app, ["delta", "audit", "DLT-2026-022", "--path", str(eidos_dir)]).exit_code == 0
@@ -2111,17 +2111,17 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
     # Archived collision avoidance, ambiguous lookup in delete/status, reference guard on delete, and Git fallback revisions
     dup_arch_file = create_delta(eidos_dir, "DLT-2026-021", title="Duplicate Archived")
     assert dup_arch_file.name != dlt_ok.name
-    dlt_amb_a = eidos_dir / "deltas" / "dlt-2026-080-alpha.adoc"
-    dlt_amb_b = eidos_dir / "deltas" / "dlt-2026-080-beta.adoc"
+    dlt_amb_a = eidos_dir / "deltas" / "dlt-2026-080-alpha.md"
+    dlt_amb_b = eidos_dir / "deltas" / "dlt-2026-080-beta.md"
     dlt_amb_a.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-080-ALPHA\ntitle: Alpha\nstatus: proposed\n"
-        "intent:\n  kind: bug\n  motivation: Amb A.\nmutations:\n  - operation: modify\n    target: POL-LC-001\n---\n= A\n",
+        "intent:\n  kind: bug\n  motivation: Amb A.\nmutations:\n  - operation: modify\n    target: POL-LC-001\n---\n# A\n",
         encoding="utf-8",
     )
     dlt_amb_b.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-080-BETA\ntitle: Beta\nstatus: proposed\n"
         "intent:\n  kind: bug\n  motivation: Amb B referencing DLT-2026-080-ALPHA.\nmutations:\n  - operation: modify\n    target: POL-LC-001\n---\n"
-        "= B\nSee DLT-2026-080-ALPHA.\n",
+        "# B\nSee DLT-2026-080-ALPHA.\n",
         encoding="utf-8",
     )
     assert not delete_delta(eidos_dir, "DLT-2026-080")[0]
@@ -2136,12 +2136,12 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
     subprocess.run(["git", "add", "eidos/policies"], cwd=ws, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "c1"], cwd=ws, check=True, capture_output=True)
     pol_f.write_text(pol_f.read_text(encoding="utf-8") + "\nUpdated body.\n", encoding="utf-8")
-    dlt_git_fb = eidos_dir / "deltas" / "dlt-2026-081-gitfb.adoc"
+    dlt_git_fb = eidos_dir / "deltas" / "dlt-2026-081-gitfb.md"
     dlt_git_fb.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-081\ntitle: Git FB\nstatus: proposed\n"
         "vcs:\n  base_commit: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n"
         "intent:\n  kind: bug\n  motivation: Fallback rev check.\n"
-        "mutations:\n  - operation: modify\n    target: POL-LC-001\n---\n= Git FB\n",
+        "mutations:\n  - operation: modify\n    target: POL-LC-001\n---\n# Git FB\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "add", str(dlt_git_fb)], cwd=ws, check=True, capture_output=True)
@@ -2151,16 +2151,16 @@ def test_delta_engine_and_cli_lifecycle_branches(tmp_path):
 
 
 def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp_path: Path) -> None:
-    """INV-DELTA-AUTHORING-GUARDRAILS: sanitize raw .adoc paths in changelog summaries and hint on duplicate DEC-* collisions."""
+    """INV-DELTA-AUTHORING-GUARDRAILS: sanitize raw .md paths in changelog summaries and hint on duplicate DEC-* collisions."""
     from eidos.core.lifecycle.changelog import ChangelogGenerator, _sanitize_changelog_text
     from eidos.core.spec.validator import SpecValidator
 
-    # 1. Changelog sanitization strips raw .adoc extensions while keeping entity badges intact
+    # 1. Changelog sanitization strips raw .md extensions while keeping entity badges intact
     assert _sanitize_changelog_text("") == ""
     sanitized = _sanitize_changelog_text(
-        "Update `eidos/architecture/containers/core.adoc` and *.adoc files plus `.adoc` references for `CNT-APP`."
+        "Update `eidos/architecture/containers/core.md` and *.md files plus `.md` references for `CNT-APP`."
     )
-    assert ".adoc" not in sanitized.lower()
+    assert ".md" not in sanitized.lower()
     assert "`CNT-APP`" in sanitized
     assert "eidos/architecture/containers/core" in sanitized
 
@@ -2171,12 +2171,12 @@ def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp
     (ws / "src" / "app").mkdir(parents=True)
     (ws / "src" / "app" / "core.py").write_text("def run() -> None:\n    pass\n", encoding="utf-8")
 
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\nversion: '1.0.0'\n"
-        "summary: Test system.\n---\n= Test System\n",
+        "summary: Test system.\n---\n# Test System\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App Container\nstatus: active\n"
         "technology: Python\nsource_path: src/app\n"
         "decisions:\n"
@@ -2184,15 +2184,15 @@ def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp
         "    title: Shared Decision\n"
         "    status: accepted\n"
         "    rationale: Owned on the container.\n"
-        "---\n= Container: App\n",
+        "---\n# Container: App\n",
         encoding="utf-8",
     )
 
-    # Applied delta whose motivation contains raw .adoc path references
-    (eidos_dir / "deltas" / "dlt-2026-101-hygiene.adoc").write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-101-HYGIENE\ntitle: Update core.adoc Hygiene\nstatus: applied\n"
-        "intent:\n  kind: enabler\n  motivation: Sanitize eidos/architecture/containers/app.adoc and *.adoc mentions for `CNT-APP`.\n"
-        "mutations:\n  - operation: modify\n    target: CNT-APP\n---\n= Hygiene\n",
+    # Applied delta whose motivation contains raw .md path references
+    (eidos_dir / "deltas" / "dlt-2026-101-hygiene.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-101-HYGIENE\ntitle: Update core.md Hygiene\nstatus: applied\n"
+        "intent:\n  kind: enabler\n  motivation: Sanitize eidos/architecture/containers/app.md and *.md mentions for `CNT-APP`.\n"
+        "mutations:\n  - operation: modify\n    target: CNT-APP\n---\n# Hygiene\n",
         encoding="utf-8",
     )
 
@@ -2200,10 +2200,10 @@ def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp
     md = gen.generate_changelog(include_unreleased=True)
     assert "DLT-2026-101-HYGIENE" in md
     assert "`CNT-APP`" in md
-    assert ".adoc" not in md.lower()
+    assert ".md" not in md.lower()
 
     # 2. verify_delta_mutations detects overlapping DEC-* in DLT-*.decisions and expect.frontmatter.decisions.id
-    dlt_dup = eidos_dir / "deltas" / "dlt-2026-102-dup-dec.adoc"
+    dlt_dup = eidos_dir / "deltas" / "dlt-2026-102-dup-dec.md"
     dlt_dup.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-102-DUP-DEC\ntitle: Duplicate Decision Test\nstatus: proposed\n"
         "intent:\n  kind: enabler\n  motivation: Test duplicate decision detection.\n"
@@ -2219,7 +2219,7 @@ def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp
         "      frontmatter:\n"
         "        decisions.id:\n"
         "          - DEC-APP-SHARED\n"
-        "---\n= Duplicate Decision Test\n",
+        "---\n# Duplicate Decision Test\n",
         encoding="utf-8",
     )
 
@@ -2232,7 +2232,7 @@ def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp
     assert "owning CNT-*/CMP-*" in (report.mutations[0].failure_reason or "")
 
     # Also test scalar decisions.id and decisions list dict forms in expect.frontmatter
-    dlt_dup_scalar = eidos_dir / "deltas" / "dlt-2026-103-dup-scalar.adoc"
+    dlt_dup_scalar = eidos_dir / "deltas" / "dlt-2026-103-dup-scalar.md"
     dlt_dup_scalar.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-103-DUP-SCALAR\ntitle: Scalar Decision Test\nstatus: proposed\n"
         "intent:\n  kind: enabler\n  motivation: Test scalar duplicate decision detection.\n"
@@ -2247,7 +2247,7 @@ def test_delta_authoring_guardrails_changelog_hygiene_and_duplicate_dec_hint(tmp
         "    expect:\n"
         "      frontmatter:\n"
         "        decisions.id: DEC-APP-SHARED\n"
-        "---\n= Scalar Decision Test\n",
+        "---\n# Scalar Decision Test\n",
         encoding="utf-8",
     )
     ok_s, _, rep_s = verify_delta_mutations(eidos_dir, "DLT-2026-103-DUP-SCALAR")
@@ -2279,19 +2279,19 @@ def test_delta_parallel_target_and_blast_radius_conflicts(tmp_path: Path) -> Non
     (ws / "src" / "app" / "a.py").write_text("def a():\n    pass\n", encoding="utf-8")
     (ws / "src" / "app" / "b.py").write_text("def b():\n    pass\n", encoding="utf-8")
 
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/app\n---\n= App\n",
+        "container_type: service\nruntime: Python\nsource_path: src/app\n---\n# App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "comp-a.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "comp-a.md").write_text(
         "---\ntype: tech/component\nid: CMP-A\ntitle: Comp A\nstatus: active\n"
-        "container: CNT-APP\nsource_path: src/app/a.py\n---\n= Comp A\n",
+        "container: CNT-APP\nsource_path: src/app/a.py\n---\n# Comp A\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "comp-b.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "comp-b.md").write_text(
         "---\ntype: tech/component\nid: CMP-B\ntitle: Comp B\nstatus: active\n"
-        "container: CNT-APP\nsource_path: src/app/b.py\n---\n= Comp B\n",
+        "container: CNT-APP\nsource_path: src/app/b.py\n---\n# Comp B\n",
         encoding="utf-8",
     )
 
@@ -2302,31 +2302,31 @@ def test_delta_parallel_target_and_blast_radius_conflicts(tmp_path: Path) -> Non
     assert "No parallel SpecDelta conflicts" in res_empty.stdout
 
     # Open Delta 1: modifies CMP-A
-    (eidos_dir / "deltas" / "dlt-2026-201-mod-a.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-201-mod-a.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-201-MOD-A\ntitle: Mod A\nstatus: proposed\n"
         "intent:\n  kind: feature\n  motivation: Update A.\n"
-        "mutations:\n  - operation: modify\n    target: CMP-A\n---\n= Mod A\n",
+        "mutations:\n  - operation: modify\n    target: CMP-A\n---\n# Mod A\n",
         encoding="utf-8",
     )
     # Open Delta 2: removes CMP-A (HIGH conflict with 201) + modifies CMP-B
-    (eidos_dir / "deltas" / "dlt-2026-202-rem-a.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-202-rem-a.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-202-REM-A\ntitle: Rem A\nstatus: in_review\n"
         "intent:\n  kind: enabler\n  motivation: Remove A.\n"
-        "mutations:\n  - operation: remove\n    target: CMP-A\n  - operation: modify\n    target: CMP-B\n---\n= Rem A\n",
+        "mutations:\n  - operation: remove\n    target: CMP-A\n  - operation: modify\n    target: CMP-B\n---\n# Rem A\n",
         encoding="utf-8",
     )
     # Open Delta 3: modifies CMP-B (MEDIUM conflict with 202, 1-hop blast-radius overlap with 201 via CNT-APP)
-    (eidos_dir / "deltas" / "dlt-2026-203-mod-b.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-203-mod-b.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-203-MOD-B\ntitle: Mod B\nstatus: approved\n"
         "intent:\n  kind: feature\n  motivation: Update B.\n"
-        "mutations:\n  - operation: modify\n    target: CMP-B\n---\n= Mod B\n",
+        "mutations:\n  - operation: modify\n    target: CMP-B\n---\n# Mod B\n",
         encoding="utf-8",
     )
     # Applied Delta 4 (terminal -> MUST be excluded!)
-    (eidos_dir / "deltas" / "dlt-2026-204-applied.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-204-applied.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-204-APPLIED\ntitle: Applied\nstatus: applied\n"
         "intent:\n  kind: feature\n  motivation: Already applied.\n"
-        "mutations:\n  - operation: modify\n    target: CMP-A\n---\n= Applied\n",
+        "mutations:\n  - operation: modify\n    target: CMP-A\n---\n# Applied\n",
         encoding="utf-8",
     )
 

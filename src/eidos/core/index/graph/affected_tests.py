@@ -328,14 +328,20 @@ def compute_affected_tests(
     changed_source_files: list[str] = []
     direct_seed_entities: dict[str, set[str]] = {}  # entity_id -> set of triggering changed files
 
+    try:
+        _eidos_rel_s = eidos_res.relative_to(root_res).as_posix().strip("/")
+    except ValueError:
+        _eidos_rel_s = ""
+    _eidos_spec_prefix = f"{_eidos_rel_s}/" if _eidos_rel_s and _eidos_rel_s != "." else ""
+
     for cf in norm_changed:
         if cf in spec_path_to_doc_id:
             doc_id = spec_path_to_doc_id[cf]
             if doc_id in active_entities:
                 direct_seed_entities.setdefault(doc_id, set()).add(cf)
             continue
-        if cf.lower().endswith(".adoc"):
-            # Skip deleted or unindexed AsciiDoc specs so they don't pollute changed_source_files
+        if cf.lower().endswith(".md") and (not _eidos_spec_prefix or cf.startswith(_eidos_spec_prefix)):
+            # Skip deleted or unindexed Markdown specs so they don't pollute changed_source_files
             continue
         is_test = cf in indexed_test_files or is_polyglot_test_file(
             cf,

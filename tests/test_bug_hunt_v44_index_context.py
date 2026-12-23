@@ -53,15 +53,15 @@ def _write(path: Path, text: str) -> Path:
 def _bootstrap_minimal_repo(root: Path, *, eidos_subdir: str = "eidos") -> Path:
     eidos_dir = root / eidos_subdir
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n= Test System\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n# Test System\n",
     )
     _write(
-        eidos_dir / "domains" / "core" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n= Core Domain\n",
+        eidos_dir / "domains" / "core" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n# Core Domain\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "app.adoc",
+        eidos_dir / "architecture" / "containers" / "app.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -72,7 +72,7 @@ def _bootstrap_minimal_repo(root: Path, *, eidos_subdir: str = "eidos") -> Path:
         "status: active\n"
         "source_path: src\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
     )
     return eidos_dir
 
@@ -99,8 +99,8 @@ def test_bug_6_monorepo_subproject_test_binding_isolation_and_governance_health(
 
     # Independent nested subproject under services/billing/
     _write(
-        repo / "services" / "billing" / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-BILL\ntitle: Billing Subproject\nstatus: active\n---\n= Billing\n",
+        repo / "services" / "billing" / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-BILL\ntitle: Billing Subproject\nstatus: active\n---\n# Billing\n",
     )
     inv_nested_fn = _inv("NESTED-FUNC-01")
     inv_nested_bare = _inv("NESTED-BARE-02")
@@ -124,7 +124,7 @@ def test_bug_6_monorepo_subproject_test_binding_isolation_and_governance_health(
     nested_link_to_root.symlink_to(root_test)
 
     _write(
-        eidos_dir / "domains" / "core" / "capabilities" / "iso.adoc",
+        eidos_dir / "domains" / "core" / "capabilities" / "iso.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-ISO\n"
@@ -150,7 +150,7 @@ def test_bug_6_monorepo_subproject_test_binding_isolation_and_governance_health(
         "      rule: Root test binding must be accepted and verified\n"
         "      test_binding: tests/test_root.py::test_root_ok\n"
         "---\n"
-        "= Isolation Check\n",
+        "# Isolation Check\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -220,7 +220,7 @@ def test_bug_6_newly_nested_subproject_evicts_prior_test_binding_state(tmp_path:
         f"def test_pay():\n    # {inv_pay}\n    assert True\n",
     )
     _write(
-        eidos_dir / "domains" / "core" / "capabilities" / "pay.adoc",
+        eidos_dir / "domains" / "core" / "capabilities" / "pay.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-PAY-MIG\n"
@@ -234,7 +234,7 @@ def test_bug_6_newly_nested_subproject_evicts_prior_test_binding_state(tmp_path:
         "      rule: Payments test binding\n"
         "      test_binding: services/payments/tests/test_pay.py::test_pay\n"
         "---\n"
-        "= Payments\n",
+        "# Payments\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -248,8 +248,8 @@ def test_bug_6_newly_nested_subproject_evicts_prior_test_binding_state(tmp_path:
 
         # Promote services/payments/ into an independent nested Eidos subproject
         _write(
-            repo / "services" / "payments" / "eidos" / "system.adoc",
-            "---\ntype: product/system\nid: SYS-PAY\ntitle: Payments Subproject\nstatus: active\n---\n= Payments\n",
+            repo / "services" / "payments" / "eidos" / "system.md",
+            "---\ntype: product/system\nid: SYS-PAY\ntitle: Payments Subproject\nstatus: active\n---\n# Payments\n",
         )
         dirty, _, deleted = idx.is_dirty()
         assert dirty is True
@@ -288,42 +288,42 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
     repo = tmp_path / "repo_b7_ambig"
     eidos_dir = _bootstrap_minimal_repo(repo)
     _write(
-        eidos_dir / "domains" / "auth" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-AUTH\ntitle: Auth\nstatus: active\n---\n= Auth\n",
+        eidos_dir / "domains" / "auth" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-AUTH\ntitle: Auth\nstatus: active\n---\n# Auth\n",
     )
     _write(
-        eidos_dir / "domains" / "billing" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n= Billing\n",
+        eidos_dir / "domains" / "billing" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n# Billing\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "api.adoc",
+        eidos_dir / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\ncontainer_type: service\nruntime: python\n"
-        "domain: DOM-AUTH\nstatus: active\n---\n= API\n",
+        "domain: DOM-AUTH\nstatus: active\n---\n# API\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "api.adoc",
+        eidos_dir / "architecture" / "contracts" / "api.md",
         "---\ntype: tech/contract\nid: CTR-API\ntitle: API Contract\ncontainer: CNT-API\nprotocol: rest_http\n"
-        "status: active\n---\n= API Contract\n",
+        "status: active\n---\n# API Contract\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "unique-worker.adoc",
+        eidos_dir / "architecture" / "containers" / "unique-worker.md",
         "---\ntype: tech/container\nid: CNT-WORKER\ntitle: Worker\ncontainer_type: worker\nruntime: python\n"
-        "domain: DOM-BILLING\nstatus: active\n---\n= Worker\n",
+        "domain: DOM-BILLING\nstatus: active\n---\n# Worker\n",
     )
     _write(
-        eidos_dir / "design" / "systems" / "web" / "system.adoc",
-        "---\ntype: design/system\nid: DS-WEB\ntitle: Web DS\nstatus: active\n---\n= Web DS\n",
+        eidos_dir / "design" / "systems" / "web" / "system.md",
+        "---\ntype: design/system\nid: DS-WEB\ntitle: Web DS\nstatus: active\n---\n# Web DS\n",
     )
-    # Capability with ambiguous bare filename 'domain.adoc'
+    # Capability with ambiguous bare filename 'domain.md'
     _write(
-        eidos_dir / "domains" / "billing" / "capabilities" / "ambig.adoc",
-        "---\ntype: product/capability\nid: CAP-AMBIG\ntitle: Ambiguous\ndomain: domain.adoc\nstatus: active\n---\n= Ambig\n",
+        eidos_dir / "domains" / "billing" / "capabilities" / "ambig.md",
+        "---\ntype: product/capability\nid: CAP-AMBIG\ntitle: Ambiguous\ndomain: domain.md\nstatus: active\n---\n# Ambig\n",
     )
-    # Client with broken './system.adoc' (no design/mobile/system.adoc exists, though eidos/system.adoc does!)
+    # Client with broken './system.md' (no design/mobile/system.md exists, though eidos/system.md does!)
     _write(
-        eidos_dir / "design" / "mobile" / "client.adoc",
+        eidos_dir / "design" / "mobile" / "client.md",
         "---\ntype: design/client\nid: CLT-BROKEN-DOT\ntitle: Mobile\ncontainer: CNT-API\n"
-        "design_system: ./system.adoc\nstatus: active\n---\n= Mobile\n",
+        "design_system: ./system.md\nstatus: active\n---\n# Mobile\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -333,29 +333,26 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
         resolver = build_spec_path_resolver(conn)
 
         # Ambiguous bare filenames & ambiguous stripped ../ MUST stay unresolved
-        assert resolver("domain.adoc") == "domain.adoc"
-        assert resolver("api.adoc") == "api.adoc"
-        assert resolver("../domain.adoc") == "../domain.adoc"
-        assert resolver("../system.adoc") == "../system.adoc"
+        assert resolver("domain.md") == "domain.md"
+        assert resolver("api.md") == "api.md"
+        assert resolver("../domain.md") == "../domain.md"
+        assert resolver("../system.md") == "../system.md"
 
         # Valid explicit relative paths resolve accurately via source_file_path
-        assert (
-            resolver("../domain.adoc", source_file_path="eidos/domains/billing/capabilities/ambig.adoc")
-            == "DOM-BILLING"
-        )
-        assert resolver("./system.adoc", source_file_path="eidos/design/systems/web/client.adoc") == "DS-WEB"
+        assert resolver("../domain.md", source_file_path="eidos/domains/billing/capabilities/ambig.md") == "DOM-BILLING"
+        assert resolver("./system.md", source_file_path="eidos/design/systems/web/client.md") == "DS-WEB"
 
-        # Broken explicit relative ./system.adoc MUST NOT fall back to eidos/system.adoc (SYS-TEST)
-        assert resolver("./system.adoc", source_file_path="eidos/design/mobile/client.adoc") == "./system.adoc"
+        # Broken explicit relative ./system.md MUST NOT fall back to eidos/system.md (SYS-TEST)
+        assert resolver("./system.md", source_file_path="eidos/design/mobile/client.md") == "./system.md"
 
         # Unique shorthand and exact/qualified paths STILL resolve cleanly
-        assert resolver("unique-worker.adoc") == "CNT-WORKER"
-        assert resolver("../containers/unique-worker.adoc") == "CNT-WORKER"
-        assert resolver("containers/api.adoc") == "CNT-API"
-        assert resolver("contracts/api.adoc") == "CTR-API"
-        assert resolver("eidos/architecture/containers/api.adoc") == "CNT-API"
-        assert resolver("architecture/containers/api.adoc") == "CNT-API"
-        assert resolver("./architecture/containers/api.adoc") == "CNT-API"
+        assert resolver("unique-worker.md") == "CNT-WORKER"
+        assert resolver("../containers/unique-worker.md") == "CNT-WORKER"
+        assert resolver("containers/api.md") == "CNT-API"
+        assert resolver("contracts/api.md") == "CTR-API"
+        assert resolver("eidos/architecture/containers/api.md") == "CNT-API"
+        assert resolver("architecture/containers/api.md") == "CNT-API"
+        assert resolver("./architecture/containers/api.md") == "CNT-API"
 
         # Graph must contain NO fabricated edges for CAP-AMBIG or CLT-BROKEN-DOT
         edges = {
@@ -369,11 +366,11 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
             conn.executemany(
                 "INSERT OR REPLACE INTO edges (source_id, target_id, rel_type, provenance, evidence) VALUES (?, ?, ?, 'declared_spec', 'test');",
                 [
-                    ("CAP-AMBIG", "domain.adoc", "realizes"),
-                    ("domain.adoc", "CAP-AMBIG", "implements"),
-                    ("CAP-AMBIG", "unique-worker.adoc", "implements"),
-                    ("unique-worker.adoc", "DOM-BILLING", "realizes"),
-                    ("CAP-AMBIG", "domains/billing/domain.adoc", "realizes"),
+                    ("CAP-AMBIG", "domain.md", "realizes"),
+                    ("domain.md", "CAP-AMBIG", "implements"),
+                    ("CAP-AMBIG", "unique-worker.md", "implements"),
+                    ("unique-worker.md", "DOM-BILLING", "realizes"),
+                    ("CAP-AMBIG", "domains/billing/domain.md", "realizes"),
                     ("CNT-API", "GET /v1/health", "consumes_api"),
                 ],
             )
@@ -382,12 +379,12 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
         after_edges = {
             (r[0], r[1], r[2]) for r in conn.execute("SELECT source_id, target_id, rel_type FROM edges;").fetchall()
         }
-        # Ambiguous suffix 'domain.adoc' on source_id & target_id was pruned (never fabricated DOM-AUTH/DOM-CORE)
+        # Ambiguous suffix 'domain.md' on source_id & target_id was pruned (never fabricated DOM-AUTH/DOM-CORE)
         assert ("CAP-AMBIG", "DOM-AUTH", "realizes") not in after_edges
         assert ("CAP-AMBIG", "DOM-CORE", "realizes") not in after_edges
         assert ("DOM-AUTH", "CAP-AMBIG", "implements") not in after_edges
         assert ("DOM-CORE", "CAP-AMBIG", "implements") not in after_edges
-        # Unique suffix 'unique-worker.adoc' resolved on both target_id and source_id
+        # Unique suffix 'unique-worker.md' resolved on both target_id and source_id
         assert ("CAP-AMBIG", "CNT-WORKER", "implements") in after_edges
         assert ("CNT-WORKER", "DOM-BILLING", "realizes") in after_edges
         # Exact eidos-relative path resolved cleanly
@@ -397,21 +394,21 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
     finally:
         idx.close()
 
-    # 2. Single-domain repo: broken ../domain.adoc MUST NOT fall back to the sole unrelated domain.adoc!
+    # 2. Single-domain repo: broken ../domain.md MUST NOT fall back to the sole unrelated domain.md!
     single_repo = tmp_path / "repo_b7_single_domain"
     single_ed = single_repo / "eidos"
     _write(
-        single_ed / "system.adoc",
-        "---\ntype: product/system\nid: SYS-ONE\ntitle: Single\nstatus: active\n---\n= Single\n",
+        single_ed / "system.md",
+        "---\ntype: product/system\nid: SYS-ONE\ntitle: Single\nstatus: active\n---\n# Single\n",
     )
     _write(
-        single_ed / "domains" / "auth" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-AUTH\ntitle: Auth\nstatus: active\n---\n= Auth\n",
+        single_ed / "domains" / "auth" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-AUTH\ntitle: Auth\nstatus: active\n---\n# Auth\n",
     )
-    # Payments directory has NO domain.adoc, yet checkout.adoc references ../domain.adoc
+    # Payments directory has NO domain.md, yet checkout.md references ../domain.md
     _write(
-        single_ed / "domains" / "payments" / "capabilities" / "checkout.adoc",
-        "---\ntype: product/capability\nid: CAP-CHECKOUT\ntitle: Checkout\ndomain: ../domain.adoc\nstatus: active\n---\n= Checkout\n",
+        single_ed / "domains" / "payments" / "capabilities" / "checkout.md",
+        "---\ntype: product/capability\nid: CAP-CHECKOUT\ntitle: Checkout\ndomain: ../domain.md\nstatus: active\n---\n# Checkout\n",
     )
     idx_single = ArchitecturalIndex(
         db_path=single_ed / ".cache" / "index.db", repo_root=single_repo, eidos_dir=single_ed
@@ -421,8 +418,8 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
         conn_s = idx_single._get_connection()
         resolver_s = build_spec_path_resolver(conn_s)
         assert (
-            resolver_s("../domain.adoc", source_file_path="eidos/domains/payments/capabilities/checkout.adoc")
-            == "../domain.adoc"
+            resolver_s("../domain.md", source_file_path="eidos/domains/payments/capabilities/checkout.md")
+            == "../domain.md"
         )
         realizes_targets = [
             r[0]
@@ -430,47 +427,47 @@ def test_bug_7_spec_path_resolver_rejects_ambiguous_and_broken_relative_refs(tmp
                 "SELECT target_id FROM edges WHERE source_id = 'CAP-CHECKOUT' AND rel_type = 'realizes';"
             ).fetchall()
         ]
-        assert realizes_targets == [], f"Broken ../domain.adoc fabricated edge: {realizes_targets}"
+        assert realizes_targets == [], f"Broken ../domain.md fabricated edge: {realizes_targets}"
     finally:
         idx_single.close()
 
 
 # ---------------------------------------------------------------------------
-# Bug 8 [HIGH]: Spec .adoc symlink containment & broken-symlink ghost pruning
+# Bug 8 [HIGH]: Spec .md symlink containment & broken-symlink ghost pruning
 # ---------------------------------------------------------------------------
 
 
 def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path: Path) -> None:
     outside_spec = _write(
-        tmp_path / "outside_secret.adoc",
-        "---\ntype: product/domain\nid: DOM-OUTSIDE\ntitle: Secret Outside\nstatus: active\n---\n= Secret\n",
+        tmp_path / "outside_secret.md",
+        "---\ntype: product/domain\nid: DOM-OUTSIDE\ntitle: Secret Outside\nstatus: active\n---\n# Secret\n",
     )
     outside_dir = tmp_path / "outside_specs_dir"
     _write(
-        outside_dir / "leaked.adoc",
-        "---\ntype: product/domain\nid: DOM-LEAK-DIR\ntitle: Leaked Dir\nstatus: active\n---\n= Leaked\n",
+        outside_dir / "leaked.md",
+        "---\ntype: product/domain\nid: DOM-LEAK-DIR\ntitle: Leaked Dir\nstatus: active\n---\n# Leaked\n",
     )
 
     repo = tmp_path / "repo_b8_symlinks"
     eidos_dir = _bootstrap_minimal_repo(repo)
     repo_outside_eidos = _write(
-        repo / "notes.adoc",
-        "---\ntype: product/domain\nid: DOM-NOTES\ntitle: Repo Root Notes\nstatus: active\n---\n= Notes\n",
+        repo / "notes.md",
+        "---\ntype: product/domain\nid: DOM-NOTES\ntitle: Repo Root Notes\nstatus: active\n---\n# Notes\n",
     )
     payments_spec = _write(
-        eidos_dir / "domains" / "payments" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments Domain\nstatus: active\n---\n= Payments\n",
+        eidos_dir / "domains" / "payments" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments Domain\nstatus: active\n---\n# Payments\n",
     )
     _write(
-        eidos_dir / "domains" / "payments" / "capabilities" / "pay.adoc",
-        "---\ntype: product/capability\nid: CAP-PAY\ntitle: Pay\ndomain: DOM-PAYMENTS\nstatus: active\n---\n= Pay\n",
+        eidos_dir / "domains" / "payments" / "capabilities" / "pay.md",
+        "---\ntype: product/capability\nid: CAP-PAY\ntitle: Pay\ndomain: DOM-PAYMENTS\nstatus: active\n---\n# Pay\n",
     )
 
     # Symlink attack / broken / loop vectors inside eidos/
-    esc_outside = eidos_dir / "domains" / "esc_outside.adoc"
+    esc_outside = eidos_dir / "domains" / "esc_outside.md"
     esc_outside.symlink_to(outside_spec)
 
-    esc_repo = eidos_dir / "domains" / "esc_repo.adoc"
+    esc_repo = eidos_dir / "domains" / "esc_repo.md"
     esc_repo.symlink_to(repo_outside_eidos)
 
     esc_dir_link = eidos_dir / "domains" / "ext_dir"
@@ -479,15 +476,15 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
     parent_link = eidos_dir / "parent_link"
     parent_link.symlink_to(tmp_path)
 
-    broken_link = eidos_dir / "domains" / "broken.adoc"
-    broken_link.symlink_to(eidos_dir / "domains" / "does_not_exist.adoc")
+    broken_link = eidos_dir / "domains" / "broken.md"
+    broken_link.symlink_to(eidos_dir / "domains" / "does_not_exist.md")
 
-    loop_a = eidos_dir / "domains" / "loop_a.adoc"
-    loop_b = eidos_dir / "domains" / "loop_b.adoc"
-    os.symlink("loop_b.adoc", loop_a)
-    os.symlink("loop_a.adoc", loop_b)
+    loop_a = eidos_dir / "domains" / "loop_a.md"
+    loop_b = eidos_dir / "domains" / "loop_b.md"
+    os.symlink("loop_b.md", loop_a)
+    os.symlink("loop_a.md", loop_b)
 
-    dir_as_adoc = eidos_dir / "domains" / "dir_as_adoc.adoc"
+    dir_as_adoc = eidos_dir / "domains" / "dir_as_adoc.md"
     dir_as_adoc.symlink_to(eidos_dir / "domains" / "payments")
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -499,18 +496,18 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
         entity_ids = {r[0] for r in conn.execute("SELECT id FROM entities;").fetchall()}
 
         assert {"SYS-TEST", "DOM-CORE", "CNT-APP", "DOM-PAYMENTS", "CAP-PAY"} <= entity_ids
-        assert "eidos/domains/payments/domain.adoc" in indexed_paths
+        assert "eidos/domains/payments/domain.md" in indexed_paths
 
         for forbidden_id in ("DOM-OUTSIDE", "DOM-LEAK-DIR", "DOM-NOTES"):
             assert forbidden_id not in entity_ids, entity_ids
         for forbidden_path in (
-            "eidos/domains/esc_outside.adoc",
-            "eidos/domains/esc_repo.adoc",
-            "eidos/domains/ext_dir/leaked.adoc",
-            "eidos/domains/broken.adoc",
-            "eidos/domains/loop_a.adoc",
-            "eidos/domains/loop_b.adoc",
-            "eidos/domains/dir_as_adoc.adoc",
+            "eidos/domains/esc_outside.md",
+            "eidos/domains/esc_repo.md",
+            "eidos/domains/ext_dir/leaked.md",
+            "eidos/domains/broken.md",
+            "eidos/domains/loop_a.md",
+            "eidos/domains/loop_b.md",
+            "eidos/domains/dir_as_adoc.md",
         ):
             assert forbidden_path not in indexed_paths, indexed_paths
 
@@ -518,7 +515,7 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
         assert idx.is_dirty() == (False, [], [])
 
         # Direct dirty_state injection into sync_index MUST also reject escaping/reentering/broken spec symlinks
-        reenter_spec = eidos_dir / "parent_link" / repo.name / "eidos" / "system.adoc"
+        reenter_spec = eidos_dir / "parent_link" / repo.name / "eidos" / "system.md"
         idx.sync(dirty_state=(True, [esc_outside, esc_repo, broken_link, loop_a, reenter_spec, outside_spec], []))
         entity_ids_after_inject = {r[0] for r in conn.execute("SELECT id FROM entities;").fetchall()}
         assert "DOM-OUTSIDE" not in entity_ids_after_inject
@@ -527,19 +524,19 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
             r[0] for r in conn.execute("SELECT rel_path FROM indexed_files;").fetchall()
         )
 
-        # Replace previously synced payments/domain.adoc with a BROKEN symlink -> must prune ghost entity/edges/FTS!
+        # Replace previously synced payments/domain.md with a BROKEN symlink -> must prune ghost entity/edges/FTS!
         payments_spec.unlink()
-        payments_spec.symlink_to(eidos_dir / "domains" / "payments" / "deleted_target.adoc")
+        payments_spec.symlink_to(eidos_dir / "domains" / "payments" / "deleted_target.md")
 
         dirty, to_upd, deleted = idx.is_dirty()
         assert dirty is True
         assert to_upd == []
-        assert Path("eidos/domains/payments/domain.adoc") in deleted
+        assert Path("eidos/domains/payments/domain.md") in deleted
 
         idx.sync()
         assert (
             conn.execute(
-                "SELECT COUNT(*) FROM indexed_files WHERE rel_path = 'eidos/domains/payments/domain.adoc';"
+                "SELECT COUNT(*) FROM indexed_files WHERE rel_path = 'eidos/domains/payments/domain.md';"
             ).fetchone()[0]
             == 0
         )
@@ -547,7 +544,7 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
         assert conn.execute("SELECT COUNT(*) FROM specs_fts WHERE entity_id = 'DOM-PAYMENTS';").fetchone()[0] == 0
         assert (
             conn.execute(
-                "SELECT COUNT(*) FROM file_tokens_fts WHERE rel_path = 'eidos/domains/payments/domain.adoc';"
+                "SELECT COUNT(*) FROM file_tokens_fts WHERE rel_path = 'eidos/domains/payments/domain.md';"
             ).fetchone()[0]
             == 0
         )
@@ -559,11 +556,11 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
         )
         assert idx.is_dirty() == (False, [], [])
 
-        # Restore payments/domain.adoc as a real file -> cleanly re-indexed!
+        # Restore payments/domain.md as a real file -> cleanly re-indexed!
         payments_spec.unlink()
         _write(
             payments_spec,
-            "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments Restored\nstatus: active\n---\n= Payments\n",
+            "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments Restored\nstatus: active\n---\n# Payments\n",
         )
         idx.sync()
         assert conn.execute("SELECT COUNT(*) FROM entities WHERE id = 'DOM-PAYMENTS';").fetchone()[0] == 1
@@ -574,12 +571,12 @@ def test_bug_8_spec_adoc_symlink_containment_and_broken_symlink_pruning(tmp_path
             == 1
         )
 
-        # Replace synced payments/domain.adoc with an ESCAPING symlink -> must also prune cleanly!
+        # Replace synced payments/domain.md with an ESCAPING symlink -> must also prune cleanly!
         payments_spec.unlink()
         payments_spec.symlink_to(outside_spec)
         dirty_esc, _, deleted_esc = idx.is_dirty()
         assert dirty_esc is True
-        assert Path("eidos/domains/payments/domain.adoc") in deleted_esc
+        assert Path("eidos/domains/payments/domain.md") in deleted_esc
         idx.sync()
         assert conn.execute("SELECT COUNT(*) FROM entities WHERE id = 'DOM-PAYMENTS';").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM entities WHERE id = 'DOM-OUTSIDE';").fetchone()[0] == 0
@@ -724,8 +721,8 @@ def test_f8_tests_include_dir_symlink_no_dirty_loop_and_no_duplicate_indexing(tm
 
     # 4. Nested subproject directory + symlink pointing inside it
     _write(
-        repo / "subproj" / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-SUB\ntitle: Sub\nstatus: active\n---\n= Sub\n",
+        repo / "subproj" / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-SUB\ntitle: Sub\nstatus: active\n---\n# Sub\n",
     )
     sub_qa = repo / "subproj" / "qa"
     _write(sub_qa / "test_sub.py", "def test_sub():\n    assert True\n")
@@ -829,7 +826,7 @@ def test_f9_reconcile_invariant_coverage_rejects_malformed_and_placeholder_bindi
     )
 
     _write(
-        eidos_dir / "domains" / "core" / "capabilities" / "cap_f9.adoc",
+        eidos_dir / "domains" / "core" / "capabilities" / "cap_f9.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-F9\n"
@@ -861,7 +858,7 @@ def test_f9_reconcile_invariant_coverage_rejects_malformed_and_placeholder_bindi
         "      rule: Valid bare file binding succeeds\n"
         "      test_binding: tests/test_a.py\n"
         "---\n"
-        "= Malformed Test Bindings\n",
+        "# Malformed Test Bindings\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -1057,18 +1054,18 @@ def test_f13_tokens_manifest_context_lookup_rejects_escaping_broken_and_looping_
     (broken_dir / "broken.json").symlink_to(broken_dir / "missing.json")
 
     for ds_id, ds_fp, manifest in (
-        ("DS-VALID", eidos_dir / "design" / "systems" / "valid" / "system.adoc", "tokens.json"),
-        ("DS-INTRA", intra_dir / "system.adoc", "tokens_link.json"),
-        ("DS-PLANNED", eidos_dir / "design" / "systems" / "planned" / "system.adoc", "planned_tokens.json"),
-        ("DS-ESCAPE", esc_dir / "system.adoc", "escape_tokens.json"),
-        ("DS-LOOP", loop_dir / "system.adoc", "loop_a.json"),
-        ("DS-DIR-LOOP", eidos_dir / "design" / "systems" / "dirloop" / "system.adoc", "cyc_a/tokens.json"),
+        ("DS-VALID", eidos_dir / "design" / "systems" / "valid" / "system.md", "tokens.json"),
+        ("DS-INTRA", intra_dir / "system.md", "tokens_link.json"),
+        ("DS-PLANNED", eidos_dir / "design" / "systems" / "planned" / "system.md", "planned_tokens.json"),
+        ("DS-ESCAPE", esc_dir / "system.md", "escape_tokens.json"),
+        ("DS-LOOP", loop_dir / "system.md", "loop_a.json"),
+        ("DS-DIR-LOOP", eidos_dir / "design" / "systems" / "dirloop" / "system.md", "cyc_a/tokens.json"),
         (
             "DS-BOUNCE",
-            eidos_dir / "design" / "systems" / "bounce" / "system.adoc",
+            eidos_dir / "design" / "systems" / "bounce" / "system.md",
             f"parent_link/{repo.name}/shared/tokens.json",
         ),
-        ("DS-BROKEN", broken_dir / "system.adoc", "broken.json"),
+        ("DS-BROKEN", broken_dir / "system.md", "broken.json"),
     ):
         _write(
             ds_fp,
@@ -1126,8 +1123,8 @@ def test_f14_component_source_path_intra_repo_symlink_clean_post_sync(tmp_path: 
     real_mod = _write(repo / "real_pkg" / "mod.py", "def compute() -> int:\n    return 42\n")
     gen_mod = _write(repo / "generated" / "gen.py", "def gen() -> int:\n    return 1\n")
     _write(
-        repo / "subproj" / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-SUB14\ntitle: Sub14\nstatus: active\n---\n= Sub14\n",
+        repo / "subproj" / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-SUB14\ntitle: Sub14\nstatus: active\n---\n# Sub14\n",
     )
     sub_mod = _write(repo / "subproj" / "sub.py", "def sub() -> int:\n    return 2\n")
 
@@ -1184,7 +1181,7 @@ def test_f14_component_source_path_intra_repo_symlink_clean_post_sync(tmp_path: 
 
     # Component declaring intra-repo symlink source_path
     _write(
-        eidos_dir / "architecture" / "components" / "alias.adoc",
+        eidos_dir / "architecture" / "components" / "alias.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-ALIAS\n"
@@ -1194,7 +1191,7 @@ def test_f14_component_source_path_intra_repo_symlink_clean_post_sync(tmp_path: 
         "status: active\n"
         "source_path: alias_pkg/link.py\n"
         "---\n"
-        "= Alias Component\n",
+        "# Alias Component\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -1268,7 +1265,7 @@ def test_review_f4_monorepo_subproject_isolation_invariants_git_and_affected_tes
     (repo / "tests" / "link_outside.py").symlink_to(outside_test)
 
     _write(
-        eidos_dir / "domains" / "core" / "capabilities" / "f4_root.adoc",
+        eidos_dir / "domains" / "core" / "capabilities" / "f4_root.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-F4-ROOT\n"
@@ -1288,10 +1285,10 @@ def test_review_f4_monorepo_subproject_isolation_invariants_git_and_affected_tes
         "      rule: Root test binding accepted\n"
         "      test_binding: tests/test_root.py::test_root_ok\n"
         "---\n"
-        "= Root Isolation\n",
+        "# Root Isolation\n",
     )
     _write(
-        billing_eidos / "domains" / "core" / "capabilities" / "f4_bill.adoc",
+        billing_eidos / "domains" / "core" / "capabilities" / "f4_bill.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-F4-BILL\n"
@@ -1305,7 +1302,7 @@ def test_review_f4_monorepo_subproject_isolation_invariants_git_and_affected_tes
         "      rule: Subproject own test binding accepted\n"
         "      test_binding: tests/test_bill.py::test_bill\n"
         "---\n"
-        "= Billing Own\n",
+        "# Billing Own\n",
     )
 
     # 1. Direct is_test_binding_path_allowed checks (root vs subproject-scoped)
@@ -1414,22 +1411,22 @@ def test_review_f5_resolve_contained_spec_file_rejects_external_and_relative_ree
     eidos_res = eidos_dir.resolve()
     root_res = repo.resolve()
 
-    # 1. External symlink outside eidos/ pointing INTO eidos/system.adoc
-    ext_in_link = tmp_path / "ext_in_link.adoc"
-    ext_in_link.symlink_to(eidos_dir / "system.adoc")
+    # 1. External symlink outside eidos/ pointing INTO eidos/system.md
+    ext_in_link = tmp_path / "ext_in_link.md"
+    ext_in_link.symlink_to(eidos_dir / "system.md")
 
-    # 2. Relative path traversing eidos/parent_link -> tmp_path and re-entering eidos/system.adoc
+    # 2. Relative path traversing eidos/parent_link -> tmp_path and re-entering eidos/system.md
     (eidos_dir / "parent_link").symlink_to(tmp_path)
     monkeypatch.chdir(repo)
-    rel_reenter = Path(f"eidos/parent_link/{repo.name}/eidos/system.adoc")
-    rel_dotdot = Path("eidos/parent_link/../system.adoc")
-    rel_valid = Path("eidos/system.adoc")
+    rel_reenter = Path(f"eidos/parent_link/{repo.name}/eidos/system.md")
+    rel_dotdot = Path("eidos/parent_link/../system.md")
+    rel_valid = Path("eidos/system.md")
 
     assert _resolve_contained_spec_file(ext_in_link, eidos_res, root_res, eidos_dir=eidos_dir) is None
     assert _resolve_contained_spec_file(rel_reenter, eidos_res, root_res, eidos_dir=eidos_dir) is None
     assert _resolve_contained_spec_file(rel_dotdot, eidos_res, root_res, eidos_dir=eidos_dir) is None
     assert _resolve_contained_spec_file(rel_valid, eidos_res, root_res, eidos_dir=eidos_dir) == (
-        eidos_res / "system.adoc"
+        eidos_res / "system.md"
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)

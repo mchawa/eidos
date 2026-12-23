@@ -60,12 +60,12 @@ def test_spec_chunk_filename_collision_loop_and_length_cap(tmp_path: Path) -> No
     eidos_dir = tmp_path / "eidos"
     caps = eidos_dir / "domains" / "billing" / "capabilities"
     caps.mkdir(parents=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\n---\n= Demo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\n---\n# Demo\n",
         encoding="utf-8",
     )
-    (caps / "long.adoc").write_text(
-        f"---\ntype: product/capability\nid: {long_id}\ntitle: Long Cap\ndomain: DOM-BILLING\nstatus: active\n---\n= Long Cap\nBody prose.\n",
+    (caps / "long.md").write_text(
+        f"---\ntype: product/capability\nid: {long_id}\ntitle: Long Cap\ndomain: DOM-BILLING\nstatus: active\n---\n# Long Cap\nBody prose.\n",
         encoding="utf-8",
     )
     out_dir = tmp_path / "dist"
@@ -80,8 +80,8 @@ def test_portal_server_handles_malformed_ipv6_url_and_duplicate_host_header(tmp_
     """EidosPortalHandler returns 400 with security headers on malformed IPv6 URLs and 403 on duplicate Host headers."""
     eidos_dir = tmp_path / "eidos"
     eidos_dir.mkdir(parents=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\n---\n= Demo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\n---\n# Demo\n",
         encoding="utf-8",
     )
 

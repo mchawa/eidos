@@ -130,19 +130,19 @@ def _write_minimal_acme_specs(eidos_dir: Path, *, cnt_source: str = "src", cmp_s
     ):
         (eidos_dir / rel).mkdir(parents=True, exist_ok=True)
     inv_ledger = "INV" + "-LEDGER-POSTING"
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-ACME\ntitle: Acme Platform\nstatus: active\n---\n= Acme\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-ACME\ntitle: Acme Platform\nstatus: active\n---\n# Acme\n",
         encoding="utf-8",
     )
-    (eidos_dir / "personas" / "operator.adoc").write_text(
-        "---\ntype: product/persona\nid: PER-OPERATOR\ntitle: Operator\nstatus: active\nrole_type: human\n---\n= Op\n",
+    (eidos_dir / "personas" / "operator.md").write_text(
+        "---\ntype: product/persona\nid: PER-OPERATOR\ntitle: Operator\nstatus: active\nrole_type: human\n---\n# Op\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n= Billing\n",
+    (eidos_dir / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-ACME\n"
@@ -152,10 +152,10 @@ def _write_minimal_acme_specs(eidos_dir: Path, *, cnt_source: str = "src", cmp_s
         "  actors: [PER-OPERATOR]\n"
         "  external_systems: []\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -167,10 +167,10 @@ def _write_minimal_acme_specs(eidos_dir: Path, *, cnt_source: str = "src", cmp_s
         "runtime: Python 3.12\n"
         f"source_path: {cnt_source}\n"
         "---\n"
-        "= Billing\n\n== Public Surface\n* `post_entry`\n",
+        "# Billing\n\n## Public Surface\n* `post_entry`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "ledger.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "ledger.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-LEDGER\n"
@@ -180,10 +180,10 @@ def _write_minimal_acme_specs(eidos_dir: Path, *, cnt_source: str = "src", cmp_s
         "status: active\n"
         f"source_path: {cmp_source}\n"
         "---\n"
-        "= Ledger\n\n== Public Surface\n* `post_entry`\n",
+        "# Ledger\n\n## Public Surface\n* `post_entry`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "billing" / "capabilities" / "posting.adoc").write_text(
+    (eidos_dir / "domains" / "billing" / "capabilities" / "posting.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-POSTING\n"
@@ -203,7 +203,7 @@ def _write_minimal_acme_specs(eidos_dir: Path, *, cnt_source: str = "src", cmp_s
         "      rule: 'Ledger postings balance debits and credits.'\n"
         "      test_binding: 'tests/LedgerTests.cs::LedgerTests::PostsBalancedEntry'\n"
         "---\n"
-        "= Ledger Posting\n",
+        "# Ledger Posting\n",
         encoding="utf-8",
     )
     return inv_ledger
@@ -244,7 +244,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     assert split_brace_aware_csv("src/{a,b}.py, src/c.py") == ["src/{a,b}.py", "src/c.py"]
     assert STANDARD_EXCLUDED_DIRS.issubset(_GLOB_EXCLUDED_DIRS)
 
-    # 3. storage.py shared primitives, 0-byte nested system.adoc fix, and :memory: opportunistic cache guards
+    # 3. storage.py shared primitives, 0-byte nested system.md fix, and :memory: opportunistic cache guards
     assert SQLITE_IN_CHUNK == 400
     chunks = iter_sqlite_chunks(range(805))
     assert [len(c) for c in chunks] == [400, 400, 5]
@@ -259,8 +259,8 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     for inactive in ("deprecated", "retired", "archived", "superseded", "rejected"):
         assert is_active_entity_status(inactive) is False
 
-    root_sys = tmp_path / "proj" / "eidos" / "system.adoc"
-    nested_sys = tmp_path / "proj" / "eidos" / "design" / "systems" / "core" / "system.adoc"
+    root_sys = tmp_path / "proj" / "eidos" / "system.md"
+    nested_sys = tmp_path / "proj" / "eidos" / "design" / "systems" / "core" / "system.md"
     root_sys.parent.mkdir(parents=True)
     nested_sys.parent.mkdir(parents=True)
     root_sys.write_text("", encoding="utf-8")
@@ -280,8 +280,8 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
         uninit_conn.executemany(
             "INSERT OR REPLACE INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, 'tech/component', ?, 'active', '', ?, ?);",
             [
-                ("CMP-CORRUPT-JSON", "Corrupt", "eidos/architecture/components/corrupt.adoc", "not-json"),
-                ("CMP-LIST-JSON", "ListJson", "eidos/architecture/components/list.adoc", "[1, 2]"),
+                ("CMP-CORRUPT-JSON", "Corrupt", "eidos/architecture/components/corrupt.md", "not-json"),
+                ("CMP-LIST-JSON", "ListJson", "eidos/architecture/components/list.md", "[1, 2]"),
             ],
         )
     specs_by_id, _ = query_spec_catalog_in_db(uninit_conn, tmp_path / "proj" / "eidos", repo_root=tmp_path / "proj")
@@ -296,7 +296,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     assert load_public_surface_cache(mem_db) == {}
     assert load_mermaid_validation_cache(mem_db, "1.0") == {}
     assert load_memory_freshness_cache(mem_db) == {}
-    save_spec_validation_cache(mem_db, [("eidos/a.adoc", 1, "sha", "shash", "{}")])
+    save_spec_validation_cache(mem_db, [("eidos/a.md", 1, "sha", "shash", "{}")])
     save_test_binding_cache(mem_db, [("tests/test_a.py", 1, "sha", "{}", "[]")], [])
     save_public_surface_cache(mem_db, [("src/a.py", 1, 10, "v1", "[]")])
     save_mermaid_validation_cache(mem_db, [("sha_m", "1.0", 1, "")])
@@ -412,7 +412,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     assert matches_bound_test_symbol("OrdersTest::testCreate", "testCreate", "OrdersTest.php") is False
     assert matches_bound_test_symbol("OrdersTest::testCreate", "OrdersTest::testCreate", "OrdersTest.php") is True
 
-    ctr_adoc = tmp_path / "proj" / "eidos" / "architecture" / "contracts" / "orders.adoc"
+    ctr_adoc = tmp_path / "proj" / "eidos" / "architecture" / "contracts" / "orders.md"
     ctr_adoc.parent.mkdir(parents=True, exist_ok=True)
     ctr_adoc.write_text(
         "---\n"
@@ -421,13 +421,13 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
         "title: Orders HTTP\n"
         "status: active\n"
         "---\n"
-        "= Orders HTTP\n\n"
-        "// | DELETE | /api/commented-row |\n"
-        "// `POST /api/commented-inline`\n"
-        "////\n"
+        "# Orders HTTP\n\n"
+        "<!-- | DELETE | /api/commented-row | -->\n"
+        "<!-- `POST /api/commented-inline` -->\n"
+        "<!--\n"
         "| PUT | /api/block-commented |\n"
         "`PATCH /api/block-inline`\n"
-        "////\n"
+        "-->\n"
         "| GET | /api/live-orders |\n"
         "`POST /api/live-orders`\n",
         encoding="utf-8",
@@ -443,13 +443,13 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
                     (
                         "CTR-ORDERS-HTTP",
                         "Orders HTTP",
-                        "eidos/architecture/contracts/orders.adoc",
+                        "eidos/architecture/contracts/orders.md",
                         json_dumps({"protocol": "rest_http", "container": "CNT-BILLING"}),
                     ),
                     (
                         "CTR-BAD-YAML",
                         "Bad YAML",
-                        "eidos/architecture/contracts/bad.adoc",
+                        "eidos/architecture/contracts/bad.md",
                         json_dumps(
                             {"protocol": "openapi", "specification_file": "openapi.yaml", "container": "CNT-BILLING"}
                         ),
@@ -472,14 +472,14 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
     eidos_dir = repo / "eidos"
     inv_cs = _write_minimal_acme_specs(eidos_dir, cnt_source="src", cmp_source="src/ledger")
     inv_go = "INV" + "-LEDGER-BATCH"
-    cap_path = eidos_dir / "domains" / "billing" / "capabilities" / "posting.adoc"
+    cap_path = eidos_dir / "domains" / "billing" / "capabilities" / "posting.md"
     cap_path.write_text(
         cap_path.read_text(encoding="utf-8").replace(
-            "---\n= Ledger Posting\n",
+            "---\n# Ledger Posting\n",
             f"    - id: {inv_go}\n"
             "      rule: 'Go batch settlement stays atomic.'\n"
             "      test_binding: 'src/ledger/batch_test.go::TestBatchSettlement'\n"
-            "---\n= Ledger Posting\n",
+            "---\n# Ledger Posting\n",
         ),
         encoding="utf-8",
     )
@@ -557,7 +557,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
 
     # Spec rename collision evicts stale child invariants via _evict_spec_entity_cascade
     inv_orphan_rename = "INV" + "-COLLIDE-OLD"
-    dup_spec = eidos_dir / "architecture" / "components" / "dup_ledger.adoc"
+    dup_spec = eidos_dir / "architecture" / "components" / "dup_ledger.md"
     dup_spec.write_text(
         "---\n"
         "type: tech/component\n"
@@ -570,7 +570,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
         f"  - id: {inv_orphan_rename}\n"
         "    rule: 'Old invariant before rename.'\n"
         "    test_binding: 'tests/test_bs.py::test_bs'\n"
-        "---\n= Temp\n",
+        "---\n# Temp\n",
         encoding="utf-8",
     )
     idx.sync()
@@ -583,7 +583,7 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
         "container: CNT-BILLING\n"
         "status: active\n"
         "source_path: src/dup\n"
-        "---\n= Renamed\n",
+        "---\n# Renamed\n",
         encoding="utf-8",
     )
     idx.sync()
@@ -603,10 +603,10 @@ def test_inv_index_unified_polyglot_imports_and_storage(tmp_path: Path, monkeypa
         == "unverifiable"
     )
     mem_secs = extract_memory_sections(
-        "---\ntype: agent/memory\nid: MEM-1\n---\n= Note\n\n```\n== Guidance\nignored fence\n```\n\n== Guidance\nReal rule.\n\n== Why\nRoot cause.\n"
+        "---\ntype: agent/memory\nid: MEM-1\n---\n# Note\n\n```\n== Guidance\nignored fence\n```\n\n## Guidance\nReal rule.\n\n## Why\nRoot cause.\n"
     )
     assert mem_secs == {"guidance": "Real rule.", "why": "Root cause."}
-    scanned_h2, has_h2 = _scan_memory_h2_sections("== Guidance\nBody\n")
+    scanned_h2, has_h2 = _scan_memory_h2_sections("## Guidance\nBody\n")
     assert has_h2 is True and any(h == "Guidance" for h, _ in scanned_h2)
     parsed_commits = _parse_git_log_name_only(
         f"COMMIT {head_sha} 1700000000\nservices/billing/src/ledger/Posting.cs\nother/svc/main.py\n",
@@ -650,7 +650,7 @@ def test_inv_vcs_unified_test_discovery_and_ownership(tmp_path: Path, monkeypatc
     )
 
     # Update capability test_binding to point to tests/Billing.Tests/LedgerTests.cs
-    cap_file = eidos_dir / "domains" / "billing" / "capabilities" / "posting.adoc"
+    cap_file = eidos_dir / "domains" / "billing" / "capabilities" / "posting.md"
     cap_file.write_text(
         cap_file.read_text(encoding="utf-8").replace(
             "tests/LedgerTests.cs::LedgerTests::PostsBalancedEntry",
@@ -686,7 +686,7 @@ def test_inv_vcs_unified_test_discovery_and_ownership(tmp_path: Path, monkeypatc
     assert "tests/Billing.Tests/LedgerTests.cs" in cls_res.test_files
 
     # 2. Child CMP-* prioritized ahead of broad parent CNT-* glob for unindexed files in map_code_to_components
-    (eidos_dir / "architecture" / "containers" / "billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -700,7 +700,7 @@ def test_inv_vcs_unified_test_discovery_and_ownership(tmp_path: Path, monkeypatc
         "  - app\n"
         "  - app/ledger/**/*.py\n"
         "---\n"
-        "= Billing\n\n== Public Surface\n* `post_entry`\n",
+        "# Billing\n\n## Public Surface\n* `post_entry`\n",
         encoding="utf-8",
     )
     _git_init_and_commit(repo, "feat(billing): setup custom app package")
@@ -910,7 +910,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
     php_repo.mkdir()
     php_eidos = php_repo / "eidos"
     inv_php = _write_minimal_acme_specs(php_eidos, cnt_source="src", cmp_source="src/billing")
-    (php_eidos / "domains" / "billing" / "capabilities" / "posting.adoc").write_text(
+    (php_eidos / "domains" / "billing" / "capabilities" / "posting.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-POSTING\n"
@@ -929,7 +929,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
         f"    - id: {inv_php}\n"
         "      rule: 'PHP posting balances.'\n"
         "      test_binding: 'tests/PostingTest.php::PostingTest::testPost'\n"
-        "---\n= Ledger Posting\n",
+        "---\n# Ledger Posting\n",
         encoding="utf-8",
     )
     (php_eidos / "eidos.yaml").write_text(
@@ -1038,7 +1038,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
     sync_eidos = sync_repo / "eidos"
     _write_minimal_acme_specs(sync_eidos, cnt_source="src", cmp_source="src/ledger")
     # Deprecated CMP-AAA-LEGACY-LEDGER sorts alphabetically ahead of active CMP-LEDGER
-    (sync_eidos / "architecture" / "components" / "aaa_legacy_ledger.adoc").write_text(
+    (sync_eidos / "architecture" / "components" / "aaa_legacy_ledger.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-AAA-LEGACY-LEDGER\n"
@@ -1047,7 +1047,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
         "domain: DOM-BILLING\n"
         "status: deprecated\n"
         "source_path: src/ledger\n"
-        "---\n= Legacy Ledger\n",
+        "---\n# Legacy Ledger\n",
         encoding="utf-8",
     )
     (sync_repo / "src" / "ledger").mkdir(parents=True)
@@ -1098,7 +1098,7 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
     assert sync_idx.is_dirty()[0] is False
 
     # sync.py scenario 2: legacy empty-doc_id indexed_files rows + code/source -> code/test reclassification
-    dup_ledger = sync_eidos / "architecture" / "components" / "dup_ledger.adoc"
+    dup_ledger = sync_eidos / "architecture" / "components" / "dup_ledger.md"
     dup_ledger.write_text(
         "---\n"
         "type: tech/component\n"
@@ -1107,21 +1107,21 @@ def test_wave2_dr08_to_dr12_and_sync_coverage_lift(tmp_path: Path, monkeypatch) 
         "container: CNT-BILLING\n"
         "status: active\n"
         "source_path: src/dup_ledger\n"
-        "---\n= Dup Ledger\n",
+        "---\n# Dup Ledger\n",
         encoding="utf-8",
     )
     with sync_conn:
         sync_conn.executemany(
             "INSERT OR REPLACE INTO indexed_files (rel_path, mtime, sha256, doc_id, doc_type) VALUES (?, ?, ?, ?, ?);",
             [
-                ("eidos/architecture/components/dup_ledger.adoc", 0.0, "stale", "", "tech/component"),
-                ("eidos/ghost.adoc", 1.0, "ghost_sha", "", "unknown"),
+                ("eidos/architecture/components/dup_ledger.md", 0.0, "stale", "", "tech/component"),
+                ("eidos/ghost.md", 1.0, "ghost_sha", "", "unknown"),
             ],
         )
     sync_idx.sync()
-    assert sync_conn.execute("SELECT 1 FROM indexed_files WHERE rel_path = 'eidos/ghost.adoc';").fetchone() is None
+    assert sync_conn.execute("SELECT 1 FROM indexed_files WHERE rel_path = 'eidos/ghost.md';").fetchone() is None
     dup_row = sync_conn.execute(
-        "SELECT doc_id FROM indexed_files WHERE rel_path = 'eidos/architecture/components/dup_ledger.adoc';"
+        "SELECT doc_id FROM indexed_files WHERE rel_path = 'eidos/architecture/components/dup_ledger.md';"
     ).fetchone()
     assert dup_row is not None and dup_row["doc_id"] == "CMP-DUP-LEDGER"
 

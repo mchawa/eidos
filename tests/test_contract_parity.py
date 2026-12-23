@@ -18,7 +18,7 @@ def _write(path: Path, text: str) -> Path:
 def _scaffold_minimal_repo(tmp_path: Path, *, contract_body: str, protocol: str, spec_file: str) -> Path:
     eidos_dir = tmp_path / "eidos"
     _write(
-        eidos_dir / "system.adoc",
+        eidos_dir / "system.md",
         """
 ---
 type: product/system
@@ -28,11 +28,11 @@ status: active
 archetypes:
   - api
 ---
-= Demo System
+# Demo System
 """,
     )
     _write(
-        eidos_dir / "domains" / "orders" / "domain.adoc",
+        eidos_dir / "domains" / "orders" / "domain.md",
         """
 ---
 type: product/domain
@@ -41,11 +41,11 @@ title: "Orders"
 status: active
 classification: core
 ---
-= Orders
+# Orders
 """,
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "api.adoc",
+        eidos_dir / "architecture" / "containers" / "api.md",
         """
 ---
 type: tech/container
@@ -60,11 +60,11 @@ contracts:
   provides:
     - CTR-API-HTTP
 ---
-= API Service
+# API Service
 """,
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "api-http.adoc",
+        eidos_dir / "architecture" / "contracts" / "api-http.md",
         f"""
 ---
 type: tech/contract
@@ -159,26 +159,24 @@ public class GeneratedController {
     )
 
     clean_body = """
-= Orders HTTP Contract
+# Orders HTTP Contract
 
-== Architectural Boundary
+## Architectural Boundary
 Unlike `DELETE /api/legacy/orders`, this contract governs only modern ASP.NET Core routes.
 
-== Endpoints
+## Endpoints
 
-[cols="1,2,2,2", options="header"]
-|===
-| Method | Path | Auth | Description
-| `GET` | `/api/orders/{id}` | `[Authorize(Roles = "User")]` | Fetch order by ID.
-| `GET` | `/api/orders/export/{id}` | `[Authorize(Policy = "CanExport", Roles = "User")]` | Export order.
-| `GET` | `/health` | `[AllowAnonymous]` | Health check root override.
-| `POST` | `/webhooks/orders` | `Anonymous` | Inbound webhook tilde override.
-| `GET` | `/api/orders/summary` | `[Authorize(Roles = "Admin")]` | Action token summary.
-| `GET` | `/api/reports/daily` | | Controller-level action token report.
-| `GET /api/billing/invoices/{id}` | | `[Authorize("BillingPolicy")]` | Fetch invoice.
-| `POST` | `/api/billing/invoices` | `RequireAuthorization("BillingPolicy", "BillingWrite")` | Create invoice.
-| `GET` | `/api/billing/status` | `[AllowAnonymous]` | Public billing status.
-|===
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/orders/{id}` | `[Authorize(Roles = "User")]` | Fetch order by ID. |
+| `GET` | `/api/orders/export/{id}` | `[Authorize(Policy = "CanExport", Roles = "User")]` | Export order. |
+| `GET` | `/health` | `[AllowAnonymous]` | Health check root override. |
+| `POST` | `/webhooks/orders` | `Anonymous` | Inbound webhook tilde override. |
+| `GET` | `/api/orders/summary` | `[Authorize(Roles = "Admin")]` | Action token summary. |
+| `GET` | `/api/reports/daily` |  | Controller-level action token report. |
+| `GET /api/billing/invoices/{id}` |  | `[Authorize("BillingPolicy")]` | Fetch invoice. |
+| `POST` | `/api/billing/invoices` | `RequireAuthorization("BillingPolicy", "BillingWrite")` | Create invoice. |
+| `GET` | `/api/billing/status` | `[AllowAnonymous]` | Public billing status. |
 """
     eidos_dir = _scaffold_minimal_repo(
         tmp_path,
@@ -193,7 +191,7 @@ Unlike `DELETE /api/legacy/orders`, this contract governs only modern ASP.NET Co
     )
 
     # 2. Directory specification_file works and skips bin/
-    contract_path = eidos_dir / "architecture" / "contracts" / "api-http.adoc"
+    contract_path = eidos_dir / "architecture" / "contracts" / "api-http.md"
     contract_path.write_text(
         contract_path.read_text(encoding="utf-8").replace(
             'specification_file: "src/Api/{Controllers,Endpoints}/*.cs"',
@@ -206,23 +204,21 @@ Unlike `DELETE /api/legacy/orders`, this contract governs only modern ASP.NET Co
 
     # 3. Missing route, phantom route, and [Authorize]/Roles/Policy/[AllowAnonymous] contradictions are all caught.
     drifted_body = """
-= Orders HTTP Contract
+# Orders HTTP Contract
 
-== Endpoints
+## Endpoints
 
-[cols="1,2,2", options="header"]
-|===
-| Method | Path | Auth
-| `GET` | `/api/orders/{id}` | `[AllowAnonymous]`
-| `GET` | `/api/orders/export/{id}` | `[Authorize(Policy = "WrongPolicy", Roles = "SuperAdmin")]`
-| `GET` | `/health` | `[Authorize]`
-| `POST` | `/webhooks/orders` | `Anonymous`
-| `GET` | `/api/orders/summary` | `[Authorize]`
-| `GET` | `/api/reports/daily` | `Required`
-| `GET` | `/api/billing/invoices/{id}` | `[Authorize]`
-| `POST` | `/api/billing/invoices` | `[Authorize]`
-| `DELETE` | `/api/orders/phantom` | `[Authorize]`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/orders/{id}` | `[AllowAnonymous]` |
+| `GET` | `/api/orders/export/{id}` | `[Authorize(Policy = "WrongPolicy", Roles = "SuperAdmin")]` |
+| `GET` | `/health` | `[Authorize]` |
+| `POST` | `/webhooks/orders` | `Anonymous` |
+| `GET` | `/api/orders/summary` | `[Authorize]` |
+| `GET` | `/api/reports/daily` | `Required` |
+| `GET` | `/api/billing/invoices/{id}` | `[Authorize]` |
+| `POST` | `/api/billing/invoices` | `[Authorize]` |
+| `DELETE` | `/api/orders/phantom` | `[Authorize]` |
 """
     contract_path.write_text(
         f"""---
@@ -248,9 +244,9 @@ specification_file: "src/Api"
 
     # 4. Plain route table without an Auth column still enforces route parity cleanly (opt-in auth).
     plain_table_body = """
-= Orders HTTP Contract
+# Orders HTTP Contract
 
-== Endpoints
+## Endpoints
 * `GET /api/orders/{id}`
 * `GET /api/orders/export/{id}`
 * `GET /health` (unlike `GET /ignored/contrast` which is excluded)
@@ -299,14 +295,13 @@ protocol: "rest_http"
 container: CNT-API
 specification_file: "src/Api/custom_server.py"
 ---
-= Custom HTTP Contract
+# Custom HTTP Contract
 
-== Endpoints
+## Endpoints
 
-|===
-| Method | Path
-| `GET` | `/api/custom`
-|===
+| Method | Path |
+| --- | --- |
+| `GET` | `/api/custom` |
 """,
         encoding="utf-8",
     )
@@ -363,21 +358,20 @@ export async function loadItem(id: string) {
     eidos_dir = _scaffold_minimal_repo(
         tmp_path,
         contract_body="""
-= Items HTTP Contract
+# Items HTTP Contract
 
-== Endpoints
+## Endpoints
 
-|===
-| Method | Path | Description
-| `GET` | `/api/items/{item_id}` | Fetch item
-| `POST` | `/api/items` | Create item
-|===
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/items/{item_id}` | Fetch item |
+| `POST` | `/api/items` | Create item |
 """,
         protocol="rest_http",
         spec_file="src/Api/app.py",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "web.adoc",
+        eidos_dir / "architecture" / "containers" / "web.md",
         """
 ---
 type: tech/container
@@ -389,7 +383,7 @@ runtime: "TypeScript"
 domain: DOM-ORDERS
 source_path: "src/Web"
 ---
-= Web Frontend
+# Web Frontend
 """,
     )
     validator = SpecValidator()
@@ -539,21 +533,21 @@ public class StatusController : BaseApiController<object>
     assert merged_bases["AnonCtrl"]["auth_mode"] == "allow_anonymous"
 
     _write(
-        eidos_dir / "architecture" / "containers" / "api.adoc",
+        eidos_dir / "architecture" / "containers" / "api.md",
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
-        "container_type: service\nruntime: .NET 9\nsource_path:\n  - src/shared\n  - src/other\n  - src/Api\n---\n= API\n",
+        "container_type: service\nruntime: .NET 9\nsource_path:\n  - src/shared\n  - src/other\n  - src/Api\n---\n# API\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "comp-a.adoc",
+        eidos_dir / "architecture" / "components" / "comp-a.md",
         "---\ntype: tech/component\nid: CMP-ALPHA\ntitle: Alpha\nstatus: active\n"
-        "container: CNT-API\nsource_path: src/shared\n---\n= Alpha\n",
+        "container: CNT-API\nsource_path: src/shared\n---\n# Alpha\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "comp-b.adoc",
+        eidos_dir / "architecture" / "components" / "comp-b.md",
         "---\ntype: tech/component\nid: CMP-BETA\ntitle: Beta\nstatus: active\n"
-        "container: CNT-API\nsource_path:\n  - src/shared\n  - src/other\n---\n= Beta\n",
+        "container: CNT-API\nsource_path:\n  - src/shared\n  - src/other\n---\n# Beta\n",
     )
-    contract_path = eidos_dir / "architecture" / "contracts" / "api-http.adoc"
+    contract_path = eidos_dir / "architecture" / "contracts" / "api-http.md"
     _write(
         contract_path,
         """---
@@ -565,17 +559,16 @@ protocol: rest_http
 container: CNT-API
 specification_file: "src/Api"
 ---
-= Inherited Orders REST Contract
+# Inherited Orders REST Contract
 
-== Endpoints
+## Endpoints
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/v1/orders/{id}` | `[Authorize(Policy = "ApiUser")]`
-| `GET` | `/api/v1/orders/health` | `[AllowAnonymous]`
-| `POST` | `/api/v1/orders` | `[Authorize(Policy = "ApiUser", Roles = "Admin")]`
-| `GET` | `/api/v1/status/ping` | `[AllowAnonymous]`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/v1/orders/{id}` | `[Authorize(Policy = "ApiUser")]` |
+| `GET` | `/api/v1/orders/health` | `[AllowAnonymous]` |
+| `POST` | `/api/v1/orders` | `[Authorize(Policy = "ApiUser", Roles = "Admin")]` |
+| `GET` | `/api/v1/status/ping` | `[AllowAnonymous]` |
 """,
     )
 
@@ -599,17 +592,16 @@ protocol: rest_http
 container: CNT-API
 specification_file: "src/Api"
 ---
-= Inherited Orders REST Contract
+# Inherited Orders REST Contract
 
-== Endpoints
+## Endpoints
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/v1/orders/{id}` | `[AllowAnonymous]`
-| `GET` | `/api/v1/orders/health` | `[AllowAnonymous]`
-| `POST` | `/api/v1/orders` | `[Authorize(Policy = "WrongPolicy")]`
-| `GET` | `/api/v1/status/ping` | `[AllowAnonymous]`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/v1/orders/{id}` | `[AllowAnonymous]` |
+| `GET` | `/api/v1/orders/health` | `[AllowAnonymous]` |
+| `POST` | `/api/v1/orders` | `[Authorize(Policy = "WrongPolicy")]` |
+| `GET` | `/api/v1/status/ping` | `[AllowAnonymous]` |
 """,
     )
     bad_rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)
@@ -700,50 +692,50 @@ switch (req.method) {
     _write(ws / "src" / "rpc" / "bad_rpc.yaml", "- not-a-mapping\n")
 
     _write(
-        eidos_dir / "architecture" / "containers" / "bus.adoc",
+        eidos_dir / "architecture" / "containers" / "bus.md",
         "---\ntype: tech/container\nid: CNT-BUS\ntitle: Event Bus\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path:\n  - src/events\n  - src/rpc\n---\n= Event Bus\n",
+        "container_type: service\nruntime: Python\nsource_path:\n  - src/events\n  - src/rpc\n---\n# Event Bus\n",
     )
 
     # Clean AsyncAPI 2.x + 3.x + OpenRPC + Python MCP + TS MCP + zero-method fallback
     _write(
-        eidos_dir / "architecture" / "contracts" / "a2.adoc",
+        eidos_dir / "architecture" / "contracts" / "a2.md",
         "---\ntype: tech/contract\nid: CTR-ASYNC-V2\ntitle: Async V2\nstatus: active\n"
         "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/asyncapi2.yaml\n---\n"
-        "= Async V2\n\n* `publish orders.created` (`operation publishOrderCreated`)\n"
+        "# Async V2\n\n* `publish orders.created` (`operation publishOrderCreated`)\n"
         "* `subscribe orders.cancelled` (`operation onOrderCancelled`)\n"
         "Unlike `channel legacy.ignored`, only active channels apply.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "a3.adoc",
+        eidos_dir / "architecture" / "contracts" / "a3.md",
         "---\ntype: tech/contract\nid: CTR-ASYNC-V3\ntitle: Async V3\nstatus: active\n"
         "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/asyncapi3.yaml\n---\n"
-        "= Async V3\n\n* `channel billing.invoices.paid` (`operation sendInvoicePaid`)\n",
+        "# Async V3\n\n* `channel billing.invoices.paid` (`operation sendInvoicePaid`)\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "rpc-manifest.adoc",
+        eidos_dir / "architecture" / "contracts" / "rpc-manifest.md",
         "---\ntype: tech/contract\nid: CTR-RPC-MANIFEST\ntitle: OpenRPC\nstatus: active\n"
         "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/openrpc.json\n---\n"
-        "= OpenRPC\n\n|===\n| Method | Summary\n| `ledger.record` | Record\n| `ledger.balance` | Balance\n| `search_docs` | Search\n|===\n",
+        "# OpenRPC\n\n| Method | Summary |\n| --- | --- |\n| `ledger.record` | Record |\n| `ledger.balance` | Balance |\n| `search_docs` | Search |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "rpc-py.adoc",
+        eidos_dir / "architecture" / "contracts" / "rpc-py.md",
         "---\ntype: tech/contract\nid: CTR-RPC-PY\ntitle: Python MCP\nstatus: active\n"
         "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/mcp_server.py\n---\n"
-        "= Python MCP\n\n* `tool list_specs`\n* `tool get_context`\n* `method initialize`\n"
+        "# Python MCP\n\n* `tool list_specs`\n* `tool get_context`\n* `method initialize`\n"
         "Unlike `method legacy.ignored`, these are active.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "rpc-ts.adoc",
+        eidos_dir / "architecture" / "contracts" / "rpc-ts.md",
         "---\ntype: tech/contract\nid: CTR-RPC-TS\ntitle: TS MCP\nstatus: active\n"
         "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/mcp_server.ts\n---\n"
-        "= TS MCP\n\n* `tool ts_lookup`\n* `method ts.ping`\n* `method shutdown`\n",
+        "# TS MCP\n\n* `tool ts_lookup`\n* `method ts.ping`\n* `method shutdown`\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "rpc-empty.adoc",
+        eidos_dir / "architecture" / "contracts" / "rpc-empty.md",
         "---\ntype: tech/contract\nid: CTR-RPC-EMPTY\ntitle: Custom Dispatcher\nstatus: active\n"
         "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/custom_empty.py\n---\n"
-        "= Custom Dispatcher\n\n* `method dynamic.any`\n",
+        "# Custom Dispatcher\n\n* `method dynamic.any`\n",
     )
 
     validator = SpecValidator()
@@ -754,32 +746,32 @@ switch (req.method) {
 
     # Now introduce forward + reverse drift and invalid YAML/non-dict files
     _write(
-        eidos_dir / "architecture" / "contracts" / "a2.adoc",
+        eidos_dir / "architecture" / "contracts" / "a2.md",
         "---\ntype: tech/contract\nid: CTR-ASYNC-V2\ntitle: Async V2\nstatus: active\n"
         "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/asyncapi2.yaml\n---\n"
-        "= Async V2\n\n* `channel orders.ghost`\n* `operation ghostOp`\n",
+        "# Async V2\n\n* `channel orders.ghost`\n* `operation ghostOp`\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "rpc-manifest.adoc",
+        eidos_dir / "architecture" / "contracts" / "rpc-manifest.md",
         "---\ntype: tech/contract\nid: CTR-RPC-MANIFEST\ntitle: OpenRPC\nstatus: active\n"
         "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/openrpc.json\n---\n"
-        "= OpenRPC\n\n|===\n| Method | Summary\n| `ledger.record` | Record\n| `ledger.ghost` | Phantom\n|===\n"
+        "# OpenRPC\n\n| Method | Summary |\n| --- | --- |\n| `ledger.record` | Record |\n| `ledger.ghost` | Phantom |\n"
         "Also `tool phantom_tool`.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "a-bad.adoc",
+        eidos_dir / "architecture" / "contracts" / "a-bad.md",
         "---\ntype: tech/contract\nid: CTR-ASYNC-BAD\ntitle: Bad Async\nstatus: active\n"
-        "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/bad_async.yaml\n---\n= Bad\n",
+        "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/bad_async.yaml\n---\n# Bad\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "a-list.adoc",
+        eidos_dir / "architecture" / "contracts" / "a-list.md",
         "---\ntype: tech/contract\nid: CTR-ASYNC-LIST\ntitle: List Async\nstatus: active\n"
-        "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/list_async.yaml\n---\n= List\n",
+        "protocol: asyncapi\ncontainer: CNT-BUS\nspecification_file: src/events/list_async.yaml\n---\n# List\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "rpc-bad.adoc",
+        eidos_dir / "architecture" / "contracts" / "rpc-bad.md",
         "---\ntype: tech/contract\nid: CTR-RPC-BAD\ntitle: Bad RPC\nstatus: active\n"
-        "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/bad_rpc.yaml\n---\n= Bad\n",
+        "protocol: json_rpc_stdio\ncontainer: CNT-BUS\nspecification_file: src/rpc/bad_rpc.yaml\n---\n# Bad\n",
     )
 
     drift_rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)
@@ -905,14 +897,14 @@ async def ping():
     )
 
     _write(
-        eidos_dir / "architecture" / "containers" / "poly.adoc",
+        eidos_dir / "architecture" / "containers" / "poly.md",
         "---\ntype: tech/container\nid: CNT-POLY\ntitle: Polyglot APIs\nstatus: active\n"
-        "container_type: service\nruntime: Polyglot\nsource_path:\n  - src/spring\n  - src/nestjs\n  - src/fastapi_app\n---\n= Polyglot APIs\n",
+        "container_type: service\nruntime: Polyglot\nsource_path:\n  - src/spring\n  - src/nestjs\n  - src/fastapi_app\n---\n# Polyglot APIs\n",
     )
 
-    spring_ctr = eidos_dir / "architecture" / "contracts" / "spring.adoc"
-    nest_ctr = eidos_dir / "architecture" / "contracts" / "nest.adoc"
-    fa_ctr = eidos_dir / "architecture" / "contracts" / "fastapi.adoc"
+    spring_ctr = eidos_dir / "architecture" / "contracts" / "spring.md"
+    nest_ctr = eidos_dir / "architecture" / "contracts" / "nest.md"
+    fa_ctr = eidos_dir / "architecture" / "contracts" / "fastapi.md"
 
     _write(
         spring_ctr,
@@ -925,17 +917,16 @@ protocol: rest_http
 container: CNT-POLY
 specification_file: src/spring
 ---
-= Spring Billing API
+# Spring Billing API
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/billing/invoices` | `@PreAuthorize("hasAuthority('billing:read')")`
-| `POST` | `/api/billing/refunds` | `@Secured({"ROLE_ADMIN"})`
-| `DELETE` | `/api/billing/invoices/{id}` | `@RolesAllowed("SUPERADMIN")`
-| `GET` | `/api/billing/health` | `@PermitAll`
-| `GET` | `/api/public-spring/info` | `@PermitAll`
-| `POST` | `/api/public-spring/ops` | `@PreAuthorize("hasRole('OPS')")`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/billing/invoices` | `@PreAuthorize("hasAuthority('billing:read')")` |
+| `POST` | `/api/billing/refunds` | `@Secured({"ROLE_ADMIN"})` |
+| `DELETE` | `/api/billing/invoices/{id}` | `@RolesAllowed("SUPERADMIN")` |
+| `GET` | `/api/billing/health` | `@PermitAll` |
+| `GET` | `/api/public-spring/info` | `@PermitAll` |
+| `POST` | `/api/public-spring/ops` | `@PreAuthorize("hasRole('OPS')")` |
 """,
     )
     _write(
@@ -949,15 +940,14 @@ protocol: rest_http
 container: CNT-POLY
 specification_file: src/nestjs
 ---
-= NestJS Orders API
+# NestJS Orders API
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/orders` | `@UseGuards(JwtAuthGuard)`
-| `POST` | `/api/orders` | `@UseGuards(JwtAuthGuard, RolesGuard)` `@Roles('admin')`
-| `GET` | `/api/orders/public-status` | `@Public()`
-| `GET` | `/api/public-nest/info` | `@Public()`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/orders` | `@UseGuards(JwtAuthGuard)` |
+| `POST` | `/api/orders` | `@UseGuards(JwtAuthGuard, RolesGuard)` `@Roles('admin')` |
+| `GET` | `/api/orders/public-status` | `@Public()` |
+| `GET` | `/api/public-nest/info` | `@Public()` |
 """,
     )
     _write(
@@ -971,16 +961,15 @@ protocol: rest_http
 container: CNT-POLY
 specification_file: src/fastapi_app
 ---
-= FastAPI Service API
+# FastAPI Service API
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/admin/metrics` | `Depends(require_admin)`
-| `GET` | `/api/ops/audit` | `Depends(require_ops)`
-| `POST` | `/api/tokens` | `Security(verify_oauth, scopes=["tokens:write"])`
-| `GET` | `/api/profile` | `Depends(get_current_user)`
-| `GET` | `/api/ping` | Public
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/admin/metrics` | `Depends(require_admin)` |
+| `GET` | `/api/ops/audit` | `Depends(require_ops)` |
+| `POST` | `/api/tokens` | `Security(verify_oauth, scopes=["tokens:write"])` |
+| `GET` | `/api/profile` | `Depends(get_current_user)` |
+| `GET` | `/api/ping` | Public |
 """,
     )
 
@@ -1002,15 +991,14 @@ protocol: rest_http
 container: CNT-POLY
 specification_file: src/spring
 ---
-= Spring Billing API
+# Spring Billing API
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/billing/invoices` | `@PermitAll`
-| `POST` | `/api/billing/refunds` | `@RolesAllowed("WRONG_ROLE")`
-| `DELETE` | `/api/billing/invoices/{id}` | `@RolesAllowed("SUPERADMIN")`
-| `GET` | `/api/billing/health` | `@PreAuthorize("isAuthenticated()")`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/billing/invoices` | `@PermitAll` |
+| `POST` | `/api/billing/refunds` | `@RolesAllowed("WRONG_ROLE")` |
+| `DELETE` | `/api/billing/invoices/{id}` | `@RolesAllowed("SUPERADMIN")` |
+| `GET` | `/api/billing/health` | `@PreAuthorize("isAuthenticated()")` |
 """,
     )
     _write(
@@ -1024,14 +1012,13 @@ protocol: rest_http
 container: CNT-POLY
 specification_file: src/nestjs
 ---
-= NestJS Orders API
+# NestJS Orders API
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/orders` | `@Public()`
-| `POST` | `/api/orders` | `@UseGuards(MissingGuard)`
-| `GET` | `/api/orders/public-status` | `@UseGuards(JwtAuthGuard)`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/orders` | `@Public()` |
+| `POST` | `/api/orders` | `@UseGuards(MissingGuard)` |
+| `GET` | `/api/orders/public-status` | `@UseGuards(JwtAuthGuard)` |
 """,
     )
     _write(
@@ -1045,15 +1032,14 @@ protocol: rest_http
 container: CNT-POLY
 specification_file: src/fastapi_app
 ---
-= FastAPI Service API
+# FastAPI Service API
 
-|===
-| Method | Path | Auth
-| `GET` | `/api/admin/metrics` | Public
-| `POST` | `/api/tokens` | `Security(verify_oauth, scopes=["wrong:scope"])`
-| `GET` | `/api/profile` | `Depends(get_current_user)`
-| `GET` | `/api/ping` | `Depends(require_admin)`
-|===
+| Method | Path | Auth |
+| --- | --- | --- |
+| `GET` | `/api/admin/metrics` | Public |
+| `POST` | `/api/tokens` | `Security(verify_oauth, scopes=["wrong:scope"])` |
+| `GET` | `/api/profile` | `Depends(get_current_user)` |
+| `GET` | `/api/ping` | `Depends(require_admin)` |
 """,
     )
     bad_rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)
@@ -1094,8 +1080,8 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "architecture" / "contracts").mkdir(parents=True)
     _write(
-        eidos_dir / "architecture" / "containers" / "platform.adoc",
-        "---\ntype: tech/container\nid: CNT-PLAT\ntitle: Platform\nstatus: active\ncontainer_type: service\nruntime: Polyglot\nsource_path: src\n---\n= Platform\n",
+        eidos_dir / "architecture" / "containers" / "platform.md",
+        "---\ntype: tech/container\nid: CNT-PLAT\ntitle: Platform\nstatus: active\ncontainer_type: service\nruntime: Polyglot\nsource_path: src\n---\n# Platform\n",
     )
 
     # 1. WSDL 1.1 & 2.0 + malformed XML + unsafe DTD rejection
@@ -1116,15 +1102,15 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
         "</description>\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "wsdl_ok.adoc",
+        eidos_dir / "architecture" / "contracts" / "wsdl_ok.md",
         "---\ntype: tech/contract\nid: CTR-WSDL-OK\ntitle: Billing WSDL\nstatus: active\nprotocol: wsdl\ncontainer: CNT-PLAT\nspecification_file: contracts/billing.wsdl\n---\n"
-        "= Billing WSDL\n\n== Operations\n|===\n| Operation | Notes\n| `ChargeCard` | Charges card\n| `RefundCharge` | Refunds\n|===\n"
+        "# Billing WSDL\n\n## Operations\n| Operation | Notes |\n| --- | --- |\n| `ChargeCard` | Charges card |\n| `RefundCharge` | Refunds |\n"
         "Exposed by `service BillingService`. Unlike `operation LegacyCancel`, removed ops are excluded.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "wsdl_v2.adoc",
+        eidos_dir / "architecture" / "contracts" / "wsdl_v2.md",
         "---\ntype: tech/contract\nid: CTR-WSDL-V2\ntitle: Shipping WSDL\nstatus: active\nprotocol: wsdl\ncontainer: CNT-PLAT\nspecification_file: contracts/shipping_v2.wsdl\n---\n"
-        "= Shipping WSDL\nExposes `service ShippingService` and `operation DispatchParcel`.\n",
+        "# Shipping WSDL\nExposes `service ShippingService` and `operation DispatchParcel`.\n",
     )
 
     # 2. Avro .avsc + .avdl
@@ -1137,14 +1123,14 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
         "protocol LedgerProtocol {\n  record Entry { string id; }\n  void postEntry(Entry e);\n}\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "avro_json.adoc",
+        eidos_dir / "architecture" / "contracts" / "avro_json.md",
         "---\ntype: tech/contract\nid: CTR-AVRO-JSON\ntitle: Order Avro\nstatus: active\nprotocol: avro\ncontainer: CNT-PLAT\nspecification_file: schemas/order.avsc\n---\n"
-        "= Order Avro\nRecord `record OrderPlaced` has fields `orderId` and `status` of enum `enum OrderState`.\n",
+        "# Order Avro\nRecord `record OrderPlaced` has fields `orderId` and `status` of enum `enum OrderState`.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "avro_idl.adoc",
+        eidos_dir / "architecture" / "contracts" / "avro_idl.md",
         "---\ntype: tech/contract\nid: CTR-AVRO-IDL\ntitle: Ledger Avro IDL\nstatus: active\nprotocol: avro\ncontainer: CNT-PLAT\nspecification_file: schemas/ledger.avdl\n---\n"
-        "= Ledger Avro IDL\nProtocol `LedgerProtocol` defines `record Entry` and `message postEntry`.\n",
+        "# Ledger Avro IDL\nProtocol `LedgerProtocol` defines `record Entry` and `message postEntry`.\n",
     )
 
     # 3. SQL DDL (.sql + .prisma across directory)
@@ -1157,9 +1143,9 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
         "model Invoice {\n  id Int @id\n}\nenum InvoiceStatus {\n  OPEN\n}\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "sql_ok.adoc",
+        eidos_dir / "architecture" / "contracts" / "sql_ok.md",
         "---\ntype: tech/contract\nid: CTR-SQL-OK\ntitle: Core DB Schema\nstatus: active\nprotocol: sql_ddl\ncontainer: CNT-PLAT\nspecification_file: db\n---\n"
-        "= Core DB Schema\n\n== Database Objects\n|===\n| Object | Kind\n| `accounts` | Table\n| `active_accounts` | View\n| `Invoice` | Model\n| `InvoiceStatus` | Enum\n|===\n",
+        "# Core DB Schema\n\n## Database Objects\n| Object | Kind |\n| --- | --- |\n| `accounts` | Table |\n| `active_accounts` | View |\n| `Invoice` | Model |\n| `InvoiceStatus` | Enum |\n",
     )
 
     # 4. Polyglot code_interface (TS, C#, Go, Rust, Java)
@@ -1174,9 +1160,9 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
     _write(repo / "src" / "sdk" / "codec.rs", "pub trait Codec {\n  fn encode_frame(&self) -> Vec<u8>;\n}\n")
     _write(repo / "src" / "sdk" / "Mailer.java", "public interface Mailer {\n  void sendReceipt(String to);\n}\n")
     _write(
-        eidos_dir / "architecture" / "contracts" / "sdk_ok.adoc",
+        eidos_dir / "architecture" / "contracts" / "sdk_ok.md",
         "---\ntype: tech/contract\nid: CTR-SDK-OK\ntitle: Polyglot SDK\nstatus: active\nprotocol: code_interface\ncontainer: CNT-PLAT\nspecification_file: src/sdk\n---\n"
-        "= Polyglot SDK\n\n== Interfaces\n"
+        "# Polyglot SDK\n\n## Interfaces\n"
         "* `interface SdkClient`: `method fetchToken`\n"
         "* `interface IStore`: `method SaveItem`\n"
         "* `interface CacheStore`: `method GetEntry`\n"
@@ -1194,9 +1180,9 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
         "});\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "trpc_ok.adoc",
+        eidos_dir / "architecture" / "contracts" / "trpc_ok.md",
         "---\ntype: tech/contract\nid: CTR-TRPC-OK\ntitle: App tRPC\nstatus: active\nprotocol: trpc\ncontainer: CNT-PLAT\nspecification_file: src/trpc/router.ts\n---\n"
-        "= App tRPC\n\n== Procedures\n|===\n| Procedure | Type\n| `getUser` | query\n| `updateUser` | mutation\n| `onAlert` | subscription\n|===\n",
+        "# App tRPC\n\n## Procedures\n| Procedure | Type |\n| --- | --- |\n| `getUser` | query |\n| `updateUser` | mutation |\n| `onAlert` | subscription |\n",
     )
 
     # 6. WebSocket: ASP.NET Core SignalR Hub (with [Authorize]/[AllowAnonymous]) + NestJS + Socket.IO
@@ -1214,10 +1200,10 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
         '@SubscribeMessage("join_room")\nhandleJoin() {}\nsocket.on("typing_start", () => {});\nsocket.on("disconnect", () => {});\n',
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "ws_ok.adoc",
+        eidos_dir / "architecture" / "contracts" / "ws_ok.md",
         "---\ntype: tech/contract\nid: CTR-WS-OK\ntitle: Realtime Events\nstatus: active\nprotocol: websocket\ncontainer: CNT-PLAT\nspecification_file: src/ws\n---\n"
-        "= Realtime Events\n\n== Hub & Events\n"
-        '|===\n| Method | Auth\n| `SendMessage` | `[Authorize(Policy = "ChatUser", Roles = "Member")]`\n| `PingStatus` | `[AllowAnonymous]`\n| `join_room` | Open\n| `typing_start` | Open\n|===\n',
+        "# Realtime Events\n\n## Hub & Events\n"
+        '| Method | Auth |\n| --- | --- |\n| `SendMessage` | `[Authorize(Policy = "ChatUser", Roles = "Member")]` |\n| `PingStatus` | `[AllowAnonymous]` |\n| `join_room` | Open |\n| `typing_start` | Open |\n',
     )
 
     # 7. Transport-agnostic MCP (YAML manifest + Python/TS server sources)
@@ -1234,9 +1220,9 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
         'server.registerTool("ts_lookup", {}, async () => ({}));\nserver.registerResource("eidos://ts", async () => ({}));\nserver.registerPrompt("ts_guide", async () => ({}));\n',
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "mcp_ok.adoc",
+        eidos_dir / "architecture" / "contracts" / "mcp_ok.md",
         "---\ntype: tech/contract\nid: CTR-MCP-OK\ntitle: Agent MCP\nstatus: active\nprotocol: mcp\ncontainer: CNT-PLAT\nspecification_file: src/mcp\n---\n"
-        "= Agent MCP\n\n== Capabilities\n"
+        "# Agent MCP\n\n## Capabilities\n"
         "* `tool search_docs`, `resource eidos://catalog`, `prompt review_delta`\n"
         "* `tool ping_health`, `resource eidos://status`, `prompt summarize`\n"
         "* `tool ts_lookup`, `resource eidos://ts`, `prompt ts_guide`\n",
@@ -1245,9 +1231,9 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
     # Zero-symbol fallback: empty source file must not false-positive
     _write(repo / "src" / "empty" / "custom.ts", "// custom wrapper with no tRPC router\nexport const x = 1;\n")
     _write(
-        eidos_dir / "architecture" / "contracts" / "trpc_empty.adoc",
+        eidos_dir / "architecture" / "contracts" / "trpc_empty.md",
         "---\ntype: tech/contract\nid: CTR-TRPC-EMPTY\ntitle: Custom Wrapper\nstatus: active\nprotocol: trpc\ncontainer: CNT-PLAT\nspecification_file: src/empty/custom.ts\n---\n"
-        "= Custom Wrapper\nDocuments `query phantomIgnored` safely under zero-symbol fallback.\n",
+        "# Custom Wrapper\nDocuments `query phantomIgnored` safely under zero-symbol fallback.\n",
     )
 
     validator = SpecValidator()
@@ -1261,35 +1247,36 @@ def test_extended_contract_protocols_bidirectional_parity(tmp_path: Path) -> Non
     _write(repo / "src" / "mcp_bad" / "bad.json", "{bad: [yaml")
 
     _write(
-        eidos_dir / "architecture" / "contracts" / "wsdl_bad.adoc",
-        "---\ntype: tech/contract\nid: CTR-WSDL-BAD\ntitle: Bad WSDL\nstatus: active\nprotocol: wsdl\ncontainer: CNT-PLAT\nspecification_file: contracts/bad.wsdl\n---\n= Bad\n",
+        eidos_dir / "architecture" / "contracts" / "wsdl_bad.md",
+        "---\ntype: tech/contract\nid: CTR-WSDL-BAD\ntitle: Bad WSDL\nstatus: active\nprotocol: wsdl\ncontainer: CNT-PLAT\nspecification_file: contracts/bad.wsdl\n---\n# Bad\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "wsdl_dtd.adoc",
-        "---\ntype: tech/contract\nid: CTR-WSDL-DTD\ntitle: DTD WSDL\nstatus: active\nprotocol: wsdl\ncontainer: CNT-PLAT\nspecification_file: contracts/dtd.wsdl\n---\n= DTD\n",
+        eidos_dir / "architecture" / "contracts" / "wsdl_dtd.md",
+        "---\ntype: tech/contract\nid: CTR-WSDL-DTD\ntitle: DTD WSDL\nstatus: active\nprotocol: wsdl\ncontainer: CNT-PLAT\nspecification_file: contracts/dtd.wsdl\n---\n# DTD\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "avro_bad.adoc",
-        "---\ntype: tech/contract\nid: CTR-AVRO-BAD\ntitle: Bad Avro\nstatus: active\nprotocol: avro\ncontainer: CNT-PLAT\nspecification_file: schemas/bad.avsc\n---\n= Bad\n",
+        eidos_dir / "architecture" / "contracts" / "avro_bad.md",
+        "---\ntype: tech/contract\nid: CTR-AVRO-BAD\ntitle: Bad Avro\nstatus: active\nprotocol: avro\ncontainer: CNT-PLAT\nspecification_file: schemas/bad.avsc\n---\n# Bad\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "mcp_bad.adoc",
-        "---\ntype: tech/contract\nid: CTR-MCP-BAD\ntitle: Bad MCP\nstatus: active\nprotocol: mcp\ncontainer: CNT-PLAT\nspecification_file: src/mcp_bad/bad.json\n---\n= Bad\n",
+        eidos_dir / "architecture" / "contracts" / "mcp_bad.md",
+        "---\ntype: tech/contract\nid: CTR-MCP-BAD\ntitle: Bad MCP\nstatus: active\nprotocol: mcp\ncontainer: CNT-PLAT\nspecification_file: src/mcp_bad/bad.json\n---\n# Bad\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "drift_mix.adoc",
+        eidos_dir / "architecture" / "contracts" / "drift_mix.md",
         "---\ntype: tech/contract\nid: CTR-DRIFT-WS\ntitle: Drift WS\nstatus: active\nprotocol: websocket\ncontainer: CNT-PLAT\nspecification_file: src/ws\n---\n"
-        "= Drift WS\n\n== Hub & Events\n"
-        "|===\n| Method | Auth\n"
-        "| `SendMessage` | `[AllowAnonymous]`\n"
-        '| `PingStatus` | `[Authorize(Policy = "WrongPol")]`\n'
-        "| `GhostEvent` | Open\n|===\n"
+        "# Drift WS\n\n## Hub & Events\n"
+        "| Method | Auth |\n"
+        "| --- | --- |\n"
+        "| `SendMessage` | `[AllowAnonymous]` |\n"
+        '| `PingStatus` | `[Authorize(Policy = "WrongPol")]` |\n'
+        "| `GhostEvent` | Open |\n\n"
         'Also `SendMessage` with `[Authorize(Policy = "WrongPol", Roles = "WrongRole")]`.\n',
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "drift_trpc.adoc",
+        eidos_dir / "architecture" / "contracts" / "drift_trpc.md",
         "---\ntype: tech/contract\nid: CTR-DRIFT-TRPC\ntitle: Drift tRPC\nstatus: active\nprotocol: trpc\ncontainer: CNT-PLAT\nspecification_file: src/trpc/router.ts\n---\n"
-        "= Drift tRPC\nExposes `query getUser` and `mutation deletedProc`.\n",
+        "# Drift tRPC\nExposes `query getUser` and `mutation deletedProc`.\n",
     )
 
     bad_rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)
@@ -1315,8 +1302,8 @@ def test_polyglot_cli_openapi_webhooks_and_json_schema_parity(tmp_path: Path) ->
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "architecture" / "contracts").mkdir(parents=True)
     _write(
-        eidos_dir / "architecture" / "containers" / "tools.adoc",
-        "---\ntype: tech/container\nid: CNT-TOOLS\ntitle: Tools\nstatus: active\ncontainer_type: cli\nruntime: Polyglot\nsource_path: src\n---\n= Tools\n",
+        eidos_dir / "architecture" / "containers" / "tools.md",
+        "---\ntype: tech/container\nid: CNT-TOOLS\ntitle: Tools\nstatus: active\ncontainer_type: cli\nruntime: Polyglot\nsource_path: src\n---\n# Tools\n",
     )
 
     # 1. Polyglot cli_args: Go cobra, Rust clap, Node commander, C# System.CommandLine, Python dir, and zero-cmd fallback
@@ -1345,34 +1332,34 @@ def test_polyglot_cli_openapi_webhooks_and_json_schema_parity(tmp_path: Path) ->
     _write(repo / "src" / "cli_empty" / "main.go", "package main\nfunc main() {}\n")
 
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_go.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_go.md",
         "---\ntype: tech/contract\nid: CTR-CLI-GO\ntitle: Go CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_go\n---\n"
-        "= Go CLI\n\n== Commands\n|===\n| Command | Flags\n| `deploy` | `--region`\n|===\n",
+        "# Go CLI\n\n## Commands\n| Command | Flags |\n| --- | --- |\n| `deploy` | `--region` |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_rs.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_rs.md",
         "---\ntype: tech/contract\nid: CTR-CLI-RS\ntitle: Rust CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_rs/main.rs\n---\n"
-        "= Rust CLI\nCommands: `command sync-state`, `command check-drift`, `command status` with `--dry-run`.\n",
+        "# Rust CLI\nCommands: `command sync-state`, `command check-drift`, `command status` with `--dry-run`.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_ts.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_ts.md",
         "---\ntype: tech/contract\nid: CTR-CLI-TS\ntitle: Node CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_ts/index.ts\n---\n"
-        "= Node CLI\nSupports `command publish` and `--force`.\n",
+        "# Node CLI\nSupports `command publish` and `--force`.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_cs.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_cs.md",
         "---\ntype: tech/contract\nid: CTR-CLI-CS\ntitle: Dotnet CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_cs/Program.cs\n---\n"
-        "= Dotnet CLI\nSupports `command migrate` and `--verbose`.\n",
+        "# Dotnet CLI\nSupports `command migrate` and `--verbose`.\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_py_dir.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_py_dir.md",
         "---\ntype: tech/contract\nid: CTR-CLI-PY-DIR\ntitle: Py Dir CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_py\n---\n"
-        "= Py Dir CLI\n\n== Commands\n|===\n| Command | Description\n| `hello` | Say hello\n|===\n",
+        "# Py Dir CLI\n\n## Commands\n| Command | Description |\n| --- | --- |\n| `hello` | Say hello |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_empty.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_empty.md",
         "---\ntype: tech/contract\nid: CTR-CLI-EMPTY\ntitle: Empty CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_empty/main.go\n---\n"
-        "= Empty CLI\nCustom `command ignored-cmd` under zero-command fallback.\n",
+        "# Empty CLI\nCustom `command ignored-cmd` under zero-command fallback.\n",
     )
 
     # 2. OpenAPI 3.1 webhooks (both alongside paths and webhook-only)
@@ -1387,14 +1374,14 @@ def test_polyglot_cli_openapi_webhooks_and_json_schema_parity(tmp_path: Path) ->
         "openapi: 3.1.0\ninfo: {title: Hooks, version: 1.0.0}\nwebhooks:\n  invoicePaid:\n    post: {}\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "oas_mixed.adoc",
+        eidos_dir / "architecture" / "contracts" / "oas_mixed.md",
         "---\ntype: tech/contract\nid: CTR-OAS-MIXED\ntitle: Mixed OpenAPI\nstatus: active\nprotocol: openapi\ncontainer: CNT-TOOLS\nspecification_file: api/mixed.openapi.yaml\n---\n"
-        "= Mixed OpenAPI\n\n== Endpoints & Webhooks\n* `POST /v1/orders`\n* `webhook orderCreated`\n",
+        "# Mixed OpenAPI\n\n## Endpoints & Webhooks\n* `POST /v1/orders`\n* `webhook orderCreated`\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "oas_hooks.adoc",
+        eidos_dir / "architecture" / "contracts" / "oas_hooks.md",
         "---\ntype: tech/contract\nid: CTR-OAS-HOOKS\ntitle: Webhook Only OpenAPI\nstatus: active\nprotocol: openapi\ncontainer: CNT-TOOLS\nspecification_file: api/webhooks_only.openapi.yaml\n---\n"
-        "= Webhook Only OpenAPI\n\n== Webhooks\n|===\n| Webhook | Event\n| `invoicePaid` | Paid\n|===\n",
+        "# Webhook Only OpenAPI\n\n## Webhooks\n| Webhook | Event |\n| --- | --- |\n| `invoicePaid` | Paid |\n",
     )
 
     # 3. Bidirectional json_schema ($defs-only library + root properties with nested/optional fields + dotted paths)
@@ -1407,16 +1394,22 @@ def test_polyglot_cli_openapi_webhooks_and_json_schema_parity(tmp_path: Path) ->
         '{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"note":{"type":"string"},"customer":{"type":"object","properties":{"email":{"type":"string"}}},"items":{"type":"array","items":{"type":"object","properties":{"sku":{"type":"string"}}}}}}\n',
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "js_defs.adoc",
+        eidos_dir / "architecture" / "contracts" / "js_defs.md",
         "---\ntype: tech/contract\nid: CTR-JS-DEFS\ntitle: Shared Defs\nstatus: active\nprotocol: json_schema\ncontainer: CNT-TOOLS\nspecification_file: schemas/defs_only.json\n---\n"
-        "= Shared Defs\n\n== Definitions\n|===\n| Definition | Description\n| `Money` | Monetary amount\n| `Currency` | ISO currency\n| `amount` | Nested numeric field\n|===\n",
+        "# Shared Defs\n\n## Definitions\n| Definition | Description |\n| --- | --- |\n| `Money` | Monetary amount |\n| `Currency` | ISO currency |\n| `amount` | Nested numeric field |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "js_order.adoc",
+        eidos_dir / "architecture" / "contracts" / "js_order.md",
         "---\ntype: tech/contract\nid: CTR-JS-ORDER\ntitle: Order Payload\nstatus: active\nprotocol: json_schema\ncontainer: CNT-TOOLS\nspecification_file: schemas/order_payload.json\n---\n"
-        "= Order Payload\n\n== Properties\n|===\n| Property | Notes\n"
-        "| `id` | Required\n| `note` | Optional top-level\n| `email` | Nested customer field\n"
-        "| `sku` | Nested item field\n| `customer.email` | Dotted path skipped cleanly\n| `items[].sku` | Bracketed path skipped\n|===\n"
+        "# Order Payload\n\n## Properties\n"
+        "| Property | Notes |\n"
+        "| --- | --- |\n"
+        "| `id` | Required |\n"
+        "| `note` | Optional top-level |\n"
+        "| `email` | Nested customer field |\n"
+        "| `sku` | Nested item field |\n"
+        "| `customer.email` | Dotted path skipped cleanly |\n"
+        "| `items[].sku` | Bracketed path skipped |\n\n"
         "Unlike `property legacyRemoved`, old fields are excluded.\n",
     )
 
@@ -1426,24 +1419,24 @@ def test_polyglot_cli_openapi_webhooks_and_json_schema_parity(tmp_path: Path) ->
 
     # Inject forward + reverse drift across polyglot CLI, OpenAPI webhooks, and json_schema $defs/phantom properties
     _write(
-        eidos_dir / "architecture" / "contracts" / "cli_go.adoc",
+        eidos_dir / "architecture" / "contracts" / "cli_go.md",
         "---\ntype: tech/contract\nid: CTR-CLI-GO\ntitle: Go CLI\nstatus: active\nprotocol: cli_args\ncontainer: CNT-TOOLS\nspecification_file: src/cli_go\n---\n"
-        "= Go CLI\n\n== Commands\n|===\n| Command | Flags\n| `ghost-cmd` | `--ghost-flag`\n|===\n",
+        "# Go CLI\n\n## Commands\n| Command | Flags |\n| --- | --- |\n| `ghost-cmd` | `--ghost-flag` |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "oas_hooks.adoc",
+        eidos_dir / "architecture" / "contracts" / "oas_hooks.md",
         "---\ntype: tech/contract\nid: CTR-OAS-HOOKS\ntitle: Webhook Only OpenAPI\nstatus: active\nprotocol: openapi\ncontainer: CNT-TOOLS\nspecification_file: api/webhooks_only.openapi.yaml\n---\n"
-        "= Webhook Only OpenAPI\n\n== Webhooks\n|===\n| Webhook | Event\n| `deletedHook` | Removed\n|===\n",
+        "# Webhook Only OpenAPI\n\n## Webhooks\n| Webhook | Event |\n| --- | --- |\n| `deletedHook` | Removed |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "js_defs.adoc",
+        eidos_dir / "architecture" / "contracts" / "js_defs.md",
         "---\ntype: tech/contract\nid: CTR-JS-DEFS\ntitle: Shared Defs\nstatus: active\nprotocol: json_schema\ncontainer: CNT-TOOLS\nspecification_file: schemas/defs_only.json\n---\n"
-        "= Shared Defs\n\n== Definitions\n|===\n| Definition | Description\n| `Money` | Present\n| `PhantomDef` | Removed\n|===\n",
+        "# Shared Defs\n\n## Definitions\n| Definition | Description |\n| --- | --- |\n| `Money` | Present |\n| `PhantomDef` | Removed |\n",
     )
     _write(
-        eidos_dir / "architecture" / "contracts" / "js_order.adoc",
+        eidos_dir / "architecture" / "contracts" / "js_order.md",
         "---\ntype: tech/contract\nid: CTR-JS-ORDER\ntitle: Order Payload\nstatus: active\nprotocol: json_schema\ncontainer: CNT-TOOLS\nspecification_file: schemas/order_payload.json\n---\n"
-        "= Order Payload\n\n== Properties\n|===\n| Property | Notes\n| `id` | Required\n| `removedField` | Phantom\n|===\n",
+        "# Order Payload\n\n## Properties\n| Property | Notes |\n| --- | --- |\n| `id` | Required |\n| `removedField` | Phantom |\n",
     )
 
     bad_rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)

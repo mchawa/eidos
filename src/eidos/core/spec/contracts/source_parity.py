@@ -17,8 +17,8 @@ from eidos.core.spec.contracts.schema import (
     format_spec_target_label,
     iter_contract_interface_sections,
     iter_section_lines_with_auth_column,
-    strip_asciidoc_comments,
     strip_c_comments,
+    strip_markdown_comments,
 )
 from eidos.core.spec.contracts.source_cli import (
     _extract_rust_clap_arg_flags as _extract_rust_clap_arg_flags,
@@ -568,7 +568,7 @@ def verify_code_interface_contract(doc: SpecDocument, spec_file: Path | list[Pat
     if not defined_symbols:
         return
 
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     qualified_documented: set[str] = set()
     for iface_name, meth in iface_method_pairs:
         if re.search(
@@ -921,7 +921,7 @@ def verify_websocket_contract(
         return
 
     target_label = format_spec_target_label(spec_file)
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     check_forward_and_reverse_symbols(
         doc,
         target_label,

@@ -22,7 +22,7 @@ def _init_git_repo(repo: Path) -> None:
 
 
 def test_a1_git_baseline_resolves_dedicated_component_without_cmp_prefix(tmp_path: Path) -> None:
-    """A1: _resolve_git_baseline_sha locates architecture/components/<slug>.adoc when cmp- prefix is stripped."""
+    """A1: _resolve_git_baseline_sha locates architecture/components/<slug>.md when cmp- prefix is stripped."""
     _init_git_repo(tmp_path)
     ok, msg, _ = init_repository(tmp_path, title="TestSys")
     assert ok, msg
@@ -35,7 +35,7 @@ def test_a1_git_baseline_resolves_dedicated_component_without_cmp_prefix(tmp_pat
         "CMP-AUTH",
         "Auth Component",
     )
-    assert cmp_path.name == "auth.adoc"
+    assert cmp_path.name == "auth.md"
 
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "chore: baseline"], cwd=tmp_path, check=True, capture_output=True)
@@ -54,32 +54,30 @@ def test_a1_git_baseline_resolves_dedicated_component_without_cmp_prefix(tmp_pat
     )
     dlt_path.write_text(dlt_text, encoding="utf-8")
 
-    # Verify _resolve_git_baseline_sha recovers the git HEAD blob digest for CMP-AUTH (auth.adoc)
+    # Verify _resolve_git_baseline_sha recovers the git HEAD blob digest for CMP-AUTH (auth.md)
     git_sha = _resolve_git_baseline_sha(eidos_dir, dlt_path, "CMP-AUTH", cmp_path)
-    assert git_sha is not None, "Expected _resolve_git_baseline_sha to resolve auth.adoc for CMP-AUTH"
+    assert git_sha is not None, "Expected _resolve_git_baseline_sha to resolve auth.md for CMP-AUTH"
 
     # Wipe the sqlite baseline table so verify_delta_mutations relies on git HEAD fallback
     db_path = eidos_dir / ".cache" / "index.db"
     if db_path.exists():
         db_path.unlink()
 
-    # Mutate auth.adoc in working tree
+    # Mutate auth.md in working tree
     cmp_path.write_text(
-        cmp_path.read_text(encoding="utf-8") + "\n== Security Hardening\nAdded MFA check.\n",
+        cmp_path.read_text(encoding="utf-8") + "\n## Security Hardening\nAdded MFA check.\n",
         encoding="utf-8",
     )
 
     ok_ver, msg_ver, report = verify_delta_mutations(eidos_dir, dlt_path.name)
-    assert ok_ver, (
-        f"Expected git baseline fallback to verify modified auth.adoc for CMP-AUTH, got: {msg_ver} ({report})"
-    )
+    assert ok_ver, f"Expected git baseline fallback to verify modified auth.md for CMP-AUTH, got: {msg_ver} ({report})"
 
 
 def test_a2_declarative_postcondition_does_not_fallback_to_frontmatter_when_body_empty(
     tmp_path: Path,
 ) -> None:
     """A2: Empty AsciiDoc body on a frontmatter document must not fall back to raw YAML frontmatter."""
-    spec_file = tmp_path / "empty_body.adoc"
+    spec_file = tmp_path / "empty_body.md"
     spec_file.write_text(
         "---\n"
         "type: tech/component\n"
@@ -161,7 +159,7 @@ def test_a3_git_baseline_memoizes_revisions_and_blobs(tmp_path: Path) -> None:
     assert rep_unmod is not None and rep_unmod.mutations[0].status == "UNMODIFIED"
 
     # Modifying CNT-API away from HEAD baseline verifies as MODIFIED
-    cnt_path.write_text(head_content + "\n== Updated API Section\n", encoding="utf-8")
+    cnt_path.write_text(head_content + "\n## Updated API Section\n", encoding="utf-8")
     ok_ver, msg_ver, _ = verify_delta_mutations(eidos_dir, dlt_path.name)
     assert ok_ver, f"Expected modification away from HEAD baseline to verify: {msg_ver}"
 
@@ -175,7 +173,7 @@ def test_a4_generate_collision_free_delta_id_reads_frontmatter_and_loops_on_coll
     deltas_dir.mkdir(parents=True)
 
     year = datetime.datetime.now(datetime.UTC).year
-    custom_file = deltas_dir / "custom_delta_name.adoc"
+    custom_file = deltas_dir / "custom_delta_name.md"
     custom_file.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -183,7 +181,7 @@ def test_a4_generate_collision_free_delta_id_reads_frontmatter_and_loops_on_coll
         "title: Custom Named Delta\n"
         "status: proposed\n"
         "---\n"
-        "= Custom Named Delta\n",
+        "# Custom Named Delta\n",
         encoding="utf-8",
     )
 
@@ -200,7 +198,7 @@ def test_a4_generate_collision_free_delta_id_reads_frontmatter_and_loops_on_coll
         title="Custom Named Delta",
     )
     assert first_colliding != f"{explicit_base}-CUSTOM"
-    (deltas_dir / f"{first_colliding.lower()}.adoc").write_text(
+    (deltas_dir / f"{first_colliding.lower()}.md").write_text(
         f"---\ntype: delta/mutation\nid: {first_colliding}\ntitle: Colliding\nstatus: proposed\n---\n",
         encoding="utf-8",
     )

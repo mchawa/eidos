@@ -1,7 +1,7 @@
 """Git-native team operational memory lifecycle engine (CMP-MEMORY-ENGINE).
 
 Manages ``type: agent/memory`` (``MEM-*``) files under ``eidos/memory/`` and
-``eidos/memory/archive/``: collision-resistant IDs, zero-warning AsciiDoc
+``eidos/memory/archive/``: collision-resistant IDs, strict Eidos Markdown
 sanitization, calibrated BM25 / pre-computed Harrier overlap detection,
 freshness verification, non-blocking auditing, archiving, and graduation into
 formal ``DEC-*``, ``INV-*``, or ``POL-*`` specifications.
@@ -31,31 +31,10 @@ from eidos.core.lifecycle.memory.format import (
     _ABBREV_END_RE as _ABBREV_END_RE,
 )
 from eidos.core.lifecycle.memory.format import (
-    _ADOC_ATTR_BLOCK_RE as _ADOC_ATTR_BLOCK_RE,
-)
-from eidos.core.lifecycle.memory.format import (
-    _ADOC_BULLET_PREFIX_RE as _ADOC_BULLET_PREFIX_RE,
-)
-from eidos.core.lifecycle.memory.format import (
-    _ADOC_DELIM_RE as _ADOC_DELIM_RE,
-)
-from eidos.core.lifecycle.memory.format import (
-    _ADOC_HEADING_RE as _ADOC_HEADING_RE,
-)
-from eidos.core.lifecycle.memory.format import (
-    _ADOC_ORD_PREFIX_RE as _ADOC_ORD_PREFIX_RE,
-)
-from eidos.core.lifecycle.memory.format import (
     _BULLET_RE as _BULLET_RE,
 )
 from eidos.core.lifecycle.memory.format import (
-    _CALLOUT_LINE_RE as _CALLOUT_LINE_RE,
-)
-from eidos.core.lifecycle.memory.format import (
     _DASH_RUN_RE as _DASH_RUN_RE,
-)
-from eidos.core.lifecycle.memory.format import (
-    _MD_FENCE_RE as _MD_FENCE_RE,
 )
 from eidos.core.lifecycle.memory.format import (
     _MD_HEADING_RE as _MD_HEADING_RE,
@@ -95,9 +74,6 @@ from eidos.core.lifecycle.memory.format import (
     _VALID_LANG_RE as _VALID_LANG_RE,
 )
 from eidos.core.lifecycle.memory.format import (
-    _escape_code_line as _escape_code_line,
-)
-from eidos.core.lifecycle.memory.format import (
     _first_sentence as _first_sentence,
 )
 from eidos.core.lifecycle.memory.format import (
@@ -110,7 +86,7 @@ from eidos.core.lifecycle.memory.format import (
     _truncate_word_boundary as _truncate_word_boundary,
 )
 from eidos.core.lifecycle.memory.format import (
-    sanitize_memory_asciidoc_body as sanitize_memory_asciidoc_body,
+    sanitize_memory_markdown_body as sanitize_memory_markdown_body,
 )
 from eidos.core.lifecycle.memory.overlaps import (
     DUP_MEMORY_BM25_THRESHOLD as DUP_MEMORY_BM25_THRESHOLD,
@@ -611,8 +587,8 @@ def update_memory(
     cur_preamble, cur_guidance_raw, cur_why_raw, cur_why_heading, extra_sections = _extract_raw_memory_sections(
         doc.body or ""
     )
-    eff_guidance = sanitize_memory_asciidoc_body(guidance) if guidance is not None else cur_guidance_raw
-    eff_why = sanitize_memory_asciidoc_body(why) if why is not None else cur_why_raw
+    eff_guidance = sanitize_memory_markdown_body(guidance) if guidance is not None else cur_guidance_raw
+    eff_why = sanitize_memory_markdown_body(why) if why is not None else cur_why_raw
     eff_why_heading = cur_why_heading if why is None else (cur_why_heading if cur_why_raw else "Why")
     body = _render_memory_body_from_sections(
         clean_title,
@@ -852,7 +828,7 @@ def search_memories(
 
 
 def show_memory(eidos_dir: Path, target: str, *, today: date | None = None) -> dict[str, Any]:
-    """Load full frontmatter, computed freshness, and AsciiDoc body of a team memory."""
+    """Load full frontmatter, computed freshness, and Markdown body of a team memory."""
     mem_path = find_memory_by_id_or_path(eidos_dir, target, include_archived=True)
     doc = parse_spec_file(mem_path)
     fm = doc.frontmatter or {}
@@ -1015,12 +991,12 @@ def archive_memory(
     fm["status"] = "archived"
     body = doc.body or ""
     if reason and reason.strip():
-        clean_reason = sanitize_memory_asciidoc_body(reason.strip())
+        clean_reason = sanitize_memory_markdown_body(reason.strip())
         if clean_reason:
-            if re.search(r"^==[ \t]+Archive Note\s*$", body, re.MULTILINE):
+            if re.search(r"^##[ \t]+Archive Note\s*$", body, re.MULTILINE):
                 body = body.rstrip() + f"\n\n{clean_reason}\n"
             else:
-                body = body.rstrip() + f"\n\n== Archive Note\n\n{clean_reason}\n"
+                body = body.rstrip() + f"\n\n## Archive Note\n\n{clean_reason}\n"
 
     _, arch_dir = _memory_dirs(eidos_dir)
     dest_path = _unique_archive_dest(arch_dir, mem_path)

@@ -425,21 +425,21 @@ def test_polyglot_public_module_constants_and_type_aliases_indexed(tmp_path: Pat
     (eidos_dir / "architecture" / "components").mkdir(parents=True)
     (repo / "src").mkdir(parents=True)
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-CONST\ntitle: Const Repo\nstatus: active\nversion: 1.0.0\n---\n= Const Repo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-CONST\ntitle: Const Repo\nstatus: active\nversion: 1.0.0\n---\n# Const Repo\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\n"
-        "container_type: library\nruntime: Polyglot\nsource_path: src\n---\n= App\n",
+        "container_type: library\nruntime: Polyglot\nsource_path: src\n---\n# App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "polyglot.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "polyglot.md").write_text(
         "---\ntype: tech/component\nid: CMP-POLYGLOT\ntitle: Polyglot Config\ncontainer: CNT-APP\n"
         "status: active\nsource_path:\n"
         "  - src/py_mod.py\n  - src/lib.rs\n  - src/cfg.go\n  - src/mod.tsx\n"
         "  - src/cfg.php\n  - src/cfg.rb\n  - src/cfg.kt\n  - src/cfg.swift\n  - src/cfg.cpp\n"
-        "---\n= Polyglot Config\n",
+        "---\n# Polyglot Config\n",
         encoding="utf-8",
     )
     for rel, body in (

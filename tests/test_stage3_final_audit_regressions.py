@@ -50,7 +50,7 @@ from eidos.core.spec.contracts.parity import ContractParityValidator
 from eidos.core.spec.contracts.schema import (
     check_forward_and_reverse_symbols,
     collect_protocol_source_files,
-    iter_asciidoc_section_rows,
+    iter_markdown_section_rows,
     load_contract_mapping_file,
     strip_c_comments,
     verify_avro_contract,
@@ -80,7 +80,7 @@ def test_portal_generator_extends_brand_name_non_list_fields_and_missing_ds_path
     (eidos_dir / "design" / "tokens" / "base.json").write_text(
         '{"color": {"brand": {"value": "#112233"}}}\n', encoding="utf-8"
     )
-    (eidos_dir / "design" / "ds-base.adoc").write_text(
+    (eidos_dir / "design" / "ds-base.md").write_text(
         "---\n"
         "id: DS-BASE\n"
         "type: design/system\n"
@@ -89,26 +89,26 @@ def test_portal_generator_extends_brand_name_non_list_fields_and_missing_ds_path
         "tokens:\n"
         "  manifest: tokens/base.json\n"
         "---\n"
-        "= Base DS\n",
+        "# Base DS\n",
         encoding="utf-8",
     )
-    (eidos_dir / "design" / "ds-child.adoc").write_text(
+    (eidos_dir / "design" / "ds-child.md").write_text(
         "---\n"
         "id: DS-CHILD\n"
         "type: design/system\n"
         "title: Child DS\n"
         "brand_name: ChildBrand\n"
-        "extends: ds-base.adoc\n"
+        "extends: ds-base.md\n"
         "---\n"
-        "= Child DS\n",
+        "# Child DS\n",
         encoding="utf-8",
     )
     # Non-list decisions & mutations/states shouldn't crash portal generation
-    (eidos_dir / "architecture" / "components" / "c1.adoc").write_text(
-        "---\nid: CMP-C1\ntype: architecture/component\ntitle: C1\ndecisions: malformed-scalar\n---\n= C1\n",
+    (eidos_dir / "architecture" / "components" / "c1.md").write_text(
+        "---\nid: CMP-C1\ntype: architecture/component\ntitle: C1\ndecisions: malformed-scalar\n---\n# C1\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "dlt-bad.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-bad.md").write_text(
         "---\n"
         "id: DLT-2026-001\n"
         "type: delta/mutation\n"
@@ -116,7 +116,7 @@ def test_portal_generator_extends_brand_name_non_list_fields_and_missing_ds_path
         "status: proposed\n"
         "mutations: not-a-list\n"
         "---\n"
-        "= Bad Delta\n",
+        "# Bad Delta\n",
         encoding="utf-8",
     )
 
@@ -165,7 +165,7 @@ def test_vcs_invariants_uncached_fixture_filtering_and_relative_eidos_dir(
     (eidos_dir / "deltas").mkdir(parents=True)
     (repo / "tests").mkdir(parents=True)
 
-    (eidos_dir / "domains" / "cap.adoc").write_text(
+    (eidos_dir / "domains" / "cap.md").write_text(
         "---\n"
         "id: CAP-REL\n"
         "type: product/capability\n"
@@ -176,10 +176,10 @@ def test_vcs_invariants_uncached_fixture_filtering_and_relative_eidos_dir(
         "      rule: Must resolve relative eidos_dir under repo_root.\n"
         "      test_binding: tests/test_rel.py::test_real\n"
         "---\n"
-        "= Rel Cap\n",
+        "# Rel Cap\n",
         encoding="utf-8",
     )
-    (eidos_dir / "deltas" / "dlt-rel.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-rel.md").write_text(
         "---\n"
         "id: DLT-2026-999\n"
         "type: delta/mutation\n"
@@ -189,7 +189,7 @@ def test_vcs_invariants_uncached_fixture_filtering_and_relative_eidos_dir(
         "  - action: add\n"
         f"    target: {inv_fix}\n"
         "---\n"
-        "= Pending\n",
+        "# Pending\n",
         encoding="utf-8",
     )
     (repo / "tests" / "test_rel.py").write_text(
@@ -257,7 +257,7 @@ def test_devcontainer_install_sh_posix_and_fail_fast(tmp_path: Path) -> None:
 def _make_doc(doc_id: str, body: str, **fm_extra) -> SpecDocument:
     fm = {"id": doc_id, "type": "contract", "title": doc_id, **fm_extra}
     return SpecDocument(
-        file_path=Path(f"{doc_id.lower()}.adoc"),
+        file_path=Path(f"{doc_id.lower()}.md"),
         frontmatter=fm,
         body=body,
         doc_type="contract",
@@ -282,7 +282,7 @@ def test_cli_body_extraction_placeholders_shorthand_flags_dual_headings_and_hyph
         encoding="utf-8",
     )
     ok_body = (
-        "== Commands\n"
+        "## Commands\n"
         "- `mycli push [<path>...]` — push paths\n"
         "- `mycli pull [<path>]` — pull path\n"
         "- `mycli cache --dir /tmp clear` — clear cache\n"
@@ -303,7 +303,7 @@ def test_cli_body_extraction_placeholders_shorthand_flags_dual_headings_and_hyph
         "@app.command('sub-cmd')\ndef sub_cmd(): pass\n",
         encoding="utf-8",
     )
-    bad_body = "== Commands\n=== `mycli build` / `mycli phantom-cmd`\n- `mycli sub-cmd`\n"
+    bad_body = "## Commands\n### `mycli build` / `mycli phantom-cmd`\n- `mycli sub-cmd`\n"
     r_bad = ValidationReport()
     verify_cli_contract_commands(_make_doc("CTR-BAD", bad_body), src_with_sub, r_bad)
     joined = "\n".join(r_bad.broken_references)
@@ -329,7 +329,7 @@ def test_cli_multi_side_effects_positional_args_and_imported_root(tmp_path: Path
         "app.add_typer(sub_app, 'data')\n",
         encoding="utf-8",
     )
-    doc = _make_doc("CTR-MULTI", "== Commands\n- `mycli data sync`\n")
+    doc = _make_doc("CTR-MULTI", "## Commands\n- `mycli data sync`\n")
     report = ValidationReport()
     verify_cli_contract_commands_multi(doc, [pkg / "root.py", pkg / "sub.py"], report)
     assert not report.broken_references, report.broken_references
@@ -357,7 +357,7 @@ def test_cli_lazy_reexported_barrel_and_init_lazy_group(tmp_path: Path) -> None:
         "cli = LazyGroup(name='tool')\n",
         encoding="utf-8",
     )
-    doc = _make_doc("CTR-LAZY", "== Commands\n- `tool run`\n")
+    doc = _make_doc("CTR-LAZY", "## Commands\n- `tool run`\n")
     report = ValidationReport()
     verify_cli_contract_commands(doc, pkg / "cli.py", report)
     assert not report.broken_references, report.broken_references
@@ -393,7 +393,7 @@ def test_cli_python_click_order_symlinks_hidden_dotted_unnamed_and_argparse_kwar
         encoding="utf-8",
     )
     r_click = ValidationReport()
-    verify_cli_contract_commands(_make_doc("CTR-CLK", "== Commands\n- `tool db schema migrate`\n"), click_src, r_click)
+    verify_cli_contract_commands(_make_doc("CTR-CLK", "## Commands\n- `tool db schema migrate`\n"), click_src, r_click)
     assert not r_click.broken_references, r_click.broken_references
 
     # 2. Typer hidden=True + relative subpackage + dotted add_typer + unnamed flat nested_sub + symlink blocked
@@ -432,11 +432,11 @@ def test_cli_python_click_order_symlinks_hidden_dotted_unnamed_and_argparse_kwar
     verify_cli_contract_commands(
         _make_doc(
             "CTR-TYP",
-            "== Commands\n"
-            "=== `tool net`\n"
+            "## Commands\n"
+            "### `tool net`\n"
             "* **Sub-commands**:\n"
             "- `tool net ping`\n"
-            "=== `tool grp`\n"
+            "### `tool grp`\n"
             "* **Sub-commands**:\n"
             "- `tool grp inner`\n",
         ),
@@ -455,7 +455,7 @@ def test_cli_python_click_order_symlinks_hidden_dotted_unnamed_and_argparse_kwar
         encoding="utf-8",
     )
     r_arg = ValidationReport()
-    verify_cli_contract_commands(_make_doc("CTR-ARG", "== Commands\n- `tool deploy`\n"), arg_src, r_arg)
+    verify_cli_contract_commands(_make_doc("CTR-ARG", "## Commands\n- `tool deploy`\n"), arg_src, r_arg)
     assert not r_arg.broken_references, r_arg.broken_references
 
 
@@ -465,14 +465,13 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
 
     # 1. REST route wildcards + negated Auth column + per-cell contrast stripping
     rest_body = (
-        "== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Auth | Contrast\n"
-        "| GET | `/files/[...slug]` | not required | vs `/old/path`\n"
-        "| GET | `/docs/{*filepath}` | no auth | -\n"
-        "| GET | `/users/{id:min(1)}` | none | -\n"
-        "| GET | `/items/:id(\\d+)?` | Bearer | -\n"
-        "|===\n"
+        "## Endpoints\n"
+        "| Method | Path | Auth | Contrast |\n"
+        "| --- | --- | --- | --- |\n"
+        "| GET | `/files/[...slug]` | not required | vs `/old/path` |\n"
+        "| GET | `/docs/{*filepath}` | no auth | - |\n"
+        "| GET | `/users/{id:min(1)}` | none | - |\n"
+        "| GET | `/items/:id(\\d+)?` | Bearer | - |\n"
     )
     routes = validator._extract_documented_rest_http_routes(rest_body)
     assert ("GET", "/files/{*}") in routes
@@ -497,7 +496,7 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     )
     r_proto = ValidationReport()
     validator._verify_python_protocol_contract(
-        _make_doc("CTR-PROTO", "== Interface\n- `Store.__getitem__(key) -> bytes`\n- `Store.save(data) -> bool`\n"),
+        _make_doc("CTR-PROTO", "## Interface\n- `Store.__getitem__(key) -> bytes`\n- `Store.save(data) -> bool`\n"),
         proto_py,
         r_proto,
     )
@@ -510,7 +509,9 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     )
     r_grpc = ValidationReport()
     validator._verify_grpc_proto_contract(
-        _make_doc("CTR-GRPC", "== Interface\n|===\n| Service | RPC\n| `PingSvc` | `Ping`\n|===\n- `Req`\n- `Resp`\n"),
+        _make_doc(
+            "CTR-GRPC", "## Interface\n| Service | RPC |\n| --- | --- |\n| `PingSvc` | `Ping` |\n- `Req`\n- `Resp`\n"
+        ),
         bad_proto,
         r_grpc,
     )
@@ -519,7 +520,7 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     bad_gql = tmp_path / "bad.graphql"
     bad_gql.write_bytes(b"# \xff\xfe\ntype Query { ping: String }\n")
     r_gql = ValidationReport()
-    validator._verify_graphql_contract(_make_doc("CTR-GQL", "== Schema\n- `Query`\n- `ping`\n"), bad_gql, r_gql)
+    validator._verify_graphql_contract(_make_doc("CTR-GQL", "## Schema\n- `Query`\n- `ping`\n"), bad_gql, r_gql)
     assert not r_gql.broken_references, r_gql.broken_references
 
     # 4. Multi-verb OpenAPI row
@@ -532,7 +533,7 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     )
     r_oa = ValidationReport()
     validator._verify_rest_openapi_contract(
-        _make_doc("CTR-OA", "== Endpoints\n|===\n| Method | Path\n| `GET / POST` | `/orders`\n|===\n"),
+        _make_doc("CTR-OA", "## Endpoints\n| Method | Path |\n| --- | --- |\n| `GET / POST` | `/orders` |\n"),
         oa,
         r_oa,
     )
@@ -547,7 +548,7 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     )
     r_aa = ValidationReport()
     validator._verify_asyncapi_contract(
-        _make_doc("CTR-AA", "== Channels\n|===\n| Channel | Event\n| `orders:created` | `OrderCreated`\n|===\n"),
+        _make_doc("CTR-AA", "## Channels\n| Channel | Event |\n| --- | --- |\n| `orders:created` | `OrderCreated` |\n"),
         aa,
         r_aa,
     )
@@ -557,7 +558,7 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     jrpc.write_text('{"openrpc":"1.2.6","methods":[{"name":"math.add"}]}\n', encoding="utf-8")
     r_jrpc = ValidationReport()
     validator._verify_json_rpc_stdio_contract(
-        _make_doc("CTR-JRPC", "== Methods\n|===\n| Op | Notes\n| `math.add(a, b)` | adds\n|===\n"),
+        _make_doc("CTR-JRPC", "## Methods\n| Op | Notes |\n| --- | --- |\n| `math.add(a, b)` | adds |\n"),
         jrpc,
         r_jrpc,
     )
@@ -572,7 +573,7 @@ def test_parity_routes_auth_negation_protocol_openapi_asyncapi_jsonrpc_and_jsons
     )
     r_js = ValidationReport()
     validator._verify_json_schema_contract(
-        _make_doc("CTR-JS", "== Schema\n|===\n| Field\n| `id`\n| `head`\n| `meta`\n| `tag`\n|===\n"),
+        _make_doc("CTR-JS", "## Schema\n| Field |\n| --- |\n| `id` |\n| `head` |\n| `meta` |\n| `tag` |\n"),
         js,
         r_js,
     )
@@ -605,16 +606,16 @@ def test_schema_symlinks_colspan_non_utf8_parenthetical_and_nested_comments(tmp_
     )
     assert [p.resolve() for p in collected_list] == [ok_file.resolve()]
 
-    # AsciiDoc table colspan (2+|) closes the 3-column row so the following row aligns cleanly
+    # GFM pipe table rows preserve exact cell count including empty trailing cells
     rows = [
         cells
-        for _, cells, in_delim, _ in iter_asciidoc_section_rows(
-            "|===\n| A | B | C\n| v1 2+| merged\n| r2a | r2b | r2c\n|===\n"
+        for _, cells, in_delim, _ in iter_markdown_section_rows(
+            "| A | B | C |\n| --- | --- | --- |\n| v1 | merged |  |\n| r2a | r2b | r2c |\n"
         )
         if in_delim and cells
     ]
     assert len(rows) == 3
-    assert rows[1] == ["v1", "merged"]
+    assert rows[1] == ["v1", "merged", ""]
     assert rows[2] == ["r2a", "r2b", "r2c"]
 
     # Non-UTF-8 YAML mapping file -> clean ValidationReport error (no crash)
@@ -633,7 +634,7 @@ def test_schema_symlinks_colspan_non_utf8_parenthetical_and_nested_comments(tmp_
         b"</definitions>"
     )
     r_wsdl = ValidationReport()
-    verify_wsdl_contract(_make_doc("CTR-W", "== Operations\n- `Ping`\n"), wsdl_file, r_wsdl)
+    verify_wsdl_contract(_make_doc("CTR-W", "## Operations\n- `Ping`\n"), wsdl_file, r_wsdl)
     assert not r_wsdl.broken_references and not r_wsdl.schema_errors
 
     # Non-UTF-8 Avro -> clean ValidationReport error
@@ -646,9 +647,9 @@ def test_schema_symlinks_colspan_non_utf8_parenthetical_and_nested_comments(tmp_
     # check_forward_and_reverse_symbols: backticked (parenthetical) & fallback table
     r_sym = ValidationReport()
     check_forward_and_reverse_symbols(
-        _make_doc("CTR-SYM", "== Operations\n|===\n| Item\n| `GetOrder(id)`\n|===\n"),
+        _make_doc("CTR-SYM", "## Operations\n| Item |\n| --- |\n| `GetOrder(id)` |\n"),
         "service.py",
-        "== Operations\n|===\n| Item\n| `GetOrder(id)`\n|===\n",
+        "## Operations\n| Item |\n| --- |\n| `GetOrder(id)` |\n",
         ["GetOrder"],
         entity_label="operation",
         table_header_re=r"\bmethod\b",
@@ -977,7 +978,7 @@ def test_stage3_additional_edge_branches(tmp_path: Path) -> None:
     verify_avro_contract(
         _make_doc(
             "CTR-AVRO-OK",
-            "== Schema\n- `Order`\n- `Status`\n- `Tag`\n- `id`\n- `status`\n- `tags`\n- `k`\n- `meta`\n- `opt`\n",
+            "## Schema\n- `Order`\n- `Status`\n- `Tag`\n- `id`\n- `status`\n- `tags`\n- `k`\n- `meta`\n- `opt`\n",
         ),
         avsc,
         r_av,
@@ -1031,12 +1032,11 @@ def test_stage3_additional_edge_branches(tmp_path: Path) -> None:
     # 3. parity.py: bare wildcards, JSON Schema dependentSchemas/if/then/else, REST HTTP inline & contrast, AsyncAPI/JSON-RPC contrast
     validator = ContractParityValidator()
     rest_routes = validator._extract_documented_rest_http_routes(
-        "== Endpoints\n"
-        "|===\n"
-        "| Method | Path\n"
-        "| GET | `/assets/*/info`\n"
-        "| `GET / POST` | `/orders`\n"
-        "|===\n"
+        "## Endpoints\n"
+        "| Method | Path |\n"
+        "| --- | --- |\n"
+        "| GET | `/assets/*/info` |\n"
+        "| `GET / POST` | `/orders` |\n\n"
         "- Call `GET /health` instead of `GET /legacy`.\n"
         "- Wildcard `GET /files/...` rather than `GET /old`.\n"
     )
@@ -1052,7 +1052,7 @@ def test_stage3_additional_edge_branches(tmp_path: Path) -> None:
     )
     r_js = ValidationReport()
     validator._verify_json_schema_contract(
-        _make_doc("CTR-DEP", "== Schema\n|===\n| Field\n| `a`\n| `b`\n| `c`\n| `d`\n|===\n"),
+        _make_doc("CTR-DEP", "## Schema\n| Field |\n| --- |\n| `a` |\n| `b` |\n| `c` |\n| `d` |\n"),
         js_dep,
         r_js,
     )
@@ -1093,8 +1093,8 @@ def test_stage3_additional_edge_branches(tmp_path: Path) -> None:
     # 7. generator.py: non-dict entry inside decisions list
     eidos_dir = tmp_path / "eidos_dec"
     (eidos_dir / "architecture" / "components").mkdir(parents=True)
-    (eidos_dir / "architecture" / "components" / "c.adoc").write_text(
-        "---\nid: CMP-D\ntype: architecture/component\ntitle: D\ndecisions:\n  - just-a-string\n---\n= D\n",
+    (eidos_dir / "architecture" / "components" / "c.md").write_text(
+        "---\nid: CMP-D\ntype: architecture/component\ntitle: D\ndecisions:\n  - just-a-string\n---\n# D\n",
         encoding="utf-8",
     )
     assert get_portal_data(eidos_dir)["decisions"] == []

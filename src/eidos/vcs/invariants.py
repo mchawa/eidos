@@ -466,8 +466,8 @@ def _collect_pre_apply_delta_invariant_ids(eidos_dir: Path | None, repo_root: Pa
     if not deltas_dir.is_dir():
         return set()
     declared_ids: set[str] = set()
-    for delta_path in sorted(deltas_dir.glob("*.adoc")):
-        if delta_path.name.lower() == "readme.adoc" or delta_path.name.startswith("_") or delta_path.is_symlink():
+    for delta_path in sorted(deltas_dir.glob("*.md")):
+        if delta_path.name.lower() == "readme.md" or delta_path.name.startswith("_") or delta_path.is_symlink():
             continue
         with contextlib.suppress(OSError):
             raw = delta_path.read_text(encoding="utf-8", errors="replace")
@@ -655,8 +655,8 @@ def extract_invariants_and_verify(
         root_dir = resolved_eidos_dir / sub_dir
         if not root_dir.exists():
             continue
-        for spec_path in sorted(root_dir.rglob("*.adoc")):
-            if spec_path.name.lower() == "readme.adoc" or spec_path.name.startswith("_") or spec_path.is_symlink():
+        for spec_path in sorted(root_dir.rglob("*.md")):
+            if spec_path.name.lower() == "readme.md" or spec_path.name.startswith("_") or spec_path.is_symlink():
                 continue
             res_spec = spec_path.resolve()
             rel_key: str | None = None

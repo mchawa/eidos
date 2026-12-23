@@ -24,7 +24,7 @@ from eidos.core.spec.mermaid_validator import (
     MermaidBlock,
     extract_mermaid_blocks,
     get_mermaid_engine_version,
-    resolve_adoc_line_offset,
+    resolve_spec_line_offset,
     validate_mermaid_blocks,
     validate_mermaid_diagram,
 )
@@ -98,65 +98,54 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
     assert bundle_path.is_file()
     assert hashlib.sha256(bundle_path.read_bytes()).hexdigest() == MERMAID_BUNDLE_SHA256
 
-    # 2. Extraction edge cases: block attributes, variable-length matched fences, comment skipping,
+    # 2. Extraction edge cases: variable-length matched fences, HTML comment skipping,
     #    embedded non-mermaid code block ignoring, empty block & unclosed block handling
     body = "\n".join(
         [
-            "= Sample Spec",
+            "# Sample Spec",
             "",
-            "// [mermaid]",
-            "// ----",
-            "// broken --> --> x",
-            "// ----",
-            "",
-            "////",
-            "[mermaid]",
-            "----",
+            "<!--",
+            "```mermaid",
             "flowchart TD",
-            "  BROKEN --> --> COMMENTED",
-            "----",
-            "////",
+            "  BROKEN -x- COMMENTED",
+            "```",
+            "-->",
             "",
-            "[source,asciidoc]",
-            "----",
-            "[mermaid]",
-            "....",
+            "````markdown",
+            "```mermaid",
             "not a live mermaid diagram",
-            "....",
-            "----",
+            "```",
+            "````",
             "",
-            ".Architecture Overview",
-            '[mermaid, target="c4", format="svg"]',
-            "------",
+            "## Architecture Overview",
+            "```mermaid",
             "C4Context",
             '  Person(u, "User", "Engineer")',
             '  System(s, "Eidos", "Engine")',
             '  Rel(u, s, "uses")',
-            "------",
+            "```",
             "",
-            "[source, mermaid, linenums]",
-            "....",
+            "~~~mermaid",
             "sequenceDiagram",
             "  Alice->>Bob: Hello",
-            "....",
+            "~~~",
             "",
-            "[mermaid]",
-            "----",
+            "```mermaid",
             "   ",
-            "----",
+            "```",
         ]
     )
     blocks = extract_mermaid_blocks(body)
     assert len(blocks) == 3
     assert blocks[0].header_kind == "mermaid"
     assert blocks[0].code.startswith("C4Context")
-    assert blocks[1].header_kind == "source,mermaid"
+    assert blocks[1].header_kind == "mermaid"
     assert blocks[1].code.startswith("sequenceDiagram")
     assert blocks[2].code.strip() == ""
-    assert extract_mermaid_blocks("= Plain doc with no diagrams\n") == []
+    assert extract_mermaid_blocks("# Plain doc with no diagrams\n") == []
 
     # Unclosed fence is preserved as an explicit unclosed block error
-    unclosed = extract_mermaid_blocks("[mermaid]\n----\nflowchart TD\n  A --> B\n")
+    unclosed = extract_mermaid_blocks("```mermaid\nflowchart TD\n  A --> B\n")
     assert len(unclosed) == 1 and unclosed[0].unclosed is True
     unclosed_res, unclosed_rows = validate_mermaid_blocks(unclosed)
     assert unclosed_res[0].is_valid is False
@@ -222,7 +211,7 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
         ensure_cache_schema(conn, db_path=db_path)
         conn.close()
 
-        sys_spec = eidos_dir / "system.adoc"
+        sys_spec = eidos_dir / "system.md"
         sys_spec.write_text(
             "---\n"
             "type: product/system\n"
@@ -231,16 +220,15 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
             "status: active\n"
             "archetypes: [cli]\n"
             "---\n"
-            "= Mermaid Test System\n\n"
-            "[mermaid]\n"
-            "----\n"
+            "# Mermaid Test System\n\n"
+            "```mermaid\n"
             "flowchart TD\n"
             "  A[Alpha] --> B[Beta]\n"
-            "----\n",
+            "```\n",
             encoding="utf-8",
         )
         # Historical applied and rejected SpecDeltas with broken Mermaid must be skipped
-        (eidos_dir / "deltas" / "dlt-2026-001-applied.adoc").write_text(
+        (eidos_dir / "deltas" / "dlt-2026-001-applied.md").write_text(
             "---\n"
             "type: delta/mutation\n"
             "id: DLT-2026-001-APPLIED\n"
@@ -254,15 +242,14 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
             "    target: SYS-MERM-001\n"
             "    details: Historical\n"
             "---\n"
-            "= Applied Delta\n\n"
-            "[mermaid]\n"
-            "----\n"
+            "# Applied Delta\n\n"
+            "```mermaid\n"
             "flowchart TD\n"
             "  BROKEN --> --> HIST\n"
-            "----\n",
+            "```\n",
             encoding="utf-8",
         )
-        (eidos_dir / "deltas" / "dlt-2026-002-rejected.adoc").write_text(
+        (eidos_dir / "deltas" / "dlt-2026-002-rejected.md").write_text(
             "---\n"
             "type: delta/mutation\n"
             "id: DLT-2026-002-REJECTED\n"
@@ -276,12 +263,11 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
             "    target: SYS-MERM-001\n"
             "    details: Historical\n"
             "---\n"
-            "= Rejected Delta\n\n"
-            "[mermaid]\n"
-            "----\n"
+            "# Rejected Delta\n\n"
+            "```mermaid\n"
             "flowchart TD\n"
             "  BROKEN --> --> REJ\n"
-            "----\n",
+            "```\n",
             encoding="utf-8",
         )
 
@@ -316,7 +302,7 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
                 pool.submit(_contended_save).result(timeout=5)
         assert "deadbeef" not in load_mermaid_validation_cache(db_path, eng_ver)
 
-        # 6. Broken Mermaid block reports blocking schema_error with exact 1-based .adoc file line number
+        # 6. Broken Mermaid block reports blocking schema_error with exact 1-based .md file line number
         broken_content = (
             "---\n"  # line 1
             "type: product/system\n"  # line 2
@@ -325,13 +311,12 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
             "status: active\n"  # line 5
             "archetypes: [cli]\n"  # line 6
             "---\n"  # line 7
-            "= Mermaid Test System\n"  # line 8
+            "# Mermaid Test System\n"  # line 8
             "\n"  # line 9
-            "[mermaid]\n"  # line 10
-            "----\n"  # line 11
-            "flowchart TD\n"  # line 12 -> diagram content starts here!
-            "  A --> --> B\n"  # line 13
-            "----\n"  # line 14
+            "```mermaid\n"  # line 10
+            "flowchart TD\n"  # line 11 -> diagram content starts here!
+            "  A --> --> B\n"  # line 12
+            "```\n"  # line 13
         )
         sys_spec.write_text(broken_content, encoding="utf-8")
 
@@ -343,13 +328,13 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
         parsed_doc2 = parse_spec_file(sys_spec)
         errs_with_mermaid = validator.validate_document(parsed_doc2, root_dir=eidos_dir, check_mermaid=True)
         assert len(errs_with_mermaid) == 1
-        assert "Mermaid syntax error in [mermaid] block at line 12:" in errs_with_mermaid[0]
+        assert "Mermaid syntax error in [mermaid] block at line 11:" in errs_with_mermaid[0]
 
-        # Directory validation also surfaces blocking schema_error with repo-relative path and exact line 12
+        # Directory validation also surfaces blocking schema_error with repo-relative path and exact line 11
         rep_bad = validator.validate_directory(eidos_dir, check_import_boundaries=False)
         assert rep_bad.is_clean is False
-        assert "eidos/system.adoc" in rep_bad.schema_errors
-        assert any("at line 12:" in e for e in rep_bad.schema_errors["eidos/system.adoc"])
+        assert "eidos/system.md" in rep_bad.schema_errors
+        assert any("at line 11:" in e for e in rep_bad.schema_errors["eidos/system.md"])
 
     # Empty blocks and empty block list in validate_mermaid_blocks
     assert validate_mermaid_blocks([]) == ([], [])
@@ -357,12 +342,12 @@ def test_mermaid_spec_validation_and_cache_lifecycle(tmp_path: Path, monkeypatch
     assert empty_res[0].is_valid is False and "empty" in empty_res[0].error_message.lower()
     assert empty_rows == []
 
-    # resolve_adoc_line_offset fallbacks for None / missing / frontmatter-less files
-    assert resolve_adoc_line_offset(None, 5) == 5
-    assert resolve_adoc_line_offset(tmp_path / "missing.adoc", 7) == 7
-    plain_adoc = tmp_path / "plain.adoc"
-    plain_adoc.write_text("= Plain\n\nBody\n", encoding="utf-8")
-    assert resolve_adoc_line_offset(plain_adoc, 3) == 3
+    # resolve_spec_line_offset fallbacks for None / missing / frontmatter-less files
+    assert resolve_spec_line_offset(None, 5) == 5
+    assert resolve_spec_line_offset(tmp_path / "missing.md", 7) == 7
+    plain_md = tmp_path / "plain.md"
+    plain_md.write_text("# Plain\n\nBody\n", encoding="utf-8")
+    assert resolve_spec_line_offset(plain_md, 3) == 3
 
     # 7. Structural fallback ('structural-v1') when quickjs-ng is unavailable
     with monkeypatch.context() as mp:

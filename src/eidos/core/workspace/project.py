@@ -305,7 +305,7 @@ _DEFAULT_BASE_REF_CANDIDATES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class ProjectConfig:
-    """Resolved project layout and metadata derived from Git, eidos/system.adoc, and optional eidos/eidos.yaml."""
+    """Resolved project layout and metadata derived from Git, eidos/system.md, and optional eidos/eidos.yaml."""
 
     repo_root: Path
     eidos_dir: Path
@@ -335,7 +335,7 @@ def load_project(
     system_id: str | None = None
     system_title: str = root.name
 
-    sys_file = resolved_eidos / "system.adoc"
+    sys_file = resolved_eidos / "system.md"
     if not ws.is_symlink_or_escape and not sys_file.is_symlink() and _safe_is_file(sys_file):
         try:
             doc = parse_spec_file(sys_file)

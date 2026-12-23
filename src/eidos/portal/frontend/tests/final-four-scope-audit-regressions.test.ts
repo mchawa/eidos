@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import mermaid from "mermaid";
 import { App } from "@/App";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
 import { DeltasView } from "@/components/views/DeltasView";
 import { ExplorationsView } from "@/components/views/ExplorationsView";
@@ -92,7 +92,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
       id: "ARCH-ACME",
       title: "Acme Architecture",
       status: "active",
-      path: "eidos/architecture/system-architecture.adoc",
+      path: "eidos/architecture/system-architecture.md",
       body: "System architecture overview.",
       c4_context: {
         actors: [],
@@ -107,7 +107,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         title: "Billing Service",
         type: "tech/container",
         status: "active",
-        path: "eidos/architecture/containers/billing.adoc",
+        path: "eidos/architecture/containers/billing.md",
         description: "Initial billing container description.",
         container_type: "service",
         runtime: "Python 3.13",
@@ -119,7 +119,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
             id: "CMP-LEDGER",
             title: "Ledger Engine",
             status: "active",
-            path: "eidos/architecture/components/ledger.adoc",
+            path: "eidos/architecture/components/ledger.md",
             description: "Initial ledger engine description.",
             source_paths: ["src/billing/ledger.py"],
             invariants: [],
@@ -137,7 +137,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "CTR-BILLING-API",
         title: "Billing HTTP API",
         status: "active",
-        path: "eidos/architecture/contracts/billing-api.adoc",
+        path: "eidos/architecture/contracts/billing-api.md",
         protocol: "rest",
         owner_container: "CNT-BILLING",
         description: "Initial contract description.",
@@ -148,7 +148,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "DOM-BILLING",
         title: "Billing Domain",
         status: "active",
-        path: "eidos/domains/billing.adoc",
+        path: "eidos/domains/billing.md",
         body: "Billing domain.",
       },
     ],
@@ -157,7 +157,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "CAP-AUTH",
         title: "Tenant Authentication",
         status: "active",
-        path: "eidos/domains/auth.adoc",
+        path: "eidos/domains/auth.md",
         domain: "DOM-BILLING",
         body: "Handles tenant authentication.",
       },
@@ -167,7 +167,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "PER-ADMIN",
         title: "Billing Administrator",
         status: "active",
-        path: "eidos/personas/admin.adoc",
+        path: "eidos/personas/admin.md",
         body: "Manages billing accounts.",
       },
     ],
@@ -184,7 +184,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
           id: "DLT-2026-001",
           title: "Initial Delta Title",
           status: "planned",
-          path: "eidos/deltas/dlt-2026-001.adoc",
+          path: "eidos/deltas/dlt-2026-001.md",
           intent: { summary: "Initial delta summary." },
           mutations: [],
           body: "Initial delta body.",
@@ -198,7 +198,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
           title: "Archived Ledger Migration",
           status: "applied",
           is_archived: true,
-          path: "eidos/deltas/archive/dlt-2025-099.adoc",
+          path: "eidos/deltas/archive/dlt-2025-099.md",
           intent: { summary: "Archived historical migration." },
           mutations: [],
           body: "Archived migration body.",
@@ -210,7 +210,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "EXP-2026-001",
         title: "Initial Exploration Title",
         status: "active",
-        path: "eidos/explorations/exp-2026-001.adoc",
+        path: "eidos/explorations/exp-2026-001.md",
         body: "Initial exploration body.",
       },
     ],
@@ -220,7 +220,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "SYS-ACME",
         title: "Acme Ledger Suite",
         type: "product/system",
-        path: "eidos/system.adoc",
+        path: "eidos/system.md",
         is_valid: true,
         body: "= Acme Ledger Suite",
         frontmatter: { id: "SYS-ACME", type: "product/system", title: "Acme Ledger Suite", status: "active" },
@@ -229,7 +229,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "CNT-BILLING",
         title: "Billing Service",
         type: "tech/container",
-        path: "eidos/architecture/containers/billing.adoc",
+        path: "eidos/architecture/containers/billing.md",
         is_valid: true,
         body: "Initial billing container description.",
         frontmatter: { id: "CNT-BILLING", type: "tech/container", title: "Billing Service", status: "active" },
@@ -238,7 +238,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "DLT-2026-001",
         title: "Initial Delta Title",
         type: "delta/mutation",
-        path: "eidos/deltas/dlt-2026-001.adoc",
+        path: "eidos/deltas/dlt-2026-001.md",
         is_valid: true,
         body: "Initial delta body.",
         frontmatter: { id: "DLT-2026-001", type: "delta/mutation", title: "Initial Delta Title", status: "planned" },
@@ -247,7 +247,7 @@ function buildGenericPortalData(overrides: Partial<PortalData> = {}): PortalData
         id: "EXP-2026-001",
         title: "Initial Exploration Title",
         type: "exploration/rfc",
-        path: "eidos/explorations/exp-2026-001.adoc",
+        path: "eidos/explorations/exp-2026-001.md",
         is_valid: true,
         body: "Initial exploration body.",
         frontmatter: { id: "EXP-2026-001", type: "exploration/rfc", title: "Initial Exploration Title", status: "active" },
@@ -395,7 +395,7 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
             title: "Archived Ledger Migration",
             status: "applied",
             is_archived: true,
-            path: "eidos/deltas/archive/dlt-2025-099.adoc",
+            path: "eidos/deltas/archive/dlt-2025-099.md",
             intent: { summary: "Archived historical migration." },
             mutations: [],
             body: "Archived migration body.",
@@ -406,7 +406,7 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
             id: "DLT-2025-088",
             title: "Superseded Billing Schema",
             status: "superseded",
-            path: "eidos/deltas/dlt-2025-088.adoc",
+            path: "eidos/deltas/dlt-2025-088.md",
             intent: { summary: "Custom status bucket." },
             mutations: [],
             body: "Custom status body.",
@@ -437,26 +437,26 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     expect(document.body.textContent).toContain("Superseded Billing Schema");
   });
 
-  test("D-8 & D-9: AsciiDocRenderer copy double-click restores original label, catches clipboard errors, and scopes #anchors locally", async () => {
+  test("D-8 & D-9: MarkdownRenderer copy double-click restores original label, catches clipboard errors, and scopes #anchors locally", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
     });
 
-    const adoc = "[source,python]\n----\nprint(1)\n----\n\n[[spec-overview]]\n== Overview Section\n\nSee <<spec-overview,Jump to Overview>>.\n";
+    const md = "```python\nprint(1)\n```\n\n## Overview Section\n\nSee [Jump to Overview](#overview-section).\n";
 
     const container = await mountElement(
       React.createElement(
         "div",
         null,
-        React.createElement("div", { "data-testid": "doc-one" }, React.createElement(AsciiDocRenderer, { content: adoc })),
-        React.createElement("div", { "data-testid": "doc-two" }, React.createElement(AsciiDocRenderer, { content: adoc })),
+        React.createElement("div", { "data-testid": "doc-one" }, React.createElement(MarkdownRenderer, { content: md })),
+        React.createElement("div", { "data-testid": "doc-two" }, React.createElement(MarkdownRenderer, { content: md })),
       ),
     );
-    // Allow async AsciiDoc rendering to complete before enabling fake timers
+    // Allow async Markdown rendering to complete before enabling fake timers
     for (let i = 0; i < 20; i += 1) {
-      if (container.querySelector(".adoc-copy-btn")) break;
+      if (container.querySelector(".md-copy-btn")) break;
       await React.act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
@@ -467,7 +467,7 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     const docTwo = container.querySelector('[data-testid="doc-two"]')!;
 
     // D-8: Double-clicking Copy within 2s must NOT trap the button text at "Copied"
-    const copyBtn = docOne.querySelector<HTMLButtonElement>(".adoc-copy-btn")!;
+    const copyBtn = docOne.querySelector<HTMLButtonElement>(".md-copy-btn")!;
     expect(copyBtn).not.toBeNull();
     const initialLabel = copyBtn.textContent;
     await React.act(async () => {
@@ -507,9 +507,9 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     expect(copyBtn.textContent).toBe(initialLabel);
     expect(copyBtn.classList.contains("is-copied")).toBe(false);
 
-    // D-9: Clicking `#spec-overview` inside docTwo must scroll docTwo's heading, NOT docOne's
-    const headingOne = docOne.querySelector<HTMLElement>("#spec-overview")!;
-    const headingTwo = docTwo.querySelector<HTMLElement>("#spec-overview")!;
+    // D-9: Clicking `#spec-overview-section` inside docTwo must scroll docTwo's heading, NOT docOne's
+    const headingOne = docOne.querySelector<HTMLElement>("#spec-overview-section")!;
+    const headingTwo = docTwo.querySelector<HTMLElement>("#spec-overview-section")!;
     expect(headingOne).not.toBeNull();
     expect(headingTwo).not.toBeNull();
     const scrollOne = vi.fn();
@@ -517,7 +517,7 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
     headingOne.scrollIntoView = scrollOne;
     headingTwo.scrollIntoView = scrollTwo;
 
-    const linkTwo = docTwo.querySelector<HTMLAnchorElement>('a[href="#spec-overview"]')!;
+    const linkTwo = docTwo.querySelector<HTMLAnchorElement>('a[href="#spec-overview-section"]')!;
     expect(linkTwo).not.toBeNull();
     await React.act(async () => {
       linkTwo.click();
@@ -655,7 +655,7 @@ describe("Scope D — Portal Frontend final 4-scope audit regressions (D-1 throu
           title: "Payouts Service",
           type: "tech/container",
           status: "active",
-          path: "eidos/architecture/containers/payouts.adoc",
+          path: "eidos/architecture/containers/payouts.md",
           description: "Payouts container.",
           container_type: "service",
           runtime: "Go 1.24",

@@ -385,6 +385,7 @@ def _build_config_from_dict(merged: dict[str, Any]) -> EidosConfig:
             structural_globs=tuple(str(x).strip() for x in dr["structural_globs"]),
             checks=DriftChecksConfig(
                 mermaid=str(dr_checks["mermaid"]),
+                markdown_dialect=str(dr_checks["markdown_dialect"]),
                 import_boundaries=str(dr_checks["import_boundaries"]),
                 public_surface=str(dr_checks["public_surface"]),
                 contract_parity=str(dr_checks["contract_parity"]),

@@ -84,45 +84,45 @@ def get_mermaid_bundle_path() -> Path:
 
 
 _TEMPLATE_PATHS_BY_TYPE: dict[str, str] = {
-    "product/system": "product/system.template.adoc",
-    "system": "product/system.template.adoc",
-    "tech/architecture": "tech/architecture.template.adoc",
-    "architecture": "tech/architecture.template.adoc",
-    "product/domain": "product/domain.template.adoc",
-    "domain": "product/domain.template.adoc",
-    "product/capability": "product/capability.template.adoc",
-    "capability": "product/capability.template.adoc",
-    "product/persona": "product/persona.template.adoc",
-    "persona": "product/persona.template.adoc",
-    "product/policy": "product/policy.template.adoc",
-    "policy": "product/policy.template.adoc",
-    "product/exploration": "product/exploration.template.adoc",
-    "exploration": "product/exploration.template.adoc",
-    "tech/container": "tech/container.template.adoc",
-    "container": "tech/container.template.adoc",
-    "tech/component": "tech/component.template.adoc",
-    "component": "tech/component.template.adoc",
-    "tech/contract": "tech/contract.template.adoc",
-    "contract": "tech/contract.template.adoc",
-    "design/system": "design/system.template.adoc",
-    "design-system": "design/system.template.adoc",
-    "design/ui-component": "design/ui-component.template.adoc",
-    "ui-component": "design/ui-component.template.adoc",
-    "design/screen": "design/screen.template.adoc",
-    "screen": "design/screen.template.adoc",
-    "design/client": "design/client.template.adoc",
-    "client": "design/client.template.adoc",
-    "design/flow": "design/flow.template.adoc",
-    "flow": "design/flow.template.adoc",
-    "delta/mutation": "delta/delta.template.adoc",
-    "delta": "delta/delta.template.adoc",
-    "agent/memory": "agent/memory.template.adoc",
-    "memory": "agent/memory.template.adoc",
+    "product/system": "product/system.template.md",
+    "system": "product/system.template.md",
+    "tech/architecture": "tech/architecture.template.md",
+    "architecture": "tech/architecture.template.md",
+    "product/domain": "product/domain.template.md",
+    "domain": "product/domain.template.md",
+    "product/capability": "product/capability.template.md",
+    "capability": "product/capability.template.md",
+    "product/persona": "product/persona.template.md",
+    "persona": "product/persona.template.md",
+    "product/policy": "product/policy.template.md",
+    "policy": "product/policy.template.md",
+    "product/exploration": "product/exploration.template.md",
+    "exploration": "product/exploration.template.md",
+    "tech/container": "tech/container.template.md",
+    "container": "tech/container.template.md",
+    "tech/component": "tech/component.template.md",
+    "component": "tech/component.template.md",
+    "tech/contract": "tech/contract.template.md",
+    "contract": "tech/contract.template.md",
+    "design/system": "design/system.template.md",
+    "design-system": "design/system.template.md",
+    "design/ui-component": "design/ui-component.template.md",
+    "ui-component": "design/ui-component.template.md",
+    "design/screen": "design/screen.template.md",
+    "screen": "design/screen.template.md",
+    "design/client": "design/client.template.md",
+    "client": "design/client.template.md",
+    "design/flow": "design/flow.template.md",
+    "flow": "design/flow.template.md",
+    "delta/mutation": "delta/delta.template.md",
+    "delta": "delta/delta.template.md",
+    "agent/memory": "agent/memory.template.md",
+    "memory": "agent/memory.template.md",
 }
 
 
 def get_spec_template_path(doc_type: str) -> Path:
-    """Resolve the AsciiDoc prose template path beside the corresponding v1 schema."""
+    """Resolve the Markdown prose template path beside the corresponding v1 schema."""
     key = doc_type.strip().lower()
     rel = _TEMPLATE_PATHS_BY_TYPE.get(key)
     if not rel:
@@ -134,7 +134,7 @@ _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
 
 
 def render_spec_template(doc_type: str, **context: object) -> str:
-    """Load and render the AsciiDoc prose template for doc_type with single-pass placeholder substitution."""
+    """Load and render the Markdown prose template for doc_type with single-pass placeholder substitution."""
     template_text = get_spec_template_path(doc_type).read_text(encoding="utf-8")
     if not context:
         return template_text

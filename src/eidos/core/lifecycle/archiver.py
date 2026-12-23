@@ -14,7 +14,7 @@ from eidos.core.lifecycle.catalog import (
     _single_line,
     resolve_safe_archive_dest,
 )
-from eidos.core.spec.parser import _parse_spec_content, extract_asciidoc_section_summary
+from eidos.core.spec.parser import _parse_spec_content, extract_markdown_section_summary
 from eidos.core.spec.validator import SpecValidator
 from eidos.core.workspace.project import _safe_resolve_or_none, resolve_spec_and_repo_roots
 from eidos.core.workspace.safe_fs import safe_mkdir, safe_unlink, safe_write_text
@@ -23,8 +23,8 @@ _resolve_safe_archive_dest = resolve_safe_archive_dest
 
 
 def _extract_exploration_section(body: str, heading_pattern: str, inline_label_pattern: str) -> str:
-    """Extract full multi-line AsciiDoc section content (preserving paragraphs, bullets, and '===' subsections)."""
-    return extract_asciidoc_section_summary(
+    """Extract full multi-line Markdown section content (preserving paragraphs, bullets, and '###' subsections)."""
+    return extract_markdown_section_summary(
         body,
         heading_pattern,
         bullet_label_pattern=inline_label_pattern,
@@ -54,7 +54,7 @@ def _empty_archive_summary() -> dict[str, Any]:
     }
 
 
-def _rewrite_adoc_path_ref(
+def _rewrite_spec_path_ref(
     val: str,
     *,
     source_file: Path,
@@ -63,8 +63,8 @@ def _rewrite_adoc_path_ref(
     spec_root: Path,
     repo_root: Path,
 ) -> str:
-    """Rewrite a single ``.adoc`` frontmatter path reference after archiving spec files."""
-    if not val.endswith(".adoc") or any(ch.isspace() for ch in val):
+    """Rewrite a single ``.md`` frontmatter path reference after archiving spec files."""
+    if not val.endswith(".md") or any(ch.isspace() for ch in val):
         return val
     norm_val = val.replace("\\", "/")
     candidates: list[tuple[str, Path]] = [
@@ -143,7 +143,7 @@ def _rewrite_adoc_path_ref(
         return val
 
 
-def _rewrite_frontmatter_adoc_refs(
+def _rewrite_frontmatter_spec_refs(
     obj: Any,
     *,
     source_file: Path,
@@ -152,9 +152,9 @@ def _rewrite_frontmatter_adoc_refs(
     spec_root: Path,
     repo_root: Path,
 ) -> tuple[Any, bool]:
-    """Recursively rewrite moved ``.adoc`` references inside a frontmatter mapping."""
+    """Recursively rewrite moved ``.md`` references inside a frontmatter mapping."""
     if isinstance(obj, str):
-        rewritten = _rewrite_adoc_path_ref(
+        rewritten = _rewrite_spec_path_ref(
             obj,
             source_file=source_file,
             new_source_file=new_source_file,
@@ -167,7 +167,7 @@ def _rewrite_frontmatter_adoc_refs(
         changed = False
         out_list = []
         for item in obj:
-            new_item, item_changed = _rewrite_frontmatter_adoc_refs(
+            new_item, item_changed = _rewrite_frontmatter_spec_refs(
                 item,
                 source_file=source_file,
                 new_source_file=new_source_file,
@@ -183,7 +183,7 @@ def _rewrite_frontmatter_adoc_refs(
         changed = False
         out_dict: dict[Any, Any] = {}
         for k, v in obj.items():
-            new_v, v_changed = _rewrite_frontmatter_adoc_refs(
+            new_v, v_changed = _rewrite_frontmatter_spec_refs(
                 v,
                 source_file=source_file,
                 new_source_file=new_source_file,
@@ -202,12 +202,12 @@ def _update_referencing_specs_after_archive(
     eidos_resolved: Path,
     moved_map: dict[Path, Path],
 ) -> None:
-    """Update ``.adoc`` frontmatter path references in remaining specs pointing at archived files."""
+    """Update ``.md`` frontmatter path references in remaining specs pointing at archived files."""
     if not moved_map:
         return
     spec_root, repo_root = resolve_spec_and_repo_roots(eidos_resolved)
     moved_old_names = {old_p.name for old_p in moved_map}
-    for spec_fp in sorted(eidos_resolved.rglob("*.adoc")):
+    for spec_fp in sorted(eidos_resolved.rglob("*.md")):
         if not spec_fp.is_file() or spec_fp.is_symlink():
             continue
         try:
@@ -219,7 +219,7 @@ def _update_referencing_specs_after_archive(
         parsed = _parse_spec_content(spec_fp, raw_text)
         if not parsed.frontmatter:
             continue
-        new_fm, changed = _rewrite_frontmatter_adoc_refs(
+        new_fm, changed = _rewrite_frontmatter_spec_refs(
             parsed.frontmatter,
             source_file=spec_fp.resolve(),
             new_source_file=spec_fp.resolve(),
@@ -292,7 +292,7 @@ def _archive_spec_collection(
 
     terminal_items: list[tuple[tuple[int, int, str], Path, Any]] = []
     active_retained_count = 0
-    for p in sorted(col_dir.glob("*.adoc")):
+    for p in sorted(col_dir.glob("*.md")):
         if not p.is_file() or p.is_symlink():
             continue
         doc, _, _ = get_cached_spec_document(p)
@@ -344,7 +344,7 @@ def _archive_spec_collection(
     validated_writes: list[tuple[Path, Path, str, int, int, str]] = []
     for p, dest_p, fm, doc_id, title, doc in planned_moves:
         orig_size = p.stat().st_size
-        rewritten_fm, _ = _rewrite_frontmatter_adoc_refs(
+        rewritten_fm, _ = _rewrite_frontmatter_spec_refs(
             fm,
             source_file=p.resolve(),
             new_source_file=dest_p.resolve(strict=False),
@@ -414,11 +414,11 @@ def _render_slim_exploration(fm: dict[str, Any], doc_id: str, title: str, doc: A
         if dec_clean:
             slim_fm["decision"] = dec_clean
 
-    body_lines = [f"= Exploration: {_single_line(title)}", ""]
+    body_lines = [f"# Exploration: {_single_line(title)}", ""]
     if hypothesis:
-        body_lines.extend(["== Core Hypothesis", hypothesis, ""])
+        body_lines.extend(["## Core Hypothesis", hypothesis, ""])
     if findings:
-        body_lines.extend(["== Findings & Learnings", findings, ""])
+        body_lines.extend(["## Findings & Learnings", findings, ""])
     slim_body = "\n".join(body_lines).rstrip() + "\n"
     return _render_spec(slim_fm, slim_body)
 
@@ -442,7 +442,7 @@ def _render_slim_delta(fm: dict[str, Any], doc_id: str, title: str, _doc: Any) -
     if isinstance(fm.get("vcs"), dict) and fm["vcs"]:
         slim_fm["vcs"] = dict(fm["vcs"])
     slim_fm["mutations"] = slim_muts
-    return _render_spec(slim_fm, f"= SpecDelta: {_single_line(title)}\n")
+    return _render_spec(slim_fm, f"# SpecDelta: {_single_line(title)}\n")
 
 
 def archive_explorations(

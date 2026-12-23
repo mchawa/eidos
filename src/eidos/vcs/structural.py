@@ -24,19 +24,24 @@ from eidos.core.index.ast.iac import (
     extract_iac_config_symbols,
 )
 from eidos.core.index.graph.storage import json_dumps
-from eidos.core.spec.parser import YamlError, safe_load_yaml, split_frontmatter_and_body
+from eidos.core.spec.parser import (
+    YamlError,
+    safe_load_yaml,
+    split_frontmatter_and_body,
+    strip_markdown_comments,
+)
 from eidos.core.workspace.project import has_brace_glob, match_path_pattern, normalize_rel_path
 from eidos.vcs.diff import _get_file_versions
 
 _logger = logging.getLogger(__name__)
 
-SYSTEM_LEVEL_SPEC_PATHS = ("eidos/system.adoc", "eidos/architecture/system-architecture.adoc")
+SYSTEM_LEVEL_SPEC_PATHS = ("eidos/system.md", "eidos/architecture/system-architecture.md")
 
 
 def get_system_level_spec_paths(eidos_rel_prefix: str = "eidos") -> tuple[str, str]:
     """Return the system-level specification paths for a given eidos directory relative prefix."""
     prefix = eidos_rel_prefix.strip().replace("\\", "/").strip("/") or "eidos"
-    return (f"{prefix}/system.adoc", f"{prefix}/architecture/system-architecture.adoc")
+    return (f"{prefix}/system.md", f"{prefix}/architecture/system-architecture.md")
 
 
 def _is_system_level_spec(spec_path: str, system_spec_paths: tuple[str, ...] = SYSTEM_LEVEL_SPEC_PATHS) -> bool:
@@ -48,9 +53,6 @@ def _is_system_level_spec(spec_path: str, system_spec_paths: tuple[str, ...] = S
     )
 
 
-_ADOC_LINE_COMMENT_RE = re.compile(r"^\s*//(?!/)")
-_ADOC_COMMENT_DELIM_RE = re.compile(r"^/{4,}$")
-_ADOC_VERBATIM_DELIM_RE = re.compile(r"^(-{4,}|\.{4,}|\+{4,})$")
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 _OWNERSHIP_KEYS = ("source_path",)
 _MIN_ANCHOR_LEN = 3
@@ -488,30 +490,17 @@ def _filter_sibling_relocated_symbols(
 
 
 def _split_spec(content: str | None) -> tuple[str | None, str]:
-    """Split a spec into (raw frontmatter text or None, AsciiDoc body)."""
+    """Split a spec into (raw frontmatter text or None, Markdown body)."""
     return split_frontmatter_and_body(content or "")
 
 
 def _normalized_body_lines(body: str) -> list[str]:
-    """AsciiDoc body lines without comments or blank lines, inner whitespace collapsed."""
+    """Markdown body lines without HTML comments or blank lines, inner whitespace collapsed."""
+    cleaned = strip_markdown_comments(body or "")
     out: list[str] = []
-    open_delim: str | None = None
-    for raw in body.splitlines():
+    for raw in cleaned.splitlines():
         line = raw.strip()
-        if open_delim is not None:
-            if line == open_delim:
-                if not _ADOC_COMMENT_DELIM_RE.match(open_delim):
-                    out.append(line)
-                open_delim = None
-            elif line and not _ADOC_COMMENT_DELIM_RE.match(open_delim):
-                out.append(_normalize_ws(line))
-            continue
-        if _ADOC_COMMENT_DELIM_RE.match(line) or _ADOC_VERBATIM_DELIM_RE.match(line):
-            open_delim = line
-            if not _ADOC_COMMENT_DELIM_RE.match(line):
-                out.append(line)
-            continue
-        if not line or _ADOC_LINE_COMMENT_RE.match(raw):
+        if not line:
             continue
         out.append(_normalize_ws(line))
     return out
@@ -790,7 +779,7 @@ def _collect_1hop_spec_targets(
         if self_type == "tech/component" or (not self_type and sid.startswith("CMP-")):
             parent_cnt = str(self_data.get("container") or "").strip()
             parent_cnt_norm = parent_cnt.replace("\\", "/").lower()
-            is_path_ref = "/" in parent_cnt_norm or parent_cnt_norm.endswith(".adoc")
+            is_path_ref = "/" in parent_cnt_norm or parent_cnt_norm.endswith(".md")
             if parent_cnt and not is_path_ref and parent_cnt not in seed_ids:
                 seed_ids.add(parent_cnt)
                 allowed_ids.add(parent_cnt.lower())

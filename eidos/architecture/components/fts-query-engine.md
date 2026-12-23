@@ -1,0 +1,27 @@
+---
+type: tech/component
+id: CMP-FTS-QUERY-ENGINE
+title: FTSQueryEngine
+container: CNT-EIDOS-INDEX
+status: active
+source_path: src/eidos/core/index/graph/fts_query.py
+---
+# Component: FTSQueryEngine
+
+## Responsibility
+Executes column-weighted SQLite FTS5 BM25 lexical search (`execute_fts_query`), reverse symbol lookup (`find_symbol_in_db`), AST symbol reference lookup (`find_references_in_db`), and token-budgeted structural repository map generation (`generate_repo_map_from_db`) over the indexed knowledge graph from its dedicated disjoint module (`graph/fts_query.py`).
+
+## Key Responsibilities & Collaborators
+- **Two-Tier Weighted FTS5 Search & Synonym Backfill (`DEC-INDEX-FTS-RETRIEVAL-HYGIENE`)**: Prioritizes high-precision multi-term `AND` queries (binding large `and_matched_ids` sets via SQLite `json_each` without overflowing SQLite parameter limits) before `OR` fallback using positional BM25 column weights `(0, 4, 2, 1, 2, 2)` (`title` > `jtbd_or_rule`/`keywords`/`symbols` > `body_text`), identifier de-compounding, deterministic architectural synonym expansion (`expand_architectural_synonyms`), and case-insensitive exact `CMP-*`/`DEC-*` entity ID boosting (`_ENTITY_ID_TOKEN_RE` compiled with `re.IGNORECASE` and shared `escape_sql_like` `ESCAPE '\\'` wildcard/backslash escaping across `f.keywords` and `find_symbol_in_db`).
+- **Gated Hybrid Reciprocal Rank Fusion, Configurable Query-Time Inline Refresh & Epistemic Provenance (`DEC-INDEX-HYBRID-SEMANTIC-RRF`, `DEC-INDEX-HTTP-LINKING-AND-PROVENANCE`, `DEC-INDEX-FOREGROUND-AND-INLINE-SEMANTIC-SYNC`, `INV-SEMANTIC-COMPLETE-RRF-GATE`, `INV-CONTEXT-READONLY-AND-WORKSPACE-CONTAINMENT`)**: Serves as the single automatic semantic refresh boundary when `use_semantic=True`, `allow_refresh=True`, `query_embedding is None`, and `eidos_dir is not None`: before gating Hybrid RRF, refreshes `1..context.semantic.max_inline_refresh` (default `10`, `0` disables inline refresh) stale or missing specs inline synchronously when `spec_embeddings` is non-empty (honoring `PRAGMA query_only`, `allow_refresh=False` without disabling `encode_semantic_query`, and active `semantic_sync.lock` with zero detached background workers), then checks data-derived `is_semantic_index_complete(conn)`; when complete, delegates dense cosine scanning (`tau_min = 0.50`) and Reciprocal Rank Fusion ($k_0 = 20, w_{\text{lex}} = 1.0, w_{\text{sem}} = 0.50$) to `CMP-SEMANTIC-EMBEDDING-ENGINE`, and when incomplete falls back 100% deterministically to FTS5 BM25, stamping every search hit with normalized epistemic `provenance` (`fts_bm25`, `semantic_rrf`, or `hybrid_rrf`) and `confidence` (`observed` for lexical `fts_bm25`, `inferred` for `semantic_rrf` / `hybrid_rrf`).
+- **Reverse Symbol (Including Methods, PHP `::` Members, IaC/YAML Symbols & Tests) & Centrality-Ranked Repo Map Resolution**: Resolves AST and IaC/YAML symbol names (`find_symbol_in_db`, `resolve_symbol_locations_in_db`) across governed source symbols, `IAC_CONFIG_SYMBOL_KINDS` entries, class `method` symbols, PHP `::`-qualified members (`method`, `property`, `constant`, `enum_case`), `http_endpoint`/`http_request` route symbols, and automated test symbols (`is_test = 1`, excluding `'import'` and `'namespace'` metadata rows and excluding `'http_endpoint'`/`'http_request'` from synthetic `Class.method` unions) with normalized `provenance` (`declared_spec`, `ast_symbol`, `inferred_ownership`) and `confidence` (`observed`, `derived`, `inferred`), and formats token-budgeted structural outlines (`generate_repo_map_from_db`, filtering `is_test = 0`, excluding HTTP route/request and `IAC_CONFIG_SYMBOL_KINDS` rows so IaC/YAML files never emit empty file headers, and weighting files by incoming `code_couplings` file-level `ast_import` fan-in, entity-level fan-in, and import-scoped `log1p`-bounded incoming `symbol_references` frequency ahead of public surface richness to preserve `INV-INDEX-AI-REPO-MAP-BUDGET`) from persisted primary `code_symbols`, `code_couplings`, and `symbol_references` rows without re-parsing source files, while `find_references_in_db` resolves exact AST call, instantiation, and inheritance sites with owning `CMP-*`/`CNT-*` entities and `ast_reference` (`derived`) epistemic provenance.
+
+## Public Surface
+- `execute_fts_query(conn: sqlite3.Connection, text: str, limit: int = 10, include_types: tuple[str, ...] | list[str] | None = None, exclude_types: tuple[str, ...] | list[str] = (), use_semantic: bool = True, eidos_dir: Path | None = None, query_embedding: Any | None = None, *, allow_refresh: bool = True) -> list[dict[str, Any]]`
+- `build_fts_match_query(text: str, operator: str = "OR", expand_synonyms: bool = False) -> str`, `expand_architectural_synonyms(text: str) -> str`
+- `find_symbol_in_db(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[dict[str, Any]]`
+- `find_references_in_db(conn: sqlite3.Connection, symbol: str, limit: int = 50, include_tests: bool = True) -> list[dict[str, Any]]`
+- `generate_repo_map_from_db(conn: sqlite3.Connection, max_tokens: int = 1500) -> str`
+
+## Design Constraints & Operational Notes
+- **SQL-Scoped Type Filtering**: Applies `include_types` (`PRIMARY_TASK_SLICE_ENTITY_TYPES` and `SECONDARY_TASK_SLICE_ENTITY_TYPES` including `product/persona`, `design/client`, `design/ui-component`, `design/screen`, and `design/flow`) and `exclude_types` filters inside SQL *before* `LIMIT` so historical SpecDeltas and explorations never crowd out active architecture, persona, or design entities during `eidos context --task`.

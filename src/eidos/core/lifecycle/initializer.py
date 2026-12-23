@@ -210,7 +210,7 @@ def init_repository(
     ]
 
     # Pre-validate all target directories and files before mutating disk so symlink/escape errors leave zero partial writes.
-    sys_file = eidos_dir / "system.adoc"
+    sys_file = eidos_dir / "system.md"
     validate_contained_path(sys_file, root=eidos_dir, error_cls=ValueError)
     validate_contained_path(eidos_dir / ".gitignore", root=eidos_dir, error_cls=ValueError)
     for d in skeleton_dirs:
@@ -250,8 +250,8 @@ def init_repository(
     if gitignore_file.exists() and gitignore_file not in created_files:
         created_files.append(gitignore_file)
 
-    # Root system.adoc: scaffold product/system frontmatter when title is provided,
-    # otherwise create 0-byte system.adoc ready for user authoring.
+    # Root system.md: scaffold product/system frontmatter when title is provided,
+    # otherwise create 0-byte system.md ready for user authoring.
     if title:
         clean_title = title.strip()
         raw_slug = re.sub(r"[^A-Z0-9_-]+", "-", (clean_title or "SYSTEM").upper()).strip("-") or "SYSTEM"

@@ -16,7 +16,7 @@ def test_p2_portal_generator_survives_malformed_draft_frontmatter(tmp_path: Path
     eidos_dir = repo / "eidos"
 
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -34,10 +34,10 @@ def test_p2_portal_generator_survives_malformed_draft_frontmatter(tmp_path: Path
         "invariants: 'not-a-list'\n"
         "decisions: 42\n"
         "---\n"
-        "= Container: API Service\n",
+        "# Container: API Service\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -50,11 +50,11 @@ def test_p2_portal_generator_survives_malformed_draft_frontmatter(tmp_path: Path
         "  provides: CTR-BILLING\n"
         "  consumes: null\n"
         "---\n"
-        "= Container: Billing Service\n",
+        "# Container: Billing Service\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "handler.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "handler.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-API-HANDLER\n"
@@ -65,12 +65,12 @@ def test_p2_portal_generator_survives_malformed_draft_frontmatter(tmp_path: Path
         "invariants: null\n"
         "decisions: 'scalar-decision'\n"
         "---\n"
-        "= Component: API Handler\n",
+        "# Component: API Handler\n",
         encoding="utf-8",
     )
 
     (eidos_dir / "design" / "ui-components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "design" / "ui-components" / "btn.adoc").write_text(
+    (eidos_dir / "design" / "ui-components" / "btn.md").write_text(
         "---\n"
         "type: design/ui-component\n"
         "id: UIC-BUTTON\n"
@@ -80,13 +80,13 @@ def test_p2_portal_generator_survives_malformed_draft_frontmatter(tmp_path: Path
         "states: null\n"
         "invariants: 123\n"
         "---\n"
-        "= UI Component: Button\n",
+        "# UI Component: Button\n",
         encoding="utf-8",
     )
 
     clt_dir = eidos_dir / "design" / "clients" / "web"
     (clt_dir / "screens").mkdir(parents=True, exist_ok=True)
-    (clt_dir / "screens" / "home.adoc").write_text(
+    (clt_dir / "screens" / "home.md").write_text(
         "---\n"
         "type: design/screen\n"
         "id: SCR-HOME\n"
@@ -96,7 +96,7 @@ def test_p2_portal_generator_survives_malformed_draft_frontmatter(tmp_path: Path
         "slots:\n"
         "  - not-a-mapping\n"
         "---\n"
-        "= Screen: Home\n",
+        "# Screen: Home\n",
         encoding="utf-8",
     )
 

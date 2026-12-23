@@ -50,12 +50,12 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     # DLT-2026-125: guardrails/deep project domain_path, design, capability personas/policies/experience, and policy file_path
     proj = res.to_dict()
     cli_comp = proj["components"][0]
-    assert cli_comp.get("domain_path", "").endswith("domain.adoc")
+    assert cli_comp.get("domain_path", "").endswith("domain.md")
     cap_prod = next(c for c in proj["capabilities"] if c["id"] == "CAP-LIVING-SPEC-ENGINE")
-    assert cap_prod.get("file_path", "").endswith(".adoc")
+    assert cap_prod.get("file_path", "").endswith(".md")
     assert cap_prod.get("personas")
     pol_entry = next(p for p in proj["policies"] if p["id"] == "POL-GIT-SOURCE-OF-TRUTH")
-    assert pol_entry.get("file_path", "").endswith("git-source-of-truth.adoc")
+    assert pol_entry.get("file_path", "").endswith("git-source-of-truth.md")
     assert pol_entry.get("category")
 
     portal_sl = get_context_slice(files=["src/eidos/portal/builder.py"], tier="guardrails")
@@ -72,7 +72,7 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     # Slicing directly by a design token manifest or persona/domain spec file resolves its bound architecture
     tok_sl = get_context_slice(files=["eidos/design/systems/core/tokens.json"], tier="guardrails")
     assert any(c["id"] == "CNT-EIDOS-PORTAL" for c in tok_sl.components)
-    dom_file_sl = get_context_slice(files=["eidos/domains/experience-portal/domain.adoc"], tier="guardrails")
+    dom_file_sl = get_context_slice(files=["eidos/domains/experience-portal/domain.md"], tier="guardrails")
     assert any(c["id"] == "CAP-LIVING-WEB-PORTAL" for c in dom_file_sl.capabilities)
 
     anchor_portal = get_context_slice(files=["src/eidos/portal/builder.py"], tier="anchor").to_dict()
@@ -92,14 +92,14 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     (http_eidos / "architecture" / "containers").mkdir(parents=True)
     (http_repo / "apps" / "ui").mkdir(parents=True)
     (http_repo / "services" / "backend").mkdir(parents=True)
-    (http_eidos / "architecture" / "containers" / "ui.adoc").write_text(
+    (http_eidos / "architecture" / "containers" / "ui.md").write_text(
         "---\ntype: tech/container\nid: CNT-UI-SLICE\ntitle: UI Slice\nstatus: active\n"
-        "container_type: web_app\nruntime: TypeScript\nsource_path: apps/ui\n---\n= UI Slice\n",
+        "container_type: web_app\nruntime: TypeScript\nsource_path: apps/ui\n---\n# UI Slice\n",
         encoding="utf-8",
     )
-    (http_eidos / "architecture" / "containers" / "backend.adoc").write_text(
+    (http_eidos / "architecture" / "containers" / "backend.md").write_text(
         "---\ntype: tech/container\nid: CNT-BACKEND-SLICE\ntitle: Backend Slice\nstatus: active\n"
-        "container_type: service\nruntime: Python 3.12\nsource_path: services/backend\n---\n= Backend Slice\n",
+        "container_type: service\nruntime: Python 3.12\nsource_path: services/backend\n---\n# Backend Slice\n",
         encoding="utf-8",
     )
     (http_repo / "apps" / "ui" / "api.ts").write_text(
@@ -150,7 +150,7 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     mini_cnts = mini_eidos / "architecture" / "containers"
     mini_cnts.mkdir(parents=True)
     for slug, cid in (("svc-a", "CNT-SVC-A"), ("svc-b", "CNT-SVC-B")):
-        (mini_cnts / f"{slug}.adoc").write_text(
+        (mini_cnts / f"{slug}.md").write_text(
             f"---\ntype: tech/container\nid: {cid}\ntitle: {cid}\nstatus: active\n"
             f"container_type: service\nruntime: Python 3.12\nsource_path: apps/{slug}/docker\n---\n= {cid}\n",
             encoding="utf-8",
@@ -242,9 +242,9 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     # Equal-depth wildcard source_path (src/pkg/*.py) resolves planned globs, and monorepo sub-project globs route cleanly
     wild_repo = tmp_path / "wild_repo"
     (wild_repo / "eidos" / "architecture" / "containers").mkdir(parents=True)
-    (wild_repo / "eidos" / "architecture" / "containers" / "pkg.adoc").write_text(
+    (wild_repo / "eidos" / "architecture" / "containers" / "pkg.md").write_text(
         "---\ntype: tech/container\nid: CNT-WILD-PKG\ntitle: WildPkg\nstatus: active\n"
-        "container_type: library\nruntime: Python 3.12\nsource_path: src/pkg/*.py\n---\n= WildPkg\n",
+        "container_type: library\nruntime: Python 3.12\nsource_path: src/pkg/*.py\n---\n# WildPkg\n",
         encoding="utf-8",
     )
     wild_sl = get_context_slice(files=["src/*/planned.py"], eidos_dir=wild_repo / "eidos", repo_root=wild_repo)
@@ -260,9 +260,9 @@ def test_context_slice_by_file(tmp_path, monkeypatch):
     assert runner.invoke(app, ["init", str(sub_api), "--title", "Sub API"]).exit_code == 0
     (sub_api / "src").mkdir()
     (sub_api / "src" / "routes.py").write_text("def route() -> None:\n    pass\n", encoding="utf-8")
-    (sub_api / "eidos" / "architecture" / "containers" / "api.adoc").write_text(
+    (sub_api / "eidos" / "architecture" / "containers" / "api.md").write_text(
         "---\ntype: tech/container\nid: CNT-SUB-API\ntitle: Sub API\nstatus: active\n"
-        "container_type: service\nruntime: Python 3.12\nsource_path: src\n---\n= Sub API\n",
+        "container_type: service\nruntime: Python 3.12\nsource_path: src\n---\n# Sub API\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(mono_root)
@@ -385,7 +385,7 @@ def test_context_slice_non_eidos_project_fallback(tmp_path):
     comps_dir.mkdir(parents=True)
     pols_dir.mkdir(parents=True)
 
-    (comps_dir / "auth.adoc").write_text(
+    (comps_dir / "auth.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-AUTH-SVC\n"
@@ -394,12 +394,12 @@ def test_context_slice_non_eidos_project_fallback(tmp_path):
         "status: active\n"
         "source_path: src/auth\n"
         "---\n"
-        "= Auth\n\n"
-        "== Responsibility\n"
+        "# Auth\n\n"
+        "## Responsibility\n"
         "Auth service\n"
     )
 
-    (pols_dir / "security.adoc").write_text(
+    (pols_dir / "security.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-SEC-001\n"
@@ -409,7 +409,7 @@ def test_context_slice_non_eidos_project_fallback(tmp_path):
         "  - id: INV-NO-PASSWORD-LOG\n"
         "    rule: No password logging\n"
         "---\n"
-        "= Security\n"
+        "# Security\n"
     )
 
     # Empty query fallback
@@ -450,7 +450,7 @@ def test_context_slice_invariants_policy_id(tmp_path):
     pols_dir = eidos_dir / "policies"
     pols_dir.mkdir(parents=True)
 
-    (pols_dir / "data-retention.adoc").write_text(
+    (pols_dir / "data-retention.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-RET-001\n"
@@ -460,7 +460,7 @@ def test_context_slice_invariants_policy_id(tmp_path):
         "  - id: INV-DATA-RETENTION-90D\n"
         "    rule: Purge logs older than 90 days\n"
         "---\n"
-        "= Retention\n"
+        "# Retention\n"
     )
 
     res = get_context_slice(eidos_dir=eidos_dir, repo_root=tmp_path)
@@ -889,32 +889,32 @@ def test_consolidated_entity_prefix_registry_and_excluded_dirs() -> None:  # eid
     assert resolve_entity_prefix_meta("DLT-2026-001") is None
     assert resolve_entity_prefix_meta("CNT-CORE") == ("CNT-", "container", "tech/container")
 
-    assert infer_entity_type_from_path("eidos/architecture/components/auth.adoc") == (
+    assert infer_entity_type_from_path("eidos/architecture/components/auth.md") == (
         "CMP-",
         "tech/component",
         "CMP-AUTH",
     )
-    assert infer_entity_type_from_path("eidos/domains/billing/domain.adoc") == (
+    assert infer_entity_type_from_path("eidos/domains/billing/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-BILLING",
     )
-    assert infer_entity_type_from_path("eidos/design/systems/brand/system.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/systems/brand/system.md") == (
         "DS-",
         "design/system",
         "DS-BRAND",
     )
-    assert infer_entity_type_from_path("eidos/design/systems/brand/components/btn.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/systems/brand/components/btn.md") == (
         "UIC-",
         "design/ui-component",
         "UIC-BTN",
     )
-    assert infer_entity_type_from_path("eidos/design/clients/web/client.adoc") == (
+    assert infer_entity_type_from_path("eidos/design/clients/web/client.md") == (
         "CLT-",
         "design/client",
         "CLT-WEB",
     )
-    assert infer_entity_type_from_path("eidos/system.adoc") == ("SYS-", "product/system", "SYS-SYSTEM")
+    assert infer_entity_type_from_path("eidos/system.md") == ("SYS-", "product/system", "SYS-SYSTEM")
     assert is_polyglot_test_file("tests/test_unit.py") is True
     assert is_polyglot_test_file("src/app/test_helpers.py") is False
 
@@ -1331,7 +1331,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
                 "type": "tech/component",
                 "container": "CNT-PRIMARY",
                 "source_path": ["src/app/main.py"],
-                "file_path": "eidos/architecture/components/primary.adoc",
+                "file_path": "eidos/architecture/components/primary.md",
             },
             {
                 "id": "CNT-PRIMARY",
@@ -1339,7 +1339,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
                 "type": "tech/container",
                 "runtime": "Python 3.12",
                 "source_path": "src/app",
-                "file_path": "eidos/architecture/containers/primary.adoc",
+                "file_path": "eidos/architecture/containers/primary.md",
                 "decisions": [
                     {
                         "id": "DEC-PRIM-1",
@@ -1356,7 +1356,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
                     "type": "tech/container",
                     "runtime": "Python 3.12 / FastAPI / SQLite",
                     "source_path": f"src/dep_{i}",
-                    "file_path": f"eidos/architecture/containers/dep_{i}.adoc",
+                    "file_path": f"eidos/architecture/containers/dep_{i}.md",
                 }
                 for i in range(4)
             ],
@@ -1366,7 +1366,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
                 "id": "CAP-CORE-001",
                 "title": "Core Capability",
                 "domain": "DOM-CORE",
-                "file_path": "eidos/domains/core/capabilities/cap-core-001.adoc",
+                "file_path": "eidos/domains/core/capabilities/cap-core-001.md",
             }
         ],
         invariants=[
@@ -1384,7 +1384,7 @@ def test_context_guardrail_retains_invariants_within_budget_headroom(tmp_path):
                 "title": "Core Policy",
                 "category": "governance",
                 "severity": "blocking",
-                "file_path": "eidos/policies/pol-001.adoc",
+                "file_path": "eidos/policies/pol-001.md",
             }
         ],
         matched_reasons={
@@ -1417,9 +1417,9 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
     assert extract_memory_sections("") == {}
     assert extract_memory_sections("Just plain prose without headings.") == {}
     sec = extract_memory_sections(
-        "---\nid: MEM-X\n---\n= Title\n\n== Guidance\nRun via uv.\n\n[source,asciidoc]\n----\n== Public Surface\n* foo()\n----\n\n== Rationale\nLocked deps.\n"
+        "---\nid: MEM-X\n---\n# Title\n\n## Guidance\nRun via uv.\n\n```markdown\n## Public Surface\n- foo()\n```\n\n## Rationale\nLocked deps.\n"
     )
-    assert "Run via uv." in sec["guidance"] and "== Public Surface" in sec["guidance"]
+    assert "Run via uv." in sec["guidance"] and "## Public Surface" in sec["guidance"]
     assert sec["why"] == "Locked deps."
 
     def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1439,15 +1439,15 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
     (eidos_dir / "policies").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "memory" / "archive").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "domains" / "payments" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-PAY\ntitle: Payments\nstatus: active\n---\n= Payments\n",
+    (eidos_dir / "domains" / "payments" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-PAY\ntitle: Payments\nstatus: active\n---\n# Payments\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "pol-pay.adoc").write_text(
-        "---\ntype: product/policy\nid: POL-PAY-001\ntitle: Ledger Integrity\nstatus: active\ncategory: reliability\nseverity: blocking\n---\n= Ledger Integrity\n",
+    (eidos_dir / "policies" / "pol-pay.md").write_text(
+        "---\ntype: product/policy\nid: POL-PAY-001\ntitle: Ledger Integrity\nstatus: active\ncategory: reliability\nseverity: blocking\n---\n# Ledger Integrity\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-pay.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-pay.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-PAY\n"
@@ -1457,18 +1457,18 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
         "container_type: service\n"
         "runtime: Python 3.12\n"
         "source_path: src/pay\n"
-        "---\n= Payments Engine\n",
+        "---\n# Payments Engine\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-ledger.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-PAY-LEDGER\ntitle: LedgerWriter\ncontainer: CNT-PAY\nstatus: active\nsource_path: src/pay/ledger.py\n---\n= LedgerWriter\n",
+    (eidos_dir / "architecture" / "components" / "cmp-ledger.md").write_text(
+        "---\ntype: tech/component\nid: CMP-PAY-LEDGER\ntitle: LedgerWriter\ncontainer: CNT-PAY\nstatus: active\nsource_path: src/pay/ledger.py\n---\n# LedgerWriter\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-webhook.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-PAY-WEBHOOK\ntitle: WebhookProcessor\ncontainer: CNT-PAY\nstatus: active\nsource_path: src/pay/webhook.py\n---\n= WebhookProcessor\n",
+    (eidos_dir / "architecture" / "components" / "cmp-webhook.md").write_text(
+        "---\ntype: tech/component\nid: CMP-PAY-WEBHOOK\ntitle: WebhookProcessor\ncontainer: CNT-PAY\nstatus: active\nsource_path: src/pay/webhook.py\n---\n# WebhookProcessor\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "payments" / "capabilities" / "cap-pay.adoc").write_text(
+    (eidos_dir / "domains" / "payments" / "capabilities" / "cap-pay.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-PAY-001\n"
@@ -1487,7 +1487,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
         "  invariants:\n"
         "    - id: INV-PAY-IDEMPOTENCY\n"  # eidos:fixture
         '      rule: "Webhook idempotency retries must never double-charge."\n'
-        "---\n= Payment Idempotency\n",
+        "---\n# Payment Idempotency\n",
         encoding="utf-8",
     )
 
@@ -1509,7 +1509,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
         assert "Team Operational Memories" not in sl_empty_mem.to_markdown()
 
         # 2. Populate anchored, brace-glob, stale, task-FTS, 6 global (1 expired), and archived memories
-        (eidos_dir / "memory" / "mem-ledger-exact-1111.adoc").write_text(
+        (eidos_dir / "memory" / "mem-ledger-exact-1111.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-LEDGER-EXACT-1111\n"
@@ -1523,12 +1523,12 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             'verified_at: "2026-11-24"\n'
             f'verified_commit: "{head_sha}"\n'
             "---\n"
-            "= Memory: Ledger serializable transactions\n\n"
-            "== Guidance\nOpen an explicit SERIALIZABLE block before mutating ledger rows.\n\n"
-            "== Why\nConcurrent retries previously caused phantom balance drift.\n",
+            "# Memory: Ledger serializable transactions\n\n"
+            "## Guidance\nOpen an explicit SERIALIZABLE block before mutating ledger rows.\n\n"
+            "## Why\nConcurrent retries previously caused phantom balance drift.\n",
             encoding="utf-8",
         )
-        (eidos_dir / "memory" / "mem-glob-brace-2222.adoc").write_text(
+        (eidos_dir / "memory" / "mem-glob-brace-2222.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-GLOB-BRACE-2222\n"
@@ -1540,10 +1540,10 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             '  paths: ["src/pay/{ledger,webhook}.py"]\n'
             'verified_at: "2026-11-24"\n'
             f'verified_commit: "{head_sha}"\n'
-            "---\n= Decimal Math\n",
+            "---\n# Decimal Math\n",
             encoding="utf-8",
         )
-        (eidos_dir / "memory" / "mem-stale-path-3333.adoc").write_text(
+        (eidos_dir / "memory" / "mem-stale-path-3333.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-STALE-PATH-3333\n"
@@ -1556,10 +1556,10 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             "  paths: [src/pay/deleted_legacy.py]\n"
             'verified_at: "2026-10-10"\n'
             f'verified_commit: "{head_sha}"\n'
-            "---\n= Legacy CSV\n",
+            "---\n# Legacy CSV\n",
             encoding="utf-8",
         )
-        (eidos_dir / "memory" / "mem-task-only-4444.adoc").write_text(
+        (eidos_dir / "memory" / "mem-task-only-4444.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-TASK-ONLY-4444\n"
@@ -1570,12 +1570,12 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             "targets:\n"
             "  entities: [CMP-PAY-WEBHOOK]\n"
             'verified_at: "2026-11-24"\n'
-            "---\n= Deadletter Backoff\n",
+            "---\n# Deadletter Backoff\n",
             encoding="utf-8",
         )
         # 6 untargeted globals (1 expired so fresh globals win the cap)
         for i in range(1, 6):
-            (eidos_dir / "memory" / f"mem-global-fresh-{i:02d}aa.adoc").write_text(
+            (eidos_dir / "memory" / f"mem-global-fresh-{i:02d}aa.md").write_text(
                 "---\n"
                 "type: agent/memory\n"
                 f"id: MEM-GLOBAL-FRESH-{i:02d}AA\n"
@@ -1584,10 +1584,10 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
                 "status: active\n"
                 f'summary: "Global team convention #{i}."\n'
                 f'verified_at: "2026-11-{10 + i:02d}"\n'
-                "---\n= Global\n",
+                "---\n# Global\n",
                 encoding="utf-8",
             )
-        (eidos_dir / "memory" / "mem-global-expired-06aa.adoc").write_text(
+        (eidos_dir / "memory" / "mem-global-expired-06aa.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-GLOBAL-EXPIRED-06AA\n"
@@ -1597,11 +1597,11 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             'summary: "Temporary release freeze."\n'
             'verified_at: "2025-01-01"\n'
             'expires_at: "2025-02-01"\n'
-            "---\n= Expired\n",
+            "---\n# Expired\n",
             encoding="utf-8",
         )
         # Archived-path memory (even with status: active) must never attach
-        (eidos_dir / "memory" / "archive" / "mem-arch-active-9999.adoc").write_text(
+        (eidos_dir / "memory" / "archive" / "mem-arch-active-9999.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-ARCH-ACTIVE-9999\n"
@@ -1612,7 +1612,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             "targets:\n"
             "  entities: [CMP-PAY-LEDGER]\n"
             'verified_at: "2026-11-24"\n'
-            "---\n= Archived Stray\n",
+            "---\n# Archived Stray\n",
             encoding="utf-8",
         )
 
@@ -1655,7 +1655,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
 
         # Verify long guidance is clipped to <= 220 chars on guardrails while full on deep (uncompacted)
         long_guidance = "Always wrap settlement writes in SERIALIZABLE transactions " + ("with retry backoff " * 15)
-        (eidos_dir / "memory" / "mem-ledger-exact-1111.adoc").write_text(
+        (eidos_dir / "memory" / "mem-ledger-exact-1111.md").write_text(
             "---\n"
             "type: agent/memory\n"
             "id: MEM-LEDGER-EXACT-1111\n"
@@ -1669,9 +1669,9 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             'verified_at: "2026-11-24"\n'
             f'verified_commit: "{head_sha}"\n'
             "---\n"
-            "= Memory: Ledger serializable transactions\n\n"
-            f"== Guidance\n{long_guidance}\n\n"
-            "== Why\nConcurrent retries previously caused phantom balance drift.\n",
+            "# Memory: Ledger serializable transactions\n\n"
+            f"## Guidance\n{long_guidance}\n\n"
+            "## Why\nConcurrent retries previously caused phantom balance drift.\n",
             encoding="utf-8",
         )
         idx.sync(force=False)
@@ -1737,7 +1737,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
                 "type": "tech/component",
                 "container": "CNT-PAY",
                 "source_path": ["src/pay/ledger.py"],
-                "file_path": "eidos/architecture/components/cmp-ledger.adoc",
+                "file_path": "eidos/architecture/components/cmp-ledger.md",
             },
             {
                 "id": "CNT-PAY",
@@ -1745,7 +1745,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
                 "type": "tech/container",
                 "runtime": "Python 3.12",
                 "source_path": "src/pay",
-                "file_path": "eidos/architecture/containers/cnt-pay.adoc",
+                "file_path": "eidos/architecture/containers/cnt-pay.md",
                 "decisions": [
                     {
                         "id": "DEC-PAY-SERIAL",
@@ -1761,7 +1761,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
                 "id": "CAP-PAY-001",
                 "title": "Payment Idempotency",
                 "domain": "DOM-PAY",
-                "file_path": "eidos/domains/payments/capabilities/cap-pay.adoc",
+                "file_path": "eidos/domains/payments/capabilities/cap-pay.md",
             }
         ],
         invariants=heavy_invs,
@@ -1771,7 +1771,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
                 "title": "Ledger Integrity",
                 "category": "reliability",
                 "severity": "blocking",
-                "file_path": "eidos/policies/pol-pay.adoc",
+                "file_path": "eidos/policies/pol-pay.md",
             }
         ],
         matched_reasons={"CMP-PAY-LEDGER": ["Source file match"]},
@@ -1790,7 +1790,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             "guidance": ("Run explicit SERIALIZABLE retry blocks before ledger mutation " * 5).strip(),
             "freshness": "stale",
             "freshness_reason": "8 commits modified src/pay/ledger.py since deadbee",
-            "file_path": f"eidos/memory/mem-anchor-{i}.adoc",
+            "file_path": f"eidos/memory/mem-anchor-{i}.md",
             "match_scope": "anchored",
         }
         for i in range(1, 5)
@@ -1802,7 +1802,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
             "guidance": ("Check shared CI settings before pushing changes " * 4).strip(),
             "freshness": "fresh",
             "freshness_reason": "no path anchors",
-            "file_path": f"eidos/memory/mem-glob-{i}.adoc",
+            "file_path": f"eidos/memory/mem-glob-{i}.md",
             "match_scope": "global",
         }
         for i in range(1, 4)
@@ -1845,7 +1845,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
         "guidance": "Open a SERIALIZABLE transaction block.",
         "freshness": "fresh",
         "freshness_reason": "0 commits",
-        "file_path": "eidos/memory/mem-backfill.adoc",
+        "file_path": "eidos/memory/mem-backfill.md",
         "match_scope": "anchored",
     }
     backfill_global = {
@@ -1855,7 +1855,7 @@ def test_context_secondary_team_memory_attachment_and_budget_precedence(tmp_path
         "guidance": "Check CI config.",
         "freshness": "fresh",
         "freshness_reason": "no path anchors",
-        "file_path": "eidos/memory/mem-backfill-global.adoc",
+        "file_path": "eidos/memory/mem-backfill-global.md",
         "match_scope": "global",
     }
     bf_baseline = TieredContextSlice(
@@ -1916,54 +1916,54 @@ def test_context_structural_tie_breaking_for_capabilities_and_policies(tmp_path)
     (repo / "src" / "core").mkdir(parents=True)
     (repo / "src" / "cli" / "entry.py").write_text("from core.engine import run\n", encoding="utf-8")
     (repo / "src" / "core" / "engine.py").write_text("def run():\n    return 1\n", encoding="utf-8")
-    (eidos_dir / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\nclassification: core\n---\n= Billing\n",
+    (eidos_dir / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\nclassification: core\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cli.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cli.md").write_text(
         "---\ntype: tech/container\nid: CNT-CLI\ntitle: CLI\nstatus: active\ncontainer_type: cli_app\n"
-        "runtime: Python\nsource_path: src/cli\ndomain: DOM-BILLING\ncontracts:\n  provides:\n    - CTR-CLI\n---\n= CLI\n",
+        "runtime: Python\nsource_path: src/cli\ndomain: DOM-BILLING\ncontracts:\n  provides:\n    - CTR-CLI\n---\n# CLI\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\n"
-        "runtime: Python\nsource_path: src/core\ndomain: DOM-BILLING\n---\n= Core\n",
+        "runtime: Python\nsource_path: src/core\ndomain: DOM-BILLING\n---\n# Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "cli.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-CLI\ntitle: CLI Contract\nstatus: active\nprotocol: cli_args\ncontainer: CNT-CLI\n---\n= CLI\n",
+    (eidos_dir / "architecture" / "contracts" / "cli.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-CLI\ntitle: CLI Contract\nstatus: active\nprotocol: cli_args\ncontainer: CNT-CLI\n---\n# CLI\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "alpha-advisory.adoc").write_text(
+    (eidos_dir / "policies" / "alpha-advisory.md").write_text(
         "---\ntype: product/policy\nid: POL-ALPHA-ADVISORY\ntitle: Alpha Advisory\nstatus: active\ncategory: governance\n"
-        "severity: advisory\ninvariants:\n  - id: INV-POL-ALPHA\n    rule: Advisory rule.\n---\n= Alpha\n",
+        "severity: advisory\ninvariants:\n  - id: INV-POL-ALPHA\n    rule: Advisory rule.\n---\n# Alpha\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "mid-blocking.adoc").write_text(
+    (eidos_dir / "policies" / "mid-blocking.md").write_text(
         "---\ntype: product/policy\nid: POL-MID-BLOCKING\ntitle: Mid Blocking\nstatus: active\ncategory: governance\n"
-        "severity: blocking\ninvariants:\n  - id: INV-POL-MID\n    rule: Mid blocking rule.\n---\n= Mid\n",
+        "severity: blocking\ninvariants:\n  - id: INV-POL-MID\n    rule: Mid blocking rule.\n---\n# Mid\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "zeta-blocking.adoc").write_text(
+    (eidos_dir / "policies" / "zeta-blocking.md").write_text(
         "---\ntype: product/policy\nid: POL-ZETA-BLOCKING\ntitle: Zeta Blocking\nstatus: active\ncategory: governance\n"
-        "severity: blocking\ninvariants:\n  - id: INV-POL-ZETA\n    rule: Zeta blocking rule.\n---\n= Zeta\n",
+        "severity: blocking\ninvariants:\n  - id: INV-POL-ZETA\n    rule: Zeta blocking rule.\n---\n# Zeta\n",
         encoding="utf-8",
     )
     # Alphabetically first capability has fewer shared links (1) and fewer invariants (1)
-    (eidos_dir / "domains" / "billing" / "capabilities" / "alpha-tiny.adoc").write_text(
+    (eidos_dir / "domains" / "billing" / "capabilities" / "alpha-tiny.md").write_text(
         "---\ntype: product/capability\nid: CAP-ALPHA-TINY\ntitle: Alpha Tiny\ndomain: DOM-BILLING\nstatus: active\n"
-        "business:\n  policies:\n    - eidos/policies/alpha-advisory.adoc\n    - eidos/policies/zeta-blocking.adoc\n"
+        "business:\n  policies:\n    - eidos/policies/alpha-advisory.md\n    - eidos/policies/zeta-blocking.md\n"
         "technical:\n  containers:\n    - CNT-CORE\n  invariants:\n"
-        "    - id: INV-ALPHA-ONE\n      rule: Tiny rule.\n---\n= Alpha Tiny\n",
+        "    - id: INV-ALPHA-ONE\n      rule: Tiny rule.\n---\n# Alpha Tiny\n",
         encoding="utf-8",
     )
     # Alphabetically later capability shares both CNT-CORE + CTR-CLI (2 links) and has 2 invariants
-    (eidos_dir / "domains" / "billing" / "capabilities" / "zeta-core.adoc").write_text(
+    (eidos_dir / "domains" / "billing" / "capabilities" / "zeta-core.md").write_text(
         "---\ntype: product/capability\nid: CAP-ZETA-CORE\ntitle: Zeta Core\ndomain: DOM-BILLING\nstatus: active\n"
-        "business:\n  policies:\n    - eidos/policies/mid-blocking.adoc\n    - eidos/policies/zeta-blocking.adoc\n"
+        "business:\n  policies:\n    - eidos/policies/mid-blocking.md\n    - eidos/policies/zeta-blocking.md\n"
         "technical:\n  containers:\n    - CNT-CORE\n  contracts:\n    - CTR-CLI\n  invariants:\n"
         "    - id: INV-ZETA-ONE\n      rule: Core rule one.\n"
-        "    - id: INV-ZETA-TWO\n      rule: Core rule two.\n---\n= Zeta Core\n",
+        "    - id: INV-ZETA-TWO\n      rule: Core rule two.\n---\n# Zeta Core\n",
         encoding="utf-8",
     )
 
@@ -2069,11 +2069,11 @@ def test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symb
     inv_finality_id = "INV" + "-SETTLEMENT-FINALITY"
     inv_zero_loss_id = "INV" + "-POL-ZERO-LOSS"
 
-    (eidos_dir / "domains" / "payments" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments\nstatus: active\nclassification: core\n---\n= Payments\n",
+    (eidos_dir / "domains" / "payments" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-PAYMENTS\ntitle: Payments\nstatus: active\nclassification: core\n---\n# Payments\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "payments.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "payments.md").write_text(
         "---\ntype: tech/container\nid: CNT-PAYMENTS\ntitle: Payments Service\nstatus: active\n"
         "container_type: service\nruntime: Python\nsource_path: src/payments\ndomain: DOM-PAYMENTS\n"
         "decisions:\n"
@@ -2081,43 +2081,43 @@ def test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symb
         "    title: Core Ledger Decision\n"
         "    decision: Keep ledger writes deterministic across restarts and replay queues.\n"
         "    rationale: Prevents duplicate debit posting under concurrent retries.\n"
-        "---\n= Payments Service\n",
+        "---\n# Payments Service\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "audit.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "audit.md").write_text(
         "---\ntype: tech/container\nid: CNT-AUDIT\ntitle: Audit Service\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/audit\ndomain: DOM-PAYMENTS\n---\n= Audit Service\n",
+        "container_type: service\nruntime: Python\nsource_path: src/audit\ndomain: DOM-PAYMENTS\n---\n# Audit Service\n",
         encoding="utf-8",
     )
     # Container-only entity (zero child CMP-* components)
-    (eidos_dir / "architecture" / "containers" / "standalone.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "standalone.md").write_text(
         "---\ntype: tech/container\nid: CNT-STANDALONE\ntitle: Standalone Worker\nstatus: active\n"
-        "container_type: worker\nruntime: Python\nsource_path: src/standalone\ndomain: DOM-PAYMENTS\n---\n= Standalone Worker\n",
+        "container_type: worker\nruntime: Python\nsource_path: src/standalone\ndomain: DOM-PAYMENTS\n---\n# Standalone Worker\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "ledger-guard.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "ledger-guard.md").write_text(
         "---\ntype: tech/component\nid: CMP-LEDGER-GUARD\ntitle: LedgerGuard\ncontainer: CNT-PAYMENTS\n"
         "status: active\nsource_path:\n  - src/payments/ledger_guard.py\n  - src/billing/index.ts\n"
-        "---\n= LedgerGuard\n\nHandles settlement posting.\n",
+        "---\n# LedgerGuard\n\nHandles settlement posting.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "refund-worker.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "refund-worker.md").write_text(
         "---\ntype: tech/component\nid: CMP-REFUND-WORKER\ntitle: RefundWorker\ncontainer: CNT-PAYMENTS\n"
-        "status: active\nsource_path: src/payments/refund_worker.py\n---\n= RefundWorker\n\nProcesses refund batches.\n",
+        "status: active\nsource_path: src/payments/refund_worker.py\n---\n# RefundWorker\n\nProcesses refund batches.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "audit-sink.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "audit-sink.md").write_text(
         "---\ntype: tech/component\nid: CMP-AUDIT-SINK\ntitle: AuditSink\ncontainer: CNT-AUDIT\n"
-        "status: active\nsource_path: src/audit/audit_sink.py\n---\n= AuditSink\n\nStreams ledger and refund audit records.\n",
+        "status: active\nsource_path: src/audit/audit_sink.py\n---\n# AuditSink\n\nStreams ledger and refund audit records.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "compliance-check.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "compliance-check.md").write_text(
         "---\ntype: tech/component\nid: CMP-COMPLIANCE-CHECK\ntitle: ComplianceCheck\ncontainer: CNT-AUDIT\n"
-        "status: active\nsource_path: src/audit/compliance_check.py\n---\n= ComplianceCheck\n\nChecks settlement compliance.\n",
+        "status: active\nsource_path: src/audit/compliance_check.py\n---\n# ComplianceCheck\n\nChecks settlement compliance.\n",
         encoding="utf-8",
     )
     # 1-word component ID + polyglot owned files (.kt, .swift, .cpp, .vue)
-    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "auth.md").write_text(
         "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-AUDIT\n"
         "status: active\nsource_path:\n"
         "  - src/mobile/PaymentScreen.kt\n"
@@ -2125,18 +2125,18 @@ def test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symb
         "  - src/native/crypto_engine.cpp\n"
         "  - src/web/CheckoutModal.vue\n"
         "  - src/web/auth.service.ts\n"
-        "---\n= Auth\n\nPolyglot mobile, native, and web authentication.\n",
+        "---\n# Auth\n\nPolyglot mobile, native, and web authentication.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "zero-loss.adoc").write_text(
+    (eidos_dir / "policies" / "zero-loss.md").write_text(
         "---\ntype: product/policy\nid: POL-ZERO-LOSS\ntitle: Zero Financial Loss\nstatus: active\n"
-        f"category: security\nseverity: blocking\ninvariants:\n  - id: {inv_zero_loss_id}\n    rule: Never drop ledger events.\n---\n= Zero Loss\n",
+        f"category: security\nseverity: blocking\ninvariants:\n  - id: {inv_zero_loss_id}\n    rule: Never drop ledger events.\n---\n# Zero Loss\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "payments" / "capabilities" / "settlement.adoc").write_text(
+    (eidos_dir / "domains" / "payments" / "capabilities" / "settlement.md").write_text(
         "---\ntype: product/capability\nid: CAP-SETTLEMENT\ntitle: Settlement and Compliance Pipeline\n"
         "domain: DOM-PAYMENTS\nstatus: active\n"
-        "business:\n  policies:\n    - eidos/policies/zero-loss.adoc\n"
+        "business:\n  policies:\n    - eidos/policies/zero-loss.md\n"
         "technical:\n  containers:\n    - CNT-PAYMENTS\n    - CNT-AUDIT\n"
         "  components:\n    - CMP-LEDGER-GUARD\n    - CMP-REFUND-WORKER\n    - CMP-AUDIT-SINK\n    - CMP-COMPLIANCE-CHECK\n"
         "  invariants:\n"
@@ -2146,7 +2146,7 @@ def test_task_context_rank_ordered_retention_polyglot_paths_and_defined_fts_symb
         f"    - id: {inv_finality_id}\n"
         "      rule: Finalized settlement batches cannot mutate prior balances.\n"
         "      test_binding: TBD\n"
-        "---\n= Settlement\n",
+        "---\n# Settlement\n",
         encoding="utf-8",
     )
 

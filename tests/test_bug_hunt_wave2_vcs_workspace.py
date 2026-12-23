@@ -81,7 +81,7 @@ def _write_governed_billing_repo(repo: Path) -> Path:
     (repo / "src" / "billing").mkdir(parents=True, exist_ok=True)
     (repo / "tests").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-ACME\n"
@@ -90,10 +90,10 @@ def _write_governed_billing_repo(repo: Path) -> Path:
         "archetypes:\n"
         "  - service\n"
         "---\n"
-        "= System: Acme Platform\n",
+        "# System: Acme Platform\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "payments" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "payments" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-PAYMENTS\n"
@@ -101,10 +101,10 @@ def _write_governed_billing_repo(repo: Path) -> Path:
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Domain: Payments\n",
+        "# Domain: Payments\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "payments" / "capabilities" / "invoicing.adoc").write_text(
+    (eidos_dir / "domains" / "payments" / "capabilities" / "invoicing.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-PAYMENTS\n"
@@ -122,10 +122,10 @@ def _write_governed_billing_repo(repo: Path) -> Path:
         "      rule: Billing charges must stay positive\n"
         "      test_binding: tests/test_billing.py::test_charge_positive\n"
         "---\n"
-        "= Capability: Payment Processing\n",
+        "# Capability: Payment Processing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -136,12 +136,12 @@ def _write_governed_billing_repo(repo: Path) -> Path:
         "source_path: src\n"
         "domain: DOM-PAYMENTS\n"
         "---\n"
-        "= Container: Billing API\n\n"
-        "== Public Surface\n"
+        "# Container: Billing API\n\n"
+        "## Public Surface\n"
         "* `charge`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "billing.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "billing.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-BILLING\n"
@@ -151,8 +151,8 @@ def _write_governed_billing_repo(repo: Path) -> Path:
         "source_path: src/billing\n"
         "domain: DOM-PAYMENTS\n"
         "---\n"
-        "= Component: BillingEngine\n\n"
-        "== Public Surface\n"
+        "# Component: BillingEngine\n\n"
+        "## Public Surface\n"
         "* `charge(amount: int) -> int`\n",
         encoding="utf-8",
     )
@@ -296,7 +296,7 @@ def test_commit_range_snapshot_export_ignore_sqlite_backup_and_gitattributes(tmp
                 snap_root = Path(snap_tmp.name)
                 # H2: export-ignore'd tests/ and eidos/ MUST exist, and export-subst MUST NOT expand $Format:%H$!
                 assert (snap_root / "tests" / "test_billing.py").is_file()
-                assert (snap_root / "eidos" / "system.adoc").is_file()
+                assert (snap_root / "eidos" / "system.md").is_file()
                 assert "$Format:%H$" in (snap_root / "src" / "billing" / "service.py").read_text(encoding="utf-8")
                 # Safe internal symlink preserved; outside-pointing symlink neutralized; gitlink dir created
                 assert (snap_root / "docs" / "sibling_sym").is_symlink()
@@ -424,9 +424,9 @@ def test_subproject_blob_prefix_non_head_base_resolution_and_space_filenames(tmp
     # Commit c2 on main (modifying subproject app/main.py + memory file)
     (sub_root / "app" / "main.py").write_text("SUBPROJECT_INNER = 'v2'\n", encoding="utf-8")
     (sub_eidos / "memory").mkdir(parents=True, exist_ok=True)
-    (sub_eidos / "memory" / "mem-billing-note-1234.adoc").write_text(
+    (sub_eidos / "memory" / "mem-billing-note-1234.md").write_text(
         "---\ntype: agent/memory\nid: MEM-BILLING-NOTE-1234\ntitle: Note\ncategory: gotcha\nstatus: active\n"
-        "summary: Billing note\ntargets:\n  entities: [CMP-BILLING]\nverified_at: '2026-12-01'\n---\n= Note\n",
+        "summary: Billing note\ntargets:\n  entities: [CMP-BILLING]\nverified_at: '2026-12-01'\n---\n# Note\n",
         encoding="utf-8",
     )
     _git(mono, "add", ".")
@@ -508,7 +508,7 @@ def test_subproject_blob_prefix_non_head_base_resolution_and_space_filenames(tmp
     assert _scope_git_paths_to_subproject(["app/ leading.py\n"], sub_root, mono, ()) == [" leading.py"]
 
     cls_mem = classify_changed_files(
-        ["eidos/memory/mem-billing-note-1234.adoc", "src/billing/service.py"],
+        ["eidos/memory/mem-billing-note-1234.md", "src/billing/service.py"],
         repo_root=sub_root,
         eidos_dir=sub_eidos,
     )
@@ -637,7 +637,7 @@ def test_invariants_package_paths_and_ts_comment_describe_stripping(tmp_path: Pa
     repo = tmp_path / "inv_repo"
     eidos_dir = _write_governed_billing_repo(repo)
     # Declare custom container source_path 'packages/pay' outside 'src/'
-    (eidos_dir / "architecture" / "containers" / "pay.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "pay.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-PAY\n"
@@ -655,7 +655,7 @@ def test_invariants_package_paths_and_ts_comment_describe_stripping(tmp_path: Pa
         "    rule: Bare describe suite title without active test reference must not satisfy coverage\n"
         "    test_binding: tests/apostrophe.test.ts\n"
         "---\n"
-        "= Container: Pay Package\n",
+        "# Container: Pay Package\n",
         encoding="utf-8",
     )
     # Non-test source file named test_helper.py directly under packages/pay (not inside tests/)
@@ -769,19 +769,19 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
     # Create depth-2 subproject inside pre-existing services/billing/ without clearing cache manually
     sub_eidos = mono / "services" / "billing" / "eidos"
     sub_eidos.mkdir()
-    (sub_eidos / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-BILL\ntitle: Bill\nstatus: active\n---\n= Bill\n",
+    (sub_eidos / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-BILL\ntitle: Bill\nstatus: active\n---\n# Bill\n",
         encoding="utf-8",
     )
     assert discover_nested_subproject_roots(mono) == [(mono / "services" / "billing").resolve()]
 
     # Remove marker leaving empty services/billing/eidos/ -> immediately invalidated
-    (sub_eidos / "system.adoc").unlink()
+    (sub_eidos / "system.md").unlink()
     assert discover_nested_subproject_roots(mono) == []
 
     # Restore marker, then ignore via .gitignore -> immediately pruned, then unignore -> rediscovered
-    (sub_eidos / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-BILL\ntitle: Bill\nstatus: active\n---\n= Bill\n",
+    (sub_eidos / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-BILL\ntitle: Bill\nstatus: active\n---\n# Bill\n",
         encoding="utf-8",
     )
     assert discover_nested_subproject_roots(mono) == [(mono / "services" / "billing").resolve()]
@@ -813,7 +813,7 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
     # M27a: declares_at_base honors brace-glob source_path patterns
     base_spec = (
         "---\ntype: tech/component\nid: CMP-BILLING\ntitle: Billing\ncontainer: CNT-API\n"
-        "status: active\nsource_path: src/{billing,invoicing}/*.py\n---\n= Billing\n"
+        "status: active\nsource_path: src/{billing,invoicing}/*.py\n---\n# Billing\n"
     )
     insp = _SpecDiffInspector(
         target_repo,
@@ -822,7 +822,7 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
         True,
         versions_fn=lambda _s: (base_spec, base_spec + "\nUpdated.\n"),
     )
-    assert insp.declares_at_base("eidos/architecture/components/billing.adoc", "src/billing/ledger.py") is True
+    assert insp.declares_at_base("eidos/architecture/components/billing.md", "src/billing/ledger.py") is True
 
     # M28a + L6: drift uses capped expand_brace_globs, single-backslash SQLite replace, and relative archive check
     assert drift_mod.expand_brace_globs is project_mod.expand_brace_globs
@@ -838,12 +838,12 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
     base_sha = _git(archive_parent_repo, "rev-parse", "HEAD").stdout.strip()
 
     # Fulfill a spec edit on CMP-BILLING and declare an approved SpecDelta for it
-    (arch_eidos / "architecture" / "components" / "billing.adoc").write_text(
-        (arch_eidos / "architecture" / "components" / "billing.adoc").read_text(encoding="utf-8")
+    (arch_eidos / "architecture" / "components" / "billing.md").write_text(
+        (arch_eidos / "architecture" / "components" / "billing.md").read_text(encoding="utf-8")
         + "\nSupports instant settlement.\n",
         encoding="utf-8",
     )
-    (arch_eidos / "deltas" / "dlt-2026-010-settlement.adoc").write_text(
+    (arch_eidos / "deltas" / "dlt-2026-010-settlement.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-010-SETTLEMENT\n"
@@ -862,22 +862,22 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
         "        contains:\n"
         "          - instant settlement\n"
         "---\n"
-        "= SpecDelta: Instant Settlement\n",
+        "# SpecDelta: Instant Settlement\n",
         encoding="utf-8",
     )
     # Also verify find_affected_memories matches Windows backslash file_path rows in SQLite
-    # while skipping readme.adoc and archived memory entries
+    # while skipping readme.md and archived memory entries
     (arch_eidos / "memory").mkdir(parents=True, exist_ok=True)
-    (arch_eidos / "memory" / "readme.adoc").write_text("= Memory Index\n", encoding="utf-8")
-    (arch_eidos / "memory" / "mem-archived-0002.adoc").write_text(
+    (arch_eidos / "memory" / "readme.md").write_text("# Memory Index\n", encoding="utf-8")
+    (arch_eidos / "memory" / "mem-archived-0002.md").write_text(
         "---\ntype: agent/memory\nid: MEM-ARCHIVED-0002\ntitle: Old\ncategory: gotcha\nstatus: archived\n"
-        "summary: Old\ntargets:\n  entities: [CMP-BILLING]\nverified_at: '2026-12-01'\n---\n= Old\n",
+        "summary: Old\ntargets:\n  entities: [CMP-BILLING]\nverified_at: '2026-12-01'\n---\n# Old\n",
         encoding="utf-8",
     )
-    (arch_eidos / "memory" / "mem-win-path-0001.adoc").write_text(
+    (arch_eidos / "memory" / "mem-win-path-0001.md").write_text(
         "---\ntype: agent/memory\nid: MEM-WIN-PATH-0001\ntitle: Win Path\ncategory: gotcha\nstatus: active\n"
         "summary: Backslash check\ntargets:\n  entities: [CMP-BILLING]\n  paths: ['src/{billing,invoicing}/*.py']\n"
-        "verified_at: '2026-12-01'\n---\n= Win\n",
+        "verified_at: '2026-12-01'\n---\n# Win\n",
         encoding="utf-8",
     )
     arch_idx = ArchitecturalIndex(repo_root=archive_parent_repo, eidos_dir=arch_eidos)
@@ -885,13 +885,13 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
         sync_index(arch_idx, force=True)
         conn = arch_idx._get_connection()
         conn.execute(
-            "UPDATE entities SET file_path = 'eidos\\architecture\\components\\billing.adoc' WHERE id = 'CMP-BILLING';"
+            "UPDATE entities SET file_path = 'eidos\\architecture\\components\\billing.md' WHERE id = 'CMP-BILLING';"
         )
         conn.commit()
         aff_mems = find_affected_memories(
             eval_root=archive_parent_repo,
             eval_eidos=arch_eidos,
-            changed_non_memory_paths=["eidos/architecture/components/billing.adoc", "src/billing/service.py"],
+            changed_non_memory_paths=["eidos/architecture/components/billing.md", "src/billing/service.py"],
             touched_components=[],
             idx=arch_idx,
         )
@@ -902,7 +902,7 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
 
     # Also place an archived delta under eidos/deltas/archive/ to verify relative 'archive' filtering still skips it
     (arch_eidos / "deltas" / "archive").mkdir(parents=True, exist_ok=True)
-    (arch_eidos / "deltas" / "archive" / "dlt-2026-009-old.adoc").write_text(
+    (arch_eidos / "deltas" / "archive" / "dlt-2026-009-old.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-009-OLD\n"
@@ -917,17 +917,17 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
         "    target: CMP-BILLING\n"
         "    details: Old\n"
         "---\n"
-        "= SpecDelta: Old Archived\n",
+        "# SpecDelta: Old Archived\n",
         encoding="utf-8",
     )
     arch_drift = detect_drift(archive_parent_repo, eidos_dir=arch_eidos, uncommitted=True)
     assert [d["id"] for d in arch_drift.ready_to_apply_deltas] == ["DLT-2026-010-SETTLEMENT"]
 
     # Commit the path-targeted open SpecDelta in archive_parent_repo and verify commit-range ready_to_apply_deltas too
-    (arch_eidos / "deltas" / "dlt-2026-010-settlement.adoc").write_text(
-        (arch_eidos / "deltas" / "dlt-2026-010-settlement.adoc")
+    (arch_eidos / "deltas" / "dlt-2026-010-settlement.md").write_text(
+        (arch_eidos / "deltas" / "dlt-2026-010-settlement.md")
         .read_text(encoding="utf-8")
-        .replace("target: CMP-BILLING", "target: eidos/architecture/components/billing.adoc"),
+        .replace("target: CMP-BILLING", "target: eidos/architecture/components/billing.md"),
         encoding="utf-8",
     )
     _git(archive_parent_repo, "add", ".")
@@ -949,7 +949,7 @@ def test_workspace_globs_brackets_probes_subproject_cache_and_config_anchoring(
         heading="Preserve {motivation} token",
         motivation="Actual motivation text",
     )
-    assert "= SpecDelta: Preserve {motivation} token" in rendered
+    assert "# SpecDelta: Preserve {motivation} token" in rendered
     assert "Actual motivation text" in rendered
 
 

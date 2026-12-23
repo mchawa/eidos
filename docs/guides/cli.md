@@ -79,7 +79,7 @@ eidos init --title "My System" --ci gitlab
 Options:
 * `PATH`: Target project or `eidos/` directory to initialize (default: current working directory `.`).
 * `--title, -t TEXT`: Human-readable display title.
-* `--force, -f`: Overwrite existing files if present (preserving an existing authored `system.adoc` when `--title` is omitted; also overwrites a hand-edited root `AGENTS.md` block while never overwriting malformed markers).
+* `--force, -f`: Overwrite existing files if present (preserving an existing authored `system.md` when `--title` is omitted; also overwrites a hand-edited root `AGENTS.md` block while never overwriting malformed markers).
 * `--ci TEXT`: Optional turnkey CI workflow template to scaffold (`github` for `.github/workflows/eidos-drift.yml` or `gitlab` for `.gitlab-ci.eidos.yml`; preserves existing workflow files unless `--force` is set).
 * `--agents-md / --no-agents-md`: Project or refresh the canonical Eidos managed block in root `AGENTS.md` (and `CLAUDE.md` `@AGENTS.md` if `CLAUDE.md` or `.claude/` exists; default: `--agents-md`).
 
@@ -114,7 +114,7 @@ Sub-commands:
 * `schema [--json]`: Introspects the bundled `eidos-config.v1.schema.yaml` schema offline (all 7 sections, constraints, built-in defaults, and `EIDOS_*` environment variables).
 
 #### Optional `eidos/eidos.yaml` Reference
-Architectural and product truth always lives in `eidos/*.adoc`; `eidos/eidos.yaml` strictly governs operational engine and workflow knobs (no credentials or LLM provider settings) and validates fail-closed (`version: 1`, `additionalProperties: false`):
+Architectural and product truth always lives in `eidos/*.md`; `eidos/eidos.yaml` strictly governs operational engine and workflow knobs (no credentials or LLM provider settings) and validates fail-closed (`version: 1`, `additionalProperties: false`):
 
 ```yaml
 version: 1
@@ -134,6 +134,7 @@ drift:
   ignore_paths: ["scripts/dev/**"]   # suppresses code_files only; never specs, deltas, memories, or tests
   checks:
     mermaid: error                   # error | warn | off
+    markdown_dialect: error          # error | warn | off (enforces strict portable Eidos Markdown)
     import_boundaries: error
     public_surface: error
     contract_parity: error
@@ -212,7 +213,7 @@ Environment variables override `eidos/eidos.yaml` and are themselves overridden 
 ## 2. Governance & Verification
 
 ### `eidos validate`
-Validate all AsciiDoc specification documents against their bundled v1 JSON/YAML schemas—plus automatic fail-closed validation of optional `eidos/eidos.yaml` (`schema_errors["eidos/eidos.yaml"]`) and configurable `drift.checks` severities—check `x-eidos-ref` cross-document graph integrity, validate embedded `[mermaid]` and `[source,mermaid]` diagram syntax in-process via `quickjs-ng` `mermaid.parse()` (cached in `mermaid_validation_cache`), verify on-disk existence of declared container package paths and contract specification files, and enforce bidirectional multi-protocol contract parity (`cli_args` across Python, Go `cobra`, Rust `clap`, Node/TS `commander`/`yargs`, and C# `System.CommandLine`; `openapi` including OpenAPI 3.1 `webhooks`; `rest_http`; `protobuf`; `graphql`; bidirectional `json_schema` with `$defs`/`definitions`; `python_protocol`; `asyncapi`; `json_rpc_stdio`; `code_interface`; `wsdl`; `avro`; `sql_ddl`; `trpc`; `websocket`; and `mcp`).
+Validate all Markdown specification documents against their bundled v1 JSON/YAML schemas—plus automatic fail-closed validation of optional `eidos/eidos.yaml` (`schema_errors["eidos/eidos.yaml"]`) and configurable `drift.checks` severities—check `x-eidos-ref` cross-document graph integrity, validate embedded fenced ```` ```mermaid ```` and `~~~mermaid` diagram syntax in-process via `quickjs-ng` `mermaid.parse()` (cached in `mermaid_validation_cache`), verify on-disk existence of declared container package paths and contract specification files, and enforce bidirectional multi-protocol contract parity (`cli_args` across Python, Go `cobra`, Rust `clap`, Node/TS `commander`/`yargs`, and C# `System.CommandLine`; `openapi` including OpenAPI 3.1 `webhooks`; `rest_http`; `protobuf`; `graphql`; bidirectional `json_schema` with `$defs`/`definitions`; `python_protocol`; `asyncapi`; `json_rpc_stdio`; `code_interface`; `wsdl`; `avro`; `sql_ddl`; `trpc`; `websocket`; and `mcp`).
 
 ```bash
 eidos validate eidos
@@ -474,7 +475,7 @@ Options:
 * `-p, --path PATH`: Path to specifications directory (default: `eidos`).
 
 #### `eidos index health`
-Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `== Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, import-boundary `ratchet_baseline` debt, and strictly advisory cross-signal `hotspots` (top-N components ranked 0–100 by churn, incoming fan-in + import-scoped symbol references, effective invariant gap, and ratchet debt) and bidirectional code-only `shadow_boundary_violations` (mutually isolated code containers co-changing strongly without static imports; always exit code `0`).
+Display a deterministic architecture governance health scorecard across source file ownership coverage (excluding gitignored and `linguist-generated`/`linguist-vendored` files), component-scoped `## Public Surface` adoption (`CMP-*` primary coverage with `CNT-*` container counts reported separately), verified contract `specification_file` bindings, capability bound-invariant coverage, advisory validation warnings, import-boundary `ratchet_baseline` debt, and strictly advisory cross-signal `hotspots` (top-N components ranked 0–100 by churn, incoming fan-in + import-scoped symbol references, effective invariant gap, and ratchet debt) and bidirectional code-only `shadow_boundary_violations` (mutually isolated code containers co-changing strongly without static imports; always exit code `0`).
 
 ```bash
 eidos index health
@@ -530,7 +531,7 @@ Options:
 ---
 
 ### `eidos memory`
-Manage Git-native team operational memories (`type: agent/memory`, `MEM-*`) stored as one `.adoc` file per entry under `eidos/memory/` and `eidos/memory/archive/`. Memories capture shared repository lessons (never personal preferences), attach automatically to `eidos context` via a secondary budgeted pass, and never block `eidos validate` or `eidos drift`.
+Manage Git-native team operational memories (`type: agent/memory`, `MEM-*`) stored as one `.md` file per entry under `eidos/memory/` and `eidos/memory/archive/`. Memories capture shared repository lessons (never personal preferences), attach automatically to `eidos context` via a secondary budgeted pass, and never block `eidos validate` or `eidos drift`.
 
 ```bash
 # Save a team operational memory (--summary is optional; --file auto-anchors owning CMP-*/CNT-* entities)
@@ -563,7 +564,7 @@ eidos memory promote MEM-USE-PNPM-IN-PORTAL-FRONTEND-A1B2 --to decision --spec-i
 ```
 
 Sub-commands:
-* `add`: Create a collision-resistant, AsciiDoc-sanitized, schema-validated `MEM-*` memory (`--title`, optional `--summary`, `--category [feedback|project|reference]`, `--guidance`, `--why`, `--entity`, `--file`, `--auto-entities/--no-auto-entities`, `--from-diff`, `--expires YYYY-MM-DD|none`, `--status [active|draft]`, `--semantic/--no-semantic`, `--path`, `--json`).
+* `add`: Create a collision-resistant, Markdown-sanitized, schema-validated `MEM-*` memory (`--title`, optional `--summary`, `--category [feedback|project|reference]`, `--guidance`, `--why`, `--entity`, `--file`, `--auto-entities/--no-auto-entities`, `--from-diff`, `--expires YYYY-MM-DD|none`, `--status [active|draft]`, `--semantic/--no-semantic`, `--path`, `--json`).
 * `update <ID_OR_PATH>`: Update an active or draft `MEM-*` entry in place and re-stamp verification (`--title`, `--category`, `--summary`, `--guidance`, `--why`, `--entity`, `--file`, `--replace-targets`, `--auto-entities/--no-auto-entities`, `--expires`, `--clear-expires`, `--status [active|draft]`, `--semantic/--no-semantic`, `--path`, `--json`).
 * `list`: List team memories with computed freshness (`--category`, `--status`, `--entity`, `--include-archived`, `--path`, `--json`).
 * `search <QUERY>`: Search active team memories via BM25 and optional Harrier Hybrid RRF (`--limit`, `--semantic/--no-semantic`, `--path`, `--json`).
@@ -611,7 +612,7 @@ Sub-commands:
 * `list`: Lists all living specifications across the 15 blueprint types in tabular or JSON format, with optional `--type, -t`, `--status, -s`, `--include-archived`, `--path, -p`, and `--json` flags.
 * `show <id_or_path>`: Displays detailed frontmatter metadata and preview of a specification document.
 * `schema [type] [--json]`: Dynamically loads and inspects bundled v1 YAML frontmatter schemas from `assets/schemas/v1/` across all 16 specification types (omit `[type]` to list all 16 schemas, or pass a short alias like `capability` or canonical type like `product/capability`), displaying required/optional keys, nested object/array item constraints, and schema-synthesized YAML frontmatter templates.
-* `create <type> <id> --title <title> [--client <client>] [--design-system <ds>] [--path <path>]`: Scaffolds a minimal, schema-valid draft specification blueprint (`status: draft`) across all 15 living specification types (`system`, `architecture`, `domain`, `capability`, `policy`, `persona`, `exploration`, `container`, `component`, `contract`, `design-system`, `ui-component`, `screen`, `client`, `flow`). Pass `--client, -c <CLT-ID|path|slug>` when creating a `screen` (`design/screen`), placing it under `eidos/design/clients/<client>/screens/<screen>.adoc`, and optionally pass `--design-system, -d <DS-ID|path|slug>` when creating a `ui-component` (`design/ui-component`) or `client` (`design/client`) in multi-design-system repositories (auto-resolves the first `DS-*` when omitted).
+* `create <type> <id> --title <title> [--client <client>] [--design-system <ds>] [--path <path>]`: Scaffolds a minimal, schema-valid draft specification blueprint (`status: draft`) across all 15 living specification types (`system`, `architecture`, `domain`, `capability`, `policy`, `persona`, `exploration`, `container`, `component`, `contract`, `design-system`, `ui-component`, `screen`, `client`, `flow`). Pass `--client, -c <CLT-ID|path|slug>` when creating a `screen` (`design/screen`), placing it under `eidos/design/clients/<client>/screens/<screen>.md`, and optionally pass `--design-system, -d <DS-ID|path|slug>` when creating a `ui-component` (`design/ui-component`) or `client` (`design/client`) in multi-design-system repositories (auto-resolves the first `DS-*` when omitted).
 * `delete <id_or_path>`: Safely deletes a living specification document with cross-reference safety checks (`--force, -f` to override).
 * `discover [--path <path>] [--json]`: Deterministically scans polyglot build manifests, schema-first API/data schemas (OpenAPI, AsyncAPI, Protobuf, GraphQL, OpenRPC, WSDL `.wsdl`, Avro `.avsc`/`.avdl`, Prisma `.prisma`, and canonical schema `.sql` files such as `schema.sql`/`ddl.sql`/`*schema*.sql`), code-first modern REST controller/router roots (`rest_http` with `route_count` across ASP.NET Core, FastAPI, NestJS, Express, Spring Boot, and Go), and test roots to output proposed `CNT-*` containers, `CTR-*` contracts, and unmapped code roots in Rich table or `--json` format.
 
@@ -631,7 +632,7 @@ eidos delta status
 eidos delta status DLT-2026-055 in_review
 eidos delta status --json
 
-# Inspect any active or archived SpecDelta's frontmatter, composable mutations, and AsciiDoc body
+# Inspect any active or archived SpecDelta's frontmatter, composable mutations, and Markdown body
 eidos delta show DLT-2026-055
 eidos delta show DLT-2026-055 --json
 

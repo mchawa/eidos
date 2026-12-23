@@ -16,7 +16,7 @@ Explorations follow a strict, auditable lifecycle:
 
 ```mermaid
 graph TD
-    A["Uncertainty / Technical Risk"] --> B["eidos spec create exploration<br/><i>eidos/explorations/exp-*.adoc</i><br/>status: proposed"]
+    A["Uncertainty / Technical Risk"] --> B["eidos spec create exploration<br/><i>eidos/explorations/exp-*.md</i><br/>status: proposed"]
     B --> C["Prototype Branch<br/><i>git checkout -b spike/exp-*</i><br/>status: in_progress"]
     C --> D{"Evaluate Exit Criteria"}
     D -->|Hypothesis Proven| E["status: adopted<br/>Graduates to SpecDelta (DLT-*)"]
@@ -30,18 +30,18 @@ graph TD
 | **`proposed`** | A technical question, hypothesis, and exit criteria are queued for research. | Engineer or agent checks out prototype branch. |
 | **`in_progress`** | Experimental code and benchmarks are actively being executed in a spike branch. | Record empirical metrics (p99 latency, memory, ops/sec). |
 | **`adopted`** | The hypothesis is verified; the spike proved feasible and met all exit criteria. | Graduate to production **SpecDelta(s) (`DLT-*`)** and link via `decision.resulting_deltas` and `DEC-*` `graduated_from`. |
-| **`discarded`** | The hypothesis failed or the approach was deemed infeasible. | Document failure reasons in the AsciiDoc body and archive in Git. |
+| **`discarded`** | The hypothesis failed or the approach was deemed infeasible. | Document failure reasons in the Markdown body and archive in Git. |
 
 > [!TIP]
-> **Two-Tier Archive Lifecycle (`eidos delta archive`, `DLT-2026-106`)**: Active explorations (`proposed`, `in_progress`) and the 15 most recent concluded explorations (`adopted`, `discarded`) remain in `eidos/explorations/` as full documents, while older concluded explorations can be partitioned and slimmed into `eidos/explorations/archive/*.adoc` via `eidos delta archive [--keep-recent 15]` (viewable via `eidos spec list --type exploration --include-archived`).
+> **Two-Tier Archive Lifecycle (`eidos delta archive`, `DLT-2026-106`)**: Active explorations (`proposed`, `in_progress`) and the 15 most recent concluded explorations (`adopted`, `discarded`) remain in `eidos/explorations/` as full documents, while older concluded explorations can be partitioned and slimmed into `eidos/explorations/archive/*.md` via `eidos delta archive [--keep-recent 15]` (viewable via `eidos spec list --type exploration --include-archived`).
 
 ---
 
 ## 2. Anatomy of an Exploration Manifest
 
-Exploration documents live in `eidos/explorations/exp-<year>-<num>.adoc` (or `EXP-<YEAR>-<NUM>.adoc`):
+Exploration documents live in `eidos/explorations/exp-<year>-<num>.md` (or `EXP-<YEAR>-<NUM>.md`):
 
-```asciidoc
+```markdown
 ---
 type: product/exploration
 id: EXP-2026-001
@@ -53,29 +53,28 @@ decision:
   resulting_deltas:
     - DLT-2026-010
 ---
-= Exploration: Evaluate SQLite in WAL Mode for Edge Node Caching
-:toc: left
+# Exploration: Evaluate SQLite in WAL Mode for Edge Node Caching
 
-== Problem Statement & Hypothesis
+## Problem Statement & Hypothesis
 Our current edge daemon requires Redis running as a sidecar, increasing memory overhead on constrained edge gateways. We hypothesize that adopting SQLite with WAL mode and memory-mapped I/O will reduce cache read latency by 60% compared to local Redis, while eliminating external daemon dependencies.
 
-== Exit Criteria
-* **Max Duration**: 3 days
-* **Benchmark**: P99 read latency < 5ms under 50 concurrent readers with zero locking exceptions.
+## Exit Criteria
+- **Max Duration**: 3 days
+- **Benchmark**: P99 read latency < 5ms under 50 concurrent readers with zero locking exceptions.
 
-== Questions to Answer
-* Does SQLite in WAL mode handle 50 concurrent readers without database locking errors?
-* What is the memory footprint under a 500MB working set size?
-* How clean is cross-platform compilation across Alpine Linux and macOS ARM64?
+## Questions to Answer
+- Does SQLite in WAL mode handle 50 concurrent readers without database locking errors?
+- What is the memory footprint under a 500MB working set size?
+- How clean is cross-platform compilation across Alpine Linux and macOS ARM64?
 
-== Spikes & Prototypes
-* *spike-concurrency-benchmark*: Simulate 50 concurrent reader threads executing 100k read operations against a 500MB database.
-* *spike-container-build*: Verify automated static linking inside minimal Docker scratch image.
+## Spikes & Prototypes
+- **spike-concurrency-benchmark**: Simulate 50 concurrent reader threads executing 100k read operations against a 500MB database.
+- **spike-container-build**: Verify automated static linking inside minimal Docker scratch image.
 
-== Investigation Log & Findings
+## Investigation Log & Findings
 SQLite WAL mode achieved 1.4ms p99 read latency across 50 threads with 42MB RSS memory.
 
-== Final Decision & Rationale
+## Final Decision & Rationale
 *(Record outcome and justification when concluding the exploration).*
 ```
 
@@ -105,7 +104,7 @@ git checkout -b spike/exp-2026-001
 Implement the prototype or benchmark in a scratch directory (e.g., `scratch/`). Never mix exploratory prototype code into production source directories (`src/`).
 
 ### Step 3: Record Empirical Data
-Document concrete, verifiable numbers directly in the AsciiDoc body:
+Document concrete, verifiable numbers directly in the Markdown body:
 * Throughput (requests/sec)
 * Latency percentiles (p50, p95, p99)
 * Memory footprint and CPU utilization

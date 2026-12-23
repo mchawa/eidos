@@ -136,9 +136,9 @@ ALL_TRUE = _flags(
             ["assets/onboarding/agents-md.md"],
             _flags(validate=True, val_py=True, test=True, wheel=True, portal=True, site=True),
         ),
-        # Eidos living specs -> runs frontend Vitest (asciidoc.test.ts walks eidos/**/*.adoc), skips Vite build & wheel
+        # Eidos living specs -> runs frontend Vitest (asciidoc.test.ts walks eidos/**/*.md), skips Vite build & wheel
         (
-            ["eidos/architecture/components/drift-detector.adoc"],
+            ["eidos/architecture/components/drift-detector.md"],
             _flags(validate=True, fe_tests=True, val_py=True, test=True, portal=True, site=True),
         ),
         # Docs / zensical edit -> skips frontend, wheel-e2e, portal-e2e; runs test (test_docs_sync) + build-site
@@ -224,7 +224,7 @@ def test_real_git_diff_names_handles_renames_non_ascii_and_spaces(
     # Rename out of src/ into .vscode/ AND add non-ASCII delta + spaced docs path
     run_git("mv", "src/eidos/mod.py", ".vscode/mod.py")
     (tmp_path / "eidos" / "deltas").mkdir(parents=True)
-    (tmp_path / "eidos" / "deltas" / "dlt-café.adoc").write_text("= Delta\n", encoding="utf-8")
+    (tmp_path / "eidos" / "deltas" / "dlt-café.md").write_text("# Delta\n", encoding="utf-8")
     (tmp_path / "docs").mkdir(parents=True)
     (tmp_path / "docs" / "my guide.md").write_text("# Guide\n", encoding="utf-8")
     run_git("add", ".")
@@ -237,9 +237,9 @@ def test_real_git_diff_names_handles_renames_non_ascii_and_spaces(
     assert "src/eidos/mod.py" in changed
     assert ".vscode/mod.py" in changed
     # -c core.quotepath=false -z ensures unquoted non-ASCII & spaced paths!
-    assert "eidos/deltas/dlt-café.adoc" in changed
+    assert "eidos/deltas/dlt-café.md" in changed
     assert "docs/my guide.md" in changed
-    assert mod.has_dedup_blocked_changes(["eidos/deltas/dlt-café.adoc"]) is True
+    assert mod.has_dedup_blocked_changes(["eidos/deltas/dlt-café.md"]) is True
     flags = mod.classify_changed_files(["src/eidos/mod.py", ".vscode/mod.py"])
     assert flags["run_test"] is True
     assert flags["run_wheel_e2e"] is True
@@ -366,9 +366,9 @@ def test_push_to_main_refuses_dedup_on_every_unsafe_condition(
     elif tamper_case == "blocked_ci_plan":
         changed = ["tests/ci_plan.py"]
     elif tamper_case == "blocked_delta":
-        changed = ["eidos/deltas/dlt-2026-999-test.adoc"]
+        changed = ["eidos/deltas/dlt-2026-999-test.md"]
     elif tamper_case == "blocked_memory":
-        changed = ["eidos/memory/mem-test.adoc"]
+        changed = ["eidos/memory/mem-test.md"]
 
     last_green = older_green if tamper_case == "main_was_red" else base_sha
     head_repo = "attacker/eidos" if tamper_case == "fork_pr" else "mchawa/eidos"

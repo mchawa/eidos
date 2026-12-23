@@ -13,7 +13,7 @@ from eidos.core.spec.contracts.schema import (
     collect_protocol_source_files,
     format_spec_target_label,
     load_contract_mapping_file,
-    strip_asciidoc_comments,
+    strip_markdown_comments,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
 
@@ -467,7 +467,7 @@ def verify_trpc_contract(doc: SpecDocument, spec_file: Path | list[Path], report
     if not unique_pairs:
         return
 
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     allowed_symbols: set[str] = set()
     suffix_counts: dict[str, int] = {}
     pair_suffixes: list[tuple[str, str, list[str]]] = []
@@ -956,7 +956,7 @@ def verify_mcp_contract(doc: SpecDocument, spec_file: Path | list[Path], report:
     if not all_symbols:
         return
 
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     check_forward_and_reverse_symbols(
         doc,
         format_spec_target_label(spec_file),

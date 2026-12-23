@@ -633,7 +633,7 @@ def _find_delta_apply_commit(
         return None
 
     expected_id = (
-        delta_id.strip().upper() if delta_id and "/" not in delta_id and not delta_id.lower().endswith(".adoc") else ""
+        delta_id.strip().upper() if delta_id and "/" not in delta_id and not delta_id.lower().endswith(".md") else ""
     )
     if not expected_id:
         with contextlib.suppress(OSError):
@@ -720,11 +720,11 @@ def _collect_snapshot_spec_aliases(
     if not snap_eidos.is_dir() or snap_eidos.is_symlink():
         return canon_map, child_owner
     snap_root_res = snap_root.resolve()
-    for adoc in snap_eidos.rglob("*.adoc"):
-        if adoc.name.lower() == "readme.adoc" or adoc.name.startswith("_") or adoc.is_symlink():
+    for spec_md in snap_eidos.rglob("*.md"):
+        if spec_md.name.lower() == "readme.md" or spec_md.name.startswith("_") or spec_md.is_symlink():
             continue
         try:
-            fm, _, _ = extract_frontmatter(adoc.read_text(encoding="utf-8"))
+            fm, _, _ = extract_frontmatter(spec_md.read_text(encoding="utf-8"))
         except OSError:
             continue
         if not isinstance(fm, dict):
@@ -734,7 +734,7 @@ def _collect_snapshot_spec_aliases(
             continue
         canon_map[vid.upper()] = vid
         try:
-            rel = adoc.resolve().relative_to(snap_root_res).as_posix().lower()
+            rel = spec_md.resolve().relative_to(snap_root_res).as_posix().lower()
         except (ValueError, OSError, RuntimeError):
             rel = ""
         if rel:
@@ -774,7 +774,7 @@ def _canonicalize_delta_target(
     resolved_rel = resolve_delta_target_path(t, delta_rel, eidos_rel_prefix=pref_low_v)
     if resolved_rel is None:
         raw_posix = t.replace("\\", "/")
-        return "" if ("/" in raw_posix or raw_posix.lower().endswith(".adoc")) else t
+        return "" if ("/" in raw_posix or raw_posix.lower().endswith(".md")) else t
     norm_t = resolved_rel.lower()
     eidos_rel = norm_t[len(pref_low_v) + 1 :] if pref_low_v and norm_t.startswith(f"{pref_low_v}/") else norm_t
     for cand in (norm_t, eidos_rel):

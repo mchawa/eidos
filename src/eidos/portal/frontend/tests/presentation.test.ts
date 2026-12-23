@@ -118,7 +118,7 @@ function buildFixture(): PortalData {
         id: "SYS-ACME-001",
         title: "Acme Commerce Platform",
         type: "product/system",
-        path: "specs/system.adoc",
+        path: "specs/system.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "SYS-ACME-001", domain: "DOM-EXPERIENCE-WEB" },
@@ -128,7 +128,7 @@ function buildFixture(): PortalData {
         id: "DOM-EXPERIENCE-WEB",
         title: "Experience & Storefront",
         type: "product/domain",
-        path: "specs/domains/experience/domain.adoc",
+        path: "specs/domains/experience/domain.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "DOM-EXPERIENCE-WEB" },
@@ -138,7 +138,7 @@ function buildFixture(): PortalData {
         id: "CAP-WEB-STOREFRONT",
         title: "Interactive Web Storefront",
         type: "product/capability",
-        path: "specs/domains/experience/capabilities/web-storefront.adoc",
+        path: "specs/domains/experience/capabilities/web-storefront.md",
         status: "active",
         is_valid: true,
         frontmatter: {
@@ -152,7 +152,7 @@ function buildFixture(): PortalData {
         id: "CNT-ACME-WEB",
         title: "Acme Web Application",
         type: "tech/container",
-        path: "specs/architecture/containers/web.adoc",
+        path: "specs/architecture/containers/web.md",
         status: "active",
         is_valid: false,
         frontmatter: { id: "CNT-ACME-WEB", domain: "DOM-EXPERIENCE-WEB" },
@@ -162,7 +162,7 @@ function buildFixture(): PortalData {
         id: "UIC-APP-SHELL",
         title: "Application Shell",
         type: "design/ui-component",
-        path: "specs/design/systems/acme/components/app-shell.adoc",
+        path: "specs/design/systems/acme/components/app-shell.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "UIC-APP-SHELL" },
@@ -185,7 +185,7 @@ function buildFixture(): PortalData {
             title: "Web Frontend Assets",
             responsibility: "Renders interactive storefront screens.",
             file_path: "src/acme/web/frontend/src/App.tsx",
-            spec_path: "specs/architecture/components/web-assets.adoc",
+            spec_path: "specs/architecture/components/web-assets.md",
             contracts_provided: ["CTR-ACME-HTTP"],
             contracts_consumed: [],
             invariants: [
@@ -230,7 +230,7 @@ function buildFixture(): PortalData {
         title: "Experience & Storefront",
         classification: "core",
         owner: "Platform Team",
-        path: "specs/domains/experience/domain.adoc",
+        path: "specs/domains/experience/domain.md",
         capabilities: ["CAP-WEB-STOREFRONT"],
         components: ["CNT-ACME-WEB"],
         policies: ["POL-DEMO-GIT-SOURCE"],
@@ -244,7 +244,7 @@ function buildFixture(): PortalData {
         domain: "DOM-EXPERIENCE-WEB",
         status: "active",
         version: "1.3.0",
-        path: "specs/domains/experience/capabilities/web-storefront.adoc",
+        path: "specs/domains/experience/capabilities/web-storefront.md",
         personas: ["PER-SOFTWARE-ENGINEER"],
         policies: ["POL-DEMO-GIT-SOURCE"],
         components: ["CNT-ACME-WEB"],
@@ -266,7 +266,7 @@ function buildFixture(): PortalData {
         title: "Software Engineer",
         archetype: "human_architect",
         status: "active",
-        path: "specs/personas/software-engineer.adoc",
+        path: "specs/personas/software-engineer.md",
         capabilities: ["CAP-WEB-STOREFRONT"],
         body: "Engineer persona details.",
       },
@@ -278,7 +278,7 @@ function buildFixture(): PortalData {
         category: "governance",
         severity: "blocking",
         status: "active",
-        path: "specs/policies/git-source.adoc",
+        path: "specs/policies/git-source.md",
         invariants: [
           {
             id: "INV-GIT-SOURCE",
@@ -300,7 +300,7 @@ function buildFixture(): PortalData {
         category: "usability",
         rule: "Always render human-readable titles and labels.",
         test_binding: "tests/test_web.py::test_web_human_readable_ui",
-        path: "specs/domains/experience/capabilities/web-storefront.adoc",
+        path: "specs/domains/experience/capabilities/web-storefront.md",
       },
     ],
     decisions: [
@@ -323,7 +323,7 @@ function buildFixture(): PortalData {
           kind: "enabler",
           motivation: "Keep every screen approachable.",
           branch: "feat/clean-ui",
-          path: "specs/deltas/dlt-2026-140-clean-ui.adoc",
+          path: "specs/deltas/dlt-2026-140-clean-ui.md",
           mutations: [
             {
               operation: "modify",
@@ -347,7 +347,7 @@ function buildFixture(): PortalData {
         status: "in_progress",
         outcome: "adopted",
         question: "How can every view avoid raw identifiers?",
-        path: "specs/explorations/exp-2026-006.adoc",
+        path: "specs/explorations/exp-2026-006.md",
         resulting_deltas: ["DLT-2026-140-CLEAN-UI"],
         body: "Exploration findings.",
       },
@@ -412,7 +412,7 @@ function buildFixture(): PortalData {
         id: "SCR-ACME-HOME",
         title: "Overview Screen",
         route: "/",
-        path: "specs/design/clients/acme-web/screens/acme-home.adoc",
+        path: "specs/design/clients/acme-web/screens/acme-home.md",
         slots: {
           hero_archetype_banner: "UIC-APP-SHELL",
         },
@@ -438,7 +438,7 @@ function buildFixture(): PortalData {
     },
     validation_errors: [
       {
-        file: "specs/architecture/containers/web.adoc",
+        file: "specs/architecture/containers/web.md",
         message: "Missing summary section",
       },
     ],
@@ -463,8 +463,8 @@ function buildFixture(): PortalData {
         freshness: "fresh",
         freshness_reason: "0 commit(s) on target path(s) since abc1234",
         is_archived: false,
-        path: "specs/memory/mem-real-db-tests-a1b2.adoc",
-        relative_path: "specs/memory/mem-real-db-tests-a1b2.adoc",
+        path: "specs/memory/mem-real-db-tests-a1b2.md",
+        relative_path: "specs/memory/mem-real-db-tests-a1b2.md",
         body: "== Guidance\nUse temporary databases.",
       },
       {
@@ -475,7 +475,7 @@ function buildFixture(): PortalData {
         summary: "Avoid breaking payment checkout contracts during the Q4 freeze.",
         targets: {
           entities: ["CNT-ACME-API"],
-          paths: ["specs/architecture/containers/web.adoc"],
+          paths: ["specs/architecture/containers/web.md"],
         },
         verified_at: "2026-11-01",
         verified_commit: "def5678",
@@ -483,10 +483,10 @@ function buildFixture(): PortalData {
         promoted_to: null,
         freshness: "stale",
         freshness_reason:
-          "missing target entity ID(s): CMP-REMOVED-MODULE and specs/architecture/containers/web.adoc and tests/test_checkout.py",
+          "missing target entity ID(s): CMP-REMOVED-MODULE and specs/architecture/containers/web.md and tests/test_checkout.py",
         is_archived: false,
-        path: "specs/memory/mem-release-freeze-c3d4.adoc",
-        relative_path: "specs/memory/mem-release-freeze-c3d4.adoc",
+        path: "specs/memory/mem-release-freeze-c3d4.md",
+        relative_path: "specs/memory/mem-release-freeze-c3d4.md",
         body: "== Guidance\nCoordinate freezes before merging.",
       },
       {
@@ -503,8 +503,8 @@ function buildFixture(): PortalData {
         freshness: "archived",
         freshness_reason: "",
         is_archived: true,
-        path: "specs/memory/archive/mem-promoted-note-e5f6.adoc",
-        relative_path: "specs/memory/archive/mem-promoted-note-e5f6.adoc",
+        path: "specs/memory/archive/mem-promoted-note-e5f6.md",
+        relative_path: "specs/memory/archive/mem-promoted-note-e5f6.md",
         body: "== Guidance\nEnforced formally.",
       },
     ],
@@ -610,7 +610,7 @@ describe("INV-PORTAL-HUMAN-READABLE-UI: presentation formatters", () => {
     const data = buildFixture();
     const index = buildEntityLabelIndex(data);
     expect(resolveEntityTitle("CNT-ACME-WEB", index)).toBe("Acme Web Application");
-    expect(resolveEntityTitle("specs/domains/experience/capabilities/web-storefront.adoc", index)).toBe(
+    expect(resolveEntityTitle("specs/domains/experience/capabilities/web-storefront.md", index)).toBe(
       "Interactive Web Storefront"
     );
     expect(resolveEntityTitle("SCR-UNINDEXED-CHECKOUT", index)).toBe("Unindexed Checkout");
@@ -618,11 +618,11 @@ describe("INV-PORTAL-HUMAN-READABLE-UI: presentation formatters", () => {
       "Use real temporary storage in integration tests"
     );
     const cleanedReason = formatMemoryFreshnessReason(
-      "verified_commit abc1234 unreachable; missing target entity ID(s): ARCH-MISSING, CNT-ACME-WEB and eidos/memory/*.adoc and tests\\test_web.py; TTL expired",
+      "verified_commit abc1234 unreachable; missing target entity ID(s): ARCH-MISSING, CNT-ACME-WEB and eidos/memory/*.md and tests\\test_web.py; TTL expired",
       index
     );
     expect(cleanedReason).not.toMatch(RAW_ENTITY_ID_RE);
-    expect(cleanedReason).not.toContain(".adoc");
+    expect(cleanedReason).not.toContain(".md");
     expect(cleanedReason).not.toContain("tests/test_");
     expect(cleanedReason).not.toContain("verified_commit");
     expect(cleanedReason).not.toContain("TTL");
@@ -760,7 +760,7 @@ describe("INV-PORTAL-HUMAN-READABLE-UI: slug-free and jargon-free SSR across all
       );
       expect(combined, `${name} leaked raw schema type slug`).not.toMatch(RAW_SCHEMA_TYPE_RE);
       expect(visibleText, `${name} leaked literal backtick`).not.toContain("`");
-      expect(combined, `${name} leaked raw .adoc path`).not.toContain(".adoc");
+      expect(combined, `${name} leaked raw .md path`).not.toContain(".md");
       expect(combined, `${name} leaked raw pytest test_binding`).not.toContain("tests/test_");
       expect(visibleText, `${name} leaked CSS state colon`).not.toMatch(
         /:(?:loading|mobile_drawer_open|populated)\b/i

@@ -20,9 +20,9 @@ This creates the canonical `eidos/` directory skeleton, tracked in Git by `.gitk
 
 ```text
 eidos/
-├── system.adoc                   # Root system specification (SYS-*, C4 Level 1)
+├── system.md                   # Root system specification (SYS-*, C4 Level 1)
 ├── architecture/
-│   ├── system-architecture.adoc  # Global Arc42 & C4 Level 1-2 topology (ARCH-*)
+│   ├── system-architecture.md  # Global Arc42 & C4 Level 1-2 topology (ARCH-*)
 │   ├── containers/               # Container manifests (CNT-*, C4 Level 2)
 │   ├── components/               # Standalone component manifests (CMP-*, C4 Level 3)
 │   └── contracts/                # Interface protocol contracts (CTR-*)
@@ -35,13 +35,13 @@ eidos/
 ```
 
 > [!NOTE]
-> **C4 Level 3 Components (`CMP-*`)** are authored as standalone manifests in `eidos/architecture/components/<component>.adoc` via `eidos spec create component <ID> --title <TITLE>` and link bottom-up to their parent container via `container: CNT-*`. Eidos specifications **never touch or reside within source code directories** (`src/`, `packages/`).
+> **C4 Level 3 Components (`CMP-*`)** are authored as standalone manifests in `eidos/architecture/components/<component>.md` via `eidos spec create component <ID> --title <TITLE>` and link bottom-up to their parent container via `container: CNT-*`. Eidos specifications **never touch or reside within source code directories** (`src/`, `packages/`).
 
 ---
 
 ## Step 2: Validate Specifications & Check Drift
 
-Run the specification validator to ensure all AsciiDoc files conform to their JSON/YAML schemas and have valid cross-references, then run drift detection:
+Run the specification validator to ensure all Markdown files conform to their JSON/YAML schemas and have valid cross-references, then run drift detection:
 
 ```bash
 eidos validate eidos
@@ -59,7 +59,7 @@ Output:
 │ ARCH-EIDOS             │ tech/architecture  │  PASS  │ eidos/architecture/s… │
 │ CAP-LIVING-SPEC-ENGINE │ product/capability │  PASS  │ eidos/domains/spec-e… │
 │ POL-GIT-SOURCE-OF-TRU… │ product/policy     │  PASS  │ eidos/policies/git-s… │
-│ SYS-EIDOS              │ product/system     │  PASS  │ eidos/system.adoc     │
+│ SYS-EIDOS              │ product/system     │  PASS  │ eidos/system.md     │
 └────────────────────────┴────────────────────┴────────┴───────────────────────┘
 
 Success! All specification documents are valid.
@@ -101,7 +101,7 @@ Before authoring or editing any specification frontmatter, you can inspect the e
 eidos spec schema capability
 ```
 
-For routine bug fixes or localized changes within an existing container (**Direct Mode**), simply update the code, tests, and owning `.adoc` spec together, then verify with `eidos drift --uncommitted`.
+For routine bug fixes or localized changes within an existing container (**Direct Mode**), simply update the code, tests, and owning `.md` spec together, then verify with `eidos drift --uncommitted`.
 
 For cross-container features or breaking contract changes (**Planned Mode**), scaffold a declarative **SpecDelta**:
 
@@ -111,7 +111,7 @@ eidos delta create DLT-2026-001 \
   --kind feature
 ```
 
-This scaffolds `eidos/deltas/dlt-2026-001.adoc`. Once your code, spec mutations, and tests are implemented, verify and reconcile the delta in-place:
+This scaffolds `eidos/deltas/dlt-2026-001.md`. Once your code, spec mutations, and tests are implemented, verify and reconcile the delta in-place:
 
 ```bash
 eidos delta verify DLT-2026-001

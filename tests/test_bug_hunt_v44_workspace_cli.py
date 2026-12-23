@@ -55,14 +55,14 @@ def _init_git_repo(root: Path) -> None:
 
 def _write_minimal_eidos(eidos_dir: Path, *, system_id: str = "SYS-DEMO", title: str = "Demo System") -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        f"---\ntype: product/system\nid: {system_id}\ntitle: {title}\nstatus: active\narchetypes: [service]\n---\n= {title}\n",
+    (eidos_dir / "system.md").write_text(
+        f"---\ntype: product/system\nid: {system_id}\ntitle: {title}\nstatus: active\narchetypes: [service]\n---\n# {title}\n",
         encoding="utf-8",
     )
     arch_dir = eidos_dir / "architecture"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    (arch_dir / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n= Architecture\n",
+    (arch_dir / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n# Architecture\n",
         encoding="utf-8",
     )
 
@@ -522,7 +522,7 @@ def test_bug_03_resolve_cli_eidos_dir_handles_dot_spec_and_precedence(tmp_path: 
     (dot_empty / ".spec").mkdir(parents=True)
     assert resolve_cli_eidos_dir(dot_empty) != dot_empty / ".spec"
 
-    # Unrelated .spec/kiro.json + Eidos specs/system.adoc -> must resolve to specs/
+    # Unrelated .spec/kiro.json + Eidos specs/system.md -> must resolve to specs/
     unrelated_dot_and_specs = tmp_path / "unrelated_dot_and_specs"
     _init_git_repo(unrelated_dot_and_specs)
     (unrelated_dot_and_specs / ".spec").mkdir(parents=True)
@@ -709,7 +709,7 @@ def test_review_f1_doctor_symlink_eidos_skips_deltas_and_memories_without_extern
     outside_eidos = outside / "eidos"
     _write_minimal_eidos(outside_eidos)
     (outside_eidos / "deltas").mkdir(parents=True, exist_ok=True)
-    (outside_eidos / "deltas" / "dlt-2026-001.adoc").write_text(
+    (outside_eidos / "deltas" / "dlt-2026-001.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001\n"
@@ -717,11 +717,11 @@ def test_review_f1_doctor_symlink_eidos_skips_deltas_and_memories_without_extern
         "status: active\n"
         "mutations: []\n"
         "---\n"
-        "= External Delta\n",
+        "# External Delta\n",
         encoding="utf-8",
     )
     (outside_eidos / "memory").mkdir(parents=True, exist_ok=True)
-    (outside_eidos / "memory" / "mem-ext-001.adoc").write_text(
+    (outside_eidos / "memory" / "mem-ext-001.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-EXT-001\n"
@@ -732,7 +732,7 @@ def test_review_f1_doctor_symlink_eidos_skips_deltas_and_memories_without_extern
         "targets:\n"
         "  entities: [SYS-DEMO]\n"
         "---\n"
-        "== Guidance\nDo not leak external memory.\n",
+        "## Guidance\nDo not leak external memory.\n",
         encoding="utf-8",
     )
 

@@ -11,7 +11,7 @@
     "architecture",
     "c4-model",
     "arc42",
-    "asciidoc",
+    "markdown",
     "ai-agents",
     "living-documentation"
   ],
@@ -44,7 +44,7 @@
   "customizations": {
     "vscode": {
       "extensions": [
-        "asciidoctor.asciidoctor-vscode",
+        "bierner.markdown-mermaid",
         "redhat.vscode-yaml"
       ]
     }

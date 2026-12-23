@@ -509,37 +509,37 @@ def test_normalize_repo_rel_path_stage2_regressions(tmp_path: Path, monkeypatch:
         eidos_dir = repo / "eidos"
         (eidos_dir / "architecture" / "components").mkdir(parents=True)
         (eidos_dir / "sub").mkdir(parents=True)
-        comp = eidos_dir / "architecture" / "components" / "foo.adoc"
+        comp = eidos_dir / "architecture" / "components" / "foo.md"
         comp.write_text(
-            "---\ntype: architecture/component\nid: CMP-FOO\ntitle: Foo\nstatus: active\n---\n= Foo\n",
+            "---\ntype: architecture/component\nid: CMP-FOO\ntitle: Foo\nstatus: active\n---\n# Foo\n",
             encoding="utf-8",
         )
         (eidos_dir / "sym_dir").symlink_to(outside)
         auditor = AuditEngine(repo_root=repo, eidos_dir=eidos_dir)
         # Positive control: legitimate relative target resolves CMP-FOO
         valid_doc = SpecDocument(
-            file_path=eidos_dir / "deltas" / "dlt-valid.adoc",
+            file_path=eidos_dir / "deltas" / "dlt-valid.md",
             doc_type="delta/mutation",
             doc_id="DLT-VALID",
             frontmatter={
                 "type": "delta/mutation",
                 "id": "DLT-VALID",
-                "mutations": [{"operation": "remove", "target": "eidos/architecture/components/foo.adoc"}],
+                "mutations": [{"operation": "remove", "target": "eidos/architecture/components/foo.md"}],
             },
             body="",
         )
         ok_ids, ok_tokens, _ = auditor._extract_targets_and_tokens(valid_doc)
         assert "CMP-FOO" in ok_ids
-        assert "architecture/components/foo.adoc" in ok_tokens
+        assert "architecture/components/foo.md" in ok_tokens
 
         for bad_target in (
-            "eidos/sym_dir/../architecture/components/foo.adoc",
-            "sub/../../eidos/architecture/components/foo.adoc",
-            f"eidos/sub/../../../{repo.name}/eidos/architecture/components/foo.adoc",
-            "././../secret.adoc",
+            "eidos/sym_dir/../architecture/components/foo.md",
+            "sub/../../eidos/architecture/components/foo.md",
+            f"eidos/sub/../../../{repo.name}/eidos/architecture/components/foo.md",
+            "././../secret.md",
         ):
             doc = SpecDocument(
-                file_path=eidos_dir / "deltas" / "dlt-test.adoc",
+                file_path=eidos_dir / "deltas" / "dlt-test.md",
                 doc_type="delta/mutation",
                 doc_id="DLT-TEST",
                 frontmatter={
@@ -551,8 +551,8 @@ def test_normalize_repo_rel_path_stage2_regressions(tmp_path: Path, monkeypatch:
             )
             ids, tokens, _meta = auditor._extract_targets_and_tokens(doc)
             assert "CMP-FOO" not in ids, f"Bypass via {bad_target!r}: ids={ids}"
-            assert "architecture/components/foo.adoc" not in tokens, f"Token bypass via {bad_target!r}: tokens={tokens}"
-            assert not any("secret.adoc" in t for t in tokens), f"Escaped token leaked: {tokens}"
+            assert "architecture/components/foo.md" not in tokens, f"Token bypass via {bad_target!r}: tokens={tokens}"
+            assert not any("secret.md" in t for t in tokens), f"Escaped token leaked: {tokens}"
 
         # Also verify validate_contained_path rejects post-entry '..' escape-and-reenter even after an earlier '..'
         from eidos.core.workspace.workspace_context import validate_contained_path

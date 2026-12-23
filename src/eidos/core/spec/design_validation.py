@@ -56,7 +56,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
 
         if parent_ref and isinstance(doc.doc_id, str) and doc.doc_id:
             parent_id = parent_ref
-            if parent_ref.lower().endswith(".adoc"):
+            if parent_ref.lower().endswith(".md"):
                 parent_norm = parent_ref.replace("\\", "/")
                 for base in (doc.file_path.parent, spec_root, root_dir, repo_root):
                     cand = _safe_resolve_or_none(base / parent_norm)
@@ -234,7 +234,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
             ref = str(raw_ref or "").strip()
             if not ref:
                 continue
-            if ref.lower().endswith(".adoc"):
+            if ref.lower().endswith(".md"):
                 ref_norm = ref.replace("\\", "/")
                 for base in (clt_doc.file_path.parent, spec_root, root_dir, repo_root):
                     cand = base / ref_norm
@@ -262,7 +262,7 @@ def validate_design_systems(report: ValidationReport, root_dir: Path) -> None:
         if clients_dir.is_dir():
             from eidos.core.index.graph.storage import get_cached_spec_document
 
-            for clt_fp in sorted(clients_dir.rglob("*.adoc")):
+            for clt_fp in sorted(clients_dir.rglob("*.md")):
                 if clt_fp.resolve() in client_paths_seen or clt_fp.is_symlink():
                     continue
                 with contextlib.suppress(OSError):

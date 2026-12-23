@@ -70,7 +70,7 @@ def _write_minimal_eidos(eidos_dir: Path) -> Path:
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-APP\n"
@@ -79,10 +79,10 @@ def _write_minimal_eidos(eidos_dir: Path) -> Path:
         "version: 1.0.0\n"
         "archetypes: [service]\n"
         "---\n"
-        "= Sample App\n",
+        "# Sample App\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-APP\n"
@@ -92,10 +92,10 @@ def _write_minimal_eidos(eidos_dir: Path) -> Path:
         "  actors: []\n"
         "  external_systems: []\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
         "---\n"
         "type: product/domain\n"
         "id: DOM-CORE\n"
@@ -103,7 +103,7 @@ def _write_minimal_eidos(eidos_dir: Path) -> Path:
         "status: active\n"
         "classification: core\n"
         "---\n"
-        "= Core Domain\n",
+        "# Core Domain\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -122,7 +122,7 @@ def _write_memory_doc(path: Path, mem_id: str, title: str) -> None:
         "verified_at: '2026-12-01'\n"
         "---\n"
         f"= {title}\n\n"
-        "== Guidance\n\n"
+        "## Guidance\n\n"
         f"Guidance for {title}.\n",
         encoding="utf-8",
     )
@@ -487,7 +487,7 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
     eidos_dir = _write_minimal_eidos(repo / "eidos")
     (eidos_dir / "deltas").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "architecture" / "containers" / "cnt-core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -498,7 +498,7 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
         "domain: DOM-CORE\n"
         "source_path: src\n"
         "---\n"
-        "= Core Service\n",
+        "# Core Service\n",
         encoding="utf-8",
     )
     cmp_v1 = (
@@ -511,7 +511,7 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
         "version: 1.0.0\n"
         "source_path: src/auth.py\n"
         "---\n"
-        "= Auth Component\n\n"
+        "# Auth Component\n\n"
         "Handles authentication v1.\n"
     )
     cmp_v2 = (
@@ -524,10 +524,10 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
         "version: 2.0.0\n"
         "source_path: src/auth.py\n"
         "---\n"
-        "= Auth Component\n\n"
+        "# Auth Component\n\n"
         "Handles authentication v2 with PKCE.\n"
     )
-    cmp_path = eidos_dir / "architecture" / "components" / "cmp-auth.adoc"
+    cmp_path = eidos_dir / "architecture" / "components" / "cmp-auth.md"
     cmp_path.write_text(cmp_v1, encoding="utf-8")
     (repo / "src").mkdir()
     (repo / "src" / "auth.py").write_text("def login() -> bool:\n    return True\n", encoding="utf-8")
@@ -552,14 +552,14 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
             "    target: CMP-AUTH\n"
             "    details: Update CMP-AUTH specification.\n"
             "---\n"
-            f"= Update Auth ({dlt_id})\n"
+            f"# Update Auth ({dlt_id})\n"
         )
 
     # Branch 1: feat_unmod adds applied + proposed deltas (NO vcs.base_commit) WITHOUT modifying CMP-AUTH
     _git(repo, "checkout", "-qb", "feat_unmod", m0_sha)
     (eidos_dir / "deltas").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "deltas" / "dlt-2026-010.adoc").write_text(_delta_text("DLT-2026-010", "applied"), encoding="utf-8")
-    (eidos_dir / "deltas" / "dlt-2026-020.adoc").write_text(_delta_text("DLT-2026-020", "proposed"), encoding="utf-8")
+    (eidos_dir / "deltas" / "dlt-2026-010.md").write_text(_delta_text("DLT-2026-010", "applied"), encoding="utf-8")
+    (eidos_dir / "deltas" / "dlt-2026-020.md").write_text(_delta_text("DLT-2026-020", "proposed"), encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "feat_unmod: applied+proposed deltas without modifying CMP-AUTH")
 
@@ -567,15 +567,15 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
     _git(repo, "checkout", "-qb", "feat_same", m0_sha)
     (eidos_dir / "deltas").mkdir(parents=True, exist_ok=True)
     cmp_path.write_text(cmp_v2, encoding="utf-8")
-    (eidos_dir / "deltas" / "dlt-2026-011.adoc").write_text(_delta_text("DLT-2026-011", "applied"), encoding="utf-8")
-    (eidos_dir / "deltas" / "dlt-2026-021.adoc").write_text(_delta_text("DLT-2026-021", "proposed"), encoding="utf-8")
+    (eidos_dir / "deltas" / "dlt-2026-011.md").write_text(_delta_text("DLT-2026-011", "applied"), encoding="utf-8")
+    (eidos_dir / "deltas" / "dlt-2026-021.md").write_text(_delta_text("DLT-2026-021", "proposed"), encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "feat_same: applied+proposed deltas with CMP-AUTH v2")
 
     # Branch 3: feat_stale_base has unreachable vcs.base_commit and leaves CMP-AUTH unmodified
     _git(repo, "checkout", "-qb", "feat_stale_base", m0_sha)
     (eidos_dir / "deltas").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "deltas" / "dlt-2026-012.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-012.md").write_text(
         _delta_text("DLT-2026-012", "applied", base_commit="0" * 40),
         encoding="utf-8",
     )
@@ -610,10 +610,10 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
 
     # 4. Direct unit check on _inspect_delta_git_creation with non-HEAD head_ref
     in_main, commit_main, _ = _inspect_delta_git_creation(
-        repo, "eidos/deltas/dlt-2026-010.adoc", check_in_head=True, head_ref="HEAD"
+        repo, "eidos/deltas/dlt-2026-010.md", check_in_head=True, head_ref="HEAD"
     )
     in_feat, commit_feat, has_parent_feat = _inspect_delta_git_creation(
-        repo, "eidos/deltas/dlt-2026-010.adoc", check_in_head=True, head_ref="feat_unmod"
+        repo, "eidos/deltas/dlt-2026-010.md", check_in_head=True, head_ref="feat_unmod"
     )
     assert in_main is False
     assert commit_main is None
@@ -626,8 +626,8 @@ def test_bug_32_commit_range_delta_baseline_uses_head_ref_not_checked_out_head(t
     snap_dir = tmp_path / "manual_snap"
     snap_eidos = _write_minimal_eidos(snap_dir / "eidos")
     (snap_eidos / "deltas").mkdir(parents=True, exist_ok=True)
-    (snap_eidos / "architecture" / "components" / "cmp-auth.adoc").write_text(cmp_v1, encoding="utf-8")
-    renamed_dlt = snap_eidos / "deltas" / "dlt-2026-099-renamed.adoc"
+    (snap_eidos / "architecture" / "components" / "cmp-auth.md").write_text(cmp_v1, encoding="utf-8")
+    renamed_dlt = snap_eidos / "deltas" / "dlt-2026-099-renamed.md"
     renamed_dlt.write_text(_delta_text("DLT-2026-099", "proposed"), encoding="utf-8")
 
     ok_v, _msg_v, rep_v = verify_delta_mutations(
@@ -769,57 +769,57 @@ def test_bug_35_find_memory_monorepo_relative_path_and_containment(
     api_eidos = _write_minimal_eidos(monorepo / "apps" / "api" / "eidos")
 
     # Same-named memories exist in BOTH root eidos/memory/ and apps/api/eidos/memory/
-    root_mem = root_eidos / "memory" / "mem-shared-1111.adoc"
-    api_mem = api_eidos / "memory" / "mem-shared-1111.adoc"
+    root_mem = root_eidos / "memory" / "mem-shared-1111.md"
+    api_mem = api_eidos / "memory" / "mem-shared-1111.md"
     _write_memory_doc(root_mem, "MEM-SHARED-1111", "Root Shared Memory")
     _write_memory_doc(api_mem, "MEM-SHARED-1111", "API Shared Memory")
 
     # Root-only memory that does NOT exist in apps/api
-    root_only_mem = root_eidos / "memory" / "mem-root-only-2222.adoc"
+    root_only_mem = root_eidos / "memory" / "mem-root-only-2222.md"
     _write_memory_doc(root_only_mem, "MEM-ROOT-ONLY-2222", "Root Only Memory")
 
     # Same-named archived memories in BOTH root and subproject
-    root_arch = root_eidos / "memory" / "archive" / "mem-old-3333.adoc"
-    api_arch = api_eidos / "memory" / "archive" / "mem-old-3333.adoc"
+    root_arch = root_eidos / "memory" / "archive" / "mem-old-3333.md"
+    api_arch = api_eidos / "memory" / "archive" / "mem-old-3333.md"
     _write_memory_doc(root_arch, "MEM-OLD-3333", "Root Archived Memory")
     _write_memory_doc(api_arch, "MEM-OLD-3333", "API Archived Memory")
 
     # Run from monorepo root (simulating `eidos memory show -p apps/api/eidos ...`)
     monkeypatch.chdir(monorepo)
 
-    assert find_memory_by_id_or_path(api_eidos, "eidos/memory/mem-shared-1111.adoc") == api_mem.resolve()
-    assert find_memory_by_id_or_path(api_eidos, "memory/mem-shared-1111.adoc") == api_mem.resolve()
-    assert find_memory_by_id_or_path(api_eidos, "mem-shared-1111.adoc") == api_mem.resolve()
+    assert find_memory_by_id_or_path(api_eidos, "eidos/memory/mem-shared-1111.md") == api_mem.resolve()
+    assert find_memory_by_id_or_path(api_eidos, "memory/mem-shared-1111.md") == api_mem.resolve()
+    assert find_memory_by_id_or_path(api_eidos, "mem-shared-1111.md") == api_mem.resolve()
     # CWD-relative full monorepo path still works as fallback when contained in api_eidos/memory
-    assert find_memory_by_id_or_path(api_eidos, "apps/api/eidos/memory/mem-shared-1111.adoc") == api_mem.resolve()
+    assert find_memory_by_id_or_path(api_eidos, "apps/api/eidos/memory/mem-shared-1111.md") == api_mem.resolve()
 
     # Archived subproject resolution respects include_archived flag
     assert (
-        find_memory_by_id_or_path(api_eidos, "eidos/memory/archive/mem-old-3333.adoc", include_archived=True)
+        find_memory_by_id_or_path(api_eidos, "eidos/memory/archive/mem-old-3333.md", include_archived=True)
         == api_arch.resolve()
     )
     with pytest.raises(ValueError, match="archived"):
-        find_memory_by_id_or_path(api_eidos, "eidos/memory/archive/mem-old-3333.adoc", include_archived=False)
+        find_memory_by_id_or_path(api_eidos, "eidos/memory/archive/mem-old-3333.md", include_archived=False)
 
     # Root-only memory queried against api_eidos MUST be rejected (not leaked from CWD)
     with pytest.raises(ValueError, match="not 'agent/memory'"):
-        find_memory_by_id_or_path(api_eidos, "eidos/memory/mem-root-only-2222.adoc")
+        find_memory_by_id_or_path(api_eidos, "eidos/memory/mem-root-only-2222.md")
 
     # Path traversal and absolute outside paths MUST still be rejected
     with pytest.raises(ValueError, match="not 'agent/memory'"):
-        find_memory_by_id_or_path(api_eidos, "../system.adoc")
+        find_memory_by_id_or_path(api_eidos, "../system.md")
     with pytest.raises(ValueError, match="not 'agent/memory'"):
         find_memory_by_id_or_path(api_eidos, str(root_mem))
 
     # Symlink inside apps/api/eidos/memory/ MUST still be rejected
-    sym_mem = api_eidos / "memory" / "mem-sym-4444.adoc"
+    sym_mem = api_eidos / "memory" / "mem-sym-4444.md"
     sym_mem.symlink_to(root_only_mem)
     with pytest.raises(ValueError, match="symlink"):
-        find_memory_by_id_or_path(api_eidos, "eidos/memory/mem-sym-4444.adoc")
+        find_memory_by_id_or_path(api_eidos, "eidos/memory/mem-sym-4444.md")
     with pytest.raises(ValueError, match="symlink"):
-        find_memory_by_id_or_path(api_eidos, "mem-sym-4444.adoc")
+        find_memory_by_id_or_path(api_eidos, "mem-sym-4444.md")
     with pytest.raises(ValueError, match="symlink"):
-        find_memory_by_id_or_path(api_eidos, "apps/api/eidos/memory/mem-sym-4444.adoc")
+        find_memory_by_id_or_path(api_eidos, "apps/api/eidos/memory/mem-sym-4444.md")
     sym_mem.unlink()
 
 
@@ -838,40 +838,40 @@ def test_f19_lexical_eidos_rel_path_and_detect_delta_conflicts_nonexistent_targe
     outside.mkdir()
     (eidos_dir / "sym_out").symlink_to(outside)
 
-    dlt_anchor = deltas_dir / "dlt-2026-901.adoc"
+    dlt_anchor = deltas_dir / "dlt-2026-901.md"
 
     # 1. All three forms for a not-yet-created component spec canonicalize identically
-    expected = "architecture/components/new-auth.adoc"
-    assert _lexical_eidos_rel_path("eidos/architecture/components/new-auth.adoc", eidos_dir, dlt_anchor) == expected
-    assert _lexical_eidos_rel_path("architecture/components/new-auth.adoc", eidos_dir, dlt_anchor) == expected
-    assert _lexical_eidos_rel_path("../architecture/components/new-auth.adoc", eidos_dir, dlt_anchor) == expected
-    assert _lexical_eidos_rel_path("./../architecture/components/new-auth.adoc", eidos_dir, dlt_anchor) == expected
+    expected = "architecture/components/new-auth.md"
+    assert _lexical_eidos_rel_path("eidos/architecture/components/new-auth.md", eidos_dir, dlt_anchor) == expected
+    assert _lexical_eidos_rel_path("architecture/components/new-auth.md", eidos_dir, dlt_anchor) == expected
+    assert _lexical_eidos_rel_path("../architecture/components/new-auth.md", eidos_dir, dlt_anchor) == expected
+    assert _lexical_eidos_rel_path("./../architecture/components/new-auth.md", eidos_dir, dlt_anchor) == expected
 
     # 2. Other standard eidos top-level dirs & root specs canonicalize identically across all forms
     for top_dir in ("domains", "policies", "personas", "design", "deltas", "explorations", "memory"):
-        rel = f"{top_dir}/new-item.adoc"
+        rel = f"{top_dir}/new-item.md"
         assert _lexical_eidos_rel_path(f"eidos/{rel}", eidos_dir, dlt_anchor) == rel
         assert _lexical_eidos_rel_path(rel, eidos_dir, dlt_anchor) == rel
         assert _lexical_eidos_rel_path(f"../{rel}", eidos_dir, dlt_anchor) == rel
 
-    for root_spec in ("system.adoc", "architecture.adoc"):
+    for root_spec in ("system.md", "architecture.md"):
         assert _lexical_eidos_rel_path(root_spec, eidos_dir, dlt_anchor) == root_spec
         assert _lexical_eidos_rel_path(f"eidos/{root_spec}", eidos_dir, dlt_anchor) == root_spec
         assert _lexical_eidos_rel_path(f"../{root_spec}", eidos_dir, dlt_anchor) == root_spec
 
     # 3. Explicitly doc-relative paths and bare non-root filenames anchor at delta_file.parent
-    assert _lexical_eidos_rel_path("./sibling-delta.adoc", eidos_dir, dlt_anchor) == "deltas/sibling-delta.adoc"
-    assert _lexical_eidos_rel_path("sibling-delta.adoc", eidos_dir, dlt_anchor) == "deltas/sibling-delta.adoc"
+    assert _lexical_eidos_rel_path("./sibling-delta.md", eidos_dir, dlt_anchor) == "deltas/sibling-delta.md"
+    assert _lexical_eidos_rel_path("sibling-delta.md", eidos_dir, dlt_anchor) == "deltas/sibling-delta.md"
 
     # 4. Containment & symlink rejection still hold
-    assert _lexical_eidos_rel_path("../../outside.adoc", eidos_dir, dlt_anchor) is None
-    assert _lexical_eidos_rel_path("eidos/../outside.adoc", eidos_dir, dlt_anchor) is None
-    assert _lexical_eidos_rel_path("architecture/../../outside.adoc", eidos_dir, dlt_anchor) is None
-    assert _lexical_eidos_rel_path("../sym_out/evil.adoc", eidos_dir, dlt_anchor) is None
+    assert _lexical_eidos_rel_path("../../outside.md", eidos_dir, dlt_anchor) is None
+    assert _lexical_eidos_rel_path("eidos/../outside.md", eidos_dir, dlt_anchor) is None
+    assert _lexical_eidos_rel_path("architecture/../../outside.md", eidos_dir, dlt_anchor) is None
+    assert _lexical_eidos_rel_path("../sym_out/evil.md", eidos_dir, dlt_anchor) is None
 
-    # 5. End-to-end detect_delta_conflicts on three active deltas targeting non-existent new-auth.adoc
+    # 5. End-to-end detect_delta_conflicts on three active deltas targeting non-existent new-auth.md
     def _write_add_delta(dlt_id: str, target_str: str) -> None:
-        (deltas_dir / f"{dlt_id.lower()}.adoc").write_text(
+        (deltas_dir / f"{dlt_id.lower()}.md").write_text(
             "---\n"
             "type: delta/mutation\n"
             f"id: {dlt_id}\n"
@@ -885,13 +885,13 @@ def test_f19_lexical_eidos_rel_path_and_detect_delta_conflicts_nonexistent_targe
             f"    target: {target_str}\n"
             "    details: Create new auth component spec.\n"
             "---\n"
-            f"= Add New Auth ({dlt_id})\n",
+            f"# Add New Auth ({dlt_id})\n",
             encoding="utf-8",
         )
 
-    _write_add_delta("DLT-2026-901", "eidos/architecture/components/new-auth.adoc")
-    _write_add_delta("DLT-2026-902", "architecture/components/new-auth.adoc")
-    _write_add_delta("DLT-2026-903", "../architecture/components/new-auth.adoc")
+    _write_add_delta("DLT-2026-901", "eidos/architecture/components/new-auth.md")
+    _write_add_delta("DLT-2026-902", "architecture/components/new-auth.md")
+    _write_add_delta("DLT-2026-903", "../architecture/components/new-auth.md")
 
     report = detect_delta_conflicts(eidos_dir, include_blast_radius=False)
     assert report["has_direct_conflicts"] is True
@@ -982,7 +982,7 @@ def test_f20_f21_audit_tombstone_context_regex_and_metachar_id_isolation(tmp_pat
     deltas_dir.mkdir(parents=True)
     src_dir.mkdir(parents=True)
 
-    (deltas_dir / "dlt-2026-910.adoc").write_text(
+    (deltas_dir / "dlt-2026-910.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-910\n"
@@ -1033,7 +1033,7 @@ def test_f20_f21_audit_tombstone_context_regex_and_metachar_id_isolation(tmp_pat
         '      pattern: "(?:CNT|CMP)-LEGACY"\n'
         '      reason: "Prefix alternation pattern"\n'
         "---\n"
-        "= Tombstone Regex Isolation\n",
+        "# Tombstone Regex Isolation\n",
         encoding="utf-8",
     )
 

@@ -59,15 +59,15 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
     inv_cap_impl = "INV" + "-HOTSPOT-CAP-IMPL"
     inv_cap_test = "INV" + "-HOTSPOT-CAP-TEST"
 
-    (eidos_dir / "personas" / "eng.adoc").write_text(
-        "---\ntype: product/persona\nid: PER-ENG\ntitle: Engineer\nstatus: active\nrole_type: human\n---\n= Engineer\n",
+    (eidos_dir / "personas" / "eng.md").write_text(
+        "---\ntype: product/persona\nid: PER-ENG\ntitle: Engineer\nstatus: active\nrole_type: human\n---\n# Engineer\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n= Core Domain\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n# Core Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system.adoc").write_text(
+    (eidos_dir / "architecture" / "system.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-TEST\n"
@@ -94,7 +94,7 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "      max_imports: 2\n"
         "      reason: Legacy migration debt\n"
         "---\n"
-        "= Test Architecture\n",
+        "# Test Architecture\n",
         encoding="utf-8",
     )
 
@@ -103,7 +103,7 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
     # 2. CNT-UI (tier: presentation) -> CNT-CORE (tier: core): ONE-WAY only (presentation->core allowed!) -> NEVER shadow
     # 3. CNT-RATCHET (import_boundary.deny: [CNT-BILLING]) & CNT-BILLING (deny: [CNT-RATCHET]): covered by ratchet_baseline -> EXCLUDED
     # 4. CNT-DOCS (tier: docs, .md files): non-code _CODE_EXTS -> EXCLUDED
-    (eidos_dir / "architecture" / "containers" / "billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -116,10 +116,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "import_boundary:\n"
         "  deny: [CNT-RATCHET, CNT-DOCS]\n"
         "---\n"
-        "= Billing Service\n\n== Public Surface\n* `compute_invoice`\n",
+        "# Billing Service\n\n## Public Surface\n* `compute_invoice`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "identity.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "identity.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-IDENTITY\n"
@@ -130,10 +130,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "runtime: Python\n"
         "source_path: src/identity\n"
         "---\n"
-        "= Identity Service\n\n== Public Surface\n* `issue_token`\n",
+        "# Identity Service\n\n## Public Surface\n* `issue_token`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "ui.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "ui.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-UI\n"
@@ -144,10 +144,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "runtime: Python\n"
         "source_path: src/ui\n"
         "---\n"
-        "= UI Shell\n\n== Public Surface\n* `render_view`\n",
+        "# UI Shell\n\n## Public Surface\n* `render_view`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -158,10 +158,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "runtime: Python\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core Engine\n\n== Public Surface\n* `core_helper`\n",
+        "# Core Engine\n\n## Public Surface\n* `core_helper`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "ratchet.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "ratchet.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-RATCHET\n"
@@ -174,10 +174,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "import_boundary:\n"
         "  deny: [CNT-BILLING]\n"
         "---\n"
-        "= Legacy Adapter\n\n== Public Surface\n* `legacy_sync`\n",
+        "# Legacy Adapter\n\n## Public Surface\n* `legacy_sync`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "docs.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "docs.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-DOCS\n"
@@ -188,12 +188,12 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "runtime: Markdown\n"
         "source_path: docs\n"
         "---\n"
-        "= Documentation Site\n\n== Public Surface\n* `docs/billing.md`\n",
+        "# Documentation Site\n\n## Public Surface\n* `docs/billing.md`\n",
         encoding="utf-8",
     )
 
     # Components
-    (eidos_dir / "architecture" / "components" / "invoice.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "invoice.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-INVOICE\n"
@@ -202,10 +202,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "status: active\n"
         "source_path: src/billing/invoice.py\n"
         "---\n"
-        "= Invoice Engine\n\n== Public Surface\n* `compute_invoice`\n",
+        "# Invoice Engine\n\n## Public Surface\n* `compute_invoice`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "token.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "token.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-TOKEN\n"
@@ -218,10 +218,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         '    rule: "Token signer must always emit non-empty tokens."\n'
         '    test_binding: "tests/test_sample.py::test_token_direct"\n'
         "---\n"
-        "= Token Signer\n\n== Public Surface\n* `issue_token`\n",
+        "# Token Signer\n\n## Public Surface\n* `issue_token`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "ui-view.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "ui-view.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-UI-VIEW\n"
@@ -230,10 +230,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "status: active\n"
         "source_path: src/ui/view.py\n"
         "---\n"
-        "= UI View\n\n== Public Surface\n* `render_view`\n",
+        "# UI View\n\n## Public Surface\n* `render_view`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "core-helper.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "core-helper.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE-HELPER\n"
@@ -242,10 +242,10 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "status: active\n"
         "source_path: src/core/helper.py\n"
         "---\n"
-        "= Core Helper\n\n== Public Surface\n* `core_helper`\n",
+        "# Core Helper\n\n## Public Surface\n* `core_helper`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "ratchet-sync.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "ratchet-sync.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-RATCHET-SYNC\n"
@@ -254,12 +254,12 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         "status: active\n"
         "source_path: src/ratchet/legacy.py\n"
         "---\n"
-        "= Ratchet Sync\n\n== Public Surface\n* `legacy_sync`\n",
+        "# Ratchet Sync\n\n## Public Surface\n* `legacy_sync`\n",
         encoding="utf-8",
     )
 
     # Capability binding CMP-CORE-HELPER via implements AND exercising CMP-UI-VIEW via test_binding import
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-core.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-core.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-CORE\n"
@@ -269,7 +269,7 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         'version: "1.0.0"\n'
         "business:\n"
         "  personas:\n"
-        "    - eidos/personas/eng.adoc\n"
+        "    - eidos/personas/eng.md\n"
         "technical:\n"
         "  containers:\n"
         "    - CNT-CORE\n"
@@ -283,7 +283,7 @@ def _build_hotspot_fixture_repo(tmp_path: Path, *, with_git: bool = True) -> Pat
         '      rule: "UI view test binding imports src/ui/view.py."\n'
         '      test_binding: "tests/test_ui_view.py::test_ui_render"\n'
         "---\n"
-        "= Core Capability\n",
+        "# Core Capability\n",
         encoding="utf-8",
     )
 
@@ -528,7 +528,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
         conn.executemany(
             "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, ?, ?, ?, ?, ?, ?);",
             [
-                ("ARCH-EDGE", "tech/architecture", "Edge Arch", "active", "", "eidos/arch.adoc", arch_json),
+                ("ARCH-EDGE", "tech/architecture", "Edge Arch", "active", "", "eidos/arch.md", arch_json),
                 # Pair 1: mutually isolated via tier_rules.*.allow (alpha vs beta), with container-direct file ownership
                 (
                     "CNT-ALPHA",
@@ -536,7 +536,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Alpha Tier",
                     "active",
                     "",
-                    "eidos/c_a.adoc",
+                    "eidos/c_a.md",
                     json.dumps({"id": "CNT-ALPHA", "tier": "alpha", "source_path": "src/alpha"}),
                 ),
                 (
@@ -545,7 +545,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Beta Tier",
                     "active",
                     "",
-                    "eidos/c_b.adoc",
+                    "eidos/c_b.md",
                     json.dumps({"id": "CNT-BETA", "tier": "beta", "source_path": "src/beta"}),
                 ),
                 # Pair 2: mutually isolated via CNT-*.import_boundary.allow (not including each other) + max_imports=0 (must NOT exclude!)
@@ -555,7 +555,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Allow One",
                     "active",
                     "",
-                    "eidos/c_a1.adoc",
+                    "eidos/c_a1.md",
                     json.dumps(
                         {
                             "id": "CNT-ALLOW-1",
@@ -571,7 +571,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Allow Two",
                     "active",
                     "",
-                    "eidos/c_a2.adoc",
+                    "eidos/c_a2.md",
                     json.dumps(
                         {
                             "id": "CNT-ALLOW-2",
@@ -588,7 +588,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Container C",
                     "active",
                     "",
-                    "eidos/c_c.adoc",
+                    "eidos/c_c.md",
                     json.dumps({"id": "CNT-C", "tier": "shared", "source_path": "src/c"}),
                 ),
                 (
@@ -597,7 +597,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Container D",
                     "active",
                     "",
-                    "eidos/c_d.adoc",
+                    "eidos/c_d.md",
                     json.dumps({"id": "CNT-D", "tier": "shared", "source_path": "src/d"}),
                 ),
                 # Deprecated container & component & capability (must all be ignored!)
@@ -607,7 +607,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Old Container",
                     "deprecated",
                     "",
-                    "eidos/c_old.adoc",
+                    "eidos/c_old.md",
                     json.dumps({"id": "CNT-OLD", "tier": "alpha"}),
                 ),
                 (
@@ -616,7 +616,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Old Comp",
                     "retired",
                     "",
-                    "eidos/m_old.adoc",
+                    "eidos/m_old.md",
                     json.dumps({"id": "CMP-OLD", "container": "CNT-OLD"}),
                 ),
                 (
@@ -625,7 +625,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Deprecated Cap",
                     "deprecated",
                     "",
-                    "eidos/cap_old.adoc",
+                    "eidos/cap_old.md",
                     json.dumps({"id": "CAP-OLD"}),
                 ),
                 # Active components
@@ -635,7 +635,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Comp A",
                     "active",
                     "",
-                    "eidos/m_a.adoc",
+                    "eidos/m_a.md",
                     json.dumps({"id": "CMP-A", "container": "CNT-C", "source_path": "src/c/a.py"}),
                 ),
                 (
@@ -644,7 +644,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Comp B",
                     "active",
                     "",
-                    "eidos/m_b.adoc",
+                    "eidos/m_b.md",
                     json.dumps({"id": "CMP-B", "container": "CNT-D", "source_path": "src/d/b.py"}),
                 ),
                 (
@@ -653,7 +653,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Orphan Comp",
                     "active",
                     "",
-                    "eidos/m_o.adoc",
+                    "eidos/m_o.md",
                     json.dumps({"id": "CMP-NO-CNT", "container": "CNT-OLD", "source_path": "src/o/x.py"}),
                 ),
                 # Invariant belonging to deprecated CAP-OLD (must NOT credit CMP-A)
@@ -663,7 +663,7 @@ def test_hotspots_and_shadow_boundaries_edge_cases(tmp_path: Path) -> None:
                     "Deprecated inv",
                     "active",
                     "",
-                    "eidos/cap_old.adoc",
+                    "eidos/cap_old.md",
                     json.dumps(
                         {
                             "id": "INV" + "-DEPRECATED-CAP",

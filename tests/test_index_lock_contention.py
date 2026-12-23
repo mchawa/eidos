@@ -95,8 +95,8 @@ def _init_minimal_repo(tmp_path: Path, *, with_import_boundaries: bool = False) 
     (repo / "src" / "alpha" / "mod.py").write_text("def hello() -> str:\n    return 'ok'\n", encoding="utf-8")
     (repo / "src" / "beta" / "mod.py").write_text("def helper() -> str:\n    return 'beta'\n", encoding="utf-8")
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\narchetypes:\n  - library\n---\n= Demo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\narchetypes:\n  - library\n---\n# Demo\n",
         encoding="utf-8",
     )
     ib_block = (
@@ -104,7 +104,7 @@ def _init_minimal_repo(tmp_path: Path, *, with_import_boundaries: bool = False) 
         if with_import_boundaries
         else ""
     )
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-DEMO\n"
@@ -114,10 +114,10 @@ def _init_minimal_repo(tmp_path: Path, *, with_import_boundaries: bool = False) 
         "  actors: []\n"
         "  external_systems: []\n"
         f"{ib_block}"
-        "---\n= Architecture\n",
+        "---\n# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "alpha.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "alpha.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-ALPHA\n"
@@ -127,10 +127,10 @@ def _init_minimal_repo(tmp_path: Path, *, with_import_boundaries: bool = False) 
         "runtime: Python 3.12\n"
         "source_path: src/alpha\n"
         "tier: core\n"
-        "---\n= Alpha\n",
+        "---\n# Alpha\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "beta.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "beta.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BETA\n"
@@ -140,7 +140,7 @@ def _init_minimal_repo(tmp_path: Path, *, with_import_boundaries: bool = False) 
         "runtime: Python 3.12\n"
         "source_path: src/beta\n"
         "tier: presentation\n"
-        "---\n= Beta\n",
+        "---\n# Beta\n",
         encoding="utf-8",
     )
     return repo, eidos_dir
@@ -172,7 +172,7 @@ def test_nonblocking_caches_strict_freshness_and_lock_wait_diagnostics(
 
         # 2. Opportunistic cache writes skip immediately under contention (never stall)
         t0 = time.monotonic()
-        save_spec_validation_cache(db_path, [("eidos/system.adoc", 1, "sha", "sh", "{}")], [])
+        save_spec_validation_cache(db_path, [("eidos/system.md", 1, "sha", "sh", "{}")], [])
         save_test_binding_cache(db_path, [("tests/test_a.py", 1, "sha", "{}", "[]")], [])
         assert (time.monotonic() - t0) < 1.0
 

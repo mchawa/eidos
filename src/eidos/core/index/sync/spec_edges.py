@@ -177,7 +177,7 @@ def _resolve_contained_spec_file(
 
 
 def _iter_contained_eidos_spec_entries(eidos_dir: Path, root_res: Path) -> list[tuple[str, float]]:
-    """Return ``(full_path, st_mtime)`` for every contained ``.adoc`` spec under ``eidos_dir``, skipping broken/escaping symlinks."""
+    """Return ``(full_path, st_mtime)`` for every contained ``.md`` spec under ``eidos_dir``, skipping broken/escaping symlinks."""
     eidos_res = _safe_resolve_or_none(eidos_dir)
     if eidos_res is None:
         return []
@@ -204,7 +204,7 @@ def _iter_contained_eidos_spec_entries(eidos_dir: Path, root_res: Path) -> list[
                             continue
                     except OSError:
                         continue
-                    if not name.endswith(".adoc") or name.startswith("_") or name.lower() == "readme.adoc":
+                    if not name.endswith(".md") or name.startswith("_") or name.lower() == "readme.md":
                         continue
                     full_path = entry.path
                     if is_sym:

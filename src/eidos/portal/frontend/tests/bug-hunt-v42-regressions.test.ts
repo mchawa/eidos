@@ -7,7 +7,7 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import mermaid from "mermaid";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import {
   ArchitectureView,
   extractMermaidNodeCoreId,
@@ -185,7 +185,7 @@ function buildV42PortalData(): PortalData {
         id: "SYS-ACME",
         title: "Acme Platform",
         type: "product/system",
-        path: "eidos/system.adoc",
+        path: "eidos/system.md",
         is_valid: true,
         frontmatter: { id: "SYS-ACME", title: "Acme Platform" },
         body: "= Acme Platform\n",
@@ -194,7 +194,7 @@ function buildV42PortalData(): PortalData {
         id: "DOM-BILLING",
         title: "Billing Operations",
         type: "product/domain",
-        path: "eidos/domains/billing/domain.adoc",
+        path: "eidos/domains/billing/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-BILLING", title: "Billing Operations" },
         body: "= Billing Operations\n",
@@ -203,7 +203,7 @@ function buildV42PortalData(): PortalData {
         id: "DOM-IDENTITY",
         title: "Identity Access",
         type: "product/domain",
-        path: "eidos/domains/identity/domain.adoc",
+        path: "eidos/domains/identity/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-IDENTITY", title: "Identity Access" },
         body: "= Identity Access\n",
@@ -212,21 +212,21 @@ function buildV42PortalData(): PortalData {
         id: "CAP-INVOICE",
         title: "Invoice Generation",
         type: "product/capability",
-        path: "eidos/domains/billing/capabilities/invoice.adoc",
+        path: "eidos/domains/billing/capabilities/invoice.md",
         is_valid: true,
-        frontmatter: { id: "CAP-INVOICE", title: "Invoice Generation", domain: "../domain.adoc" },
+        frontmatter: { id: "CAP-INVOICE", title: "Invoice Generation", domain: "../domain.md" },
         body: "= Invoice Generation\n",
       },
       {
         id: "CAP-TAX",
         title: "Tax Calculation",
         type: "product/capability",
-        path: "eidos/domains/billing/capabilities/tax.adoc",
+        path: "eidos/domains/billing/capabilities/tax.md",
         is_valid: true,
         frontmatter: {
           id: "CAP-TAX",
           title: "Tax Calculation",
-          domain: "domains/billing/domain.adoc",
+          domain: "domains/billing/domain.md",
         },
         body: "= Tax Calculation\n",
       },
@@ -234,7 +234,7 @@ function buildV42PortalData(): PortalData {
         id: "CNT-PORTAL-SVC",
         title: "Web Portal Container",
         type: "tech/container",
-        path: "eidos/architecture/containers/portal.adoc",
+        path: "eidos/architecture/containers/portal.md",
         is_valid: true,
         frontmatter: { id: "CNT-PORTAL-SVC", title: "Web Portal Container" },
         body: "= Web Portal Container\n",
@@ -243,7 +243,7 @@ function buildV42PortalData(): PortalData {
         id: "DS-ACME",
         title: "Acme Design System",
         type: "design/system",
-        path: "eidos/design/systems/acme/system.adoc",
+        path: "eidos/design/systems/acme/system.md",
         is_valid: true,
         frontmatter: { id: "DS-ACME", title: "Acme Design System" },
         body: "= Acme Design System\n",
@@ -252,13 +252,13 @@ function buildV42PortalData(): PortalData {
         id: "CLT-WEB",
         title: "Web Portal Client",
         type: "design/client",
-        path: "eidos/design/clients/portal.adoc",
+        path: "eidos/design/clients/portal.md",
         is_valid: true,
         frontmatter: {
           id: "CLT-WEB",
           title: "Web Portal Client",
-          screens: ["./screens/dashboard.adoc", "home.adoc"],
-          flows: ["../flows/sync.adoc"],
+          screens: ["./screens/dashboard.md", "home.md"],
+          flows: ["../flows/sync.md"],
         },
         body: "= Web Portal Client\n",
       },
@@ -266,13 +266,13 @@ function buildV42PortalData(): PortalData {
         id: "CLT-CLI",
         title: "Command Line Client",
         type: "design/client",
-        path: "eidos/design/clients/cli.adoc",
+        path: "eidos/design/clients/cli.md",
         is_valid: true,
         frontmatter: {
           id: "CLT-CLI",
           title: "Command Line Client",
           screens: [],
-          flows: ["../flows/sync.adoc"],
+          flows: ["../flows/sync.md"],
         },
         body: "= Command Line Client\n",
       },
@@ -280,7 +280,7 @@ function buildV42PortalData(): PortalData {
         id: "SCR-DASHBOARD",
         title: "Billing Dashboard",
         type: "design/screen",
-        path: "eidos/design/clients/screens/dashboard.adoc",
+        path: "eidos/design/clients/screens/dashboard.md",
         is_valid: true,
         frontmatter: { id: "SCR-DASHBOARD", title: "Billing Dashboard" },
         body: "= Billing Dashboard\n",
@@ -289,7 +289,7 @@ function buildV42PortalData(): PortalData {
         id: "SCR-WELCOME-HOME",
         title: "Welcome Home Screen",
         type: "design/screen",
-        path: "eidos/design/other/welcome-home.adoc",
+        path: "eidos/design/other/welcome-home.md",
         is_valid: true,
         frontmatter: { id: "SCR-WELCOME-HOME", title: "Welcome Home Screen" },
         body: "= Welcome Home Screen\n",
@@ -298,7 +298,7 @@ function buildV42PortalData(): PortalData {
         id: "FLOW-SYNC",
         title: "Cross-Client Sync",
         type: "design/flow",
-        path: "eidos/design/flows/sync.adoc",
+        path: "eidos/design/flows/sync.md",
         is_valid: true,
         frontmatter: {
           id: "FLOW-SYNC",
@@ -317,13 +317,13 @@ function buildV42PortalData(): PortalData {
         id: "DOM-BILLING",
         title: "Billing Operations",
         mission: "Handles invoicing and tax calculation.",
-        path: "eidos/domains/billing/domain.adoc",
+        path: "eidos/domains/billing/domain.md",
       },
       {
         id: "DOM-IDENTITY",
         title: "Identity Access",
         mission: "Handles user authentication.",
-        path: "eidos/domains/identity/domain.adoc",
+        path: "eidos/domains/identity/domain.md",
       },
     ],
     capabilities: [
@@ -332,14 +332,14 @@ function buildV42PortalData(): PortalData {
         title: "Invoice Generation",
         domain: "DOM-BILLING",
         summary: "Generates invoices.",
-        path: "eidos/domains/billing/capabilities/invoice.adoc",
+        path: "eidos/domains/billing/capabilities/invoice.md",
       },
       {
         id: "CAP-TAX",
         title: "Tax Calculation",
         domain: "DOM-BILLING",
         summary: "Computes taxes.",
-        path: "eidos/domains/billing/capabilities/tax.adoc",
+        path: "eidos/domains/billing/capabilities/tax.md",
       },
     ],
     policies: [],
@@ -453,7 +453,7 @@ function buildV42PortalData(): PortalData {
         title: "Billing Dashboard",
         client: "CLT-WEB",
         route: "/dashboard",
-        path: "eidos/design/clients/screens/dashboard.adoc",
+        path: "eidos/design/clients/screens/dashboard.md",
       },
     ],
     ui_components: [],
@@ -817,45 +817,45 @@ describe("v0.42 Portal Frontend Regression Suite (Bugs 1 - 8)", () => {
     }
   });
 
-  test("Bug 6: resolveEntityTitle, buildEntityLabelIndex, and AsciiDocRenderer handle .html xrefs, #fragments, and colliding basenames", async () => {
+  test("Bug 6: resolveEntityTitle, buildEntityLabelIndex, and MarkdownRenderer handle .md links, #fragments, and colliding basenames", async () => {
     const data = buildV42PortalData();
     const index = buildEntityLabelIndex(data);
 
-    // Colliding basenames (`domain.adoc`, `portal.adoc`, `system.adoc`) must NOT overwrite each other
-    expect(index.has("domain.adoc")).toBe(false);
+    // Colliding basenames (`domain.md`, `portal.md`, `system.md`) must NOT overwrite each other
+    expect(index.has("domain.md")).toBe(false);
     expect(index.has("domain")).toBe(false);
-    expect(index.has("portal.adoc")).toBe(false);
-    expect(index.has("system.adoc")).toBe(false);
+    expect(index.has("portal.md")).toBe(false);
+    expect(index.has("system.md")).toBe(false);
 
-    // Longest path suffix disambiguates colliding basenames and normalizes .html + strips #fragment
-    expect(resolveEntityTitle("domains/billing/domain.html#vision", index)).toBe("Billing Operations");
-    expect(resolveEntityTitle("../../domains/identity/domain.html", index)).toBe("Identity Access");
-    expect(resolveEntityTitle("../containers/portal.html#boundary", index)).toBe("Web Portal Container");
-    expect(resolveEntityTitle("../clients/portal.adoc", index)).toBe("Web Portal Client");
-    expect(resolveEntityTitle("../design/systems/acme/system.html#tokens", index)).toBe(
+    // Longest path suffix disambiguates colliding basenames and strips #fragment
+    expect(resolveEntityTitle("domains/billing/domain.md#vision", index)).toBe("Billing Operations");
+    expect(resolveEntityTitle("../../domains/identity/domain.md", index)).toBe("Identity Access");
+    expect(resolveEntityTitle("../containers/portal.md#boundary", index)).toBe("Web Portal Container");
+    expect(resolveEntityTitle("../clients/portal.md", index)).toBe("Web Portal Client");
+    expect(resolveEntityTitle("../design/systems/acme/system.md#tokens", index)).toBe(
       "Acme Design System"
     );
-    expect(resolveEntityTitle("eidos/system.html", index)).toBe("Acme Platform");
+    expect(resolveEntityTitle("eidos/system.md", index)).toBe("Acme Platform");
 
     // Ambiguous bare relative path falls back to clean stem instead of returning the wrong entity's title
-    expect(resolveEntityTitle("../domain.html", index)).toBe("Domain");
-    expect(resolveEntityTitle("../domain.html", index)).not.toBe("Identity Access");
+    expect(resolveEntityTitle("../domain.md", index)).toBe("Domain");
+    expect(resolveEntityTitle("../domain.md", index)).not.toBe("Identity Access");
 
-    // Unindexed .html#fragment path strips both #fragment and .html cleanly
-    expect(resolveEntityTitle("domains/billing/missing-spec.html#sec", index)).toBe("Missing Spec");
+    // Unindexed .md#fragment path strips both #fragment and .md cleanly
+    expect(resolveEntityTitle("domains/billing/missing-spec.md#sec", index)).toBe("Missing Spec");
 
-    // AsciiDocRenderer replaces auto-generated .html xref text (with and without #fragment) while preserving custom labels
+    // MarkdownRenderer replaces auto-generated .md path link text (with and without #fragment) while preserving custom labels
     const container = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data },
-        React.createElement(AsciiDocRenderer, {
+        React.createElement(MarkdownRenderer, {
           content: [
-            "== Cross References",
+            "## Cross References",
             "",
-            "Auto fragment: xref:domains/billing/domain.adoc#vision[].",
-            "Auto plain: xref:../containers/portal.adoc[].",
-            "Custom text: xref:domains/identity/domain.adoc#overview[Custom Identity Link].",
+            "Auto fragment: [domains/billing/domain.md#vision](domains/billing/domain.md#vision).",
+            "Auto plain: [../containers/portal.md](../containers/portal.md).",
+            "Custom text: [Custom Identity Link](domains/identity/domain.md#overview).",
           ].join("\n"),
         })
       )
@@ -869,7 +869,7 @@ describe("v0.42 Portal Frontend Regression Suite (Bugs 1 - 8)", () => {
     expect(links[0].textContent).toBe("Billing Operations");
     expect(links[1].textContent).toBe("Web Portal Container");
     expect(links[2].textContent).toBe("Custom Identity Link");
-    expect(container.textContent).not.toContain(".html");
+    expect(container.textContent).not.toContain(".md");
   });
 
   test("Bug 8a: DesignView filters client screens to activeClient.id when activeClient.screens is empty", async () => {
@@ -1003,31 +1003,31 @@ describe("v0.42 Portal Frontend Regression Suite (Bugs 1 - 8)", () => {
     }
   });
 
-  test("Bug 8d: CatalogView resolves relative .adoc refs for domains/screens/flows and deduplicates cross-client branch counts", async () => {
+  test("Bug 8d: CatalogView resolves relative .md refs for domains/screens/flows and deduplicates cross-client branch counts", async () => {
     const data = buildV42PortalData();
 
     // Unit verification of findMatchingSpecs boundary safety
     const domains = data.specs.filter((s) => s.type === "product/domain");
     expect(
-      findMatchingSpecs("../domain.adoc", domains, "eidos/domains/billing/capabilities/invoice.adoc").map(
+      findMatchingSpecs("../domain.md", domains, "eidos/domains/billing/capabilities/invoice.md").map(
         (m) => m.id
       )
     ).toEqual(["DOM-BILLING"]);
     expect(
       findMatchingSpecs(
-        "domains/billing/domain.adoc",
+        "domains/billing/domain.md",
         domains,
-        "eidos/domains/billing/capabilities/tax.adoc"
+        "eidos/domains/billing/capabilities/tax.md"
       ).map((m) => m.id)
     ).toEqual(["DOM-BILLING"]);
 
     const screens = data.specs.filter((s) => s.type === "design/screen");
-    // `home.adoc` MUST NOT match `welcome-home.adoc` (segment boundary required)
+    // `home.md` MUST NOT match `welcome-home.md` (segment boundary required)
     expect(
-      findMatchingSpecs("home.adoc", screens, "eidos/design/clients/portal.adoc").map((m) => m.id)
+      findMatchingSpecs("home.md", screens, "eidos/design/clients/portal.md").map((m) => m.id)
     ).toEqual([]);
     expect(
-      findMatchingSpecs("./screens/dashboard.adoc", screens, "eidos/design/clients/portal.adoc").map(
+      findMatchingSpecs("./screens/dashboard.md", screens, "eidos/design/clients/portal.md").map(
         (m) => m.id
       )
     ).toEqual(["SCR-DASHBOARD"]);
@@ -1043,7 +1043,7 @@ describe("v0.42 Portal Frontend Regression Suite (Bugs 1 - 8)", () => {
 
     const aside = container.querySelector("aside")!;
     const asideText = aside.textContent || "";
-    // Both CAP-INVOICE (../domain.adoc) and CAP-TAX (domains/billing/domain.adoc) group under Billing Operations, NOT Other Capabilities
+    // Both CAP-INVOICE (../domain.md) and CAP-TAX (domains/billing/domain.md) group under Billing Operations, NOT Other Capabilities
     expect(asideText).toContain("Billing Operations");
     expect(asideText).toContain("Invoice Generation");
     expect(asideText).toContain("Tax Calculation");
@@ -1064,46 +1064,46 @@ describe("v0.42 Portal Frontend Regression Suite (Bugs 1 - 8)", () => {
 
     // Finding 8: explicit relative multi-segment refs MUST NOT cross-attach unrelated client specs
     const clientScreens = [
-      { id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.adoc" },
+      { id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.md" },
     ];
     expect(
       findMatchingSpecs(
-        "./screens/settings.adoc",
+        "./screens/settings.md",
         clientScreens,
-        "eidos/design/clients/web/client.adoc"
+        "eidos/design/clients/web/client.md"
       )
     ).toEqual([]);
 
     const bothScreens = [
-      { id: "SCR-WEB-SETTINGS", path: "eidos/design/clients/web/screens/settings.adoc" },
-      { id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.adoc" },
+      { id: "SCR-WEB-SETTINGS", path: "eidos/design/clients/web/screens/settings.md" },
+      { id: "SCR-MOBILE-SETTINGS", path: "eidos/design/clients/mobile/screens/settings.md" },
     ];
     expect(
       findMatchingSpecs(
-        "./screens/settings.adoc",
+        "./screens/settings.md",
         bothScreens,
-        "eidos/design/clients/web/client.adoc"
+        "eidos/design/clients/web/client.md"
       ).map((m) => m.id)
     ).toEqual(["SCR-WEB-SETTINGS"]);
 
-    const otherFlows = [{ id: "FLOW-OTHER", path: "eidos/design/other/flows/checkout.adoc" }];
+    const otherFlows = [{ id: "FLOW-OTHER", path: "eidos/design/other/flows/checkout.md" }];
     expect(
       findMatchingSpecs(
-        "../flows/checkout.adoc",
+        "../flows/checkout.md",
         otherFlows,
-        "eidos/design/clients/web/client.adoc"
+        "eidos/design/clients/web/client.md"
       )
     ).toEqual([]);
 
     // Finding 9: cleanSpecPathSegments pops previous segment on '..' instead of dropping '..'
     const index = buildEntityLabelIndex(data);
-    expect(resolveEntityTitle("eidos/domains/billing/capabilities/../domain.adoc", index)).toBe(
+    expect(resolveEntityTitle("eidos/domains/billing/capabilities/../domain.md", index)).toBe(
       "Billing Operations"
     );
-    expect(resolveEntityTitle("domains/identity/../billing/domain.html#vision", index)).toBe(
+    expect(resolveEntityTitle("domains/identity/../billing/domain.md#vision", index)).toBe(
       "Billing Operations"
     );
-    expect(resolveEntityTitle("../../domains/identity/domain.html", index)).toBe("Identity Access");
+    expect(resolveEntityTitle("../../domains/identity/domain.md", index)).toBe("Identity Access");
 
     // Finding 11: non-greedy flowchart prefix strip preserves custom node IDs containing '-flowchart-'
     expect(extractMermaidNodeCoreId("eidos-mermaid-c4-1-flowchart-my-flowchart-node-0")).toBe(

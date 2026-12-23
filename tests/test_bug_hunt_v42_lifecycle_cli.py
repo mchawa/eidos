@@ -20,7 +20,7 @@ from eidos.core.lifecycle.memory import add_memory, update_memory
 from eidos.core.lifecycle.memory.format import (
     _derive_memory_summary,
     _resolve_repo_root,
-    sanitize_memory_asciidoc_body,
+    sanitize_memory_markdown_body,
 )
 from eidos.core.lifecycle.scaffolder import (
     _is_source_path_mapped,
@@ -65,14 +65,14 @@ def _init_git_repo(root: Path) -> None:
 
 def _write_minimal_eidos(eidos_dir: Path, *, system_id: str = "SYS-DEMO", title: str = "Demo System") -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        f"---\ntype: product/system\nid: {system_id}\ntitle: {title}\nstatus: active\narchetypes: [service]\n---\n= {title}\n",
+    (eidos_dir / "system.md").write_text(
+        f"---\ntype: product/system\nid: {system_id}\ntitle: {title}\nstatus: active\narchetypes: [service]\n---\n# {title}\n",
         encoding="utf-8",
     )
     arch_dir = eidos_dir / "architecture"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    (arch_dir / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n= Architecture\n",
+    (arch_dir / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n# Architecture\n",
         encoding="utf-8",
     )
 
@@ -129,34 +129,35 @@ def test_bug_02_sanitize_memory_asciidoc_literal_blocks_paired_and_unpaired(tmp_
         "....\n"
         "# shell comment should stay verbatim\n"
         "- bullet should stay verbatim\n"
-        "== Fake Heading inside literal\n"
-        "include::secret.adoc[]\n"
+        "## Fake Heading inside literal\n"
+        "include::secret.md[]\n"
         "....\n\n"
         ".....\n"
         "ifdef::env-github[]\n"
         "# five-dot verbatim\n"
         ".....\n"
     )
-    sanitized = sanitize_memory_asciidoc_body(paired_raw)
+    sanitized = sanitize_memory_markdown_body(paired_raw)
     assert "# shell comment should stay verbatim" in sanitized
     assert "- bullet should stay verbatim" in sanitized
-    assert "== Fake Heading inside literal" in sanitized
-    assert "\\include::secret.adoc[]" in sanitized
-    assert "\\ifdef::env-github[]" in sanitized
+    assert "## Fake Heading inside literal" in sanitized
+    assert "```text\n# shell comment should stay verbatim" in sanitized
+    assert "include::secret.md[]" in sanitized
+    assert "ifdef::env-github[]" in sanitized
     assert "# five-dot verbatim" in sanitized
-    assert "*shell comment should stay verbatim*" not in sanitized
+    assert "**shell comment should stay verbatim**" not in sanitized
     # Idempotent on second pass
-    assert sanitize_memory_asciidoc_body(sanitized) == sanitized
+    assert sanitize_memory_markdown_body(sanitized) == sanitized
 
     # 2. Unpaired standalone .... / ..... are neutralized so they never open an unterminated literal block
-    unpaired = sanitize_memory_asciidoc_body("Before\n....\nAfter\n.....\nEnd")
+    unpaired = sanitize_memory_markdown_body("Before\n....\nAfter\n.....\nEnd")
     assert "`....`" in unpaired
     assert "`.....`" in unpaired
     assert "\n....\n" not in f"\n{unpaired}\n"
     assert "\n.....\n" not in f"\n{unpaired}\n"
 
-    # 3. _derive_memory_summary skips 5-dot literal blocks too
-    assert _derive_memory_summary("Fallback", ".....\nignored literal line\n.....\nActual summary sentence.") == (
+    # 3. _derive_memory_summary skips fenced code blocks cleanly
+    assert _derive_memory_summary("Fallback", "```text\nignored code line\n```\nActual summary sentence.") == (
         "Actual summary sentence."
     )
 
@@ -178,8 +179,8 @@ def test_bug_02_sanitize_memory_asciidoc_literal_blocks_paired_and_unpaired(tmp_
     # Update title only — == Why must survive intact!
     update_memory(eidos_dir, res["id"], title="Guard unpaired literal dots updated")
     updated_text = mem_path.read_text(encoding="utf-8")
-    assert "== Guidance" in updated_text
-    assert "== Why" in updated_text
+    assert "## Guidance" in updated_text
+    assert "## Why" in updated_text
     assert "should not swallow the Why section." in updated_text
     assert SpecValidator().validate_document(parse_spec_file(mem_path), root_dir=eidos_dir) == []
 
@@ -267,7 +268,7 @@ def test_bug_04_is_source_path_mapped_dot_covers_subdirs_and_deduplicates_openap
     _write_minimal_eidos(eidos_dir, system_id="SYS-ORDERS", title="Orders")
     cnt_dir = eidos_dir / "architecture" / "containers"
     cnt_dir.mkdir(parents=True, exist_ok=True)
-    (cnt_dir / "orders.adoc").write_text(
+    (cnt_dir / "orders.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-ORDERS\n"
@@ -276,7 +277,7 @@ def test_bug_04_is_source_path_mapped_dot_covers_subdirs_and_deduplicates_openap
         "container_type: service\n"
         'source_path: "."\n'
         "---\n"
-        "= Orders Service\n",
+        "# Orders Service\n",
         encoding="utf-8",
     )
 
@@ -380,27 +381,27 @@ def test_bug_06_changelog_update_creates_missing_parent_dirs_and_rejects_symlink
 
 
 # ---------------------------------------------------------------------------
-# Bug 7: design_engine preserves ds-/clt- prefixes on .adoc path refs & mixed-case parent folders
+# Bug 7: design_engine preserves ds-/clt- prefixes on .md path refs & mixed-case parent folders
 # ---------------------------------------------------------------------------
 
 
 def test_bug_07_design_engine_preserves_prefixed_and_mixed_case_parent_dirs(tmp_path: Path) -> None:
-    """Bug 7: Existing ds-/clt- and mixed-case parent folder names are preserved for both ID and .adoc path refs."""
+    """Bug 7: Existing ds-/clt- and mixed-case parent folder names are preserved for both ID and .md path refs."""
     ws = tmp_path / "design_case_ws"
     eidos_dir = ws / "eidos"
     _write_minimal_eidos(eidos_dir)
 
-    # 1. Existing prefixed directories: clt-web/client.adoc and ds-core/system.adoc
-    clt_prefixed = eidos_dir / "design" / "clients" / "clt-web" / "client.adoc"
+    # 1. Existing prefixed directories: clt-web/client.md and ds-core/system.md
+    clt_prefixed = eidos_dir / "design" / "clients" / "clt-web" / "client.md"
     clt_prefixed.parent.mkdir(parents=True)
     clt_prefixed.write_text(
-        "---\ntype: design/client\nid: CLT-WEB\ntitle: Web Client\nstatus: active\nplatform: web\ndesign_system: DS-CORE\n---\n= Web Client\n",
+        "---\ntype: design/client\nid: CLT-WEB\ntitle: Web Client\nstatus: active\nplatform: web\ndesign_system: DS-CORE\n---\n# Web Client\n",
         encoding="utf-8",
     )
-    ds_prefixed = eidos_dir / "design" / "systems" / "ds-core" / "system.adoc"
+    ds_prefixed = eidos_dir / "design" / "systems" / "ds-core" / "system.md"
     ds_prefixed.parent.mkdir(parents=True)
     ds_prefixed.write_text(
-        "---\ntype: design/system\nid: DS-CORE\ntitle: Core DS\nstatus: active\ntokens:\n  spec_format: w3c_design_tokens\n  manifest: tokens.json\n---\n= Core DS\n",
+        "---\ntype: design/system\nid: DS-CORE\ntitle: Core DS\nstatus: active\ntokens:\n  spec_format: w3c_design_tokens\n  manifest: tokens.json\n---\n# Core DS\n",
         encoding="utf-8",
     )
 
@@ -409,61 +410,61 @@ def test_bug_07_design_engine_preserves_prefixed_and_mixed_case_parent_dirs(tmp_
         "screen",
         "SCR-LOGIN",
         "Login Screen",
-        client="eidos/design/clients/clt-web/client.adoc",
+        client="eidos/design/clients/clt-web/client.md",
     )
-    assert scr_from_path == eidos_dir / "design" / "clients" / "clt-web" / "screens" / "login.adoc"
+    assert scr_from_path == eidos_dir / "design" / "clients" / "clt-web" / "screens" / "login.md"
 
     uic_from_path = create_spec(
         eidos_dir,
         "ui-component",
         "UIC-BUTTON",
         "Button",
-        design_system="eidos/design/systems/ds-core/system.adoc",
+        design_system="eidos/design/systems/ds-core/system.md",
     )
-    assert uic_from_path == eidos_dir / "design" / "systems" / "ds-core" / "components" / "button.adoc"
+    assert uic_from_path == eidos_dir / "design" / "systems" / "ds-core" / "components" / "button.md"
     assert parse_spec_file(uic_from_path).frontmatter["design_system"] == "DS-CORE"
 
-    # 2. Existing mixed-case directories: WebPortal/system.adoc and WebPortal/client.adoc
-    ds_mixed = eidos_dir / "design" / "systems" / "WebPortal" / "system.adoc"
+    # 2. Existing mixed-case directories: WebPortal/system.md and WebPortal/client.md
+    ds_mixed = eidos_dir / "design" / "systems" / "WebPortal" / "system.md"
     ds_mixed.parent.mkdir(parents=True)
     ds_mixed.write_text(
-        "---\ntype: design/system\nid: DS-WEB-PORTAL\ntitle: WebPortal DS\nstatus: active\ntokens:\n  spec_format: w3c_design_tokens\n  manifest: tokens.json\n---\n= WebPortal DS\n",
+        "---\ntype: design/system\nid: DS-WEB-PORTAL\ntitle: WebPortal DS\nstatus: active\ntokens:\n  spec_format: w3c_design_tokens\n  manifest: tokens.json\n---\n# WebPortal DS\n",
         encoding="utf-8",
     )
-    clt_mixed = eidos_dir / "design" / "clients" / "WebPortal" / "client.adoc"
+    clt_mixed = eidos_dir / "design" / "clients" / "WebPortal" / "client.md"
     clt_mixed.parent.mkdir(parents=True)
     clt_mixed.write_text(
-        "---\ntype: design/client\nid: CLT-WEB-PORTAL\ntitle: WebPortal Client\nstatus: active\nplatform: web\ndesign_system: DS-WEB-PORTAL\n---\n= WebPortal Client\n",
+        "---\ntype: design/client\nid: CLT-WEB-PORTAL\ntitle: WebPortal Client\nstatus: active\nplatform: web\ndesign_system: DS-WEB-PORTAL\n---\n# WebPortal Client\n",
         encoding="utf-8",
     )
 
     uic_by_id = create_spec(eidos_dir, "ui-component", "UIC-CARD", "Card", design_system="DS-WEB-PORTAL")
-    assert uic_by_id == eidos_dir / "design" / "systems" / "WebPortal" / "components" / "card.adoc"
+    assert uic_by_id == eidos_dir / "design" / "systems" / "WebPortal" / "components" / "card.md"
 
     uic_by_path = create_spec(
         eidos_dir,
         "ui-component",
         "UIC-MODAL",
         "Modal",
-        design_system="eidos/design/systems/WebPortal/system.adoc",
+        design_system="eidos/design/systems/WebPortal/system.md",
     )
-    assert uic_by_path == eidos_dir / "design" / "systems" / "WebPortal" / "components" / "modal.adoc"
+    assert uic_by_path == eidos_dir / "design" / "systems" / "WebPortal" / "components" / "modal.md"
 
     scr_by_id = create_spec(eidos_dir, "screen", "SCR-HOME", "Home", client="CLT-WEB-PORTAL")
-    assert scr_by_id == eidos_dir / "design" / "clients" / "WebPortal" / "screens" / "home.adoc"
+    assert scr_by_id == eidos_dir / "design" / "clients" / "WebPortal" / "screens" / "home.md"
 
     scr_by_path = create_spec(
         eidos_dir,
         "screen",
         "SCR-SETTINGS",
         "Settings",
-        client="eidos/design/clients/WebPortal/client.adoc",
+        client="eidos/design/clients/WebPortal/client.md",
     )
-    assert scr_by_path == eidos_dir / "design" / "clients" / "WebPortal" / "screens" / "settings.adoc"
+    assert scr_by_path == eidos_dir / "design" / "clients" / "WebPortal" / "screens" / "settings.md"
 
     # 3. Brand-new non-existent slugs are still lowercased
     new_scr = create_spec(eidos_dir, "screen", "SCR-FEED", "Feed", client="CLT-IOS-APP")
-    assert new_scr == eidos_dir / "design" / "clients" / "ios-app" / "screens" / "feed.adoc"
+    assert new_scr == eidos_dir / "design" / "clients" / "ios-app" / "screens" / "feed.md"
 
 
 # ---------------------------------------------------------------------------
@@ -768,7 +769,7 @@ def test_bug_14_uninitialized_named_repo_and_config_init_routing(tmp_path: Path)
     assert res_plain.exit_code == 1
     assert not (uninit / CONFIG_FILENAME).exists()
 
-    # Positive control: flat-spec git repo with system.adoc directly at root stays at repo root
+    # Positive control: flat-spec git repo with system.md directly at root stays at repo root
     flat_repo = tmp_path / "flat_spec_git"
     _init_git_repo(flat_repo)
     _write_minimal_eidos(flat_repo)
@@ -894,11 +895,11 @@ def test_bug_09_config_loader_allows_valid_symlinked_mount_parent(tmp_path: Path
 
 def test_bug_14_resolve_cli_eidos_dir_and_validate_git_repo_with_specs_dir(tmp_path: Path) -> None:
     """Git repos using specs/ resolve to specs/ for eidos validate & config init, while non-Eidos specs/ stay eidos/."""
-    # 1. Git repo using specs/ with valid Eidos markers (plus unrelated root README.adoc)
+    # 1. Git repo using specs/ with valid Eidos markers (plus unrelated root README.md)
     specs_repo = tmp_path / "git_specs_repo"
     _init_git_repo(specs_repo)
     _write_minimal_eidos(specs_repo / "specs", system_id="SYS-SPECS", title="Specs Repo")
-    (specs_repo / "README.adoc").write_text("= Plain Readme\nNot an Eidos spec.\n", encoding="utf-8")
+    (specs_repo / "README.md").write_text("# Plain Readme\nNot an Eidos spec.\n", encoding="utf-8")
 
     assert resolve_cli_eidos_dir(specs_repo) == specs_repo / "specs"
 

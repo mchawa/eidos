@@ -42,13 +42,13 @@ def _inv(suffix: str) -> str:
 
 def _write_minimal_eidos(eidos_dir: Path) -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-ACME\ntitle: Acme System\nstatus: active\narchetypes: [service]\n---\n= Acme\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-ACME\ntitle: Acme System\nstatus: active\narchetypes: [service]\n---\n# Acme\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-ACME\ntitle: Acme Arch\nstatus: active\nc4_context:\n  actors: []\n---\n= Arch\n",
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-ACME\ntitle: Acme Arch\nstatus: active\nc4_context:\n  actors: []\n---\n# Arch\n",
         encoding="utf-8",
     )
 
@@ -378,13 +378,13 @@ def test_bug_4_8_ts_abstract_enum_vue_props_rust_raw_ts_regex_axios_and_refs() -
 
 
 def test_bug_5_1_and_5_2_validator_st_size_cache_invalidation_and_prose_adoc_strings(tmp_path: Path) -> None:
-    """Bugs 5.1 & 5.2: Cache invalidates on st_size even with same mtime_ns; prose '.adoc' strings not broken refs."""
+    """Bugs 5.1 & 5.2: Cache invalidates on st_size even with same mtime_ns; prose '.md' strings not broken refs."""
     repo = tmp_path / "repo"
     ed = repo / "eidos"
     _write_minimal_eidos(ed)
 
-    # Bug 5.2: prose rationale ending in `.adoc` must NOT trigger broken reference
-    sys_file = ed / "system.adoc"
+    # Bug 5.2: prose rationale ending in `.md` must NOT trigger broken reference
+    sys_file = ed / "system.md"
     sys_file.write_text(
         "---\n"
         "type: product/system\n"
@@ -395,9 +395,9 @@ def test_bug_5_1_and_5_2_validator_st_size_cache_invalidation_and_prose_adoc_str
         "decisions:\n"
         "  - id: DEC-META-1\n"
         "    title: Centralize Metadata\n"
-        "    decision: Keep top-level metadata in system.adoc\n"
-        "    rationale: Avoids scattering metadata outside system.adoc\n"
-        "---\n= Acme\n",
+        "    decision: Keep top-level metadata in system.md\n"
+        "    rationale: Avoids scattering metadata outside system.md\n"
+        "---\n# Acme\n",
         encoding="utf-8",
     )
     v = SpecValidator()
@@ -428,7 +428,7 @@ def test_bug_5_3_boundary_validator_component_ratchet_and_allowed_import_exclusi
     (repo / "src" / "b").mkdir(parents=True)
     (repo / "src" / "c").mkdir(parents=True)
 
-    (ed / "architecture" / "system-architecture.adoc").write_text(
+    (ed / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-ACME\n"
@@ -447,15 +447,15 @@ def test_bug_5_3_boundary_validator_component_ratchet_and_allowed_import_exclusi
         "    - source: CMP-OK\n"
         "      target: CMP-BAD\n"
         "      max_imports: 1\n"
-        "---\n= Arch\n",
+        "---\n# Arch\n",
         encoding="utf-8",
     )
     for cid, sp in (("CNT-1", "src/a"), ("CNT-2", "src/b"), ("CNT-3", "src/c")):
-        (ed / "architecture" / "containers" / f"{cid.lower()}.adoc").write_text(
+        (ed / "architecture" / "containers" / f"{cid.lower()}.md").write_text(
             f"---\ntype: tech/container\nid: {cid}\ntitle: {cid}\nstatus: active\ncontainer_type: service\nruntime: Python 3.12\nsource_path: [{sp}]\n---\n= {cid}\n",
             encoding="utf-8",
         )
-    (ed / "architecture" / "components" / "cmp_a.adoc").write_text(
+    (ed / "architecture" / "components" / "cmp_a.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-A\n"
@@ -465,15 +465,15 @@ def test_bug_5_3_boundary_validator_component_ratchet_and_allowed_import_exclusi
         "source_path: [src/a]\n"
         "import_boundary:\n"
         "  allow: [CNT-2]\n"
-        "---\n= A\n",
+        "---\n# A\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "cmp_ok.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-OK\ntitle: OK\nstatus: active\ncontainer: CNT-2\nsource_path: [src/b]\n---\n= OK\n",
+    (ed / "architecture" / "components" / "cmp_ok.md").write_text(
+        "---\ntype: tech/component\nid: CMP-OK\ntitle: OK\nstatus: active\ncontainer: CNT-2\nsource_path: [src/b]\n---\n# OK\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "cmp_bad.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-BAD\ntitle: Bad\nstatus: active\ncontainer: CNT-3\nsource_path: [src/c]\n---\n= Bad\n",
+    (ed / "architecture" / "components" / "cmp_bad.md").write_text(
+        "---\ntype: tech/component\nid: CMP-BAD\ntitle: Bad\nstatus: active\ncontainer: CNT-3\nsource_path: [src/c]\n---\n# Bad\n",
         encoding="utf-8",
     )
     (repo / "src" / "b" / "ok.py").write_text("X = 1\n", encoding="utf-8")
@@ -513,11 +513,11 @@ def test_bug_5_4_surface_validator_fenced_h2_heading(tmp_path: Path) -> None:
     (repo / "src").mkdir(parents=True)
     (repo / "src" / "mod.py").write_text("def real_fn() -> int:\n    return 1\n", encoding="utf-8")
 
-    (ed / "architecture" / "containers" / "core.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python 3.12\nsource_path: [src]\n---\n= Core\n",
+    (ed / "architecture" / "containers" / "core.md").write_text(
+        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python 3.12\nsource_path: [src]\n---\n# Core\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "mod.adoc").write_text(
+    (ed / "architecture" / "components" / "mod.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-MOD\n"
@@ -526,13 +526,12 @@ def test_bug_5_4_surface_validator_fenced_h2_heading(tmp_path: Path) -> None:
         "container: CNT-CORE\n"
         "source_path: [src/mod.py]\n"
         "---\n"
-        "= Mod\n\n"
-        "== Public Surface\n\n"
-        "[source,asciidoc]\n"
-        "----\n"
-        "== Example Heading Inside Code Block\n"
+        "# Mod\n\n"
+        "## Public Surface\n\n"
+        "```markdown\n"
+        "## Example Heading Inside Code Block\n"
         "`fake_example_fn()`\n"
-        "----\n\n"
+        "```\n\n"
         "* `real_fn()`\n"
         "* `deleted_phantom_fn()`\n",
         encoding="utf-8",
@@ -560,9 +559,9 @@ def test_bug_5_5_contract_parity_trpc_java_rest_openapi_jsonschema_graphql_mcp_d
         encoding="utf-8",
     )
     trpc_doc = SpecDocument(
-        file_path=tmp_path / "ctr-trpc.adoc",
+        file_path=tmp_path / "ctr-trpc.md",
         frontmatter={"type": "tech/contract", "id": "CTR-TRPC", "protocol": "trpc"},
-        body="= tRPC\n\n== Procedures\n* `getOrder`\n",
+        body="# tRPC\n\n## Procedures\n* `getOrder`\n",
         doc_type="tech/contract",
         doc_id="CTR-TRPC",
     )
@@ -586,9 +585,9 @@ def test_bug_5_5_contract_parity_trpc_java_rest_openapi_jsonschema_graphql_mcp_d
         encoding="utf-8",
     )
     java_doc = SpecDocument(
-        file_path=tmp_path / "ctr-java.adoc",
+        file_path=tmp_path / "ctr-java.md",
         frontmatter={"type": "tech/contract", "id": "CTR-JAVA", "protocol": "code_interface"},
-        body="= Gateway\n\n== Interface\n* `PaymentGateway`\n* `charge`\n* `isValid`\n",
+        body="# Gateway\n\n## Interface\n* `PaymentGateway`\n* `charge`\n* `isValid`\n",
         doc_type="tech/contract",
         doc_id="CTR-JAVA",
     )
@@ -631,24 +630,24 @@ def test_bug_5_5_contract_parity_trpc_java_rest_openapi_jsonschema_graphql_mcp_d
         "def get_user(user_id):\n    return {}\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "containers" / "web.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-WEB\ntitle: Web\nstatus: active\ncontainer_type: service\nruntime: Python 3.12\nsource_path: [src/flask_app.py]\n---\n= Web\n",
+    (ed / "architecture" / "containers" / "web.md").write_text(
+        "---\ntype: tech/container\nid: CNT-WEB\ntitle: Web\nstatus: active\ncontainer_type: service\nruntime: Python 3.12\nsource_path: [src/flask_app.py]\n---\n# Web\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "contracts" / "openapi.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-OAPI\ntitle: OpenAPI\nstatus: active\nprotocol: openapi\ncontainer: CNT-WEB\nspecification_file: schemas/openapi.yaml\n---\n= OpenAPI\n\n== Endpoints\n* `GET /users`\n",
+    (ed / "architecture" / "contracts" / "openapi.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-OAPI\ntitle: OpenAPI\nstatus: active\nprotocol: openapi\ncontainer: CNT-WEB\nspecification_file: schemas/openapi.yaml\n---\n# OpenAPI\n\n## Endpoints\n* `GET /users`\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "contracts" / "jsonschema.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-JS\ntitle: Order Schema\nstatus: active\nprotocol: json_schema\ncontainer: CNT-WEB\nspecification_file: schemas/order.schema.json\n---\n= Order Schema\n\n== Fields\n* `unrelatedField`\n",
+    (ed / "architecture" / "contracts" / "jsonschema.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-JS\ntitle: Order Schema\nstatus: active\nprotocol: json_schema\ncontainer: CNT-WEB\nspecification_file: schemas/order.schema.json\n---\n# Order Schema\n\n## Fields\n* `unrelatedField`\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "contracts" / "graphql.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-GQL\ntitle: GraphQL\nstatus: active\nprotocol: graphql\ncontainer: CNT-WEB\nspecification_file: schemas/api.graphql\n---\n= GraphQL\n\n== Operations\n* `user`\n",
+    (ed / "architecture" / "contracts" / "graphql.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-GQL\ntitle: GraphQL\nstatus: active\nprotocol: graphql\ncontainer: CNT-WEB\nspecification_file: schemas/api.graphql\n---\n# GraphQL\n\n## Operations\n* `user`\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "contracts" / "rest.adoc").write_text(
-        "---\ntype: tech/contract\nid: CTR-REST\ntitle: REST\nstatus: active\nprotocol: rest_http\ncontainer: CNT-WEB\nspecification_file: src/flask_app.py\n---\n= REST\n\n== Endpoints\n* `GET /users/<int:user_id>`\n",
+    (ed / "architecture" / "contracts" / "rest.md").write_text(
+        "---\ntype: tech/contract\nid: CTR-REST\ntitle: REST\nstatus: active\nprotocol: rest_http\ncontainer: CNT-WEB\nspecification_file: src/flask_app.py\n---\n# REST\n\n## Endpoints\n* `GET /users/<int:user_id>`\n",
         encoding="utf-8",
     )
 
@@ -657,7 +656,7 @@ def test_bug_5_5_contract_parity_trpc_java_rest_openapi_jsonschema_graphql_mcp_d
     assert "x-internal-group" not in all_parity
     assert "GraphQL operation 'version'" not in all_parity
     assert "GraphQL operation 'user'" not in all_parity
-    assert "rest.adoc" not in all_parity, rep.broken_references
+    assert "rest.md" not in all_parity, rep.broken_references
     assert "orderId" in all_parity, rep.broken_references
 
     # 4. MCP directory non-manifest JSON & malformed JSON skipped
@@ -669,9 +668,9 @@ def test_bug_5_5_contract_parity_trpc_java_rest_openapi_jsonschema_graphql_mcp_d
         'server.tool("search_docs", "Search docs", async () => ({}));\n', encoding="utf-8"
     )
     mcp_doc = SpecDocument(
-        file_path=tmp_path / "ctr-mcp.adoc",
+        file_path=tmp_path / "ctr-mcp.md",
         frontmatter={"type": "tech/contract", "id": "CTR-MCP", "protocol": "mcp"},
-        body="= MCP\n\n== Tools\n* `search_docs`\n",
+        body="# MCP\n\n## Tools\n* `search_docs`\n",
         doc_type="tech/contract",
         doc_id="CTR-MCP",
     )
@@ -679,13 +678,13 @@ def test_bug_5_5_contract_parity_trpc_java_rest_openapi_jsonschema_graphql_mcp_d
     verify_mcp_contract(mcp_doc, mcp_dir, mcp_report)
     assert mcp_report.is_clean, mcp_report.schema_errors
 
-    # 5. Mermaid validator skips `////` block comments (standalone & before opening fence) and Markdown fences
-    adoc_body = (
-        "////\n[mermaid]\n....\ngraph TD\n  BAD --> SYNTAX\n....\n////\n"
-        "```markdown\n[mermaid]\n....\ngraph TD\n  ALSO_IGNORED --> X\n....\n```\n"
-        "[mermaid]\n////\nblock comment between attr and fence\n////\n....\ngraph TD\n  A --> B\n....\n"
+    # 5. Mermaid validator skips HTML comments and outer Markdown code fences
+    md_body = (
+        "<!--\n```mermaid\ngraph TD\n  BAD -.- SYNTAX\n```\n-->\n"
+        "````markdown\n```mermaid\ngraph TD\n  ALSO_IGNORED --> X\n```\n````\n"
+        "```mermaid\ngraph TD\n  A --> B\n```\n"
     )
-    blocks = extract_mermaid_blocks(adoc_body)
+    blocks = extract_mermaid_blocks(md_body)
     assert len(blocks) == 1
     assert "A --> B" in blocks[0].code
 
@@ -705,17 +704,17 @@ def test_bug_7_1_7_3_7_6_7_7_portal_orjson_keys_missing_id_decisions_and_empty_b
     (ed / "design" / "clients" / "web" / "screens").mkdir(parents=True)
 
     # Draft domain omitting `id:` in frontmatter (Bug 7.3)
-    (ed / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\ntitle: Billing Draft\nstatus: draft\n---\n= Billing\n",
+    (ed / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\ntitle: Billing Draft\nstatus: draft\n---\n# Billing\n",
         encoding="utf-8",
     )
     # Design system + UI component with empty body, invariant (Bug 7.7), and decision (Bug 7.6)
-    (ed / "design" / "systems" / "core" / "design-system.adoc").write_text(
-        "---\ntype: design/system\nid: DS-CORE\ntitle: Core DS\nstatus: active\n---\n= Core DS\n",
+    (ed / "design" / "systems" / "core" / "design-system.md").write_text(
+        "---\ntype: design/system\nid: DS-CORE\ntitle: Core DS\nstatus: active\n---\n# Core DS\n",
         encoding="utf-8",
     )
     inv_uic = _inv("UIC-BTN-1")
-    (ed / "design" / "systems" / "core" / "components" / "btn.adoc").write_text(
+    (ed / "design" / "systems" / "core" / "components" / "btn.md").write_text(
         "---\n"
         "type: design/ui-component\n"
         "id: UIC-BTN\n"
@@ -733,12 +732,12 @@ def test_bug_7_1_7_3_7_6_7_7_portal_orjson_keys_missing_id_decisions_and_empty_b
         "---\n",
         encoding="utf-8",
     )
-    (ed / "design" / "clients" / "web" / "client.adoc").write_text(
-        "---\ntype: design/client\nid: CLT-WEB\ntitle: Web Client\nstatus: active\ndesign_system: DS-CORE\nplatform: web\n---\n= Web\n",
+    (ed / "design" / "clients" / "web" / "client.md").write_text(
+        "---\ntype: design/client\nid: CLT-WEB\ntitle: Web Client\nstatus: active\ndesign_system: DS-CORE\nplatform: web\n---\n# Web\n",
         encoding="utf-8",
     )
     # Design screen with integer YAML key `200:` (Bug 7.1)
-    (ed / "design" / "clients" / "web" / "screens" / "home.adoc").write_text(
+    (ed / "design" / "clients" / "web" / "screens" / "home.md").write_text(
         "---\n"
         "type: design/screen\n"
         "id: SCR-HOME\n"
@@ -748,7 +747,7 @@ def test_bug_7_1_7_3_7_6_7_7_portal_orjson_keys_missing_id_decisions_and_empty_b
         "slots:\n"
         "  responses:\n"
         "    200: UIC-BTN\n"
-        "---\n= Home\n",
+        "---\n# Home\n",
         encoding="utf-8",
     )
 

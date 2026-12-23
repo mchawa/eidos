@@ -44,7 +44,7 @@ from eidos.core.spec.contracts.cli_python import (
     _PythonCliExtractor as _PythonCliExtractor,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
-from eidos.core.spec.parser import strip_asciidoc_comments as strip_asciidoc_comments
+from eidos.core.spec.parser import strip_markdown_comments as strip_markdown_comments
 
 
 def _verify_extracted_cli_model(
@@ -61,7 +61,7 @@ def _verify_extracted_cli_model(
     if not commands:
         return
 
-    clean_body = strip_asciidoc_comments(body)
+    clean_body = strip_markdown_comments(body)
 
     # 1. Forward verification (Code -> Spec): every discovered top-level CLI command must be documented
     for cmd_name in sorted(commands):
@@ -161,11 +161,11 @@ def _verify_extracted_cli_model(
                 )
 
     # 2. Reverse verification (Spec -> Code) & Subcommand verification
-    heading_matches = list(re.finditer(r"^===\s+`([^`]+)`(?:\s*/\s*`([^`]+)`)?", clean_body, re.MULTILINE))
+    heading_matches = list(re.finditer(r"^###\s+`([^`]+)`(?:\s*/\s*`([^`]+)`)?", clean_body, re.MULTILINE))
     for idx, hm in enumerate(heading_matches):
         sec_start = hm.end()
         sec_end = heading_matches[idx + 1].start() if idx + 1 < len(heading_matches) else len(clean_body)
-        next_h2 = re.search(r"^==\s+", clean_body[sec_start:sec_end], re.MULTILINE)
+        next_h2 = re.search(r"^##\s+", clean_body[sec_start:sec_end], re.MULTILINE)
         if next_h2:
             sec_end = sec_start + next_h2.start()
         sec_body = clean_body[sec_start:sec_end]

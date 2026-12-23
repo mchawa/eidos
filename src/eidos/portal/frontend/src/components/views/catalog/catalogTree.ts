@@ -172,7 +172,7 @@ function matchesCanonicalResolvedPath(
 }
 
 /**
- * Resolve a raw frontmatter reference (canonical ID, repo-relative path, or relative `.adoc` path)
+ * Resolve a raw frontmatter reference (canonical ID, repo-relative path, or relative `.md` path)
  * against a list of candidate specs using canonical specNav relative path resolution and segment-boundary suffix matching.
  */
 export function findMatchingSpecs<T extends Pick<SpecItem, "id" | "path">>(

@@ -84,35 +84,35 @@ def _scaffold_subproject(subproject_root: Path, pkg_slug: str, pkg_upper: str) -
 
     dom_dir = eidos_dir / "domains" / pkg_slug
     (dom_dir / "capabilities").mkdir(parents=True, exist_ok=True)
-    (dom_dir / "domain.adoc").write_text(
+    (dom_dir / "domain.md").write_text(
         f"---\ntype: product/domain\nid: {dom_id}\ntitle: {pkg_slug.title()} Domain\n"
         f"status: active\nclassification: core\n---\n"
-        f"= Domain: {pkg_slug.title()}\n\nCore domain for {pkg_slug}.\n",
+        f"# Domain: {pkg_slug.title()}\n\nCore domain for {pkg_slug}.\n",
         encoding="utf-8",
     )
-    (dom_dir / "capabilities" / "core.adoc").write_text(
+    (dom_dir / "capabilities" / "core.md").write_text(
         f"---\ntype: product/capability\nid: {cap_id}\ntitle: {pkg_slug.title()} Core Capability\n"
         f'domain: {dom_id}\nstatus: active\nversion: "1.0.0"\n'
         f"technical:\n  containers:\n    - {cnt_id}\n  components:\n    - {cmp_id}\n"
         f"  invariants:\n    - id: {inv_id}\n"
         f'      rule: "{pkg_slug} service must increment input deterministically."\n'
         f'      test_binding: "tests/test_{pkg_slug}.py::test_{pkg_slug}_core"\n---\n'
-        f"= Capability: {pkg_slug.title()} Core Capability\n\nProvides core {pkg_slug} operations.\n",
+        f"# Capability: {pkg_slug.title()} Core Capability\n\nProvides core {pkg_slug} operations.\n",
         encoding="utf-8",
     )
 
-    (eidos_dir / "architecture" / "containers" / f"{pkg_slug}.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / f"{pkg_slug}.md").write_text(
         f"---\ntype: tech/container\nid: {cnt_id}\ntitle: {pkg_slug.title()} Container\nstatus: active\n"
         f"container_type: service\nruntime: Python 3.12\nsource_path:\n  - src/{pkg_slug}\n"
         f"domain: {dom_id}\ntier: core\n---\n"
-        f"= Container: {pkg_slug.title()}\n\nService container for {pkg_slug}.\n",
+        f"# Container: {pkg_slug.title()}\n\nService container for {pkg_slug}.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / f"{pkg_slug}-service.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / f"{pkg_slug}-service.md").write_text(
         f"---\ntype: tech/component\nid: {cmp_id}\ntitle: {pkg_slug.title()}Service\n"
         f"container: {cnt_id}\nstatus: active\nsource_path: src/{pkg_slug}/service.py\n---\n"
-        f"= Component: {pkg_slug.title()}Service\n\n== Responsibility\nImplements `run_{pkg_slug}`.\n\n"
-        f"== Public Surface\n* `run_{pkg_slug}(value: int) -> int`\n",
+        f"# Component: {pkg_slug.title()}Service\n\n## Responsibility\nImplements `run_{pkg_slug}`.\n\n"
+        f"## Public Surface\n* `run_{pkg_slug}(value: int) -> int`\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -210,11 +210,11 @@ def test_monorepo_subproject_eidos_isolation(tmp_path: Path, monkeypatch) -> Non
     assert "CMP-BILLING-SERVICE" in billing_drift.touched_components
 
     # Co-evolve billing component spec -> billing becomes clean!
-    (billing_eidos / "architecture" / "components" / "billing-service.adoc").write_text(
+    (billing_eidos / "architecture" / "components" / "billing-service.md").write_text(
         "---\ntype: tech/component\nid: CMP-BILLING-SERVICE\ntitle: BillingService\n"
         "container: CNT-BILLING\nstatus: active\nsource_path: src/billing/service.py\n---\n"
-        "= Component: BillingService\n\n== Responsibility\nImplements `run_billing` and `refund_billing`.\n\n"
-        "== Public Surface\n* `run_billing(value: int) -> int`\n* `refund_billing(amount: int) -> int`\n",
+        "# Component: BillingService\n\n## Responsibility\nImplements `run_billing` and `refund_billing`.\n\n"
+        "## Public Surface\n* `run_billing(value: int) -> int`\n* `refund_billing(amount: int) -> int`\n",
         encoding="utf-8",
     )
     billing_reconciled = detect_drift(billing_root, uncommitted=True, eidos_dir=billing_eidos)
@@ -236,14 +236,14 @@ def test_monorepo_subproject_eidos_isolation(tmp_path: Path, monkeypatch) -> Non
         "mutations:\n  - operation: modify\n    target: CMP-BILLING-SERVICE\n"
         "    details: Document deterministic refund note.\n"
         '    expect:\n      body:\n        contains:\n          - "Deterministic refund"\n'
-        "vcs:\n  branch: main\n---\n= SpecDelta: Add Refund Note\n\nDetails.\n",
+        "vcs:\n  branch: main\n---\n# SpecDelta: Add Refund Note\n\nDetails.\n",
         encoding="utf-8",
     )
-    (billing_eidos / "architecture" / "components" / "billing-service.adoc").write_text(
+    (billing_eidos / "architecture" / "components" / "billing-service.md").write_text(
         "---\ntype: tech/component\nid: CMP-BILLING-SERVICE\ntitle: BillingService\n"
         "container: CNT-BILLING\nstatus: active\nsource_path: src/billing/service.py\n---\n"
-        "= Component: BillingService\n\n== Responsibility\nImplements `run_billing` and `refund_billing`. Deterministic refund.\n\n"
-        "== Public Surface\n* `run_billing(value: int) -> int`\n* `refund_billing(amount: int) -> int`\n",
+        "# Component: BillingService\n\n## Responsibility\nImplements `run_billing` and `refund_billing`. Deterministic refund.\n\n"
+        "## Public Surface\n* `run_billing(value: int) -> int`\n* `refund_billing(amount: int) -> int`\n",
         encoding="utf-8",
     )
     verified, verify_msg, _ = verify_delta_mutations(billing_eidos, "DLT-2026-001")
@@ -431,7 +431,7 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
         app, ["-p", str(git_root / "packages" / "global_init"), "init", "--title", "Global", "--no-agents-md"]
     )
     assert res_global_init.exit_code == 0, res_global_init.stdout
-    assert (git_root / "packages" / "global_init" / "eidos" / "system.adoc").is_file()
+    assert (git_root / "packages" / "global_init" / "eidos" / "system.md").is_file()
     import shutil
 
     shutil.rmtree(git_root / "packages" / "global_init")
@@ -464,7 +464,7 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
 
     res_spec_show = runner.invoke(
         app,
-        ["spec", "show", "packages/api/eidos/architecture/components/api-service.adoc"],
+        ["spec", "show", "packages/api/eidos/architecture/components/api-service.md"],
     )
     assert res_spec_show.exit_code == 0, res_spec_show.stdout
     assert "CMP-API-SERVICE" in res_spec_show.stdout
@@ -688,11 +688,11 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert drift_l2["eidos_dir"] == "packages/api/eidos"
 
     # Co-evolve packages/api component spec -> drift becomes clean!
-    (api_eidos / "architecture" / "components" / "api-service.adoc").write_text(
+    (api_eidos / "architecture" / "components" / "api-service.md").write_text(
         "---\ntype: tech/component\nid: CMP-API-SERVICE\ntitle: ApiService\n"
         "container: CNT-API\nstatus: active\nsource_path: src/api/service.py\n---\n"
-        "= Component: ApiService\n\n== Responsibility\nImplements `run_api` and `ping_api`.\n\n"
-        "== Public Surface\n* `run_api(value: int) -> int`\n* `ping_api() -> str`\n",
+        "# Component: ApiService\n\n## Responsibility\nImplements `run_api` and `ping_api`.\n\n"
+        "## Public Surface\n* `run_api(value: int) -> int`\n* `ping_api() -> str`\n",
         encoding="utf-8",
     )
     res_drift_l2_clean = runner.invoke(app, ["drift", "--uncommitted", "--json"])
@@ -719,7 +719,7 @@ def test_monorepo_root_cli_routing_drift_validate_and_hooks(tmp_path: Path, monk
     assert "CMP-API-SERVICE" in orjson.loads(res_br_subdir.stdout)["resolved_entities"]
     monkeypatch.chdir(git_root)
 
-    # 2. Path-routed `spec show` without `.adoc` suffix resolves cleanly
+    # 2. Path-routed `spec show` without `.md` suffix resolves cleanly
     res_spec_no_ext = runner.invoke(app, ["spec", "show", "packages/api/eidos/architecture/components/api-service"])
     assert res_spec_no_ext.exit_code == 0, res_spec_no_ext.stdout
     assert "CMP-API-SERVICE" in res_spec_no_ext.stdout

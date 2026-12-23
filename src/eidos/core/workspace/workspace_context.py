@@ -360,13 +360,15 @@ def resolve_spec_and_repo_roots(
             return True
         if cand.name == "eidos":
             return _has_eidos_markers(cand)
-        if (cand / "system.adoc").is_file() and is_root_system_spec_file(cand / "system.adoc"):
+        if (cand / "system.md").is_file() and is_root_system_spec_file(cand / "system.md"):
             return True
         if (cand / "architecture").is_dir():
+            from eidos.core.workspace.project_paths import _has_eidos_spec_frontmatter
+
             arch = cand / "architecture"
             if (
                 any((arch / sub).is_dir() for sub in ("containers", "components", "contracts"))
-                or any(arch.glob("*.adoc"))
+                or any(p.name.lower() != "readme.md" and _has_eidos_spec_frontmatter(p) for p in arch.glob("*.md"))
                 or any((cand / sub).is_dir() for sub in _SPEC_SUBDIRS - {"architecture"})
             ):
                 return True

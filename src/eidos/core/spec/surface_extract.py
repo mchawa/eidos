@@ -1,4 +1,4 @@
-"""Path resolution, symbol cache serialization, and AsciiDoc surface span extractors (CMP-ARCHITECTURE-BOUNDARY-VALIDATOR)."""
+"""Path resolution, symbol cache serialization, and Markdown surface span extractors (CMP-ARCHITECTURE-BOUNDARY-VALIDATOR)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import orjson
 
 from eidos.core.index.ast_diff import AST_DIFF_EXTS
 from eidos.core.spec.contracts.schema import (
-    _split_asciidoc_table_cells,
-    iter_asciidoc_section_rows,
+    iter_markdown_section_rows,
+    split_markdown_table_cells,
     strip_fenced_code_blocks,
 )
 from eidos.core.spec.models import ENTITY_ID_PREFIXES
@@ -100,13 +100,32 @@ def _iter_module_scope_stmts(stmts: list[ast.stmt]):
             yield stmt
 
 
+def _is_spec_md_path(raw_path: str, resolved_repo: Path | None, resolved_root: Path | None) -> bool:
+    """Return True if ``raw_path`` points to an Eidos ``.md`` specification rather than a repo source file."""
+    low = raw_path.replace("\\", "/").strip().lower()
+    if not low.endswith(".md"):
+        return False
+    norm = low
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if norm.startswith(("eidos/", ".spec/")):
+        return True
+    if resolved_root is not None and resolved_repo is not None and resolved_root != resolved_repo:
+        cand = _safe_resolve_or_none(resolved_repo / raw_path)
+        if cand is not None and cand.is_relative_to(resolved_root):
+            return True
+    return False
+
+
 def resolve_all_source_paths(repo_root: Path, root_dir: Path, raw_path: str) -> list[Path]:
-    """Resolve a non-``.adoc`` source path or glob pattern (including ``{a,b}`` brace globs) within repository roots."""
+    """Resolve a non-spec source path or glob pattern (including ``{a,b}`` brace globs) within repository roots."""
     p = raw_path.strip()
-    if not p or p.upper() in ("N/A", "TBD", "NONE") or p.endswith(".adoc") or "\x00" in p:
+    if not p or p.upper() in ("N/A", "TBD", "NONE") or "\x00" in p:
         return []
     resolved_repo = _safe_resolve_or_none(repo_root)
     resolved_root = _safe_resolve_or_none(root_dir)
+    if _is_spec_md_path(p, resolved_repo, resolved_root):
+        return []
     allowed_roots_list: list[Path] = []
     if resolved_repo is not None:
         allowed_roots_list.append(resolved_repo)
@@ -145,7 +164,7 @@ def resolve_all_source_paths(repo_root: Path, root_dir: Path, raw_path: str) -> 
 
 
 def resolve_source_path(repo_root: Path, root_dir: Path, raw_path: str) -> Path | None:
-    """Resolve a non-``.adoc`` source path or glob pattern against ``repo_root`` or ``root_dir``."""
+    """Resolve a non-spec source path or glob pattern against ``repo_root`` or ``root_dir``."""
     matches = resolve_all_source_paths(repo_root, root_dir, raw_path)
     return matches[0] if matches else None
 
@@ -472,7 +491,7 @@ def _is_explicit_code_span(s: str) -> bool:
 
 
 def _split_definition_list_term(line: str) -> tuple[str, str] | None:
-    """Split an AsciiDoc definition-list item (`term:: desc` or `term;; desc`) outside backticks."""
+    """Split a term-definition item (`term:: desc` or `term;; desc`) outside backticks."""
     in_bt = False
     n = len(line)
     i = 0
@@ -527,7 +546,7 @@ _NEUTRAL_BASES: frozenset[str] = frozenset(
 
 
 def _iter_public_surface_candidate_spans(section_body: str) -> list[str]:
-    """Extract symbol candidate backtick spans from '== Public Surface', filtering narrative prose tokens."""
+    """Extract symbol candidate backtick spans from '## Public Surface', filtering narrative prose tokens."""
     stripped_blocks = strip_fenced_code_blocks(section_body)
     candidates: list[str] = []
     bt_re = re.compile(r"`([^`]+)`")
@@ -558,12 +577,12 @@ def _iter_public_surface_candidate_spans(section_body: str) -> list[str]:
             return
         candidates.append(s)
 
-    for raw_line, table_cells, _in_table, _is_first in iter_asciidoc_section_rows(stripped_blocks):
+    for raw_line, table_cells, _in_table, _is_first in iter_markdown_section_rows(stripped_blocks):
         line = raw_line.strip()
-        if not line or line == "|===" or (line.startswith(":") and ":" in line[1:]) or line.startswith("["):
+        if not line:
             continue
         if table_cells is not None:
-            cells = _split_asciidoc_table_cells(line, strip_trailing_empty=True)
+            cells = split_markdown_table_cells(line)
             if cells:
                 for m in bt_re.finditer(cells[0]):
                     _maybe_add(m.group(1), require_code_syntax=False)
@@ -571,11 +590,11 @@ def _iter_public_surface_candidate_spans(section_body: str) -> list[str]:
                     for m in bt_re.finditer(cell):
                         _maybe_add(m.group(1), require_code_syntax=True)
             continue
-        if re.match(r"^===+\s+", line):
+        if re.match(r"^###+\s+", line):
             for m in bt_re.finditer(line):
                 _maybe_add(m.group(1), require_code_syntax=False)
             continue
-        list_m = re.match(r"^(?:[*.-]+|\d+\.)\s+(.*)$", line)
+        list_m = re.match(r"^(?:[*+-]+|\d+\.)\s+(.*)$", line)
         if list_m:
             head, tail = _split_list_item_head_and_prose(list_m.group(1))
             if not bt_re.search(head) and tail.startswith(": "):

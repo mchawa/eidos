@@ -55,47 +55,47 @@ def _create_eval_repo(root: Path, *, subproject: str | None = None) -> tuple[Pat
     (eidos_dir / "explorations").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "memory").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-BILLING\ntitle: Billing System\nstatus: active\n---\n= Billing\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-BILLING\ntitle: Billing System\nstatus: active\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "api.md").write_text(
         "---\ntype: tech/container\nid: CNT-API\ntitle: Billing API Container\nstatus: active\n"
-        "container_type: web_app\nruntime: Python 3.12\nsource_path: src\n---\n= API\n",
+        "container_type: web_app\nruntime: Python 3.12\nsource_path: src\n---\n# API\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "auth.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "auth.md").write_text(
         "---\ntype: tech/component\nid: CMP-AUTH-SIGNER\ntitle: Webhook HMAC Signature Verifier\n"
         "container: CNT-API\nstatus: active\nsource_path: src/auth.py\n---\n"
-        "= Auth Signer\n\nValidates webhook HMAC SHA256 signatures and replay timestamps.\n",
+        "# Auth Signer\n\nValidates webhook HMAC SHA256 signatures and replay timestamps.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "ledger.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "ledger.md").write_text(
         "---\ntype: tech/component\nid: CMP-LEDGER\ntitle: Ledger Store\n"
         "container: CNT-API\nstatus: active\nsource_path: src/ledger.py\n---\n"
-        "= Ledger\n\nAppends immutable invoice rows.\n",
+        "# Ledger\n\nAppends immutable invoice rows.\n",
         encoding="utf-8",
     )
     # SpecDelta, Team Memory, and Exploration whose titles mimic commit subjects—must be excluded from search scoring
-    (eidos_dir / "deltas" / "dlt-2026-001-webhook.adoc").write_text(
+    (eidos_dir / "deltas" / "dlt-2026-001-webhook.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001-WEBHOOK\n"
         "title: Add webhook HMAC signature replay timestamp check\nstatus: applied\n"
         "intent:\n  kind: feature\n  motivation: Verify webhook HMAC signatures.\n"
-        "mutations:\n  - operation: modify\n    target: CMP-AUTH-SIGNER\n---\n= Delta\n",
+        "mutations:\n  - operation: modify\n    target: CMP-AUTH-SIGNER\n---\n# Delta\n",
         encoding="utf-8",
     )
-    (eidos_dir / "memory" / "mem-webhook-hmac-1234.adoc").write_text(
+    (eidos_dir / "memory" / "mem-webhook-hmac-1234.md").write_text(
         "---\ntype: agent/memory\nid: MEM-WEBHOOK-HMAC-1234\n"
         "title: Harden webhook HMAC signature replay timestamp validation\n"
         "category: feedback\nstatus: active\n"
         "summary: Always reject expired webhook HMAC signature timestamps.\n"
-        "verified_at: '2026-12-05'\n---\n= Memory\n",
+        "verified_at: '2026-12-05'\n---\n# Memory\n",
         encoding="utf-8",
     )
-    (eidos_dir / "explorations" / "exp-2026-001-webhook.adoc").write_text(
+    (eidos_dir / "explorations" / "exp-2026-001-webhook.md").write_text(
         "---\ntype: product/exploration\nid: EXP-2026-001-WEBHOOK\n"
         "title: Harden webhook HMAC signature replay timestamp validation\n"
-        "status: adopted\n---\n= Exploration\n",
+        "status: adopted\n---\n# Exploration\n",
         encoding="utf-8",
     )
     (proj_root / "src").mkdir(parents=True, exist_ok=True)
@@ -126,7 +126,7 @@ def _create_eval_repo(root: Path, *, subproject: str | None = None) -> tuple[Pat
         "def verify_hmac_signature(payload: bytes, ts: int = 0) -> bool:\n    return ts >= 0\n",
         "fix(auth): reject expired webhook HMAC signature timestamp",
     )
-    # 3. Deliberate blind-spot commits for CMP-LEDGER (uses vocabulary absent from ledger.adoc)
+    # 3. Deliberate blind-spot commits for CMP-LEDGER (uses vocabulary absent from ledger.md)
     _commit_file(
         root,
         f"{prefix}src/ledger.py",
@@ -175,8 +175,8 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
     # 1. Non-Git workspace fallback
     non_git = tmp_path / "non_git"
     (non_git / "eidos").mkdir(parents=True)
-    (non_git / "eidos" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-NONGIT\ntitle: NonGit\nstatus: active\n---\n= NonGit\n",
+    (non_git / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-NONGIT\ntitle: NonGit\nstatus: active\n---\n# NonGit\n",
         encoding="utf-8",
     )
     ng_idx = get_architectural_index(repo_root=non_git, eidos_dir=non_git / "eidos")
@@ -189,8 +189,8 @@ def test_git_replay_retrieval_eval_metrics_blind_spots_and_fallbacks(tmp_path: P
     shallow.mkdir()
     _init_git_repo(shallow)
     (shallow / "eidos").mkdir()
-    (shallow / "eidos" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-SHALLOW\ntitle: Shallow\nstatus: active\n---\n= Shallow\n",
+    (shallow / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-SHALLOW\ntitle: Shallow\nstatus: active\n---\n# Shallow\n",
         encoding="utf-8",
     )
     sh_idx = get_architectural_index(repo_root=shallow, eidos_dir=shallow / "eidos")
@@ -361,30 +361,30 @@ def test_eval_harness_edge_cases_and_rich_semantic_comparison(tmp_path: Path, mo
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "architecture" / "contracts").mkdir(parents=True)
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-EDGE\ntitle: Edge\nstatus: active\n---\n= Edge\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-EDGE\ntitle: Edge\nstatus: active\n---\n# Edge\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n= Core\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n# Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "svc.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "svc.md").write_text(
         "---\ntype: tech/container\nid: CNT-SVC\ntitle: Edge Service\nstatus: active\n"
         "container_type: web_app\nruntime: Python 3.12\ndomain: DOM-CORE\nsource_path: src\n"
-        "contracts:\n  provides:\n    - CTR-SVC-API\n---\n= Svc\n",
+        "contracts:\n  provides:\n    - CTR-SVC-API\n---\n# Svc\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "svc.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "svc.md").write_text(
         "---\ntype: tech/contract\nid: CTR-SVC-API\ntitle: Svc API\nstatus: active\n"
-        "version: '1.0.0'\nprotocol: other\ncustom_protocol: custom\ncontainer: CNT-SVC\n---\n= API\n",
+        "version: '1.0.0'\nprotocol: other\ncustom_protocol: custom\ncontainer: CNT-SVC\n---\n# API\n",
         encoding="utf-8",
     )
     inv_token = "INV" + "-EDGE-ONE"
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap.md").write_text(
         "---\ntype: product/capability\nid: CAP-EDGE\ntitle: Edge Capability\ndomain: DOM-CORE\n"
         "status: active\nversion: '1.0.0'\ntechnical:\n  containers:\n    - CNT-SVC\n"
-        f"  invariants:\n    - id: {inv_token}\n      rule: Edge rule\n      test_binding: TBD\n---\n= Cap\n",
+        f"  invariants:\n    - id: {inv_token}\n      rule: Edge rule\n      test_binding: TBD\n---\n# Cap\n",
         encoding="utf-8",
     )
     (repo / "src").mkdir()

@@ -39,7 +39,7 @@ from eidos.core.spec.contracts.source_cli import _extract_rust_clap_cli_ast
 from eidos.core.spec.contracts.source_parity import _extract_code_interface_symbols_ast
 from eidos.core.spec.contracts.source_rpc import extract_json_rpc_methods_from_text
 from eidos.core.spec.models import ValidationReport
-from eidos.core.spec.parser import parse_spec_file, strip_asciidoc_fenced_blocks
+from eidos.core.spec.parser import parse_spec_file, strip_markdown_fenced_blocks
 from eidos.core.workspace import project as project_facade
 from eidos.core.workspace.project_paths import normalize_repo_rel_path
 
@@ -49,13 +49,13 @@ runner = CliRunner()
 def _init_minimal_spec_tree(eidos_dir: Path, *, sys_id: str = "SYS-DEMO") -> None:
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        f"---\ntype: tech/system\nid: {sys_id}\ntitle: Demo System\nstatus: active\n---\n= System: Demo\n",
+    (eidos_dir / "system.md").write_text(
+        f"---\ntype: tech/system\nid: {sys_id}\ntitle: Demo System\nstatus: active\n---\n# System: Demo\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\nstatus: active\n"
-        "source_path:\n  - src/\n---\n= Container: App\n\n== Public Surface\n",
+        "source_path:\n  - src/\n---\n# Container: App\n\n## Public Surface\n",
         encoding="utf-8",
     )
 
@@ -91,7 +91,7 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
     assert not (arch_sub / ".cache").exists()
     assert not (arch_sub / "eidos.yaml").exists()
 
-    # eidos validate <subdir> scopes validation strictly to target_dir (1 container doc, not root system.adoc)
+    # eidos validate <subdir> scopes validation strictly to target_dir (1 container doc, not root system.md)
     val_res = runner.invoke(app, ["validate", str(arch_sub), "--json"])
     val_payload = json.loads(val_res.output)
     assert val_payload["total_docs"] == 1
@@ -173,9 +173,9 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
     assert _expand_context_file_pattern(repo, None, "{a,b}/*/../secret.py") == []
     assert _expand_context_file_pattern(repo, None, "src/{a/b,c/d}/..") == []
 
-    (spec_root / "architecture" / "components" / "alias-mod.adoc").write_text(
+    (spec_root / "architecture" / "components" / "alias-mod.md").write_text(
         "---\ntype: tech/component\nid: CMP-ALIAS-MOD\ntitle: AliasMod\ncontainer: CNT-APP\n"
-        "status: active\nsource_path: alias_pkg/link.py\n---\n= Component: AliasMod\n\n== Public Surface\n* `handle()`\n",
+        "status: active\nsource_path: alias_pkg/link.py\n---\n# Component: AliasMod\n\n## Public Surface\n* `handle()`\n",
         encoding="utf-8",
     )
     idx = ArchitecturalIndex(eidos_dir=spec_root, repo_root=repo)
@@ -184,21 +184,19 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
     comp_ids = [c["id"] for c in slc.to_dict().get("components", [])]
     assert "CMP-ALIAS-MOD" in comp_ids
 
-    # 7. Canonical strip_asciidoc_fenced_blocks chokepoint (----, ...., ++++, ```, ~~~ + CommonMark >=)
-    adoc_sample = (
+    # 7. Canonical strip_markdown_fenced_blocks chokepoint (``` and ~~~ with CommonMark >= closing fence)
+    md_sample = (
         "Visible top\n"
-        "----\nhidden listing\n----\n"
-        "....\nhidden literal\n....\n"
-        "++++\nhidden passthrough\n++++\n"
+        "```python\nhidden python\n```\n"
         "```\nhidden backtick\n````\n"
         "~~~\nhidden tilde\n~~~~\n"
         "Visible bottom\n"
     )
-    stripped_doc = strip_asciidoc_fenced_blocks(adoc_sample)
+    stripped_doc = strip_markdown_fenced_blocks(md_sample)
     assert "Visible top" in stripped_doc and "Visible bottom" in stripped_doc
-    for hidden in ("hidden listing", "hidden literal", "hidden passthrough", "hidden backtick", "hidden tilde"):
+    for hidden in ("hidden python", "hidden backtick", "hidden tilde"):
         assert hidden not in stripped_doc
-    assert strip_fenced_code_blocks(adoc_sample) == stripped_doc
+    assert strip_fenced_code_blocks(md_sample) == stripped_doc
 
     # 8. AuditEngine & ChangelogGenerator derive repo_root via resolve_spec_and_repo_roots (root-level specs)
     root_specs_repo = tmp_path / "root_specs_repo"
@@ -233,7 +231,7 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
         encoding="utf-8",
     )
     click_cmds, click_subs, click_nested, *_ = _extract_python_cli_model(
-        click_src, "== Interface\n* `tool grp sub leaf`\n"
+        click_src, "## Interface\n* `tool grp sub leaf`\n"
     )
     assert "grp" in click_cmds
     assert "sub" in click_subs.get("grp", set())
@@ -251,12 +249,12 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
         "    pass\n",
         encoding="utf-8",
     )
-    cli_contract_path = spec_root / "architecture" / "contracts" / "deploy-cli.adoc"
+    cli_contract_path = spec_root / "architecture" / "contracts" / "deploy-cli.md"
     cli_contract_path.parent.mkdir(parents=True, exist_ok=True)
     cli_contract_path.write_text(
         "---\ntype: tech/contract\nid: CTR-DEPLOY-CLI\ntitle: Deploy CLI\nowner: CNT-APP\n"
         "protocol: cli_args\nstatus: active\nspecification_file: deploy_cli.py\n---\n"
-        "= Contract: Deploy CLI\n\n== Interface\n* `tool deploy --env=prod <target>`\n",
+        "# Contract: Deploy CLI\n\n## Interface\n* `tool deploy --env=prod <target>`\n",
         encoding="utf-8",
     )
     cli_report = ValidationReport()
@@ -318,13 +316,13 @@ def test_inv_cli_workspace_spec_root_and_containment(tmp_path: Path, monkeypatch
 
     # 14. Reverse table-row backtick fallthrough (schema.py & parity.py)
     phantom_contract_body = (
-        "== Interface\n|===\n| Method | Notes\n| `RPC tools/list` | ok\n| `RPC phantom/op` | stale\n|===\n"
+        "## Interface\n| Method | Notes |\n| --- | --- |\n| `RPC tools/list` | ok |\n| `RPC phantom/op` | stale |\n"
     )
-    spec_doc_path = spec_root / "architecture" / "contracts" / "rpc.adoc"
+    spec_doc_path = spec_root / "architecture" / "contracts" / "rpc.md"
     spec_doc_path.write_text(
         "---\ntype: tech/contract\nid: CTR-RPC\ntitle: RPC\nowner: CNT-APP\n"
         "protocol: json_rpc_stdio\nstatus: active\n"
-        "specification_file: rpc_handler.py\n---\n= Contract: RPC\n\n" + phantom_contract_body,
+        "specification_file: rpc_handler.py\n---\n# Contract: RPC\n\n" + phantom_contract_body,
         encoding="utf-8",
     )
     (repo / "rpc_handler.py").write_text(py_rpc_src, encoding="utf-8")

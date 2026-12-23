@@ -15,7 +15,7 @@ from eidos.core.lifecycle.catalog import find_spec_by_id_or_path, resolve_safe_a
 from eidos.core.lifecycle.delta_engine import apply_delta
 from eidos.core.lifecycle.delta_verifier import _resolve_delta_lookup
 from eidos.core.lifecycle.initializer import init_repository
-from eidos.core.lifecycle.memory.format import _derive_memory_summary, sanitize_memory_asciidoc_body
+from eidos.core.lifecycle.memory.format import _derive_memory_summary, sanitize_memory_markdown_body
 from eidos.core.lifecycle.scaffolder import create_spec
 from eidos.core.spec.parser import parse_spec_file
 from eidos.plugin.managed_block import BlockStatus, read_managed_block, remove_managed_block, upsert_managed_block
@@ -54,7 +54,7 @@ def _write_delta(
         f"  - operation: {operation}\n"
         f"    target: {target}\n"
         "---\n"
-        f"= SpecDelta: {title}\n"
+        f"# SpecDelta: {title}\n"
     )
     path.write_text(text, encoding="utf-8")
     return path
@@ -128,12 +128,12 @@ def test_bug_1_2_batch_archive_destination_collision_preserves_both_specs(tmp_pa
     eidos_dir = ws / "eidos"
 
     existing_arch = _write_delta(
-        eidos_dir / "deltas" / "archive" / "dlt-foo.adoc",
+        eidos_dir / "deltas" / "archive" / "dlt-foo.md",
         "DLT-2025-001",
         title="Existing Archived Foo",
     )
-    src1 = _write_delta(eidos_dir / "deltas" / "dlt-foo.adoc", "DLT-2026-001", title="First Batch Delta")
-    src2 = _write_delta(eidos_dir / "deltas" / "dlt-2026-001.adoc", "DLT-2026-002", title="Second Batch Delta")
+    src1 = _write_delta(eidos_dir / "deltas" / "dlt-foo.md", "DLT-2026-001", title="First Batch Delta")
+    src2 = _write_delta(eidos_dir / "deltas" / "dlt-2026-001.md", "DLT-2026-002", title="Second Batch Delta")
 
     report = archive_deltas(eidos_dir, keep_recent=0, include_explorations=False)
     assert report["deltas"]["archived_count"] == 2
@@ -141,7 +141,7 @@ def test_bug_1_2_batch_archive_destination_collision_preserves_both_specs(tmp_pa
     assert not src1.exists()
     assert not src2.exists()
 
-    archived_files = sorted((eidos_dir / "deltas" / "archive").glob("*.adoc"))
+    archived_files = sorted((eidos_dir / "deltas" / "archive").glob("*.md"))
     assert len(archived_files) == 3
     archived_ids = {parse_spec_file(fp).doc_id for fp in archived_files}
     assert archived_ids == {"DLT-2025-001", "DLT-2026-001", "DLT-2026-002"}
@@ -149,10 +149,10 @@ def test_bug_1_2_batch_archive_destination_collision_preserves_both_specs(tmp_pa
 
     # Direct helper check: reserved_dests disambiguates even identical filenames/IDs
     arch_dir = tmp_path / "reserved_test_archive"
-    d1 = resolve_safe_archive_dest(arch_dir, "dlt-2026-010.adoc", "DLT-2026-010", create_dir=False)
+    d1 = resolve_safe_archive_dest(arch_dir, "dlt-2026-010.md", "DLT-2026-010", create_dir=False)
     d2 = resolve_safe_archive_dest(
         arch_dir,
-        "dlt-2026-010.adoc",
+        "dlt-2026-010.md",
         "DLT-2026-010",
         create_dir=False,
         reserved_dests={d1},
@@ -230,16 +230,16 @@ def test_bug_1_4_archive_spec_collection_atomic_validation_before_disk_writes(tm
     init_repository(ws, title="Atomic Archive Test")
     eidos_dir = ws / "eidos"
 
-    valid_dlt = _write_delta(eidos_dir / "deltas" / "dlt-2026-001.adoc", "DLT-2026-001", title="Valid Delta")
+    valid_dlt = _write_delta(eidos_dir / "deltas" / "dlt-2026-001.md", "DLT-2026-001", title="Valid Delta")
     invalid_dlt = _write_delta(
-        eidos_dir / "deltas" / "dlt-2026-002.adoc",
+        eidos_dir / "deltas" / "dlt-2026-002.md",
         "DLT-2026-002",
         title="Invalid VCS Delta",
         extra_yaml="vcs:\n  base_commit: not-a-hex-sha\n",
     )
     ref_pol = create_spec(eidos_dir, "policy", "POL-REF", "Referencing Policy")
     ref_pol.write_text(
-        ref_pol.read_text(encoding="utf-8") + "\nSee eidos/deltas/dlt-2026-001.adoc.\n",
+        ref_pol.read_text(encoding="utf-8") + "\nSee eidos/deltas/dlt-2026-001.md.\n",
         encoding="utf-8",
     )
     orig_valid_text = valid_dlt.read_text(encoding="utf-8")
@@ -264,7 +264,7 @@ def test_bug_1_5_find_spec_by_id_or_path_and_resolve_delta_lookup_explicit_paths
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Explicit .adoc paths must enforce containment and include_archived without DLT-* prefix fallback."""
+    """Explicit .md paths must enforce containment and include_archived without DLT-* prefix fallback."""
     # Monorepo layout: root/eidos and root/svc/eidos
     root = tmp_path / "monorepo"
     init_repository(root, title="Root System")
@@ -272,62 +272,62 @@ def test_bug_1_5_find_spec_by_id_or_path_and_resolve_delta_lookup_explicit_paths
     init_repository(svc_root, title="Service System")
     svc_eidos = svc_root / "eidos"
 
-    exact_dlt = _write_delta(svc_eidos / "deltas" / "dlt-2026-001.adoc", "DLT-2026-001", title="Exact 001")
+    exact_dlt = _write_delta(svc_eidos / "deltas" / "dlt-2026-001.md", "DLT-2026-001", title="Exact 001")
     followup_dlt = _write_delta(
-        svc_eidos / "deltas" / "dlt-2026-001-followup-aaaa.adoc",
+        svc_eidos / "deltas" / "dlt-2026-001-followup-aaaa.md",
         "DLT-2026-001-FOLLOWUP-AAAA",
         title="Followup 001",
     )
     active_211 = _write_delta(
-        svc_eidos / "deltas" / "dlt-2026-211-add-foo-5222.adoc",
+        svc_eidos / "deltas" / "dlt-2026-211-add-foo-5222.md",
         "DLT-2026-211-ADD-FOO-5222",
         title="Active 211",
     )
     archived_211 = _write_delta(
-        svc_eidos / "deltas" / "archive" / "dlt-2026-211.adoc",
+        svc_eidos / "deltas" / "archive" / "dlt-2026-211.md",
         "DLT-2026-211",
         title="Archived 211",
     )
     _write_delta(
-        svc_eidos / "deltas" / "dlt-2026-999-extra-bbbb.adoc",
+        svc_eidos / "deltas" / "dlt-2026-999-extra-bbbb.md",
         "DLT-2026-999-EXTRA-BBBB",
         title="Extra 999",
     )
-    outside_dlt = _write_delta(svc_root / "dlt-2026-211.adoc", "DLT-2026-211", title="Outside 211")
+    outside_dlt = _write_delta(svc_root / "dlt-2026-211.md", "DLT-2026-211", title="Outside 211")
     assert outside_dlt.is_file()
 
     monkeypatch.chdir(root)
 
     # 1. Escaping relative path must return None (never strip dirs and match active_211)
-    assert find_spec_by_id_or_path(svc_eidos, "../dlt-2026-211.adoc") is None
+    assert find_spec_by_id_or_path(svc_eidos, "../dlt-2026-211.md") is None
     assert find_spec_by_id_or_path(svc_eidos, str(outside_dlt)) is None
 
     # 2. Archived explicit path with include_archived=False must return None (never match active_211)
-    assert find_spec_by_id_or_path(svc_eidos, "eidos/deltas/archive/dlt-2026-211.adoc", include_archived=False) is None
-    assert find_spec_by_id_or_path(svc_eidos, "deltas\\archive\\dlt-2026-211.adoc", include_archived=False) is None
+    assert find_spec_by_id_or_path(svc_eidos, "eidos/deltas/archive/dlt-2026-211.md", include_archived=False) is None
+    assert find_spec_by_id_or_path(svc_eidos, "deltas\\archive\\dlt-2026-211.md", include_archived=False) is None
     assert (
-        find_spec_by_id_or_path(svc_eidos, "eidos/deltas/archive/dlt-2026-211.adoc", include_archived=True)
+        find_spec_by_id_or_path(svc_eidos, "eidos/deltas/archive/dlt-2026-211.md", include_archived=True)
         == archived_211.resolve()
     )
 
-    # 3. Bare .adoc filename does NOT run DLT-* prefix matching when exact file is absent
-    assert find_spec_by_id_or_path(svc_eidos, "dlt-2026-211.adoc", include_archived=False) is None
-    assert find_spec_by_id_or_path(svc_eidos, "dlt-2026-001.adoc") == exact_dlt.resolve()
+    # 3. Bare .md filename does NOT run DLT-* prefix matching when exact file is absent
+    assert find_spec_by_id_or_path(svc_eidos, "dlt-2026-211.md", include_archived=False) is None
+    assert find_spec_by_id_or_path(svc_eidos, "dlt-2026-001.md") == exact_dlt.resolve()
 
     # 4. Bare DLT-* ID prefix still resolves unambiguously
     assert find_spec_by_id_or_path(svc_eidos, "DLT-2026-211", include_archived=False) == active_211.resolve()
 
     # 5. _resolve_delta_lookup resolves explicit monorepo path to exact file, NOT followup prefix
-    resolved_exact, err_exact = _resolve_delta_lookup(svc_eidos, "eidos/deltas/dlt-2026-001.adoc")
+    resolved_exact, err_exact = _resolve_delta_lookup(svc_eidos, "eidos/deltas/dlt-2026-001.md")
     assert err_exact is None
     assert resolved_exact == exact_dlt.resolve()
     assert resolved_exact != followup_dlt.resolve()
 
     # Nonexistent explicit path never hijacks a sibling prefix delta
-    resolved_missing, err_missing = _resolve_delta_lookup(svc_eidos, "eidos/deltas/dlt-2026-999.adoc")
+    resolved_missing, err_missing = _resolve_delta_lookup(svc_eidos, "eidos/deltas/dlt-2026-999.md")
     assert err_missing is None and resolved_missing is None
 
-    resolved_escape, err_escape = _resolve_delta_lookup(svc_eidos, "../dlt-2026-211.adoc")
+    resolved_escape, err_escape = _resolve_delta_lookup(svc_eidos, "../dlt-2026-211.md")
     assert err_escape is None and resolved_escape is None
 
 
@@ -345,7 +345,7 @@ def test_bug_1_7_apply_delta_rejects_archived_and_rejected_deltas(tmp_path: Path
 
     # 1. Active rejected delta must be rejected by apply_delta (verify=True and verify=False)
     rej_dlt = _write_delta(
-        eidos_dir / "deltas" / "dlt-2026-077.adoc",
+        eidos_dir / "deltas" / "dlt-2026-077.md",
         "DLT-2026-077",
         title="Rejected Proposal",
         status="rejected",
@@ -364,7 +364,7 @@ def test_bug_1_7_apply_delta_rejects_archived_and_rejected_deltas(tmp_path: Path
 
     # 2. Archived rejected delta must be rejected by apply_delta without mutating archive file
     archive_deltas(eidos_dir, keep_recent=0, include_explorations=False)
-    arch_rej = eidos_dir / "deltas" / "archive" / "dlt-2026-077.adoc"
+    arch_rej = eidos_dir / "deltas" / "archive" / "dlt-2026-077.md"
     assert arch_rej.is_file()
     ok_arch, msg_arch, p_arch = apply_delta(eidos_dir, "DLT-2026-077", verify=True)
     assert ok_arch is False
@@ -374,7 +374,7 @@ def test_bug_1_7_apply_delta_rejects_archived_and_rejected_deltas(tmp_path: Path
 
     # 3. Archived applied delta is also immutable to apply_delta
     arch_applied = _write_delta(
-        eidos_dir / "deltas" / "archive" / "dlt-2026-078.adoc",
+        eidos_dir / "deltas" / "archive" / "dlt-2026-078.md",
         "DLT-2026-078",
         title="Archived Applied",
         status="applied",
@@ -387,7 +387,7 @@ def test_bug_1_7_apply_delta_rejects_archived_and_rejected_deltas(tmp_path: Path
 
     # 4. Positive control: active proposed delta with fulfilled add mutation applies cleanly
     prop_dlt = _write_delta(
-        eidos_dir / "deltas" / "dlt-2026-079.adoc",
+        eidos_dir / "deltas" / "dlt-2026-079.md",
         "DLT-2026-079",
         title="Valid Active Delta",
         status="proposed",
@@ -496,18 +496,18 @@ def test_bug_1_8_to_comparable_semver_semver_and_pep440_precedence(monkeypatch: 
 
 
 # ---------------------------------------------------------------------------
-# Bug 1.9 [Medium]: create_spec duplicate ID guard & 0-byte system.adoc placeholder
+# Bug 1.9 [Medium]: create_spec duplicate ID guard & 0-byte system.md placeholder
 # ---------------------------------------------------------------------------
 
 
 def test_bug_1_9_create_spec_duplicate_id_and_empty_system_placeholder(tmp_path: Path) -> None:
-    """create_spec must overwrite empty system.adoc placeholders and reject duplicate entity IDs across all types."""
-    # 1. Bare init_repository creates 0-byte system.adoc; create_spec("system", ...) must succeed
+    """create_spec must overwrite empty system.md placeholders and reject duplicate entity IDs across all types."""
+    # 1. Bare init_repository creates 0-byte system.md; create_spec("system", ...) must succeed
     ws = tmp_path / "bare_init_ws"
     ok, _msg, _created = init_repository(ws)
     assert ok is True
     eidos_dir = ws / "eidos"
-    sys_file = eidos_dir / "system.adoc"
+    sys_file = eidos_dir / "system.md"
     assert sys_file.is_file() and sys_file.stat().st_size == 0
 
     created_sys = create_spec(eidos_dir, "system", "SYS-APP", "My App")
@@ -521,19 +521,19 @@ def test_bug_1_9_create_spec_duplicate_id_and_empty_system_placeholder(tmp_path:
         create_spec(eidos_dir, "system", "SYS-OTHER", "Other App")
     assert parse_spec_file(sys_file).doc_id == "SYS-APP"
 
-    # Whitespace-only placeholder system.adoc is also replaceable, while prose-only system.adoc is protected
+    # Whitespace-only placeholder system.md is also replaceable, while prose-only system.md is protected
     ws_blank = tmp_path / "blank_sys_ws"
     (ws_blank / "eidos").mkdir(parents=True)
-    (ws_blank / "eidos" / "system.adoc").write_text("   \n\t\n", encoding="utf-8")
+    (ws_blank / "eidos" / "system.md").write_text("   \n\t\n", encoding="utf-8")
     create_spec(ws_blank / "eidos", "system", "SYS-BLANK", "Blank Replaced")
-    assert parse_spec_file(ws_blank / "eidos" / "system.adoc").doc_id == "SYS-BLANK"
+    assert parse_spec_file(ws_blank / "eidos" / "system.md").doc_id == "SYS-BLANK"
 
     ws_prose = tmp_path / "prose_sys_ws"
     (ws_prose / "eidos").mkdir(parents=True)
-    (ws_prose / "eidos" / "system.adoc").write_text("= User Notes\nDo not overwrite.\n", encoding="utf-8")
+    (ws_prose / "eidos" / "system.md").write_text("# User Notes\nDo not overwrite.\n", encoding="utf-8")
     with pytest.raises(FileExistsError):
         create_spec(ws_prose / "eidos", "system", "SYS-PROSE", "Should Fail")
-    assert "Do not overwrite." in (ws_prose / "eidos" / "system.adoc").read_text(encoding="utf-8")
+    assert "Do not overwrite." in (ws_prose / "eidos" / "system.md").read_text(encoding="utf-8")
 
     # 2. Duplicate entity IDs rejected across distinct target paths (screens across clients, components, UI components)
     create_spec(eidos_dir, "design-system", "DS-MAIN", "Main Design")
@@ -551,10 +551,10 @@ def test_bug_1_9_create_spec_duplicate_id_and_empty_system_placeholder(tmp_path:
     with pytest.raises(FileExistsError, match="UIC-BTN"):
         create_spec(eidos_dir, "ui-component", "UIC-BTN", "Alt Button", design_system="DS-ALT")
 
-    custom_cmp = eidos_dir / "architecture" / "components" / "custom-auth-file.adoc"
+    custom_cmp = eidos_dir / "architecture" / "components" / "custom-auth-file.md"
     custom_cmp.parent.mkdir(parents=True, exist_ok=True)
     custom_cmp.write_text(
-        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-APP\nstatus: active\nsource_path: src\n---\n= Auth\n",
+        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-APP\nstatus: active\nsource_path: src\n---\n# Auth\n",
         encoding="utf-8",
     )
     with pytest.raises(FileExistsError, match="CMP-AUTH"):
@@ -569,7 +569,7 @@ def test_bug_1_9_create_spec_duplicate_id_and_empty_system_placeholder(tmp_path:
 def test_bug_1_10_memory_sanitizer_and_summary_preserve_inline_triple_backticks() -> None:
     """Line-leading inline ```...``` spans must remain prose and not be treated as unclosed code fences."""
     raw = "```eidos drift``` is the pre-completion gate.\n\nAlways run it."
-    san = sanitize_memory_asciidoc_body(raw)
+    san = sanitize_memory_markdown_body(raw)
     assert "[source," not in san
     assert "```eidos drift``` is the pre-completion gate." in san
     assert "Always run it." in san
@@ -577,30 +577,30 @@ def test_bug_1_10_memory_sanitizer_and_summary_preserve_inline_triple_backticks(
 
     # 4-backtick inline span containing triple backticks
     raw_quad = "````code with ``` inside```` stays prose.\n\nSecond paragraph."
-    san_quad = sanitize_memory_asciidoc_body(raw_quad)
+    san_quad = sanitize_memory_markdown_body(raw_quad)
     assert "[source," not in san_quad
     assert "````code with ``` inside```` stays prose." in san_quad
     assert _derive_memory_summary("Fallback Title", raw_quad) == "````code with ``` inside```` stays prose."
 
     # Inline tilde span ~~~...~~~
     raw_tilde = "~~~deprecated~~~ should remain prose.\n\nKeep running tests."
-    san_tilde = sanitize_memory_asciidoc_body(raw_tilde)
+    san_tilde = sanitize_memory_markdown_body(raw_tilde)
     assert "[source," not in san_tilde
     assert "~~~deprecated~~~ should remain prose." in san_tilde
     assert _derive_memory_summary("Fallback Title", raw_tilde) == "~~~deprecated~~~ should remain prose."
 
     # Info string containing a backtick violates CommonMark §4.5 backtick fence rule
     raw_bad_info = "```python `not-a-fence`\nKeep this prose line."
-    san_bad_info = sanitize_memory_asciidoc_body(raw_bad_info)
+    san_bad_info = sanitize_memory_markdown_body(raw_bad_info)
     assert "[source," not in san_bad_info
     assert "Keep this prose line." in san_bad_info
 
     # Positive controls: real fenced code blocks (backtick, tilde, and unclosed real fence) still convert cleanly
     real_blocks = "```python\nprint('ok')\n```\n\n~~~bash\necho hi\n~~~\n\nUnclosed:\n```\nplain code\n"
-    san_real = sanitize_memory_asciidoc_body(real_blocks)
-    assert "[source,python]\n----\nprint('ok')\n----" in san_real
-    assert "[source,bash]\n----\necho hi\n----" in san_real
-    assert "[source,text]\n----\nplain code\n----" in san_real
+    san_real = sanitize_memory_markdown_body(real_blocks)
+    assert "```python\nprint('ok')\n```" in san_real
+    assert "```bash\necho hi\n```" in san_real
+    assert "```text\nplain code\n```" in san_real
     assert _derive_memory_summary("Fallback Title", "```python\nprint('ok')\n```\n\nReal summary sentence.") == (
         "Real summary sentence."
     )

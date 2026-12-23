@@ -29,15 +29,15 @@ stateDiagram-v2
     applied --> [*]
 ```
 
-All SpecDeltas reside in **flat storage** under `eidos/deltas/dlt-yyyy-nnn.adoc` (with older reconciled items partitioned into `eidos/deltas/archive/` via `eidos delta archive --keep-recent 15`), and can be filtered by lifecycle state (`proposed`, `in_review`, `approved`, `applied`, `rejected`) via `eidos delta list --status <state> [--include-archived]` or `eidos delta status`.
+All SpecDeltas reside in **flat storage** under `eidos/deltas/dlt-yyyy-nnn.md` (with older reconciled items partitioned into `eidos/deltas/archive/` via `eidos delta archive --keep-recent 15`), and can be filtered by lifecycle state (`proposed`, `in_review`, `approved`, `applied`, `rejected`) via `eidos delta list --status <state> [--include-archived]` or `eidos delta status`.
 
 ---
 
 ## Anatomy of a SpecDelta (`delta.schema.yaml`)
 
-A SpecDelta document (`eidos/deltas/dlt-2026-051.adoc`) combines strongly-typed YAML frontmatter with human-readable architectural rationale:
+A SpecDelta document (`eidos/deltas/dlt-2026-051.md`) combines strongly-typed YAML frontmatter with human-readable architectural rationale:
 
-```asciidoc
+```markdown
 ---
 type: delta/mutation
 id: DLT-2026-051
@@ -73,14 +73,14 @@ vcs:
   base_commit: "a1b2c3d"
   branch: "fix/drift-unowned-code"
 ---
-= SpecDelta: Close Spec-to-Code Drift Detection Bypasses
+# SpecDelta: Close Spec-to-Code Drift Detection Bypasses
 
-== Rationale & Context
+## Rationale & Context
 Previously, modifying an unowned source file could pass drift checks if an unrelated specification was edited in the same commit.
 
-== Verification Checklist
-* [x] `eidos delta verify DLT-2026-051` passes.
-* [x] `eidos validate eidos && eidos drift --uncommitted` exits `0`.
+## Verification Checklist
+- [x] `eidos delta verify DLT-2026-051` passes.
+- [x] `eidos validate eidos && eidos drift --uncommitted` exits `0`.
 ```
 
 ---
@@ -93,13 +93,13 @@ Previously, modifying an unowned source file could pass drift checks if an unrel
    * **Technical Architecture**: `ARCH-*`, `CNT-*`, `CMP-*`, `CTR-*`.
    * **Design & Experience**: `DS-*`, `UIC-*`, `SCR-*`, `CLT-*`, `FLOW-*`.
 2. **Closed-Schema Declarative Post-Conditions (`expect:`) & Nested Dot-Path Verification (`eidos delta verify`, `DLT-2026-079`, `DLT-2026-103`)**:
-   Each mutation item can include a strictly schema-validated (`additionalProperties: false`) `expect:` block containing `frontmatter:` assertions (`source_path`, `rule`, `test_binding`, `status`, `version`, `category`, plus nested dot-path keys such as `contracts.provides`, `technical.containers`, or `decisions.id` with list-subset and leaf-key prose substring matching) and/or `body:` assertions (`contains` / `not_contains`, evaluated after stripping YAML and AsciiDoc comments). `eidos delta verify <ID>` deterministically verifies that `add`/`modify` targets exist and were substantively updated relative to `vcs.base_commit` (resolved from Git via `_resolve_git_baseline_sha`), `remove` targets are deleted, and all `expect:` assertions pass—reporting specific `failure_reason` diagnostics on any mismatch.
+   Each mutation item can include a strictly schema-validated (`additionalProperties: false`) `expect:` block containing `frontmatter:` assertions (`source_path`, `rule`, `test_binding`, `status`, `version`, `category`, plus nested dot-path keys such as `contracts.provides`, `technical.containers`, or `decisions.id` with list-subset and leaf-key prose substring matching) and/or `body:` assertions (`contains` / `not_contains`, evaluated after stripping YAML and HTML `<!-- ... -->` comments). `eidos delta verify <ID>` deterministically verifies that `add`/`modify` targets exist and were substantively updated relative to `vcs.base_commit` (resolved from Git via `_resolve_git_baseline_sha`), `remove` targets are deleted, and all `expect:` assertions pass—reporting specific `failure_reason` diagnostics on any mismatch.
 3. **Cross-Ref Collision-Safe IDs & Verified In-Place Application (`eidos delta create`, `eidos delta apply [--verify/--no-verify]`, `DLT-2026-080`, `DLT-2026-088`, `DLT-2026-095`)**:
    `eidos delta create` scans all local and remote Git refs (`refs/heads/*`, `refs/remotes/*`) plus `eidos/deltas/archive/` to generate collision-free `DLT-YYYY-NNN` IDs (with optional `--slug` suffixes) and records `vcs.base_commit` in frontmatter. `eidos delta apply` verifies all declared mutations against the living specification catalog by default (`--verify`, or bypass via `--no-verify`), validates the updated SpecDelta via `SpecValidator`, and transitions `status: applied` in place.
 4. **Index-Driven Spec-Scoped Deletion Auditing (`eidos delta audit`, `DLT-2026-107`)**:
    When a SpecDelta removes or deprecates an entity, `AuditEngine` queries the synced `ArchitecturalIndex` (`file_tokens_fts` and `indexed_files`) across governed specification, source, and test files for lingering references—separating **approved references** (historical deltas/explorations resolved in $O(1)$ from `entities`, negative tests, cleanup routines, or `tombstone.allowed_reasons` / inline `# eidos:tombstone` exemptions) from **unacknowledged active leaks** (`active_spec_leak` and `active_code_leak`).
 5. **Two-Tier Archive Lifecycle & Automated Changelog Compilation (`eidos delta archive` & `eidos delta changelog`, `DLT-2026-106`)**:
-   `eidos delta archive [--keep-recent 15]` keeps all active SpecDeltas/Explorations plus the 15 most recent terminal items in `eidos/deltas/` and `eidos/explorations/`, moving older terminal items into `eidos/deltas/archive/` and `eidos/explorations/archive/` as slimmed, schema-valid `.adoc` files (`~88%` byte reduction). `ChangelogGenerator` combines Git release tags (`v*.*.*`) with applied and archived SpecDeltas (classified via `intent.kind` and `mutations[].operation`) to generate a Keep a Changelog compliant `CHANGELOG.md` and `docs/changelog.md`.
+   `eidos delta archive [--keep-recent 15]` keeps all active SpecDeltas/Explorations plus the 15 most recent terminal items in `eidos/deltas/` and `eidos/explorations/`, moving older terminal items into `eidos/deltas/archive/` and `eidos/explorations/archive/` as slimmed, schema-valid `.md` files (`~88%` byte reduction). `ChangelogGenerator` combines Git release tags (`v*.*.*`) with applied and archived SpecDeltas (classified via `intent.kind` and `mutations[].operation`) to generate a Keep a Changelog compliant `CHANGELOG.md` and `docs/changelog.md`.
 
 ---
 

@@ -41,7 +41,7 @@ uv tool upgrade eidos-ai
 From the repository root (or a monorepo sub-project directory):
 
 ```bash
-# Scaffold eidos/ skeleton, eidos/.gitignore, eidos/system.adoc, and root AGENTS.md managed block
+# Scaffold eidos/ skeleton, eidos/.gitignore, eidos/system.md, and root AGENTS.md managed block
 eidos init --title "My System"
 
 # Opt out of root AGENTS.md / CLAUDE.md projection if desired

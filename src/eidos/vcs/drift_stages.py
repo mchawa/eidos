@@ -207,15 +207,25 @@ def _collect_active_delta_targets(
             open_deltas_in_diff=[],
         )
     preexisting_applied_ids: set[str] = set()
-    for df in classification.delta_files:
-        df_name_pre = Path(str(df).replace("\\", "/")).name
-        if (
-            df_name_pre.lower() == "readme.adoc"
-            or df_name_pre.startswith("_")
-            or not df_name_pre.lower().endswith(".adoc")
-        ):
+    pref_low_d = ctx.eidos_rel_prefix.lower().strip("/")
+    deltas_prefix_low = f"{pref_low_d}/deltas/" if pref_low_d else "deltas/"
+    preexisting_candidates = [
+        df
+        for df in classification.delta_files
+        if not (
+            Path(str(df).replace("\\", "/")).name.lower() == "readme.md"
+            or Path(str(df).replace("\\", "/")).name.startswith("_")
+            or not Path(str(df).replace("\\", "/")).name.lower().endswith(".md")
+        )
+    ] + [
+        p
+        for p in classification.other_files
+        if str(p).replace("\\", "/").lower().startswith(deltas_prefix_low) and str(p).lower().endswith(".adoc")
+    ]
+    for df in preexisting_candidates:
+        old_pre, new_pre = ctx.fetch_versions(df)
+        if str(df).lower().endswith(".adoc") and new_pre is not None:
             continue
-        old_pre, _ = ctx.fetch_versions(df)
         if old_pre is not None:
             old_fm_pre, _, _ = extract_frontmatter(old_pre)
             if isinstance(old_fm_pre, dict) and str(old_fm_pre.get("status", "")).strip().lower() == "applied":
@@ -239,9 +249,9 @@ def _collect_active_delta_targets(
             )
             delta_name = Path(delta_rel).name
             if (
-                delta_name.lower() == "readme.adoc"
+                delta_name.lower() == "readme.md"
                 or delta_name.startswith("_")
-                or not delta_name.lower().endswith(".adoc")
+                or not delta_name.lower().endswith(".md")
             ):
                 continue
             delta_file = (
@@ -307,7 +317,7 @@ def _collect_active_delta_targets(
                     found_target_doc = False
                     if ctx.effective_uncommitted:
                         for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
-                            if cand_p.is_file() and cand_p.suffix.lower() == ".adoc":
+                            if cand_p.is_file() and cand_p.suffix.lower() == ".md":
                                 t_doc, _, _ = get_cached_spec_document(cand_p)
                                 if t_doc is not None and t_doc.doc_id:
                                     declared_delta_targets.add(t_doc.doc_id.strip().lower())
@@ -325,7 +335,7 @@ def _collect_active_delta_targets(
                                     break
                         if not found_target_doc:
                             for cand_p in (ctx.eval_root / norm_p, ctx.eval_eidos / eidos_rel):
-                                if cand_p.is_file() and cand_p.suffix.lower() == ".adoc":
+                                if cand_p.is_file() and cand_p.suffix.lower() == ".md":
                                     t_doc, _, _ = get_cached_spec_document(cand_p)
                                     if t_doc is not None and t_doc.doc_id:
                                         declared_delta_targets.add(t_doc.doc_id.strip().lower())

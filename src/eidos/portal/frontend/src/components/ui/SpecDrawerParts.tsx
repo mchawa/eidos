@@ -1,6 +1,6 @@
 import * as React from "react";
 import { BookOpen, ExternalLink } from "lucide-react";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { hasSpecBodyOrChunk } from "@/lib/specChunks";
 import { requestSpecNavigation } from "@/lib/specNav";
 import { cn } from "@/lib/utils";
@@ -82,7 +82,7 @@ export function DrawerSpecDocumentSection({
         </h4>
         {headerAction}
       </div>
-      <AsciiDocRenderer
+      <MarkdownRenderer
         specId={specId}
         sourcePath={sourcePath}
         content={content || ""}

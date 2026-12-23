@@ -90,9 +90,6 @@ from eidos.core.index.sync.spec_edges import (
     rebuild_spec_edges as rebuild_spec_edges,
 )
 from eidos.core.index.sync.write_phases import (
-    _ASCIIDOC_ATTR_LINE_RE as _ASCIIDOC_ATTR_LINE_RE,
-)
-from eidos.core.index.sync.write_phases import (
     _collect_and_evict_spec_updates,
     _discover_and_sync_test_files,
     _finalize_sync_metadata_and_cochange,

@@ -300,20 +300,20 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
         encoding="utf-8",
     )
     ctr_doc = SpecDocument(
-        file_path=tmp_path / "ctr-demo-cli.adoc",
+        file_path=tmp_path / "ctr-demo-cli.md",
         doc_type="tech/contract",
         doc_id="CTR-DEMO-CLI",
         frontmatter={"type": "tech/contract", "id": "CTR-DEMO-CLI", "protocol": "cli_args"},
         body=(
-            "=== `demo billing`\n"
+            "### `demo billing`\n"
             "* **Sub-commands**:\n"
             "  - `charge <account_id>`\n"
             "  - `invoice send <invoice_id>`\n\n"
-            "=== `demo health`\n"
+            "### `demo health`\n"
             "Checks service health.\n\n"
-            "=== `demo ping <host>`\n"
+            "### `demo ping <host>`\n"
             "Pings target host.\n\n"
-            "=== `demo audit`\n"
+            "### `demo audit`\n"
             "* **Sub-commands**:\n"
             "  - `export`\n"
         ),
@@ -339,17 +339,17 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
 
     # Missing documented subcommand under `Sub-commands` triggers real subcommand parity failure.
     ctr_bad_sub = SpecDocument(
-        file_path=tmp_path / "ctr-demo-cli-bad.adoc",
+        file_path=tmp_path / "ctr-demo-cli-bad.md",
         doc_type="tech/contract",
         doc_id="CTR-DEMO-CLI",
         frontmatter={"type": "tech/contract", "id": "CTR-DEMO-CLI", "protocol": "cli_args"},
         body=(
-            "=== `demo billing`\n"
+            "### `demo billing`\n"
             "* **Sub-commands**:\n"
             "  - `invoice send <invoice_id>`\n\n"
-            "=== `demo health`\n"
-            "=== `demo ping <host>`\n"
-            "=== `demo audit`\n"
+            "### `demo health`\n"
+            "### `demo ping <host>`\n"
+            "### `demo audit`\n"
             "* **Sub-commands**:\n"
             "  - `export`\n"
         ),
@@ -394,12 +394,12 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
         encoding="utf-8",
     )
     ctr_click = SpecDocument(
-        file_path=tmp_path / "ctr-click-cli.adoc",
+        file_path=tmp_path / "ctr-click-cli.md",
         doc_type="tech/contract",
         doc_id="CTR-CLICK-CLI",
         frontmatter={"type": "tech/contract", "id": "CTR-CLICK-CLI", "protocol": "cli_args"},
         body=(
-            "=== `tool ops`\n* **Sub-commands**:\n  - `deploy`\n  - `db migrate`\n\n=== `tool status`\nShow status.\n"
+            "### `tool ops`\n* **Sub-commands**:\n  - `deploy`\n  - `db migrate`\n\n### `tool status`\nShow status.\n"
         ),
     )
     rep_click = ValidationReport(documents=[ctr_click])
@@ -424,11 +424,11 @@ def test_cli_lazy_subcommand_dispatch_and_deferred_version(tmp_path: Path, monke
         encoding="utf-8",
     )
     ctr_fp = SpecDocument(
-        file_path=tmp_path / "ctr-fp.adoc",
+        file_path=tmp_path / "ctr-fp.md",
         doc_type="tech/contract",
         doc_id="CTR-FP",
         frontmatter={"type": "tech/contract", "id": "CTR-FP", "protocol": "cli_args"},
-        body="=== `fp run`\nRun command.\n",
+        body="### `fp run`\nRun command.\n",
     )
     rep_fp = ValidationReport(documents=[ctr_fp])
     verify_cli_contract_commands(ctr_fp, fp_main, rep_fp)

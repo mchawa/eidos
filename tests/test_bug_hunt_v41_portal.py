@@ -33,19 +33,19 @@ def _write_minimal_portal_repo(root: Path, *, invalid_policy: bool = False) -> t
     eidos_dir = root / "eidos"
     pol_dir = eidos_dir / "policies"
     pol_dir.mkdir(parents=True, exist_ok=True)
-    pol_file = pol_dir / "pol-auth.adoc"
+    pol_file = pol_dir / "pol-auth.md"
     if invalid_policy:
         pol_file.write_text(
             "---\ntype: product/policy\nid: POL-AUTH\ntitle: Auth Policy\n"
             "status: draft\ncategory: invalid_unknown_category\n"
-            "invariants:\n  - id: INV-AUTH-001\n    rule: Require auth\n---\n= Auth Policy\n",  # eidos:fixture
+            "invariants:\n  - id: INV-AUTH-001\n    rule: Require auth\n---\n# Auth Policy\n",  # eidos:fixture
             encoding="utf-8",
         )
     else:
         pol_file.write_text(
             "---\ntype: product/policy\nid: POL-AUTH\ntitle: Auth Policy\n"
             "status: draft\ncategory: security\n"
-            "invariants:\n  - id: INV-AUTH-001\n    rule: Require auth\n---\n= Auth Policy\n",  # eidos:fixture
+            "invariants:\n  - id: INV-AUTH-001\n    rule: Require auth\n---\n# Auth Policy\n",  # eidos:fixture
             encoding="utf-8",
         )
     return eidos_dir, pol_file
@@ -297,7 +297,7 @@ def test_bug_7_9_cached_validation_immune_to_torn_read_race(tmp_path: Path, monk
         # 2. Mutate policy to schema-invalid (S2), ensure snapshot changes
         pol_file.write_text(
             "---\ntype: product/policy\nid: POL-AUTH\ntitle: Auth Policy Broken\n"
-            "category: invalid_unknown_category\n---\n= Auth Policy Broken\n",
+            "category: invalid_unknown_category\n---\n# Auth Policy Broken\n",
             encoding="utf-8",
         )
         snap_s2 = (str(eidos_dir.resolve()), *_compute_eidos_mtime_snapshot(eidos_dir))

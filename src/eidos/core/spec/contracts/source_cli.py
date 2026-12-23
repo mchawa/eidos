@@ -18,7 +18,7 @@ from eidos.core.spec.contracts.schema import (
     collect_protocol_source_files,
     format_spec_target_label,
     iter_contract_interface_sections,
-    strip_asciidoc_comments,
+    strip_markdown_comments,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport
 
@@ -531,7 +531,7 @@ def verify_polyglot_cli_contract(doc: SpecDocument, spec_file: Path | list[Path]
         return
 
     target_label = format_spec_target_label(spec_file)
-    body = strip_asciidoc_comments(doc.body or "")
+    body = strip_markdown_comments(doc.body or "")
     allowed = set(commands) | set(flags) | _BUILTIN_CLI_FLAGS
     check_forward_and_reverse_symbols(
         doc,

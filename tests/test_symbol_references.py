@@ -229,25 +229,25 @@ def test_symbol_reference_extraction_cli_consumer_precision_and_repo_map(tmp_pat
     eidos_dir = repo / "eidos"
     (eidos_dir / "architecture" / "containers").mkdir(parents=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-REF\ntitle: Ref System\nstatus: active\n---\n= Ref\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-REF\ntitle: Ref System\nstatus: active\n---\n# Ref\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\n"
-        "container_type: library\nruntime: Python 3.12\nsource_path: src\n---\n= Core\n",
+        "container_type: library\nruntime: Python 3.12\nsource_path: src\n---\n# Core\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "provider.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "provider.md").write_text(
         "---\ntype: tech/component\nid: CMP-PROVIDER\ntitle: Provider\ncontainer: CNT-CORE\n"
-        "status: active\nsource_path: src/provider.py\n---\n= Provider\n\n== Public Surface\n"
+        "status: active\nsource_path: src/provider.py\n---\n# Provider\n\n## Public Surface\n"
         "* `compute_quote`, `unused_helper`, `QUOTE_TAX_RATE`, `callback_handler`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "caller.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "caller.md").write_text(
         "---\ntype: tech/component\nid: CMP-CALLER\ntitle: Caller\ncontainer: CNT-CORE\n"
         "status: active\nsource_path:\n  - src/caller_real.py\n  - src/caller_comment_only.py\n"
-        "  - src/caller_const_and_cb.py\n---\n= Caller\n\n== Public Surface\n"
+        "  - src/caller_const_and_cb.py\n---\n# Caller\n\n## Public Surface\n"
         "* `run_checkout`, `noop_worker`, `register_handlers`\n",
         encoding="utf-8",
     )

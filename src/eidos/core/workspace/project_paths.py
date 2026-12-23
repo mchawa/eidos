@@ -675,14 +675,14 @@ def is_polyglot_test_file(
 
 
 def discover_container_package_paths(eidos_dir: Path) -> list[str]:
-    """Scan ``architecture/containers/*.adoc`` for declared ``source_path`` prefixes."""
+    """Scan ``architecture/containers/*.md`` for declared ``source_path`` prefixes."""
     cnt_dir = eidos_dir / "architecture" / "containers"
     if not cnt_dir.is_dir():
         return []
     pkg_paths: list[str] = []
-    for adoc in sorted(cnt_dir.glob("*.adoc")):
+    for spec_fp in sorted(cnt_dir.glob("*.md")):
         try:
-            content = adoc.read_text(encoding="utf-8", errors="replace")
+            content = spec_fp.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         fm, _body, _err = extract_frontmatter(content)
@@ -762,16 +762,42 @@ def parse_test_binding(raw_binding: Any, *, allow_bare_file: bool = False) -> tu
 _NESTED_SUBPROJECT_SKIP_DIRS = STANDARD_EXCLUDED_DIRS | {"eidos", "assets", "docs", "tests", "test", "__tests__"}
 
 
+_EIDOS_FM_TYPE_RE = re.compile(r"^\s*type:\s*['\"]?[a-z][a-z0-9_-]*/[a-z][a-z0-9_-]*['\"]?\s*$")
+_EIDOS_FM_ID_RE = re.compile(r"^\s*id:\s*['\"]?[A-Z][A-Z0-9]*-[A-Za-z0-9_.-]+['\"]?\s*$")
+
+
+def _has_eidos_spec_frontmatter(path: Path) -> bool:
+    """Return True when ``path`` begins with YAML frontmatter declaring an Eidos ``type`` or ``id``."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(2048).decode("utf-8", errors="ignore").lstrip("\ufeff")
+    except OSError:
+        return False
+    lines = head.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return False
+    for line in lines[1:40]:
+        stripped = line.strip()
+        if stripped in ("---", "..."):
+            return False
+        if _EIDOS_FM_TYPE_RE.match(line) or _EIDOS_FM_ID_RE.match(line):
+            return True
+    return False
+
+
 def _has_eidos_markers_local(cand: Path) -> bool:
     """Return True if ``cand`` looks like an initialized Eidos specification directory."""
     if not _safe_is_dir(cand):
         return False
-    if _safe_is_file(cand / "system.adoc") or any(_safe_is_dir(cand / sub) for sub in _SPEC_SUBDIRS):
+    if _safe_is_file(cand / "system.md") or any(_safe_is_dir(cand / sub) for sub in _SPEC_SUBDIRS):
         return True
     with contextlib.suppress(OSError):
         return any(
-            _safe_is_file(p) and not p.name.startswith("_") and p.name.lower() != "readme.adoc"
-            for p in cand.glob("*.adoc")
+            _safe_is_file(p)
+            and not p.name.startswith("_")
+            and p.name.lower() != "readme.md"
+            and _has_eidos_spec_frontmatter(p)
+            for p in cand.glob("*.md")
         )
     return False
 

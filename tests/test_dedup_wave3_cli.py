@@ -55,37 +55,37 @@ def _scaffold_acme_project(project_dir: Path, *, sys_id: str = "SYS-ACME", cnt_i
     assert ok, msg
     eidos_dir = project_dir / "eidos"
 
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         f"---\ntype: product/system\nid: {sys_id}\ntitle: Acme Billing Platform\nstatus: active\n"
         "archetypes:\n  - core\n---\n"
-        "= System: Acme Billing Platform\n\n== Overview\nGeneric Acme platform.\n",
+        "# System: Acme Billing Platform\n\n## Overview\nGeneric Acme platform.\n",
         encoding="utf-8",
     )
     dom_dir = eidos_dir / "domains" / "billing"
     (dom_dir / "capabilities").mkdir(parents=True, exist_ok=True)
-    (dom_dir / "domain.adoc").write_text(
+    (dom_dir / "domain.md").write_text(
         "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing Domain\nstatus: active\n"
         "classification: core\n---\n"
-        "= Domain: Billing\n\n== Boundary\nHandles Acme ledger billing.\n",
+        "# Domain: Billing\n\n## Boundary\nHandles Acme ledger billing.\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "billing.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "billing.md").write_text(
         f"---\ntype: tech/container\nid: {cnt_id}\ntitle: Billing Service\nstatus: active\n"
         "container_type: api_service\nruntime: TypeScript / Node 22\nsource_path: src\ndomain: DOM-BILLING\n---\n"
-        "= Container: Billing Service\n\n== Responsibility\nExecutes ledger postings.\n\n"
-        "== Public Surface\n* `postCharge`\n",
+        "# Container: Billing Service\n\n## Responsibility\nExecutes ledger postings.\n\n"
+        "## Public Surface\n* `postCharge`\n",
         encoding="utf-8",
     )
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "ledger.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "ledger.md").write_text(
         f"---\ntype: tech/component\nid: CMP-LEDGER\ntitle: LedgerEngine\ncontainer: {cnt_id}\nstatus: active\n"
         "source_path: src/ledger\ndomain: DOM-BILLING\n---\n"
-        "= Component: LedgerEngine\n\n== Responsibility\nComputes ledger totals.\n\n"
-        "== Public Surface\n* `postCharge`\n* `LedgerBadge`\n",
+        "# Component: LedgerEngine\n\n## Responsibility\nComputes ledger totals.\n\n"
+        "## Public Surface\n* `postCharge`\n* `LedgerBadge`\n",
         encoding="utf-8",
     )
-    (dom_dir / "capabilities" / "invoicing.adoc").write_text(
+    (dom_dir / "capabilities" / "invoicing.md").write_text(
         "---\ntype: product/capability\nid: CAP-INVOICING\ntitle: Ledger Invoicing\ndomain: DOM-BILLING\n"
         "status: active\nversion: '1.0.0'\n"
         "technical:\n"
@@ -95,7 +95,7 @@ def _scaffold_acme_project(project_dir: Path, *, sys_id: str = "SYS-ACME", cnt_i
         "    - id: INV-LEDGER-ACCURACY\n"
         "      rule: Ledger postings must balance debits and credits.\n"
         "      test_binding: tests/test_ledger.py::test_ledger_balance\n---\n"
-        "= Capability: Ledger Invoicing\n\n== Job To Be Done\nPost accurate invoices (`INV-LEDGER-ACCURACY`).\n",
+        "# Capability: Ledger Invoicing\n\n## Job To Be Done\nPost accurate invoices (`INV-LEDGER-ACCURACY`).\n",
         encoding="utf-8",
     )
 
@@ -131,12 +131,12 @@ def _scaffold_acme_project(project_dir: Path, *, sys_id: str = "SYS-ACME", cnt_i
 
     archive_dir = eidos_dir / "deltas" / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
-    (archive_dir / "dlt-2026-001-bootstrap-ledger-a1b2.adoc").write_text(
+    (archive_dir / "dlt-2026-001-bootstrap-ledger-a1b2.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001-BOOTSTRAP-LEDGER-A1B2\n"
         "title: Bootstrap Acme Ledger\nstatus: applied\n"
         "intent:\n  kind: feature\n  motivation: Initial Acme ledger setup.\n"
         "mutations:\n  - operation: add\n    target: CMP-LEDGER\n    details: Add LedgerEngine component.\n---\n"
-        "= SpecDelta: Bootstrap Acme Ledger\n\n== Summary\nHistorical applied SpecDelta.\n",
+        "# SpecDelta: Bootstrap Acme Ledger\n\n## Summary\nHistorical applied SpecDelta.\n",
         encoding="utf-8",
     )
     return eidos_dir
@@ -362,10 +362,10 @@ def test_inv_cli_unified_error_and_workspace_routing(
     custom_specs = custom_ws / "architecture_specs"
     custom_specs.mkdir(parents=True)
     (custom_ws / "src").mkdir()
-    (custom_specs / "system.adoc").write_text(
+    (custom_specs / "system.md").write_text(
         "---\ntype: product/system\nid: SYS-ACME-CUSTOM\ntitle: Custom Acme\nstatus: active\n"
         "archetypes:\n  - core\n---\n"
-        "= System: Custom Acme\n",
+        "# System: Custom Acme\n",
         encoding="utf-8",
     )
     assert resolve_cli_repo_root(custom_specs) == custom_ws.resolve()
@@ -386,9 +386,9 @@ def test_inv_cli_unified_error_and_workspace_routing(
     eidos_a = _scaffold_acme_project(sub_a, sys_id="SYS-ACME-BILLING", cnt_id="CNT-BILLING")
     eidos_b = _scaffold_acme_project(sub_b, sys_id="SYS-ACME-SHIPPING", cnt_id="CNT-SHIPPING")
     # Introduce a broken cross-reference + `[id]` source_path error in sub_b to verify Rich bracket safety & prefix parity
-    (eidos_b / "architecture" / "components" / "ledger.adoc").write_text(
+    (eidos_b / "architecture" / "components" / "ledger.md").write_text(
         "---\ntype: tech/component\nid: CMP-LEDGER\ntitle: ShippingLedger\ncontainer: CNT-MISSING\nstatus: active\n"
-        "source_path: src/pages/[id]/missing\n---\n= Component: ShippingLedger\n\n== Public Surface\n* `postCharge`\n",
+        "source_path: src/pages/[id]/missing\n---\n# Component: ShippingLedger\n\n## Public Surface\n* `postCharge`\n",
         encoding="utf-8",
     )
     _git(monorepo, "init")
@@ -477,11 +477,11 @@ def test_shared_routing_and_path_normalization_helpers(
     assert span_exc.value.exit_code == 1
 
     resolved_dir, norm_target = resolve_cli_spec_target_and_dir(
-        "services/alpha/eidos/architecture/components/ledger.adoc",
+        "services/alpha/eidos/architecture/components/ledger.md",
         None,
     )
     assert resolved_dir == eidos_a.resolve()
-    assert norm_target == "architecture/components/ledger.adoc"
+    assert norm_target == "architecture/components/ledger.md"
 
     # Clean monorepo -> route_git_diff_subproject returns (None, [eidos_a, eidos_b])
     routed_clean, ws_dirs = route_git_diff_subproject(None, uncommitted=True)
@@ -668,7 +668,7 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
     eidos_dir = _scaffold_acme_project(acme_ws)
     deltas_dir = eidos_dir / "deltas"
     deltas_dir.mkdir(parents=True, exist_ok=True)
-    fail_delta_path = deltas_dir / "dlt-2026-050-markup-safety-c3d4.adoc"
+    fail_delta_path = deltas_dir / "dlt-2026-050-markup-safety-c3d4.md"
     fail_delta_path.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -694,7 +694,7 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
         "        contains:\n"
         '          - "missing-[mermaid]-[id]-[/bad]-token"\n'
         "---\n"
-        "= SpecDelta: Verify Markup Escaping\n",
+        "# SpecDelta: Verify Markup Escaping\n",
         encoding="utf-8",
     )
     res_verify_fail = runner.invoke(
@@ -726,7 +726,7 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
     assert "[/bad]" in res_delta_list.output
 
     # Passing SpecDelta with [mermaid] / [id] / [/bad] in details (<= 50 chars so none is truncated)
-    pass_delta_path = deltas_dir / "dlt-2026-051-markup-pass-e5f6.adoc"
+    pass_delta_path = deltas_dir / "dlt-2026-051-markup-pass-e5f6.md"
     pass_delta_path.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -745,7 +745,7 @@ def test_cli_rich_markup_escaping_across_portal_init_delta_verify_and_plugin_val
         "        contains:\n"
         '          - "LedgerBadge"\n'
         "---\n"
-        "= SpecDelta: Passing Markup SpecDelta\n",
+        "# SpecDelta: Passing Markup SpecDelta\n",
         encoding="utf-8",
     )
     res_verify_pass = runner.invoke(
@@ -920,16 +920,16 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     runner.invoke(app, ["init", str(ws), "--title", "Sibling Loop Test", "--force"])
     ds_dir = ws / "eidos" / "design" / "systems"
     ds_dir.mkdir(parents=True, exist_ok=True)
-    ds_path = ds_dir / "ds-loop.adoc"
+    ds_path = ds_dir / "ds-loop.md"
     ds_path.write_text(
-        "---\ntype: design/system\nid: DS-LOOP\ntitle: Loop DS\nstatus: active\nextends: cyc_a/base.adoc\n"
-        "tokens:\n  manifest: cyc_a\n---\n= Loop DS\n",
+        "---\ntype: design/system\nid: DS-LOOP\ntitle: Loop DS\nstatus: active\nextends: cyc_a/base.md\n"
+        "tokens:\n  manifest: cyc_a\n---\n# Loop DS\n",
         encoding="utf-8",
     )
-    ds_drive_path = ds_dir / "ds-drive.adoc"
+    ds_drive_path = ds_dir / "ds-drive.md"
     ds_drive_path.write_text(
         "---\ntype: design/system\nid: DS-DRIVE\ntitle: Drive DS\nstatus: active\n"
-        "tokens:\n  manifest: C:tokens.json\n---\n= Drive DS\n",
+        "tokens:\n  manifest: C:tokens.json\n---\n# Drive DS\n",
         encoding="utf-8",
     )
     from eidos.core.spec.parser import parse_spec_file
@@ -945,21 +945,21 @@ def test_py312_recursive_glob_and_symlink_loop_guards(tmp_path: Path, monkeypatc
     assert any(p.endswith("src/nested") for p in dirs_out)
     assert any(p.endswith("handler.py") for p in files_out)
 
-    ds_default_path = ds_dir / "ds-default.adoc"
+    ds_default_path = ds_dir / "ds-default.md"
     ds_default_path.write_text(
-        "---\ntype: design/system\nid: DS-DEFAULT\ntitle: Default DS\nstatus: active\n---\n= Default DS\n",
+        "---\ntype: design/system\nid: DS-DEFAULT\ntitle: Default DS\nstatus: active\n---\n# Default DS\n",
         encoding="utf-8",
     )
     cap_dir = ws / "eidos" / "domains" / "core" / "capabilities"
     cap_dir.mkdir(parents=True, exist_ok=True)
     inv_loop_id = "INV" + "-LOOP-001"
     inv_ok_id = "INV" + "-OK-001"
-    (cap_dir / "cap-loop.adoc").write_text(
+    (cap_dir / "cap-loop.md").write_text(
         "---\ntype: domain/capability\nid: CAP-LOOP\ntitle: Loop Cap\ndomain: DOM-CORE\nstatus: active\n"
         f"invariants:\n  - id: {inv_loop_id}\n    statement: Must not crash on loop.\n"
         "    test_binding: cyc_a/test_loop.py::test_x\n"
         f"  - id: {inv_ok_id}\n    statement: Valid binding.\n"
-        "    test_binding: tests/test_handler.py::test_handle\n---\n= Loop Cap\n",
+        "    test_binding: tests/test_handler.py::test_handle\n---\n# Loop Cap\n",
         encoding="utf-8",
     )
 

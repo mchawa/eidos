@@ -29,6 +29,6 @@ Installs the **Eidos** Git-native living specification & AI architecture orchest
 
 ### VS Code Extensions
 
-- `asciidoctor.asciidoctor-vscode`
+- `bierner.markdown-mermaid`
 - `redhat.vscode-yaml`
 

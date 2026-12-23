@@ -4,7 +4,7 @@ description: "Planned-mode workflows: technical explorations (EXP-*), SpecDeltas
 license: MIT
 metadata:
   author: mchawa
-  version: "5.0.1"
+  version: "6.0.0"
   min_cli_version: "0.41.0"
 ---
 # Eidos Planning, SpecDeltas & Architectural Review (`eidos-plan`)
@@ -16,7 +16,7 @@ This skill governs **Planned Mode** workflows in Eidos:
 
 ## 1. Technical Spikes & Feasibility Discovery (`EXP-*`)
 
-Search prior spikes first and start an **Exploration** (`eidos/explorations/exp-yyyy-nnn.adoc`) when feasibility is uncertain:
+Search prior spikes first and start an **Exploration** (`eidos/explorations/exp-yyyy-nnn.md`) when feasibility is uncertain:
 
 ```text
 proposed ──► in_progress ──► adopted   (Graduates to DLT-* via decision.resulting_deltas)
@@ -41,20 +41,20 @@ decision:
   resulting_deltas:
     - DLT-2026-015
 ---
-= Exploration: Evaluate Transactional Outbox vs Direct Webhook Dispatch
+# Exploration: Evaluate Transactional Outbox vs Direct Webhook Dispatch
 
-== 1. Hypothesis & Exit Criteria
-* *Hypothesis*: PostgreSQL `SKIP LOCKED` outbox polling sustains >=5,000 events/sec at p99 <50ms without Kafka.
-* *Exit Criteria*: Max 2 days; >=5,000 events/sec, p99 <50ms, zero lost events on worker kill.
+## 1. Hypothesis & Exit Criteria
+- **Hypothesis**: PostgreSQL `SKIP LOCKED` outbox polling sustains >=5,000 events/sec at p99 <50ms without Kafka.
+- **Exit Criteria**: Max 2 days; >=5,000 events/sec, p99 <50ms, zero lost events on worker kill.
 
-== 2. Questions to Answer
-* Does `SKIP LOCKED` batch polling avoid ledger lock contention and recover after endpoint outages?
+## 2. Questions to Answer
+- Does `SKIP LOCKED` batch polling avoid ledger lock contention and recover after endpoint outages?
 
-== 3. Spikes & Prototypes
-* *pg-outbox-benchmark*: 4 workers polling 100k queued billing events.
+## 3. Spikes & Prototypes
+- **pg-outbox-benchmark**: 4 workers polling 100k queued billing events.
 
-== 4. Outcome & Learnings
-* Batch size 250 sustained 6,400 events/sec at p99 18ms with zero duplicates.
+## 4. Outcome & Learnings
+- Batch size 250 sustained 6,400 events/sec at p99 18ms with zero duplicates.
 ```
 
 * **If `adopted`**: Scaffold a SpecDelta (`eidos delta create --title "..." --kind feature`; pass opt-in `--slug` for a longer title-derived slug), set `decision.outcome: adopted` + `decision.resulting_deltas: [<DLT-ID>]`, and record rationale + `rejected_alternatives` in the owning spec's `decisions:`.
@@ -62,7 +62,7 @@ decision:
 
 ## 2. SpecDelta Mutation Lifecycle (`DLT-*`)
 
-In **Planned Mode**, adding/removing `CNT-*`/`CMP-*`, altering `CTR-*`, adding/extending `CAP-*`, or modifying `POL-*` is governed by a **SpecDelta** (`eidos/deltas/dlt-*.adoc`; in monorepos, pass `-p <subproject>/eidos` or run inside `<subproject>`).
+In **Planned Mode**, adding/removing `CNT-*`/`CMP-*`, altering `CTR-*`, adding/extending `CAP-*`, or modifying `POL-*` is governed by a **SpecDelta** (`eidos/deltas/dlt-*.md`; in monorepos, pass `-p <subproject>/eidos` or run inside `<subproject>`).
 
 ### 2.1 End-to-End SpecDelta Workflow
 
@@ -99,15 +99,15 @@ eidos delta changelog
 eidos delta archive --keep-recent 15 --dry-run --json
 ```
 
-> **`eidos delta apply` Semantics**: Edit code and living `.adoc` specs *before* `delta verify`/`delta apply`—`apply` only verifies post-conditions and stamps `status: applied` in-place (it never generates or edits other specs). When folding follow-up edits into an uncommitted applied delta, reset `status: proposed` before re-running `verify` -> `apply`.
+> **`eidos delta apply` Semantics**: Edit code and living `.md` specs *before* `delta verify`/`delta apply`—`apply` only verifies post-conditions and stamps `status: applied` in-place (it never generates or edits other specs). When folding follow-up edits into an uncommitted applied delta, reset `status: proposed` before re-running `verify` -> `apply`.
 
 ### 2.2 SpecDelta Frontmatter, Plan Reconciliation & Schema Rules
 
 > **Critical Authoring & Schema Rules (`delta.schema.yaml`)**:
 > 1. **Composable `operation` + `target` Only**: Declare `operation: add | modify | remove | deprecate` and `target: <ENTITY-ID>` (`CNT-*`, `CMP-*`, `CTR-*`, `CAP-*`, `INV-*`, `DOM-*`, `PER-*`, `POL-*`, `DS-*`/`UIC-*`/`CLT-*`/`SCR-*`/`FLOW-*`). Never add `parent:`, `affects:`, or `blast_radius:` (`additionalProperties: false`).
 > 2. **Closed `expect:` Schema**: Only `body:` and `frontmatter:` sub-blocks are allowed (§2.3); flat keys under `expect:` fail validation.
-> 3. **Bottom-Up `== Implementation Plan` Reconciliation**: Slice every file or **quoted** glob (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json` or `-f a,b`; never unquoted shell globs). Declare 1-hop owners (`CMP-*`, parent `CNT-*`, or bound `CTR-*`/`CAP-*`) for structural/boundary changes, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design-token or `ui_contract` edits. `SYS-*` and `ARCH-*` cover *unmapped* files only.
-> 4. **Avoid `UNMODIFIED` Catch-22s**: Never list a `CNT-*`/`CMP-*` in `mutations:` unless its `.adoc` changes on disk (`eidos delta verify` rejects unchanged specs as `UNMODIFIED`). Annotate unchanged parent-covered or non-structural files inline in `== Implementation Plan` as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` (`eidos drift --strict` still requires test updates on body-only edits).
+> 3. **Bottom-Up `## Implementation Plan` Reconciliation**: Slice every file or **quoted** glob (`eidos context -f "apps/*/Dockerfile" --tier guardrails --json` or `-f a,b`; never unquoted shell globs). Declare 1-hop owners (`CMP-*`, parent `CNT-*`, or bound `CTR-*`/`CAP-*`) for structural/boundary changes, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design-token or `ui_contract` edits. `SYS-*` and `ARCH-*` cover *unmapped* files only.
+> 4. **Avoid `UNMODIFIED` Catch-22s**: Never list a `CNT-*`/`CMP-*` in `mutations:` unless its `.md` changes on disk (`eidos delta verify` rejects unchanged specs as `UNMODIFIED`). Annotate unchanged parent-covered or non-structural files inline in `## Implementation Plan` as `(covered via parent CNT-*)` or `(body-only; no spec mutation)` (`eidos drift --strict` still requires test updates on body-only edits).
 > 5. **`INV-*` Pairing, Live Grounding & Self-Review**: Pair every planned/modified test or capability/policy rule with an `INV-*` mutation (`expect.frontmatter: { rule, test_binding }` + parent `invariants.id`/`technical.invariants.id`), cite concrete `INV-*`/`POL-*` limits (word ceilings, per-file coverage, CLI snapshots), verify CLI flags, workspace paths/symlinks, and skill templates against the live repo, and run §3's 5-Dimension Review autonomously before presenting.
 
 ```yaml
@@ -159,18 +159,17 @@ mutations:
         rule: "HMAC-SHA256"
         test_binding: "tests/billing/test_webhooks.py::test_webhook_hmac_signature"
 ---
-= SpecDelta: Add Webhook Signature Verification Contract and Ingestor Component
-:toc: left
+# SpecDelta: Add Webhook Signature Verification Contract and Ingestor Component
 
-== Problem Statement
+## Problem Statement
 Prevent spoofed billing webhooks via HMAC-SHA256 timestamped signature verification at ingestion.
 
-== Proposed Specification Changes
-* Introduce `CMP-WEBHOOK-VERIFIER` (`WebhookSignatureVerifier` in `src/billing/verifier.py`) under `CNT-BILLING-API`.
-* Require `X-Webhook-Signature` and `X-Webhook-Timestamp` on `POST /v1/usage/webhooks` in `CTR-BILLING-API` (`1.2.0`).
-* Extend `CAP-METERED-USAGE` (`1.1.0`) with `INV-BILL-WEBHOOK-SIG`.
+## Proposed Specification Changes
+- Introduce `CMP-WEBHOOK-VERIFIER` (`WebhookSignatureVerifier` in `src/billing/verifier.py`) under `CNT-BILLING-API`.
+- Require `X-Webhook-Signature` and `X-Webhook-Timestamp` on `POST /v1/usage/webhooks` in `CTR-BILLING-API` (`1.2.0`).
+- Extend `CAP-METERED-USAGE` (`1.1.0`) with `INV-BILL-WEBHOOK-SIG`.
 
-== Implementation Plan
+## Implementation Plan
 1. **Core Verifier Component**: Implement `WebhookSignatureVerifier` in `src/billing/verifier.py` with constant-time HMAC-SHA256 and 5-minute replay window checks.
 2. **Route & Contract Integration**: Wire `WebhookSignatureVerifier` into `POST /v1/usage/webhooks` and update `CTR-BILLING-API` (`CNT-BILLING-API` covered via `CMP-WEBHOOK-VERIFIER`).
 3. **Invariant & Test Verification**: Add `tests/billing/test_webhooks.py::test_webhook_hmac_signature` referencing `INV-BILL-WEBHOOK-SIG`, then run `eidos delta verify` and `eidos delta apply`.
@@ -180,7 +179,7 @@ Prevent spoofed billing webhooks via HMAC-SHA256 timestamped signature verificat
 
 Every entity supports `operation: add | modify | deprecate | remove`, except `SYS-*`/`ARCH-*` (`add`, `modify` only) and `INV-*` (`add`, `modify`, `remove`). `eidos delta verify` checks baseline digest modification (for `modify`; refresh `vcs.base_commit` before implementing a delta authored on an earlier commit) and `expect:` assertions:
 * **`expect.frontmatter`**: Match `version` (SemVer), `status`, `severity`, `category`, `source_path` (path/list subset), `rule` (substring), `test_binding` (exact `file::func` on active specs, `TBD` pre-apply), `null` (deleted key), or any nested path (e.g., `technical.components`, `decisions.id`, `invariants.id`).
-* **`expect.body`** (comment-stripped AsciiDoc): `contains` and `not_contains` (string or list). Avoid asserting internal helper filenames or fragile prose snippets in `expect.body.contains` or `expect.frontmatter.rule`; prefer stable entity IDs, SemVer versions, `source_path`, and contract operations so later refactors do not break historical deltas.
+* **`expect.body`** (comment-stripped Markdown): `contains` and `not_contains` (string or list). Avoid asserting internal helper filenames or fragile prose snippets in `expect.body.contains` or `expect.frontmatter.rule`; prefer stable entity IDs, SemVer versions, `source_path`, and contract operations so later refactors do not break historical deltas.
 * **`tombstone:` (Optional top-level block on `remove`/`deprecate`)**: `tombstone: { search_tokens: ["LegacySymbol", "legacy.config_key", "old cli cmd", "assets/legacy"], allowed_reasons: [{ path: "CHANGELOG.md", reason: "Historical note" }] }`. Include retired config keys, CLI phrases, and deleted asset paths in `search_tokens` (not just removed IDs) for `eidos delta audit <ID> --strict`, and keep negative test assertions single-line without repeating tombstoned tokens in wrapped assertion messages (avoids false `active_code_leak` matches).
 
 ## 3. Staff Systems Architect 5-Dimension Review (`eidos-review`)
@@ -198,8 +197,8 @@ eidos delta verify <DLT-ID> --json
 eidos delta audit <DLT-ID> --strict --json
 ```
 
-1. **Blast Radius & 1-Hop Boundary Integrity**: Every structural file/glob in `== Implementation Plan` and `git diff` resolves via `eidos context -f` to `mutations[].target` or its 1-hop neighborhood (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design/`ui_contract` edits; `SYS-*`/`ARCH-*` cover unmapped files only), with unchanged parent/non-structural edits annotated inline (`(covered via parent CNT-*)` / `(body-only; no spec mutation)`) to avoid `UNMODIFIED`.
-2. **Contract & Public Surface Parity (`CTR-*`, `CMP-*`, `CNT-*`)**: Flags, endpoints, and RPCs are bidirectionally synchronized in `CTR-*` with SemVer bumps; `== Public Surface` matches exact AST symbols with zero `stale_removed_symbol`.
+1. **Blast Radius & 1-Hop Boundary Integrity**: Every structural file/glob in `## Implementation Plan` and `git diff` resolves via `eidos context -f` to `mutations[].target` or its 1-hop neighborhood (`CMP-*`, parent `CNT-*`, bound `CTR-*`/`CAP-*`, plus `DS-*`/`CLT-*`/`UIC-*`/`SCR-*`/`FLOW-*` on design/`ui_contract` edits; `SYS-*`/`ARCH-*` cover unmapped files only), with unchanged parent/non-structural edits annotated inline (`(covered via parent CNT-*)` / `(body-only; no spec mutation)`) to avoid `UNMODIFIED`.
+2. **Contract & Public Surface Parity (`CTR-*`, `CMP-*`, `CNT-*`)**: Flags, endpoints, and RPCs are bidirectionally synchronized in `CTR-*` with SemVer bumps; `## Public Surface` matches exact AST symbols with zero `stale_removed_symbol`.
 3. **Policies & Invariant Pairing (`POL-*`, `INV-*`)**: Active `POL-*`/`INV-*` limits (word ceilings, `>90%` per-file coverage) are cited concretely, and every new/modified test or rule pairs with an `INV-*` mutation (`expect.frontmatter: { rule, test_binding }`).
 4. **Verification Rigor & Live Grounding**: `add`/`modify` targets declare stable `expect: { frontmatter, body }` post-conditions; CLI flags, snapshots, paths/symlinks, and skill templates match the live repo.
 5. **Spec Purity & Decisions (`DEC-*`)**: Zero standalone ADRs; trade-offs and `rejected_alternatives` live in `decisions:`; standalone `CMP-*` specs reside in `eidos/architecture/components/` with `container: CNT-*`.

@@ -189,16 +189,16 @@ def test_inv_portal_and_cli_resilience_hardening(
     (custom_specs / "design" / "systems" / "brand").mkdir(parents=True)
     (custom_repo / "src").mkdir(parents=True)
     (custom_repo / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
-    (custom_specs / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-CUSTOM\ntitle: Custom Root System\n---\n= Custom Root System\n",
+    (custom_specs / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-CUSTOM\ntitle: Custom Root System\n---\n# Custom Root System\n",
         encoding="utf-8",
     )
     (custom_specs / "design" / "systems" / "brand" / "tokens.json").write_text(
         '{"color": {"primary": {"$value": "#112233", "$type": "color"}}}',
         encoding="utf-8",
     )
-    (custom_specs / "design" / "systems" / "brand" / "system.adoc").write_text(
-        "---\ntype: design/system\nid: DS-BRAND\ntitle: Brand Design\ntokens:\n  manifest: docs/specs/design/systems/brand/tokens.json\n---\n= Brand Design\n",
+    (custom_specs / "design" / "systems" / "brand" / "system.md").write_text(
+        "---\ntype: design/system\nid: DS-BRAND\ntitle: Brand Design\ntokens:\n  manifest: docs/specs/design/systems/brand/tokens.json\n---\n# Brand Design\n",
         encoding="utf-8",
     )
     res_spec_root, res_repo_root = _resolve_portal_roots(custom_specs)
@@ -216,20 +216,20 @@ def test_inv_portal_and_cli_resilience_hardening(
     (null_eidos / "domains" / "billing" / "capabilities").mkdir(parents=True)
     (null_eidos / "policies").mkdir(parents=True)
     (null_eidos / "deltas").mkdir(parents=True)
-    (null_eidos / "architecture" / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Arch\nc4_context: null\n---\n= Demo Arch\n",
+    (null_eidos / "architecture" / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Arch\nc4_context: null\n---\n# Demo Arch\n",
         encoding="utf-8",
     )
-    (null_eidos / "domains" / "billing" / "capabilities" / "pay.adoc").write_text(
-        "---\ntype: product/capability\nid: CAP-PAY\ntitle: Payments\ndomain: DOM-BILLING\nstatus: active\ntechnical: null\n---\n= Payments\n",
+    (null_eidos / "domains" / "billing" / "capabilities" / "pay.md").write_text(
+        "---\ntype: product/capability\nid: CAP-PAY\ntitle: Payments\ndomain: DOM-BILLING\nstatus: active\ntechnical: null\n---\n# Payments\n",
         encoding="utf-8",
     )
-    (null_eidos / "policies" / "sec.adoc").write_text(
-        "---\ntype: product/policy\nid: POL-DRAFT\ninvariants:\n  - id: INV-SYNTH-DRAFT-01\n---\n= Draft Policy\n",  # eidos:fixture
+    (null_eidos / "policies" / "sec.md").write_text(
+        "---\ntype: product/policy\nid: POL-DRAFT\ninvariants:\n  - id: INV-SYNTH-DRAFT-01\n---\n# Draft Policy\n",  # eidos:fixture
         encoding="utf-8",
     )
-    (null_eidos / "deltas" / "dlt-2026-001.adoc").write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Null Intent Delta\nstatus: applied\nintent: null\nmutations: []\n---\n= Delta\n",
+    (null_eidos / "deltas" / "dlt-2026-001.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-001\ntitle: Null Intent Delta\nstatus: applied\nintent: null\nmutations: []\n---\n# Delta\n",
         encoding="utf-8",
     )
     null_pdata = get_portal_data(null_eidos)

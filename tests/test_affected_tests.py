@@ -67,15 +67,15 @@ def _build_affected_tests_repo(repo: Path) -> Path:
     inv_down = "INV" + "-AFF-DOWNSTREAM"
     inv_sib = "INV" + "-AFF-SIBLING"
 
-    (eidos_dir / "personas" / "eng.adoc").write_text(
-        "---\ntype: product/persona\nid: PER-ENG\ntitle: Engineer\nstatus: active\nrole_type: human\n---\n= Engineer\n",
+    (eidos_dir / "personas" / "eng.md").write_text(
+        "---\ntype: product/persona\nid: PER-ENG\ntitle: Engineer\nstatus: active\nrole_type: human\n---\n# Engineer\n",
         encoding="utf-8",
     )
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n= Core Domain\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n# Core Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "system.adoc").write_text(
+    (eidos_dir / "architecture" / "system.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-AFF\n"
@@ -85,10 +85,10 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         "  actors: [PER-ENG]\n"
         "  external_systems: []\n"
         "---\n"
-        "= Architecture\n",
+        "# Architecture\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -99,10 +99,10 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         "runtime: Python\n"
         "source_path: src/core\n"
         "---\n"
-        "= Core Container\n\n== Public Surface\n* `compute_alpha`\n",
+        "# Core Container\n\n## Public Surface\n* `compute_alpha`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "consumer.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "consumer.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CONSUMER\n"
@@ -113,10 +113,10 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         "runtime: Python\n"
         "source_path: src/consumer\n"
         "---\n"
-        "= Consumer Container\n\n== Public Surface\n* `run_consumer`\n",
+        "# Consumer Container\n\n## Public Surface\n* `run_consumer`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "sibling.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "sibling.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-SIBLING\n"
@@ -127,12 +127,12 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         "runtime: Python\n"
         "source_path: src/sibling\n"
         "---\n"
-        "= Sibling Container\n\n== Public Surface\n* `run_sibling`\n",
+        "# Sibling Container\n\n## Public Surface\n* `run_sibling`\n",
         encoding="utf-8",
     )
 
     # Components
-    (eidos_dir / "architecture" / "components" / "alpha.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "alpha.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-ALPHA\n"
@@ -145,10 +145,10 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         '    rule: "Alpha returns non-negative integers."\n'
         '    test_binding: "tests/test_alpha_inv.py::test_alpha_invariant"\n'
         "---\n"
-        "= Alpha Engine\n\n== Public Surface\n* `compute_alpha`\n",
+        "# Alpha Engine\n\n## Public Surface\n* `compute_alpha`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "consumer.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "consumer.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CONSUMER\n"
@@ -161,10 +161,10 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         '    rule: "Consumer forwards alpha results cleanly."\n'
         '    test_binding: "tests/test_consumer_inv.py::test_consumer_invariant"\n'
         "---\n"
-        "= Downstream Consumer\n\n== Public Surface\n* `run_consumer`\n",
+        "# Downstream Consumer\n\n## Public Surface\n* `run_consumer`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "sibling.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "sibling.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-SIBLING\n"
@@ -177,7 +177,7 @@ def _build_affected_tests_repo(repo: Path) -> Path:
         '    rule: "Sibling stays synchronized with alpha."\n'
         '    test_binding: "tests/test_sibling_inv.py::test_sibling_invariant"\n'
         "---\n"
-        "= Cochange Sibling\n\n== Public Surface\n* `run_sibling`\n",
+        "# Cochange Sibling\n\n## Public Surface\n* `run_sibling`\n",
         encoding="utf-8",
     )
 
@@ -404,19 +404,19 @@ def test_affected_tests_monorepo_routing_and_drift_aggregation(tmp_path: Path, m
         (pkg_root / "tests").mkdir(parents=True, exist_ok=True)
         inv_id = "INV" + f"-{pkg.replace('_', '').upper()}-CORE"
 
-        (eidos_dir / "personas" / "dev.adoc").write_text(
-            "---\ntype: product/persona\nid: PER-DEV\ntitle: Dev\nstatus: active\nrole_type: human\n---\n= Dev\n",
+        (eidos_dir / "personas" / "dev.md").write_text(
+            "---\ntype: product/persona\nid: PER-DEV\ntitle: Dev\nstatus: active\nrole_type: human\n---\n# Dev\n",
             encoding="utf-8",
         )
-        (eidos_dir / "architecture" / "system.adoc").write_text(
-            "---\ntype: tech/architecture\nid: ARCH-PKG\ntitle: Pkg Arch\nstatus: active\nc4_context:\n  actors: [PER-DEV]\n  external_systems: []\n---\n= Arch\n",
+        (eidos_dir / "architecture" / "system.md").write_text(
+            "---\ntype: tech/architecture\nid: ARCH-PKG\ntitle: Pkg Arch\nstatus: active\nc4_context:\n  actors: [PER-DEV]\n  external_systems: []\n---\n# Arch\n",
             encoding="utf-8",
         )
-        (eidos_dir / "architecture" / "containers" / "main.adoc").write_text(
-            "---\ntype: tech/container\nid: CNT-MAIN\ntitle: Main\nstatus: active\ntier: core\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n= Main\n\n== Public Surface\n* `run_pkg`\n",
+        (eidos_dir / "architecture" / "containers" / "main.md").write_text(
+            "---\ntype: tech/container\nid: CNT-MAIN\ntitle: Main\nstatus: active\ntier: core\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n# Main\n\n## Public Surface\n* `run_pkg`\n",
             encoding="utf-8",
         )
-        (eidos_dir / "architecture" / "components" / "mod.adoc").write_text(
+        (eidos_dir / "architecture" / "components" / "mod.md").write_text(
             "---\n"
             "type: tech/component\n"
             "id: CMP-MOD\n"
@@ -429,7 +429,7 @@ def test_affected_tests_monorepo_routing_and_drift_aggregation(tmp_path: Path, m
             '    rule: "Mod runs cleanly."\n'
             '    test_binding: "tests/test_mod.py::test_mod_inv"\n'
             "---\n"
-            "= Mod\n\n== Public Surface\n* `run_pkg`\n",
+            "# Mod\n\n## Public Surface\n* `run_pkg`\n",
             encoding="utf-8",
         )
         (pkg_root / "src/mod.py").write_text("def run_pkg() -> int:\n    return 1\n", encoding="utf-8")
@@ -553,7 +553,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
     # Synthetic SQLite DB covering:
     # 1. Sibling CMP-BETA and deprecated CMP-OLD in shared CNT-CORE must NOT leak onto CMP-ALPHA (Blocker #1)
     # 2. Deleted test file must NOT be emitted as runnable target (Blocker #3)
-    # 3. Deleted .adoc must NOT pollute changed_source_files
+    # 3. Deleted .md must NOT pollute changed_source_files
     # 4. Go same-package *_test.go (Warning #4), C# namespace test import, unique top-level symbol_references, matching_tests fallback
     db_path = tmp_path / "edge_aff.db"
     conn = open_cache_connection(db_path)
@@ -561,14 +561,14 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
         conn.executemany(
             "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, ?, ?, ?, ?, ?, ?);",
             [
-                ("CNT-CORE", "tech/container", "Core", "active", "", "eidos/cnt.adoc", json.dumps({"id": "CNT-CORE"})),
+                ("CNT-CORE", "tech/container", "Core", "active", "", "eidos/cnt.md", json.dumps({"id": "CNT-CORE"})),
                 (
                     "CMP-ALPHA",
                     "tech/component",
                     "Alpha",
                     "active",
                     "",
-                    "eidos/a.adoc",
+                    "eidos/a.md",
                     json.dumps({"id": "CMP-ALPHA", "container": "CNT-CORE", "source_path": "src/a.py"}),
                 ),
                 (
@@ -577,7 +577,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                     "Beta",
                     "active",
                     "",
-                    "eidos/b.adoc",
+                    "eidos/b.md",
                     json.dumps({"id": "CMP-BETA", "container": "CNT-CORE", "source_path": "src/b.py"}),
                 ),
                 (
@@ -586,7 +586,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                     "Old",
                     "deprecated",
                     "",
-                    "eidos/old.adoc",
+                    "eidos/old.md",
                     json.dumps({"id": "CMP-OLD", "container": "CNT-CORE"}),
                 ),
                 (
@@ -595,7 +595,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                     "Security",
                     "active",
                     "",
-                    "eidos/pol.adoc",
+                    "eidos/pol.md",
                     json.dumps({"id": "POL-SEC"}),
                 ),
                 # Sibling CMP-BETA invariant with container_id=CNT-CORE (must NOT leak to CMP-ALPHA!)
@@ -605,7 +605,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                     "Beta inv",
                     "active",
                     "",
-                    "eidos/b.adoc",
+                    "eidos/b.md",
                     json.dumps(
                         {
                             "id": "INV" + "-SIBLING-BETA",
@@ -623,7 +623,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                     "Old inv",
                     "active",
                     "",
-                    "eidos/old.adoc",
+                    "eidos/old.md",
                     json.dumps(
                         {
                             "id": "INV" + "-OLD-COMP",
@@ -641,7 +641,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                     "Pol inv",
                     "active",
                     "",
-                    "eidos/pol.adoc",
+                    "eidos/pol.md",
                     json.dumps(
                         {
                             "id": "INV" + "-POL-FALLBACK",
@@ -676,7 +676,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                 ("src/Service.cs", "code/source", "CMP-ALPHA", 1.0, "h4"),
                 ("tests/ServiceTests.cs", "code/test", "test", 1.0, "h5"),
                 ("tests/test_unique_ref.py", "code/test", "test", 1.0, "h6"),
-                ("eidos/pol.adoc", "product/policy", "POL-SEC", 1.0, "h7"),
+                ("eidos/pol.md", "product/policy", "POL-SEC", 1.0, "h7"),
             ],
         )
         conn.executemany(
@@ -721,7 +721,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
                 "pkg/svc/handler.go",
                 "src/Service.cs",
                 "tests/test_deleted_gone.py",
-                "eidos/deleted_spec.adoc",
+                "eidos/deleted_spec.md",
             ],
             include_cochange=False,
         )
@@ -756,7 +756,7 @@ def test_affected_tests_edge_cases_and_regression_guards(tmp_path: Path, monkeyp
     cache_db = eidos_dir / ".cache" / "index.db"
     if cache_db.exists():
         cache_db.unlink()
-    alpha_spec = eidos_dir / "architecture" / "components" / "alpha.adoc"
+    alpha_spec = eidos_dir / "architecture" / "components" / "alpha.md"
     alpha_spec.write_text(alpha_spec.read_text(encoding="utf-8") + "\n// updated note\n", encoding="utf-8")
     cold_drift = detect_drift(repo_root=repo, eidos_dir=eidos_dir, uncommitted=True)
     assert cold_drift.is_clean is True

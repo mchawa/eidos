@@ -1,6 +1,6 @@
 # Eidos Repository Configuration (Schema v1)
 # Canonical location: eidos/eidos.yaml
-# Living specifications under eidos/*.adoc remain the single source of architectural truth.
+# Living specifications under eidos/*.md remain the single source of architectural truth.
 # Precedence: CLI flags > EIDOS_* env vars > eidos/eidos.yaml > built-in defaults
 # Inspect effective values: `eidos config show` | Schema reference: `eidos config schema`
 
@@ -15,6 +15,7 @@ drift:
     - ".agents/skills/**"
   checks:
     mermaid: error
+    markdown_dialect: error
     import_boundaries: error
     public_surface: error
     contract_parity: error

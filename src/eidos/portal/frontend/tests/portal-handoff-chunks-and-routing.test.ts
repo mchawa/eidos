@@ -33,7 +33,7 @@ function makeMinimalPortalData(): PortalData {
       error_count: 1,
       warning_count: 0,
       schema_errors: {
-        "architecture/components/orphan-ledger.adoc": ["Missing required container"],
+        "architecture/components/orphan-ledger.md": ["Missing required container"],
       },
       broken_references: [],
       warnings: [],
@@ -86,7 +86,7 @@ function makeMinimalPortalData(): PortalData {
         id: "CNT-BILLING",
         title: "Billing Service",
         type: "tech/container",
-        path: "architecture/containers/billing.adoc",
+        path: "architecture/containers/billing.md",
         body: "",
         body_chunk: "specs/CNT-BILLING.json",
         frontmatter: {},
@@ -95,7 +95,7 @@ function makeMinimalPortalData(): PortalData {
         id: "CTR-LEDGER-API",
         title: "Ledger API",
         type: "tech/contract",
-        path: "architecture/contracts/ledger-api.adoc",
+        path: "architecture/contracts/ledger-api.md",
         body: "",
         body_chunk: "specs/CTR-LEDGER-API.json",
         frontmatter: {},
@@ -104,7 +104,7 @@ function makeMinimalPortalData(): PortalData {
         id: "CMP-ORPHAN-LEDGER",
         title: "Orphan Ledger",
         type: "tech/component",
-        path: "architecture/components/orphan-ledger.adoc",
+        path: "architecture/components/orphan-ledger.md",
         body: "= Component: Orphan Ledger\n",
         frontmatter: {},
       },
@@ -256,7 +256,7 @@ describe("Track 3D portal handoff, pure chunk hydration, and validation routing"
 
     expect(navEvents.length).toBeGreaterThan(0);
     expect(navEvents[navEvents.length - 1]).toMatchObject({
-      target: "architecture/components/orphan-ledger.adoc",
+      target: "architecture/components/orphan-ledger.md",
       mode: "reader",
     });
 

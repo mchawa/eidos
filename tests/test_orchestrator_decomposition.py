@@ -117,7 +117,7 @@ def test_inv_orchestrator_typed_pipeline_stages(tmp_path: Path) -> None:
         git_root=repo,
         git_sub_prefix="",
         eidos_rel_prefix="eidos",
-        system_spec_paths=("eidos/system.adoc", "eidos/architecture/system-architecture.adoc"),
+        system_spec_paths=("eidos/system.md", "eidos/architecture/system-architecture.md"),
         base_ref="main",
         resolved_base_ref="main",
         resolved_merge_base="deadbeef",
@@ -140,33 +140,33 @@ def test_inv_orchestrator_typed_pipeline_stages(tmp_path: Path) -> None:
     assert snap_ctx.is_snapshot is True
     assert snap_ctx.snap_git_root == repo
     assert snap_ctx.snap_source_ref == "HEAD"
-    assert snap_ctx.remap_path(f"{snap.resolve().as_posix()}/eidos/system.adoc") == "eidos/system.adoc"
+    assert snap_ctx.remap_path(f"{snap.resolve().as_posix()}/eidos/system.md") == "eidos/system.md"
     assert snap_ctx.fetch_versions("src/app.py") == ("old", "new")
     assert captured_paths == ["src/app.py"]
 
     report = ValidationReport(
         schema_errors={
-            f"{snap.resolve().as_posix()}/eidos/system.adoc": [f"err at {snap.resolve().as_posix()}/src/a.py"]
+            f"{snap.resolve().as_posix()}/eidos/system.md": [f"err at {snap.resolve().as_posix()}/src/a.py"]
         },
-        broken_references=[f"broken {snap.resolve().as_posix()}/eidos/a.adoc"],
-        warnings=[f"warn {snap.resolve().as_posix()}/eidos/b.adoc"],
+        broken_references=[f"broken {snap.resolve().as_posix()}/eidos/a.md"],
+        warnings=[f"warn {snap.resolve().as_posix()}/eidos/b.md"],
     )
     snap_ctx.remap_validation_report(report)
-    assert "eidos/system.adoc" in report.schema_errors
-    assert report.schema_errors["eidos/system.adoc"] == ["err at src/a.py"]
-    assert report.broken_references == ["broken eidos/a.adoc"]
-    assert report.warnings == ["warn eidos/b.adoc"]
+    assert "eidos/system.md" in report.schema_errors
+    assert report.schema_errors["eidos/system.md"] == ["err at src/a.py"]
+    assert report.broken_references == ["broken eidos/a.md"]
+    assert report.warnings == ["warn eidos/b.md"]
 
     remapped_b = snap_ctx.remap_boundary_records(
         [
             {
                 "rule": "tier",
-                "spec_path": f"{snap.resolve().as_posix()}/eidos/architecture/system-architecture.adoc",
+                "spec_path": f"{snap.resolve().as_posix()}/eidos/architecture/system-architecture.md",
                 "evidence": [f"{snap.resolve().as_posix()}/src/a.py -> src/b.py"],
             }
         ]
     )
-    assert remapped_b[0]["spec_path"] == "eidos/architecture/system-architecture.adoc"
+    assert remapped_b[0]["spec_path"] == "eidos/architecture/system-architecture.md"
     assert remapped_b[0]["evidence"] == ["src/a.py -> src/b.py"]
 
     eval_ws = snap_ctx.build_eval_workspace()
@@ -210,9 +210,9 @@ def test_filter_sibling_relocated_barrel_imports_only_excludes_moved_imports() -
         }
     )
     mappings = [
-        ("src/pkg/__init__.py", "CMP-PKG", "eidos/architecture/components/pkg.adoc"),
-        ("src/pkg/stage.py", "CMP-PKG", "eidos/architecture/components/pkg.adoc"),
-        ("src/other/mod.py", "CMP-OTHER", "eidos/architecture/components/other.adoc"),
+        ("src/pkg/__init__.py", "CMP-PKG", "eidos/architecture/components/pkg.md"),
+        ("src/pkg/stage.py", "CMP-PKG", "eidos/architecture/components/pkg.md"),
+        ("src/other/mod.py", "CMP-OTHER", "eidos/architecture/components/other.md"),
     ]
     remaining = _filter_sibling_relocated_symbols(
         ["moved_helper", "dropped_helper", "deleted_local_api"],

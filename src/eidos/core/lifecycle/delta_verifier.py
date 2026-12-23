@@ -617,8 +617,8 @@ def detect_delta_conflicts(
 
     active_records: list[dict[str, Any]] = []
     if deltas_dir.is_dir():
-        for fp in sorted(deltas_dir.glob("*.adoc")):
-            if not fp.is_file() or fp.is_symlink() or fp.name.lower() == "readme.adoc":
+        for fp in sorted(deltas_dir.glob("*.md")):
+            if not fp.is_file() or fp.is_symlink() or fp.name.lower() == "readme.md":
                 continue
             doc = parse_spec_file(fp)
             if doc.doc_type != "delta/mutation":
@@ -639,11 +639,7 @@ def detect_delta_conflicts(
                 if not raw_t:
                     continue
                 canon_t, _, target_exists = _resolve_target_path_and_id(raw_t, eidos_dir, specs_by_id, delta_file=fp)
-                if (
-                    not target_exists
-                    and canon_t == raw_t
-                    and ("/" in raw_t or "\\" in raw_t or raw_t.endswith(".adoc"))
-                ):
+                if not target_exists and canon_t == raw_t and ("/" in raw_t or "\\" in raw_t or raw_t.endswith(".md")):
                     lex_rel = _lexical_eidos_rel_path(raw_t, eidos_dir, delta_file=fp)
                     if lex_rel is not None:
                         canon_t = lex_rel

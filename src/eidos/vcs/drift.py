@@ -234,7 +234,7 @@ def find_affected_memories(
                         parent_cnt = str(row["parent_cnt"] or "").strip().upper()
                         if parent_cnt:
                             touched_set.add(parent_cnt)
-            spec_changed = [p for p in norm_changed if p.lower().endswith(".adoc")]
+            spec_changed = [p for p in norm_changed if p.lower().endswith(".md")]
             if spec_changed:
                 for batch in iter_sqlite_chunks(spec_changed):
                     ph = ",".join("?" for _ in batch)
@@ -252,10 +252,10 @@ def find_affected_memories(
     eval_root_res = eval_root.resolve()
     matched: list[tuple[str, str, dict[str, Any], list[str], list[str]]] = []
 
-    for p in sorted(mem_dir.glob("*.adoc")):
+    for p in sorted(mem_dir.glob("*.md")):
         if p.is_symlink() or not p.is_file():
             continue
-        if p.name.startswith("_") or p.name.lower() == "readme.adoc":
+        if p.name.startswith("_") or p.name.lower() == "readme.md":
             continue
         p_res = p.resolve()
         if not p_res.is_relative_to(mem_root):
@@ -640,6 +640,13 @@ def detect_drift(
         classification = _classify_drift_changes(base_ctx, changed_files)
 
         prefetched_versions: dict[str, tuple[str | None, str | None]] = {}
+        pref_low = base_ctx.eidos_rel_prefix.lower().strip("/")
+        deltas_prefix_low = f"{pref_low}/deltas/" if pref_low else "deltas/"
+        migrated_legacy_deltas = [
+            p
+            for p in classification.other_files
+            if p.replace("\\", "/").lower().startswith(deltas_prefix_low) and p.lower().endswith(".adoc")
+        ]
         batch_candidates = list(
             dict.fromkeys(
                 [
@@ -647,6 +654,7 @@ def detect_drift(
                     *classification.spec_files,
                     *classification.delta_files,
                     *classification.onboarding_files,
+                    *migrated_legacy_deltas,
                 ]
             )
         )

@@ -173,7 +173,7 @@ def test_spike_b_zero_drift_on_mutation(tmp_path):
     comps_dir = eidos_copy / "architecture" / "components"
     comps_dir.mkdir(parents=True)
 
-    test_spec = comps_dir / "test_service.adoc"
+    test_spec = comps_dir / "test_service.md"
     test_spec.write_text(
         """---
 type: tech/component
@@ -184,7 +184,7 @@ status: "active"
 source_path: "src/test"
 responsibility: "Test service"
 ---
-= Test Spike Service
+# Test Spike Service
 """
     )
 
@@ -208,7 +208,7 @@ status: "active"
 source_path: "src/test_mutated"
 responsibility: "Test service"
 ---
-= Mutated Spike Service
+# Mutated Spike Service
 """
     )
 
@@ -312,8 +312,8 @@ def test_repo_root_discovery_and_no_nested_eidos(tmp_path, monkeypatch):
     (repo / ".git").mkdir()
     specs_dir = repo / "eidos"
     specs_dir.mkdir()
-    (specs_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-MOCK\ntitle: Mock System\n---\n= Mock System\n",
+    (specs_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-MOCK\ntitle: Mock System\n---\n# Mock System\n",
         encoding="utf-8",
     )
     subfolder = repo / ".agents" / "plugins" / "eidos" / "scripts"
@@ -545,7 +545,7 @@ def test_code_aware_dirty_checking_and_sync(tmp_path):
         encoding="utf-8",
     )
 
-    spec_file = comps_dir / "service.adoc"
+    spec_file = comps_dir / "service.md"
     spec_file.write_text(
         """---
 type: tech/component
@@ -560,7 +560,7 @@ invariants:
     rule: Sample rule must hold.
     test_binding: tests/test_service.py::test_service
 ---
-= Sample Service
+# Sample Service
 """,
         encoding="utf-8",
     )
@@ -637,7 +637,7 @@ def test_design_client_and_system_path_inference(tmp_path):
     (ui_pkg / "Button.tsx").write_text("export function Button() { return null; }\n", encoding="utf-8")
 
     # Container with array source_path and inline component with source_path
-    (cnt_dir / "web.adoc").write_text(
+    (cnt_dir / "web.md").write_text(
         """---
 type: tech/container
 id: CNT-WEB-APP
@@ -653,13 +653,13 @@ components:
     responsibility: "Renders interactive button"
     source_path: "packages/ui-kit/src/Button.tsx"
 ---
-= Web Application
+# Web Application
 """,
         encoding="utf-8",
     )
 
     # Standalone component bound to CNT-WEB-APP with source_path
-    (cnt_dir / "button-cmp.adoc").write_text(
+    (cnt_dir / "button-cmp.md").write_text(
         """---
 type: tech/component
 id: CMP-WEB-BUTTON
@@ -668,13 +668,13 @@ container: CNT-WEB-APP
 responsibility: "Renders interactive button"
 source_path: "packages/ui-kit/src/Button.tsx"
 ---
-= Button Component
+# Button Component
 """,
         encoding="utf-8",
     )
 
     # Client bound to CNT-WEB-APP and DS-BRAND (notice NO path properties on client!)
-    (clt_dir / "web-client.adoc").write_text(
+    (clt_dir / "web-client.md").write_text(
         """---
 type: design/client
 id: CLT-WEB-CLIENT
@@ -684,13 +684,13 @@ status: active
 container: CNT-WEB-APP
 design_system: DS-BRAND
 ---
-= Customer Web Client
+# Customer Web Client
 """,
         encoding="utf-8",
     )
 
     # Design system bound to CLT-WEB-CLIENT (notice NO code path properties on system!)
-    (ds_dir / "system.adoc").write_text(
+    (ds_dir / "system.md").write_text(
         """---
 type: design/system
 id: DS-BRAND
@@ -699,7 +699,7 @@ status: active
 tokens:
   manifest: "eidos/design/systems/brand/tokens.json"
 ---
-= Brand Design System
+# Brand Design System
 """,
         encoding="utf-8",
     )
@@ -738,7 +738,7 @@ def test_test_assertion_edges_persist_after_sync(tmp_path):
         "# Verifies INV-EDGE-RULE\ndef test_service_rule():\n    assert True\n",  # eidos:fixture
         encoding="utf-8",
     )
-    (comps_dir / "service.adoc").write_text(
+    (comps_dir / "service.md").write_text(
         """---
 type: tech/component
 id: CMP-EDGE-SERVICE
@@ -752,7 +752,7 @@ invariants:
     rule: Edge rule must hold.
     test_binding: tests/test_service.py::test_service_rule
 ---
-= Edge Service
+# Edge Service
 """,
         encoding="utf-8",
     )
@@ -813,7 +813,7 @@ def _write_container(
         pkg_yaml = f'source_path: "{source_path}"\n'
     wanted_cids = {cid for cid, _ in (components or [])}
     if comp_dir.is_dir():
-        for existing_comp in list(comp_dir.glob("*.adoc")):
+        for existing_comp in list(comp_dir.glob("*.md")):
             txt = existing_comp.read_text(encoding="utf-8")
             if f"container: {cnt_id}\n" in txt:
                 cid_line = next((ln.split(":", 1)[1].strip() for ln in txt.splitlines() if ln.startswith("id: ")), "")
@@ -823,7 +823,7 @@ def _write_container(
         comp_dir.mkdir(parents=True, exist_ok=True)
         for cid, sp in components:
             slug = cid.lower().replace("cmp-", "", 1)
-            (comp_dir / f"{slug}.adoc").write_text(
+            (comp_dir / f"{slug}.md").write_text(
                 f"""---
 type: tech/component
 id: {cid}
@@ -834,7 +834,7 @@ source_path: "{sp}"
 ---
 = {cid}
 
-== Responsibility
+## Responsibility
 r
 """,
                 encoding="utf-8",
@@ -871,7 +871,7 @@ def _make_symbol_repo(tmp_path: Path, name: str = "symrepo") -> tuple[Path, Path
         "class SampleService:\n    def execute(self):\n        return True\n\n\ndef helper():\n    return 1\n",
         encoding="utf-8",
     )
-    spec = _write_container(repo, "sample.adoc", "CNT-SAMPLE", "src/pkg")
+    spec = _write_container(repo, "sample.md", "CNT-SAMPLE", "src/pkg")
     return repo, src, spec
 
 
@@ -884,7 +884,7 @@ def test_find_symbol_returns_source_location(tmp_path, temp_index):
         matches = [m for m in idx.find_symbol("SampleService") if m["symbol"] == "SampleService"]
         assert len(matches) == 1
         assert matches[0]["kind"] == "class"
-        assert matches[0]["file_path"] == "eidos/architecture/containers/sample.adoc"  # unchanged meaning
+        assert matches[0]["file_path"] == "eidos/architecture/containers/sample.md"  # unchanged meaning
         loc = matches[0]["location"]
         assert loc["file"] == "src/pkg/service.py"
         assert loc["line_start"] == 1 and loc["line_end"] >= loc["line_start"]
@@ -1082,7 +1082,7 @@ def test_schema_version_mismatch_rebuilds_cache(tmp_path):
             metadata_json TEXT, PRIMARY KEY (source_id, target_id, rel_type));
         CREATE TABLE symbol_mappings (symbol TEXT NOT NULL, entity_id TEXT NOT NULL, kind TEXT NOT NULL,
             PRIMARY KEY (symbol, entity_id, kind));
-        INSERT INTO entities VALUES ('CNT-LEGACY', 'tech/container', 'legacy', 'active', '', '', '', '', 'x.adoc', '{}');
+        INSERT INTO entities VALUES ('CNT-LEGACY', 'tech/container', 'legacy', 'active', '', '', '', '', 'x.md', '{}');
         INSERT INTO symbol_mappings VALUES ('legacy_sym', 'CNT-LEGACY', 'class');
         """
     )
@@ -1122,7 +1122,7 @@ def test_is_dirty_tracks_secondary_package_paths(tmp_path):
     (repo / "src" / "pkg" / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
     helper = repo / "extras" / "helper.py"
     helper.write_text("def helper_fn():\n    return 1\n", encoding="utf-8")
-    _write_container(repo, "multi.adoc", "CNT-MULTI", ["src/pkg", "extras"])
+    _write_container(repo, "multi.md", "CNT-MULTI", ["src/pkg", "extras"])
 
     idx = ArchitecturalIndex(db_path=repo / "eidos" / ".cache" / "index.db", repo_root=repo, eidos_dir=repo / "eidos")
     try:
@@ -1159,16 +1159,16 @@ def _ownership_repo(tmp_path: Path, name: str) -> Path:
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(content, encoding="utf-8")
     # CNT-BROAD owns the whole package dir; CNT-CLAIMER's component explicitly claims one file inside it.
-    _write_container(repo, "broad.adoc", "CNT-BROAD", "src/pkg", components=[("CMP-COMMON-B", "shared/common.py")])
+    _write_container(repo, "broad.md", "CNT-BROAD", "src/pkg", components=[("CMP-COMMON-B", "shared/common.py")])
     _write_container(
         repo,
-        "claimer.adoc",
+        "claimer.md",
         "CNT-CLAIMER",
         "lib",
         components=[("CMP-SPECIAL", "src/pkg/special.py"), ("CMP-COMMON-C", "shared/common.py")],
     )
     # A container with inline components must still index its unclaimed nested files recursively
-    _write_container(repo, "inline.adoc", "CNT-INLINE", "lib", components=[("CMP-CORE", "lib/core.py")])
+    _write_container(repo, "inline.md", "CNT-INLINE", "lib", components=[("CMP-CORE", "lib/core.py")])
     return repo
 
 
@@ -1202,7 +1202,7 @@ _ORDERINGS = {
     "as_discovered": lambda paths: list(paths),
     "reversed": lambda paths: list(reversed(paths)),
     "specs_reversed_code_first": lambda paths: (
-        [p for p in paths if p.suffix != ".adoc"] + list(reversed([p for p in paths if p.suffix == ".adoc"]))
+        [p for p in paths if p.suffix != ".md"] + list(reversed([p for p in paths if p.suffix == ".md"]))
     ),
     "sorted_by_name_desc": lambda paths: sorted(paths, key=lambda p: p.name, reverse=True),
 }
@@ -1269,7 +1269,7 @@ def test_shared_source_file_keeps_every_declaring_owner(tmp_path):
 
         # CNT-CLAIMER drops CMP-COMMON-C: only its rows and mappings disappear
         spec = _write_container(
-            repo, "claimer.adoc", "CNT-CLAIMER", "lib", components=[("CMP-SPECIAL", "src/pkg/special.py")]
+            repo, "claimer.md", "CNT-CLAIMER", "lib", components=[("CMP-SPECIAL", "src/pkg/special.py")]
         )
         _touch_later(spec)
         idx.sync()
@@ -1336,9 +1336,9 @@ def test_ownership_reattributed_when_spec_changes(tmp_path):
         idx.sync(force=True)
         assert conn.execute("SELECT DISTINCT entity_id FROM code_symbols;").fetchall()[0][0] == "CNT-SAMPLE"
 
-        _write_container(repo, "sample.adoc", "CNT-SAMPLE", "src/elsewhere")
+        _write_container(repo, "sample.md", "CNT-SAMPLE", "src/elsewhere")
         _touch_later(spec)
-        new_spec = _write_container(repo, "newowner.adoc", "CNT-NEWOWNER", "src/pkg")
+        new_spec = _write_container(repo, "newowner.md", "CNT-NEWOWNER", "src/pkg")
         _touch_later(new_spec)
         idx.sync()
 
@@ -1360,7 +1360,7 @@ def test_incremental_spec_sync_preserves_incoming_edges(tmp_path):
     repo, _src, spec = _make_symbol_repo(tmp_path, "edgesync")
     cap_dir = repo / "eidos" / "domains" / "core" / "capabilities"
     cap_dir.mkdir(parents=True, exist_ok=True)
-    cap_spec = cap_dir / "cap.adoc"
+    cap_spec = cap_dir / "cap.md"
     cap_spec.write_text(
         "---\n"
         "type: product/capability\n"
@@ -1371,7 +1371,7 @@ def test_incremental_spec_sync_preserves_incoming_edges(tmp_path):
         "  containers:\n"
         "    - CNT-SAMPLE\n"
         "---\n"
-        "= Sample Capability\n",
+        "# Sample Capability\n",
         encoding="utf-8",
     )
 
@@ -1422,7 +1422,7 @@ _RETRIEVAL_CAP_WITH_INVARIANT = (
     '      rule: "Archived widgets must keep a tombstone so every frobnicate pass stays reversible."\n'
     '      test_binding: "tests/test_widget.py::test_frobnicate_tombstone_archive"\n'
     "---\n"
-    "= Widget Archival\n"
+    "# Widget Archival\n"
 )
 
 
@@ -1435,24 +1435,24 @@ def test_task_retrieval_indexes_invariants_and_filters_types(tmp_path):
     repo = tmp_path / "retrieval"
     eidos_dir = repo / "eidos"
     _write_retrieval_spec(
-        eidos_dir / "domains" / "widget" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-WIDGET\ntitle: Quasar Widget Lifecycle\n---\n= Quasar Widget Lifecycle\n",
+        eidos_dir / "domains" / "widget" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-WIDGET\ntitle: Quasar Widget Lifecycle\n---\n# Quasar Widget Lifecycle\n",
     )
     _write_retrieval_spec(
-        eidos_dir / "architecture" / "containers" / "widget.adoc",
+        eidos_dir / "architecture" / "containers" / "widget.md",
         "---\ntype: tech/container\nid: CNT-WIDGET\ntitle: Widget Service\ndomain: DOM-WIDGET\n"
-        "source_path: src/widget\n---\n= Widget Service\n\n"
+        "source_path: src/widget\n---\n# Widget Service\n\n"
         "The WidgetRegistryEngine owns registration for every quasar deployment in the fleet.\n",
     )
     cap = _write_retrieval_spec(
-        eidos_dir / "domains" / "widget" / "capabilities" / "cap.adoc", _RETRIEVAL_CAP_WITH_INVARIANT
+        eidos_dir / "domains" / "widget" / "capabilities" / "cap.md", _RETRIEVAL_CAP_WITH_INVARIANT
     )
     # Twelve historical SpecDeltas saturated with the task vocabulary (more than the 8 slice slots).
     for n in range(12):
         _write_retrieval_spec(
-            eidos_dir / "deltas" / f"dlt-2026-{n:03d}.adoc",
+            eidos_dir / "deltas" / f"dlt-2026-{n:03d}.md",
             f"---\ntype: delta/mutation\nid: DLT-2026-{n:03d}\ntitle: Frobnicate tombstone pass {n}\n"
-            "status: applied\n---\n= Frobnicate tombstone pass\n\nfrobnicate tombstone frobnicate tombstone\n",
+            "status: applied\n---\n# Frobnicate tombstone pass\n\nfrobnicate tombstone frobnicate tombstone\n",
         )
 
     # Pure helpers: identifier splitting, stop-word filtering, and snake_case-safe query construction.
@@ -1498,14 +1498,14 @@ def test_task_retrieval_indexes_invariants_and_filters_types(tmp_path):
         # 5. A matched domain resolves to its member container and capability instead of being dropped,
         #    while prioritizing direct container/component matches ahead of 1-hop domain expansions.
         _write_retrieval_spec(
-            eidos_dir / "architecture" / "containers" / "aaa_member.adoc",
+            eidos_dir / "architecture" / "containers" / "aaa_member.md",
             "---\ntype: tech/container\nid: CNT-AAA-MEMBER\ntitle: Alphabetical Member Service\ndomain: DOM-WIDGET\n"
-            "source_path: src/aaa\n---\n= Alphabetical Member Service\n",
+            "source_path: src/aaa\n---\n# Alphabetical Member Service\n",
         )
         _write_retrieval_spec(
-            eidos_dir / "architecture" / "components" / "widget_comp.adoc",
+            eidos_dir / "architecture" / "components" / "widget_comp.md",
             "---\ntype: tech/component\nid: CMP-WIDGET-CORE\ntitle: Widget Core Engine\ncontainer: CNT-WIDGET\n"
-            "status: active\nsource_path: src/widget/core.py\n---\n= Widget Core Engine\n\n"
+            "status: active\nsource_path: src/widget/core.py\n---\n# Widget Core Engine\n\n"
             "Quasar lifecycle orchestration component.\n",
         )
         idx.sync(force=False)
@@ -1520,24 +1520,24 @@ def test_task_retrieval_indexes_invariants_and_filters_types(tmp_path):
         # 5b. DLT-2026-125: Secondary persona and design entities (PER-*, SCR-*, UIC-*, CLT-*, FLOW-*) are indexed in
         #     TASK_SLICE_ENTITY_TYPES and expand via graph edges to their bound capabilities and containers.
         _write_retrieval_spec(
-            eidos_dir / "personas" / "operator.adoc",
+            eidos_dir / "personas" / "operator.md",
             "---\ntype: product/persona\nid: PER-QUASAR-OPERATOR\ntitle: Telemetry Quasar Operator\n"
-            "archetype: Operations Engineer\n---\n= Telemetry Quasar Operator\n",
+            "archetype: Operations Engineer\n---\n# Telemetry Quasar Operator\n",
         )
         _write_retrieval_spec(
-            eidos_dir / "design" / "clients" / "widget_web.adoc",
+            eidos_dir / "design" / "clients" / "widget_web.md",
             "---\ntype: design/client\nid: CLT-WIDGET-WEB\ntitle: Widget Console Web\n"
-            "containers:\n  - CNT-WIDGET\nscreens:\n  - SCR-WIDGET-TELEMETRY\n---\n= Widget Console Web\n",
+            "containers:\n  - CNT-WIDGET\nscreens:\n  - SCR-WIDGET-TELEMETRY\n---\n# Widget Console Web\n",
         )
         _write_retrieval_spec(
-            eidos_dir / "design" / "clients" / "screens" / "telemetry.adoc",
+            eidos_dir / "design" / "clients" / "screens" / "telemetry.md",
             "---\ntype: design/screen\nid: SCR-WIDGET-TELEMETRY\ntitle: Astrometric Telemetry Screen\n"
-            "route: /telemetry\n---\n= Astrometric Telemetry Screen\n",
+            "route: /telemetry\n---\n# Astrometric Telemetry Screen\n",
         )
         cap.write_text(
             _RETRIEVAL_CAP_WITH_INVARIANT.replace(
                 "technical:\n",
-                "business:\n  personas:\n    - eidos/personas/operator.adoc\n"
+                "business:\n  personas:\n    - eidos/personas/operator.md\n"
                 "experience:\n  clients:\n    - CLT-WIDGET-WEB\n  screens:\n    - SCR-WIDGET-TELEMETRY\n"
                 "technical:\n",
             ),
@@ -1557,7 +1557,7 @@ def test_task_retrieval_indexes_invariants_and_filters_types(tmp_path):
         assert "CNT-WIDGET" in [c["id"] for c in screen_slice.components]
 
         # 6. Removing the invariant purges its FTS row on incremental sync (no stale search hits).
-        cap.write_text(_RETRIEVAL_CAP_WITH_INVARIANT.split("  invariants:\n")[0] + "---\n= Widget Archival\n")
+        cap.write_text(_RETRIEVAL_CAP_WITH_INVARIANT.split("  invariants:\n")[0] + "---\n# Widget Archival\n")
         _touch_later(cap, offset=10)
         idx.sync()
         assert idx.query_fts("frobnicate tombstone", include_types=("invariant",)) == []
@@ -1582,7 +1582,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
     cnt_dir.mkdir(parents=True)
     cap_dir.mkdir(parents=True)
 
-    spec_a = cnt_dir / "alpha.adoc"
+    spec_a = cnt_dir / "alpha.md"
     spec_a.write_text(
         "---\n"
         "type: tech/container\n"
@@ -1592,7 +1592,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
         "runtime: python\n"
         "source_path: src/alpha\n"
         "---\n"
-        "= Old Container\n",
+        "# Old Container\n",
         encoding="utf-8",
     )
 
@@ -1619,7 +1619,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
 
         # 2. Mtime refresh in place when SHA-256 is unchanged
         old_mtime = conn.execute(
-            "SELECT mtime FROM indexed_files WHERE rel_path = 'eidos/architecture/containers/alpha.adoc';"
+            "SELECT mtime FROM indexed_files WHERE rel_path = 'eidos/architecture/containers/alpha.md';"
         ).fetchone()[0]
         bumped_mtime = old_mtime + 120.0
         os.utime(spec_a, (bumped_mtime, bumped_mtime))
@@ -1627,7 +1627,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
         dirty, to_update, to_delete = idx.is_dirty()
         assert not dirty and to_update == [] and to_delete == []
         refreshed_mtime = conn.execute(
-            "SELECT mtime FROM indexed_files WHERE rel_path = 'eidos/architecture/containers/alpha.adoc';"
+            "SELECT mtime FROM indexed_files WHERE rel_path = 'eidos/architecture/containers/alpha.md';"
         ).fetchone()[0]
         assert abs(refreshed_mtime - bumped_mtime) < 1.0
 
@@ -1664,7 +1664,7 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
         assert "CNT-OLD-NAME" not in sym_eids
 
         # 5. Duplicate entity ID collision across distinct files is rejected rather than overwriting CNT-NEW-NAME
-        spec_b = cnt_dir / "beta_duplicate.adoc"
+        spec_b = cnt_dir / "beta_duplicate.md"
         spec_b.write_text(
             "---\n"
             "type: tech/container\n"
@@ -1674,14 +1674,14 @@ def test_inv_index_incremental_parity(tmp_path, monkeypatch):
             "runtime: python\n"
             "source_path: src/beta\n"
             "---\n"
-            "= Colliding Container\n",
+            "# Colliding Container\n",
             encoding="utf-8",
         )
         dup_stats = idx.sync(force=False)
         assert any("CNT-NEW-NAME" in msg for msg in dup_stats.duplicate_id_collisions)
         stored_row = conn.execute("SELECT title, file_path FROM entities WHERE id = 'CNT-NEW-NAME';").fetchone()
         assert stored_row["title"] == "Old Container"
-        assert stored_row["file_path"] == "eidos/architecture/containers/alpha.adoc"
+        assert stored_row["file_path"] == "eidos/architecture/containers/alpha.md"
     finally:
         idx.close()
 
@@ -1715,7 +1715,7 @@ def test_sync_invariant_coverage_verifies_function_and_polyglot_tests(tmp_path):
         encoding="utf-8",
     )
 
-    cap_spec = caps_dir / "cap-auth.adoc"
+    cap_spec = caps_dir / "cap-auth.md"
     cap_spec.write_text(
         """---
 type: product/capability
@@ -1745,7 +1745,7 @@ technical:
       rule: Covered by polyglot TypeScript test outside tests/
       test_binding: packages/web/src/auth.test.ts::test_ts_auth
 ---
-= Auth Sync Capability
+# Auth Sync Capability
 """,
         encoding="utf-8",
     )
@@ -1870,7 +1870,7 @@ def test_container_inline_component_invariants_ast_fts_projection_and_anchored_t
     )
 
     # Create two containers where CNT-LEDGER-2 is a prefix-extension of CNT-LEDGER
-    (cnts_dir / "ledger2.adoc").write_text(
+    (cnts_dir / "ledger2.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-LEDGER-2\n"
@@ -1882,10 +1882,10 @@ def test_container_inline_component_invariants_ast_fts_projection_and_anchored_t
         "  consumes:\n"
         "    - CNT-LEDGER\n"
         "---\n"
-        "= Secondary Ledger\n",
+        "# Secondary Ledger\n",
         encoding="utf-8",
     )
-    (cnts_dir / "ledger.adoc").write_text(
+    (cnts_dir / "ledger.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-LEDGER\n"
@@ -1897,10 +1897,10 @@ def test_container_inline_component_invariants_ast_fts_projection_and_anchored_t
         "  - id: INV-CNT-LEDGER-TOP\n"
         "    rule: Primary ledger container must enforce idempotency keys.\n"
         "---\n"
-        "= Primary Ledger\n",
+        "# Primary Ledger\n",
         encoding="utf-8",
     )
-    (cmps_dir / "ledger-settler.adoc").write_text(
+    (cmps_dir / "ledger-settler.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-LEDGER-SETTLER\n"
@@ -1912,7 +1912,7 @@ def test_container_inline_component_invariants_ast_fts_projection_and_anchored_t
         "  - id: INV-CMP-SETTLER-INLINE\n"
         "    rule: Batch settlement must be atomic across partitions.\n"
         "---\n"
-        "= LedgerSettler\n\n== Responsibility\nSettles batches.\n",
+        "# LedgerSettler\n\n## Responsibility\nSettles batches.\n",
         encoding="utf-8",
     )
 
@@ -2006,7 +2006,7 @@ def test_deep_review_subsystem_2_incremental_edges_fts_and_transient_sqlite_erro
         "def LegacyEphemeralRoutine():\n    return 1\n\ndef StableWorkerHandler():\n    return 2\n",
         encoding="utf-8",
     )
-    cnt_file = cnts_dir / "svc.adoc"
+    cnt_file = cnts_dir / "svc.md"
     cnt_file.write_text(
         "---\n"
         "type: tech/container\n"
@@ -2016,10 +2016,10 @@ def test_deep_review_subsystem_2_incremental_edges_fts_and_transient_sqlite_erro
         "runtime: Python 3.12\n"
         "source_path: src/svc\n"
         "---\n"
-        "= Worker Service\n",
+        "# Worker Service\n",
         encoding="utf-8",
     )
-    (cmps_dir / "cmp-promoted.adoc").write_text(
+    (cmps_dir / "cmp-promoted.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-PROMOTED\n"
@@ -2028,7 +2028,7 @@ def test_deep_review_subsystem_2_incremental_edges_fts_and_transient_sqlite_erro
         "responsibility: Promoted worker component.\n"
         "source_path: src/svc/worker.py\n"
         "---\n"
-        "= Promoted Worker\n",
+        "# Promoted Worker\n",
         encoding="utf-8",
     )
 
@@ -2075,7 +2075,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         "def test_inv_cleanup():\n    # INV-CLEANUP-001\n    assert True\n",
         encoding="utf-8",
     )
-    pol_file = pol_dir / "pol.adoc"
+    pol_file = pol_dir / "pol.md"
     pol_file.write_text(
         "---\n"
         "type: product/policy\n"
@@ -2088,10 +2088,10 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         "    rule: Child invariant rule\n"
         "    test_binding: tests/test_pol.py::test_inv_cleanup\n"
         "---\n"
-        "= Cleanup Policy\n",
+        "# Cleanup Policy\n",
         encoding="utf-8",
     )
-    (cnt_dir / "api.adoc").write_text(
+    (cnt_dir / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -2100,10 +2100,10 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         "runtime: Python\n"
         "source_path: src/api\n"
         "---\n"
-        "= API Server\n",
+        "# API Server\n",
         encoding="utf-8",
     )
-    (cnt_dir / "web.adoc").write_text(
+    (cnt_dir / "web.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-WEB\n"
@@ -2115,13 +2115,13 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         "  consumes:\n"
         "    - CNT-API\n"
         "---\n"
-        "= Web App\n",
+        "# Web App\n",
         encoding="utf-8",
     )
     (ds_dir / "tokens.json").write_text(
         '{"color": {"brand": {"$value": "#123456", "$type": "color"}}}', encoding="utf-8"
     )
-    (ds_dir / "system.adoc").write_text(
+    (ds_dir / "system.md").write_text(
         "---\n"
         "type: design/system\n"
         "id: DS-BRAND-CORE\n"
@@ -2131,12 +2131,12 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         "  spec_format: w3c_design_tokens\n"
         "  manifest: tokens.json\n"
         "---\n"
-        "= Brand Core\n",
+        "# Brand Core\n",
         encoding="utf-8",
     )
     clt_dir = eidos_dir / "design" / "clients" / "web"
     clt_dir.mkdir(parents=True)
-    (clt_dir / "client.adoc").write_text(
+    (clt_dir / "client.md").write_text(
         "---\n"
         "type: design/client\n"
         "id: CLT-WEB\n"
@@ -2145,7 +2145,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         "container: CNT-WEB\n"
         "design_system: DS-BRAND-CORE\n"
         "---\n"
-        "= Web Client\n",
+        "# Web Client\n",
         encoding="utf-8",
     )
 
@@ -2162,7 +2162,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         assert exact_hits[0]["rank"] <= -1000.0
         inc_refs = idx.get_incoming_references("CNT-API")
         assert any(r["source_id"] == "CNT-WEB" for r in inc_refs)
-        inc_refs_by_path = idx.get_incoming_references("eidos/architecture/containers/api.adoc")
+        inc_refs_by_path = idx.get_incoming_references("eidos/architecture/containers/api.md")
         assert any(r["source_id"] == "CNT-WEB" for r in inc_refs_by_path)
 
         # 3. Design system context slice expansion via task query
@@ -2170,7 +2170,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         assert "DS-BRAND-CORE" in ds_slice.matched_reasons
         assert any(c["id"] == "CNT-WEB" for c in ds_slice.components)
 
-        # 4. Verify child invariant test_binding row exists in symbol_mappings, then delete pol.adoc and verify cleanup
+        # 4. Verify child invariant test_binding row exists in symbol_mappings, then delete pol.md and verify cleanup
         conn = idx._get_connection()
         tb_before = conn.execute("SELECT * FROM symbol_mappings WHERE entity_id = 'INV-CLEANUP-001';").fetchall()
         assert len(tb_before) >= 1
@@ -2183,7 +2183,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
         assert inv_after == []
 
         # 5. Strict duplicate entity ID collision raises ValueError
-        (cnt_dir / "dup.adoc").write_text(
+        (cnt_dir / "dup.md").write_text(
             "---\n"
             "type: tech/container\n"
             "id: CNT-WEB\n"
@@ -2192,7 +2192,7 @@ def test_index_spec_deletion_child_invariants_and_query_coverage(tmp_path):
             "runtime: TypeScript\n"
             "source_path: src/dup\n"
             "---\n"
-            "= Duplicate\n",
+            "# Duplicate\n",
             encoding="utf-8",
         )
         with pytest.raises(ValueError, match="Duplicate entity ID 'CNT-WEB'"):
@@ -2257,7 +2257,7 @@ def test_dlt_2026_083_fts_and_boost_hub_suppression_and_token_calibration(tmp_pa
         # without polluting CAP-ALPHA's neighborhood with DLT-*
         dlt_dir = eidos_dir / "deltas"
         dlt_dir.mkdir(parents=True, exist_ok=True)
-        (dlt_dir / "dlt-2026-001.adoc").write_text(
+        (dlt_dir / "dlt-2026-001.md").write_text(
             "---\n"
             "type: delta/mutation\n"
             "id: DLT-2026-001\n"
@@ -2270,7 +2270,7 @@ def test_dlt_2026_083_fts_and_boost_hub_suppression_and_token_calibration(tmp_pa
             "  - operation: modify\n"
             "    target: CAP-ALPHA\n"
             "---\n"
-            "= Delta\n",
+            "# Delta\n",
             encoding="utf-8",
         )
         idx.sync(force=True)
@@ -2557,7 +2557,7 @@ def test_context_implements_edges_inline_cmp_blast_radius_and_path_resolution(tm
 
 
 def test_incremental_spec_sync_skips_unchanged_test_reparse_and_scopes_fts(tmp_path: Path, monkeypatch) -> None:
-    """Verify B3: incremental sync on a single .adoc edit restores test_binding symbol_mappings from existing
+    """Verify B3: incremental sync on a single .md edit restores test_binding symbol_mappings from existing
     asserts edges without re-parsing unchanged test files, and scopes _project_ast_code_symbols_into_fts."""  # eidos:fixture
     import os
 
@@ -2658,7 +2658,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
     from eidos.core.spec.parser import dump_spec_document, parse_spec_file
 
     assert SCHEMA_VERSION == "2.27.0"
-    assert set(AstGrepIndexer.LANGUAGE_MAP.keys()) | {".proto", ".adoc"} <= _FILE_QUERY_EXTS
+    assert set(AstGrepIndexer.LANGUAGE_MAP.keys()) | {".proto", ".md"} <= _FILE_QUERY_EXTS
 
     # 1. Verify _ENTITY_ID_TOKEN_RE recognizes SYS-*, ARCH-*, PER-*, and underscore IDs
     matched_ids = {
@@ -2704,7 +2704,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
     cmp_orch_path.write_text(
         dump_spec_document(
             cmp_orch_doc.frontmatter,
-            "= Inline Orchestrator Engine\n\n== Responsibility\nCoordinates inline distributed workflow scheduling.\n",
+            "# Inline Orchestrator Engine\n\n## Responsibility\nCoordinates inline distributed workflow scheduling.\n",
         ),
         encoding="utf-8",
     )
@@ -2716,7 +2716,7 @@ def test_dlt_2026_097_fts_alignment_inline_boost_and_facade_hydration(tmp_path: 
     cmp_path.write_text(
         dump_spec_document(
             cmp_doc.frontmatter,
-            "= Standalone Worker\n\n== Responsibility\nExecutes standalone background batch compaction tasks.\n",
+            "# Standalone Worker\n\n## Responsibility\nExecutes standalone background batch compaction tasks.\n",
         ),
         encoding="utf-8",
     )
@@ -2884,7 +2884,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
     cnt_gw_doc.frontmatter["contracts"] = {"provides": [], "consumes": [str(ctr_path.relative_to(eidos_dir))]}
     cnt_gw_path.write_text(dump_spec_document(cnt_gw_doc.frontmatter, cnt_gw_doc.body), encoding="utf-8")
 
-    # Configure client, flow, ui-component, and capability using relative .adoc paths to verify canonicalization
+    # Configure client, flow, ui-component, and capability using relative .md paths to verify canonicalization
     clt_doc = parse_spec_file(clt_path)
     clt_doc.frontmatter["container"] = str(cnt_path.relative_to(eidos_dir))
     clt_doc.frontmatter["design_system"] = str(ds_path.relative_to(eidos_dir))
@@ -2980,7 +2980,7 @@ def test_dlt_2026_104_unified_spec_catalog_and_graph_blast_radius(tmp_path: Path
         assert resolver(f"./{rel_cnt}") == "CNT-API-104"
         assert resolver(f"containers/{cnt_path.name}") == "CNT-API-104"
         assert resolver(cnt_gw_path.name) == "CNT-GW-104"
-        # Ambiguous bare basename (shared by containers/api-104.adoc and contracts/api-104.adoc) stays unresolved
+        # Ambiguous bare basename (shared by containers/api-104.md and contracts/api-104.md) stays unresolved
         assert resolver(cnt_path.name) == cnt_path.name
 
         # 2. Verify path-to-ID canonicalization and complete edge coverage in edges table
@@ -3072,7 +3072,7 @@ def test_dlt_2026_105_c4_level_1_and_exploration_edges(tmp_path: Path) -> None:
     create_spec(eidos_dir, "container", "CNT-BETA-105", title="Beta Container 105")
     dlt_path = create_delta(eidos_dir, "DLT-2026-106", title="Apply Spike 106")
 
-    sys_id = parse_spec_file(eidos_dir / "system.adoc").doc_id
+    sys_id = parse_spec_file(eidos_dir / "system.md").doc_id
     arch_path = create_spec(eidos_dir, "architecture", "ARCH-001", title="System Architecture 105")
     arch_doc = parse_spec_file(arch_path)
     arch_doc.frontmatter["c4_context"] = {
@@ -3212,11 +3212,11 @@ def test_dlt_2026_114_blast_radius_symbol_and_path_resolution() -> None:
     # Shared contract specification_file source path (`src/eidos/cli/main.py`) seeds CMP-CLI-APP, not CTR-EIDOS-CLI
     assert idx.resolve_blast_radius_targets("src/eidos/cli/main.py") == ["CMP-CLI-APP"]
 
-    # 3. Specification file path resolution (including exact vs suffix disambiguation on system.adoc)
-    assert idx.resolve_blast_radius_targets("eidos/architecture/containers/vcs.adoc") == ["CNT-EIDOS-VCS"]
-    assert idx.resolve_blast_radius_targets("architecture/containers/vcs.adoc") == ["CNT-EIDOS-VCS"]
-    assert idx.resolve_blast_radius_targets("system.adoc") == ["SYS-EIDOS"]
-    assert idx.resolve_blast_radius_targets("eidos/system.adoc") == ["SYS-EIDOS"]
+    # 3. Specification file path resolution (including exact vs suffix disambiguation on system.md)
+    assert idx.resolve_blast_radius_targets("eidos/architecture/containers/vcs.md") == ["CNT-EIDOS-VCS"]
+    assert idx.resolve_blast_radius_targets("architecture/containers/vcs.md") == ["CNT-EIDOS-VCS"]
+    assert idx.resolve_blast_radius_targets("system.md") == ["SYS-EIDOS"]
+    assert idx.resolve_blast_radius_targets("eidos/system.md") == ["SYS-EIDOS"]
 
     # Disjoint query engine files resolve cleanly to their single owning CMP-* seeds (DLT-2026-139)
     assert idx.resolve_blast_radius_targets("src/eidos/core/index/graph/fts_query.py") == ["CMP-FTS-QUERY-ENGINE"]
@@ -3530,7 +3530,7 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
         )
         rec_doc = _reconstruct_spec_doc_from_json(dom_b_spec, valid_doc_json)
         assert rec_doc is not None and rec_doc.doc_id == "DOM-SECOND"
-        assert get_cached_spec_document(tmp_path / "missing_spec_404.adoc") == (None, "", 0)
+        assert get_cached_spec_document(tmp_path / "missing_spec_404.md") == (None, "", 0)
 
         save_spec_validation_cache(wal_db, [], None)
         dom_b_bytes = dom_b_spec.read_bytes()
@@ -3538,10 +3538,10 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
         dom_b_st = dom_b_spec.stat()
         save_spec_validation_cache(
             wal_db,
-            [("eidos/domains/dom-second.adoc", dom_b_st.st_mtime_ns, dom_b_sha, "sch1", valid_doc_json)],
+            [("eidos/domains/dom-second.md", dom_b_st.st_mtime_ns, dom_b_sha, "sch1", valid_doc_json)],
         )
         loaded_svc = load_spec_validation_cache(wal_db)
-        assert "eidos/domains/dom-second.adoc" in loaded_svc
+        assert "eidos/domains/dom-second.md" in loaded_svc
 
         # Hit cached_row by mtime_ns, then mem_hit by sha256 on newer mtime_ns, then cached_row by sha256
         _PARSED_SPEC_MEM_CACHE.pop(dom_b_spec.resolve(), None)
@@ -3549,7 +3549,7 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
             dom_b_spec,
             mtime_ns=dom_b_st.st_mtime_ns,
             st_size=dom_b_st.st_size,
-            cached_row=loaded_svc["eidos/domains/dom-second.adoc"],
+            cached_row=loaded_svc["eidos/domains/dom-second.md"],
         )
         assert d1 is not None and s1 == dom_b_sha
         d2, s2, _ = get_cached_spec_document(
@@ -3563,11 +3563,11 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
             dom_b_spec,
             mtime_ns=dom_b_st.st_mtime_ns + 2000,
             st_size=dom_b_st.st_size,
-            cached_row=loaded_svc["eidos/domains/dom-second.adoc"],
+            cached_row=loaded_svc["eidos/domains/dom-second.md"],
         )
         assert d3 is not None and s3 == dom_b_sha
-        save_spec_validation_cache(wal_db, [], deleted_keys=["eidos/domains/dom-second.adoc"])
-        assert "eidos/domains/dom-second.adoc" not in load_spec_validation_cache(wal_db)
+        save_spec_validation_cache(wal_db, [], deleted_keys=["eidos/domains/dom-second.md"])
+        assert "eidos/domains/dom-second.md" not in load_spec_validation_cache(wal_db)
 
         save_test_binding_cache(wal_db, [], None)
         save_test_binding_cache(wal_db, [("tests/test_x.py", 123, "abc", "{}", "[]")])
@@ -3626,7 +3626,7 @@ def test_concurrent_wal_lock_thread_isolation_and_large_edge_rebuild(tmp_path: P
         )
 
         # Duplicate entity ID collision (non-strict vs strict) + primary deletion promoting co-owner
-        dup_cmp = cmp_b1.with_name("cmp-second-a-dup.adoc")
+        dup_cmp = cmp_b1.with_name("cmp-second-a-dup.md")
         dup_cmp.write_text(cmp_b1.read_text(encoding="utf-8"), encoding="utf-8")
         dup_stats = sync_index(idx_b, force=False, strict=False)
         assert any("CMP-SECOND-A" in m for m in dup_stats.duplicate_id_collisions)
@@ -3838,7 +3838,7 @@ def test_epistemic_provenance_tags_and_confidence_filtering(tmp_path: Path) -> N
         #     and equal-depth tie-breaking prefers 'ast_symbol' (observed) over 'ast_http' (derived)
         synth_inv = "INV-SYNTH-WALK-BOTTLENECK"  # eidos:fixture
         conn.execute(
-            "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, 'invariant', 'Synth Inv', 'active', 'DOM-PROV', 'eidos/cap.adoc', '{}');",
+            "INSERT INTO entities (id, type, title, status, domain, file_path, data_json) VALUES (?, 'invariant', 'Synth Inv', 'active', 'DOM-PROV', 'eidos/cap.md', '{}');",
             (synth_inv,),
         )
         upsert_edge(conn, "CMP-API-ROUTES", synth_inv, "asserts", "ast_symbol", "tests/t.py::test_x")
@@ -3966,7 +3966,7 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         encoding="utf-8",
     )
 
-    (eidos_dir / "architecture" / "system-architecture.adoc").write_text(
+    (eidos_dir / "architecture" / "system-architecture.md").write_text(
         "---\n"
         "type: tech/architecture\n"
         "id: ARCH-HEALTH-001\n"
@@ -3983,15 +3983,15 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "      target: CNT-INFRA\n"
         "      max_imports: 3\n"
         "---\n"
-        "= Health Architecture\n",
+        "# Health Architecture\n",
         encoding="utf-8",
     )
     (eidos_dir / "domains" / "core").mkdir(parents=True)
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n= Core Domain\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\nclassification: core\n---\n# Core Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -4002,10 +4002,10 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "tier: app\n"
         "source_path: src/owned\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "infra.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "infra.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-INFRA\n"
@@ -4016,10 +4016,10 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "tier: infra\n"
         "source_path: src/owned/service.py\n"
         "---\n"
-        "= Infra Container\n",
+        "# Infra Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "svc.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "svc.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-SVC\n"
@@ -4028,12 +4028,12 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "status: active\n"
         "source_path: src/owned/service.py\n"
         "---\n"
-        "= Service Component\n\n"
-        "== Responsibility\nHandles requests.\n\n"
-        "== Public Surface\n* `handle()`\n",
+        "# Service Component\n\n"
+        "## Responsibility\nHandles requests.\n\n"
+        "## Public Surface\n* `handle()`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "api.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "api.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-API\n"
@@ -4043,11 +4043,11 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "container: CNT-APP\n"
         "specification_file: openapi.yaml\n"
         "---\n"
-        "= Public API\n\n"
-        "== Endpoints\n* `GET /ping`\n",
+        "# Public API\n\n"
+        "## Endpoints\n* `GET /ping`\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "contracts" / "unbound.adoc").write_text(
+    (eidos_dir / "architecture" / "contracts" / "unbound.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-UNBOUND\n"
@@ -4057,11 +4057,11 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "custom_protocol: CustomWire\n"
         "container: CNT-APP\n"
         "---\n"
-        "= Unbound Contract\n",
+        "# Unbound Contract\n",
         encoding="utf-8",
     )
     (eidos_dir / "domains" / "core" / "capabilities").mkdir(parents=True)
-    (eidos_dir / "domains" / "core" / "capabilities" / "cap-1.adoc").write_text(
+    (eidos_dir / "domains" / "core" / "capabilities" / "cap-1.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-CORE-001\n"
@@ -4075,7 +4075,7 @@ def test_index_governance_health_scorecard_cli_and_portal(tmp_path):
         "      rule: Service must stay healthy.\n"
         "      test_binding: tests/test_svc.py::test_inv_health\n"
         "---\n"
-        "= Core Processing\n",
+        "# Core Processing\n",
         encoding="utf-8",
     )
 
@@ -4158,7 +4158,7 @@ def test_index_governance_health_excludes_generated_files_and_splits_surface(tmp
     eidos_dir = repo / "eidos"
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -4168,11 +4168,11 @@ def test_index_governance_health_excludes_generated_files_and_splits_surface(tmp
         "runtime: Python 3.12\n"
         "source_path: src/app/core.py\n"
         "---\n"
-        "= App Container\n\n"
-        "== Architectural Boundary\nBoundary only.\n",
+        "# App Container\n\n"
+        "## Architectural Boundary\nBoundary only.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "core.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "core.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE\n"
@@ -4181,8 +4181,8 @@ def test_index_governance_health_excludes_generated_files_and_splits_surface(tmp
         "status: active\n"
         "source_path: src/app/core.py\n"
         "---\n"
-        "= Core Component\n\n"
-        "== Public Surface\n* `run`\n",
+        "# Core Component\n\n"
+        "## Public Surface\n* `run`\n",
         encoding="utf-8",
     )
 
@@ -4270,15 +4270,15 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     (eidos_dir / "policies").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "memory" / "archive").mkdir(parents=True, exist_ok=True)
 
-    (eidos_dir / "domains" / "core" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-MEM\ntitle: Memory Domain\nstatus: active\n---\n= Memory Domain\n",
+    (eidos_dir / "domains" / "core" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-MEM\ntitle: Memory Domain\nstatus: active\n---\n# Memory Domain\n",
         encoding="utf-8",
     )
-    (eidos_dir / "policies" / "pol-mem.adoc").write_text(
-        "---\ntype: product/policy\nid: POL-MEM-GOV\ntitle: Memory Gov\nstatus: active\ncategory: governance\nseverity: blocking\n---\n= Memory Gov\n",
+    (eidos_dir / "policies" / "pol-mem.md").write_text(
+        "---\ntype: product/policy\nid: POL-MEM-GOV\ntitle: Memory Gov\nstatus: active\ncategory: governance\nseverity: blocking\n---\n# Memory Gov\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "cnt-mem.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "cnt-mem.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-MEM\n"
@@ -4293,15 +4293,15 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         "    title: Embedded Decision\n"
         "    decision: Keep storage stateless.\n"
         "    rationale: Fast rebuilds.\n"
-        "---\n= Memory Container\n",
+        "---\n# Memory Container\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-a.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-MEM-A\ntitle: Comp A\ncontainer: CNT-MEM\nstatus: active\nsource_path: src/mem/a.py\n---\n= Comp A\n",
+    (eidos_dir / "architecture" / "components" / "cmp-a.md").write_text(
+        "---\ntype: tech/component\nid: CMP-MEM-A\ntitle: Comp A\ncontainer: CNT-MEM\nstatus: active\nsource_path: src/mem/a.py\n---\n# Comp A\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "components" / "cmp-b.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-MEM-B\ntitle: Comp B\ncontainer: CNT-MEM\nstatus: active\nsource_path: src/mem/b.py\n---\n= Comp B\n",
+    (eidos_dir / "architecture" / "components" / "cmp-b.md").write_text(
+        "---\ntype: tech/component\nid: CMP-MEM-B\ntitle: Comp B\ncontainer: CNT-MEM\nstatus: active\nsource_path: src/mem/b.py\n---\n# Comp B\n",
         encoding="utf-8",
     )
 
@@ -4314,7 +4314,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
     assert _resolve_git_head_sha(repo) == c0
 
     # Write 4 memories: active, archived-in-archive/, promoted (to embedded DEC-*), and draft
-    active_mem = eidos_dir / "memory" / "mem-active-anchor-11aa.adoc"
+    active_mem = eidos_dir / "memory" / "mem-active-anchor-11aa.md"
     active_mem.write_text(
         "---\n"
         "type: agent/memory\n"
@@ -4331,11 +4331,11 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         'verified_at: "2026-11-24"\n'
         f'verified_commit: "{c0}"\n'
         "---\n"
-        "= Memory: Use real SQLite tmp_path DBs\n\n"
-        "== Guidance\nUse tmp_path.\n",
+        "# Memory: Use real SQLite tmp_path DBs\n\n"
+        "## Guidance\nUse tmp_path.\n",
         encoding="utf-8",
     )
-    (eidos_dir / "memory" / "archive" / "mem-archived-22bb.adoc").write_text(
+    (eidos_dir / "memory" / "archive" / "mem-archived-22bb.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-ARCHIVED-22BB\n"
@@ -4347,10 +4347,10 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         "  entities:\n"
         "    - CMP-MEM-B\n"
         'verified_at: "2026-10-01"\n'
-        "---\n= Archived\n",
+        "---\n# Archived\n",
         encoding="utf-8",
     )
-    (eidos_dir / "memory" / "mem-promoted-33cc.adoc").write_text(
+    (eidos_dir / "memory" / "mem-promoted-33cc.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-PROMOTED-33CC\n"
@@ -4360,10 +4360,10 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         'summary: "Graduated into DEC-MEM-EMBEDDED."\n'
         "promoted_to: DEC-MEM-EMBEDDED\n"
         'verified_at: "2026-11-20"\n'
-        "---\n= Promoted\n",
+        "---\n# Promoted\n",
         encoding="utf-8",
     )
-    draft_mem = eidos_dir / "memory" / "mem-draft-44dd.adoc"
+    draft_mem = eidos_dir / "memory" / "mem-draft-44dd.md"
     draft_mem.write_text(
         "---\n"
         "type: agent/memory\n"
@@ -4373,7 +4373,7 @@ def test_agent_memory_indexing_edges_and_freshness_cache(tmp_path: Path, monkeyp
         "status: draft\n"
         'summary: "Unpublished draft note."\n'
         'verified_at: "2026-11-24"\n'
-        "---\n= Draft\n",
+        "---\n# Draft\n",
         encoding="utf-8",
     )
 
@@ -4757,20 +4757,20 @@ def test_repo_map_ranks_by_code_couplings_centrality_and_degrades_gracefully(tmp
     cmp_dir = repo / "eidos" / "architecture" / "components"
     cnt_dir.mkdir(parents=True, exist_ok=True)
     cmp_dir.mkdir(parents=True, exist_ok=True)
-    (cnt_dir / "app.adoc").write_text(
+    (cnt_dir / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\n"
-        "runtime: Python\nsource_path: src/app\n---\n= App\n",
+        "runtime: Python\nsource_path: src/app\n---\n# App\n",
         encoding="utf-8",
     )
-    (cmp_dir / "hub.adoc").write_text(
+    (cmp_dir / "hub.md").write_text(
         "---\ntype: tech/component\nid: CMP-HUB\ntitle: Hub\ncontainer: CNT-APP\nstatus: active\n"
-        "source_path: src/app/z_shared_hub.py\n---\n= Hub\n",
+        "source_path: src/app/z_shared_hub.py\n---\n# Hub\n",
         encoding="utf-8",
     )
     for i in range(1, 6):
-        (cmp_dir / f"caller-{i:02d}.adoc").write_text(
+        (cmp_dir / f"caller-{i:02d}.md").write_text(
             f"---\ntype: tech/component\nid: CMP-CALLER-{i:02d}\ntitle: Caller {i}\ncontainer: CNT-APP\n"
-            f"status: active\nsource_path: src/app/a_caller_{i:02d}.py\n---\n= Caller {i}\n",
+            f"status: active\nsource_path: src/app/a_caller_{i:02d}.py\n---\n# Caller {i}\n",
             encoding="utf-8",
         )
 
@@ -4888,7 +4888,7 @@ def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, mo
         ) == ["foo"]
 
         # 6. design_engine.py, audit.py, changelog.py: unreadable spec file logs debug and degrades cleanly
-        sample_spec = eidos_dir / "system.adoc"
+        sample_spec = eidos_dir / "system.md"
 
         def _boom_parse(_p):
             raise OSError("unreadable spec")
@@ -4897,27 +4897,27 @@ def test_narrowed_exception_fallbacks_log_and_degrade_cleanly(tmp_path: Path, mo
         from eidos.core.spec import parser as parser_mod
 
         monkeypatch.setattr(parser_mod, "parse_spec_file", _boom_parse)
-        ref_id, _ = design_mod._resolve_design_entity_ref(str(sample_spec), "DS-", "design-system.adoc", eidos_dir)
+        ref_id, _ = design_mod._resolve_design_entity_ref(str(sample_spec), "DS-", "design-system.md", eidos_dir)
         assert ref_id.startswith("DS-")
 
         monkeypatch.setattr(audit_mod, "parse_spec_file", _boom_parse)
         auditor = audit_mod.AuditEngine(eidos_dir=eidos_dir, repo_root=repo)
-        assert auditor._is_delta_applied("eidos/system.adoc") is False
+        assert auditor._is_delta_applied("eidos/system.md") is False
 
         monkeypatch.setattr(changelog_mod, "parse_spec_file", _boom_parse)
         cg = changelog_mod.ChangelogGenerator(repo_root=repo, eidos_dir=eidos_dir)
         assert cg._resolve_project_name() == repo.name
         (eidos_dir / "deltas").mkdir(exist_ok=True)
-        (eidos_dir / "deltas" / "dlt-2026-001.adoc").write_text("---\nid: DLT-2026-001\n---\n", encoding="utf-8")
+        (eidos_dir / "deltas" / "dlt-2026-001.md").write_text("---\nid: DLT-2026-001\n---\n", encoding="utf-8")
         assert cg.get_applied_deltas() == []
 
         # 7. drift.py: find_affected_memories degrades cleanly on sqlite3.Error from index
         monkeypatch.undo()
         mem_dir = eidos_dir / "memory"
         mem_dir.mkdir(exist_ok=True)
-        (mem_dir / "mem-sample-1234.adoc").write_text(
+        (mem_dir / "mem-sample-1234.md").write_text(
             "---\ntype: agent/memory\nid: MEM-SAMPLE-1234\ntitle: Sample\ncategory: feedback\n"
-            "status: active\nsummary: Sample.\nverified_at: '2026-11-30'\ntargets:\n  paths:\n    - src/a.py\n---\n= Sample\n",
+            "status: active\nsummary: Sample.\nverified_at: '2026-11-30'\ntargets:\n  paths:\n    - src/a.py\n---\n# Sample\n",
             encoding="utf-8",
         )
         res_mem = drift_mod.find_affected_memories(
@@ -4947,10 +4947,10 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
     create_spec(eidos_dir, "container", "CNT-BOOTSTRAP", "Bootstrap")
 
     for fname, _cid, sp in (
-        ("api.adoc", "CNT-API", "src/Api"),
-        ("billing.adoc", "CNT-BILLING", "src/Billing"),
-        ("legacy.adoc", "CNT-LEGACY", "src/Legacy"),
-        ("bootstrap.adoc", "CNT-BOOTSTRAP", "src/Bootstrap"),
+        ("api.md", "CNT-API", "src/Api"),
+        ("billing.md", "CNT-BILLING", "src/Billing"),
+        ("legacy.md", "CNT-LEGACY", "src/Legacy"),
+        ("bootstrap.md", "CNT-BOOTSTRAP", "src/Bootstrap"),
     ):
         p = eidos_dir / "architecture" / "containers" / fname
         txt = p.read_text(encoding="utf-8")
@@ -5066,7 +5066,7 @@ def test_php_composer_dependency_edges_invalidation_and_qualified_lookup(tmp_pat
         # production depends_on, and force=True immediately settles is_dirty() == False
         create_spec(eidos_dir, "container", "CNT-PKG-A", "PkgA")
         create_spec(eidos_dir, "container", "CNT-PKG-B", "PkgB")
-        for fname, sp in (("pkg-a.adoc", "packages/a/src"), ("pkg-b.adoc", "packages/b/src")):
+        for fname, sp in (("pkg-a.md", "packages/a/src"), ("pkg-b.md", "packages/b/src")):
             p = eidos_dir / "architecture" / "containers" / fname
             p.write_text(
                 p.read_text(encoding="utf-8")

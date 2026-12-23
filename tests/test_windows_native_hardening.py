@@ -28,7 +28,7 @@ from eidos.cli.main import _configure_windows_utf8_stdio
 from eidos.core.index.context.globs import _expand_single_context_file_pattern
 from eidos.core.index.semantic import model as semantic_model
 from eidos.core.index.sync.spec_edges import _spec_index_rel_path
-from eidos.core.lifecycle.archiver import _rewrite_adoc_path_ref
+from eidos.core.lifecycle.archiver import _rewrite_spec_path_ref
 from eidos.core.workspace import config as ws_config
 from eidos.core.workspace import project_git, safe_fs, workspace_context
 from eidos.portal.server import _safe_portal_banner_prefix
@@ -164,7 +164,7 @@ def test_windows_junction_rejected_by_containment_and_walks(tmp_path: Path, monk
     junc_dir = repo / "linked_junction"
     junc_dir.mkdir()
     (junc_dir / "eidos").mkdir()
-    (junc_dir / "eidos" / "system.adoc").write_text("---\ntype: tech/system\nid: SYS-J\n---\n", encoding="utf-8")
+    (junc_dir / "eidos" / "system.md").write_text("---\ntype: tech/system\nid: SYS-J\n---\n", encoding="utf-8")
     (junc_dir / "escape.py").write_text("x = 1\n", encoding="utf-8")
 
     real_dir = repo / "real_pkg"
@@ -214,20 +214,20 @@ def test_archiver_guards_cross_drive_relpath_and_drive_anchored_refs(
     deltas = spec_root / "deltas"
     archive = deltas / "archive"
     archive.mkdir(parents=True)
-    src = deltas / "dlt.adoc"
-    dst = archive / "dlt.adoc"
+    src = deltas / "dlt.md"
+    dst = archive / "dlt.md"
 
     # Drive-anchored Windows path is preserved untouched without calling relpath.
     assert (
-        _rewrite_adoc_path_ref(
-            "D:\\other\\doc.adoc",
+        _rewrite_spec_path_ref(
+            "D:\\other\\doc.md",
             source_file=src,
             new_source_file=dst,
             moved_map={},
             spec_root=spec_root,
             repo_root=repo,
         )
-        == "D:\\other\\doc.adoc"
+        == "D:\\other\\doc.md"
     )
 
     # Simulated cross-drive ValueError from os.path.relpath returns original value safely.
@@ -236,15 +236,15 @@ def test_archiver_guards_cross_drive_relpath_and_drive_anchored_refs(
 
     monkeypatch.setattr("eidos.core.lifecycle.archiver.os.path.relpath", _raise_cross_drive)
     assert (
-        _rewrite_adoc_path_ref(
-            "../architecture/system.adoc",
+        _rewrite_spec_path_ref(
+            "../architecture/system.md",
             source_file=src,
             new_source_file=dst,
             moved_map={},
             spec_root=spec_root,
             repo_root=repo,
         )
-        == "../architecture/system.adoc"
+        == "../architecture/system.md"
     )
 
 
@@ -356,10 +356,10 @@ def test_windows_case_insensitive_prefixes_and_zero_inode_glob_walk(
     """INV-WINDOWS-NATIVE-HARDENING: normcase prefix matching works on mixed-case roots and st_ino==0 walks do not abort."""
     # 1. _spec_index_rel_path handles mixed-case paths when normcase folds case.
     root = tmp_path / "RepoRoot"
-    spec_path = root / "eidos" / "system.adoc"
+    spec_path = root / "eidos" / "system.md"
     with mock.patch("eidos.core.index.sync.spec_edges.os.path.normcase", side_effect=lambda s: str(s).lower()):
         rel = _spec_index_rel_path(str(spec_path).lower(), root)
-        assert rel.lower() == "eidos/system.adoc"
+        assert rel.lower() == "eidos/system.md"
 
     # 2. normalize_cli_repo_paths matches mixed-case subproject prefixes on simulated Windows.
     sub = tmp_path / "Services" / "Billing"

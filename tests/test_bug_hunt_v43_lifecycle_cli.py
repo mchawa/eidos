@@ -70,14 +70,14 @@ def _init_git_repo(root: Path) -> None:
 
 def _write_minimal_eidos(eidos_dir: Path, *, system_id: str = "SYS-DEMO", title: str = "Demo System") -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         f"---\ntype: product/system\nid: {system_id}\ntitle: {title}\nstatus: active\narchetypes: [service]\n---\n= {title}\n",
         encoding="utf-8",
     )
     arch_dir = eidos_dir / "architecture"
     arch_dir.mkdir(parents=True, exist_ok=True)
-    (arch_dir / "system-architecture.adoc").write_text(
-        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n= Architecture\n",
+    (arch_dir / "system-architecture.md").write_text(
+        "---\ntype: tech/architecture\nid: ARCH-DEMO\ntitle: Demo Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n# Architecture\n",
         encoding="utf-8",
     )
 
@@ -89,14 +89,14 @@ def _write_minimal_eidos(eidos_dir: Path, *, system_id: str = "SYS-DEMO", title:
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink test")
 def test_bug_02_audit_rejects_path_traversal_and_symlink_escapes(tmp_path: Path) -> None:
-    """Bug 2: AuditEngine never reads files outside repo_root via allowed_reasons[].path or .adoc mutations[].target."""
+    """Bug 2: AuditEngine never reads files outside repo_root via allowed_reasons[].path or .md mutations[].target."""
     outside = tmp_path / "outside"
     outside.mkdir()
     secret_code = outside / "secret.py"
     secret_code.write_text("SECRET = 'CMP-OLD-WIDGET'\n", encoding="utf-8")
-    secret_spec = outside / "secret_spec.adoc"
+    secret_spec = outside / "secret_spec.md"
     secret_spec.write_text(
-        "---\ntype: tech/component\nid: CMP-LEAKED-OUTSIDE\ntitle: Secret\ncontainer: CNT-APP\nstatus: active\n---\n= Secret\n",
+        "---\ntype: tech/component\nid: CMP-LEAKED-OUTSIDE\ntitle: Secret\ncontainer: CNT-APP\nstatus: active\n---\n# Secret\n",
         encoding="utf-8",
     )
 
@@ -109,8 +109,8 @@ def test_bug_02_audit_rejects_path_traversal_and_symlink_escapes(tmp_path: Path)
         d.mkdir(parents=True)
 
     # Legitimate internal spec and code file
-    (cmp_dir / "old-widget.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-CUSTOM-WIDGET\ntitle: Old Widget\ncontainer: CNT-APP\nstatus: active\n---\n= Old Widget\n",
+    (cmp_dir / "old-widget.md").write_text(
+        "---\ntype: tech/component\nid: CMP-CUSTOM-WIDGET\ntitle: Old Widget\ncontainer: CNT-APP\nstatus: active\n---\n# Old Widget\n",
         encoding="utf-8",
     )
     (src_dir / "compat.py").write_text("# shim for CMP-CUSTOM-WIDGET\n", encoding="utf-8")
@@ -118,9 +118,9 @@ def test_bug_02_audit_rejects_path_traversal_and_symlink_escapes(tmp_path: Path)
     # Symlink traps inside repo
     (src_dir / "sym_secret.py").symlink_to(secret_code)
     (src_dir / "sym_dir").symlink_to(outside)
-    (cmp_dir / "sym_spec.adoc").symlink_to(secret_spec)
+    (cmp_dir / "sym_spec.md").symlink_to(secret_spec)
 
-    (deltas_dir / "dlt-2026-501.adoc").write_text(
+    (deltas_dir / "dlt-2026-501.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-501\n"
@@ -131,13 +131,13 @@ def test_bug_02_audit_rejects_path_traversal_and_symlink_escapes(tmp_path: Path)
         "  motivation: Test containment.\n"
         "mutations:\n"
         "  - operation: remove\n"
-        "    target: ../architecture/components/old-widget.adoc\n"
+        "    target: ../architecture/components/old-widget.md\n"
         "  - operation: remove\n"
         f"    target: {secret_spec}\n"
         "  - operation: remove\n"
-        "    target: ../../../outside/secret_spec.adoc\n"
+        "    target: ../../../outside/secret_spec.md\n"
         "  - operation: remove\n"
-        "    target: architecture/components/sym_spec.adoc\n"
+        "    target: architecture/components/sym_spec.md\n"
         "tombstone:\n"
         "  search_tokens:\n"
         "    - CMP-OLD-WIDGET\n"
@@ -155,7 +155,7 @@ def test_bug_02_audit_rejects_path_traversal_and_symlink_escapes(tmp_path: Path)
         '    - path: "src/compat.py"\n'
         '      reason: "Legitimate compat shim"\n'
         "---\n"
-        "= Audit Escape Containment\n",
+        "# Audit Escape Containment\n",
         encoding="utf-8",
     )
 
@@ -191,7 +191,7 @@ def test_bug_48_audit_regex_tombstone_pattern_with_entity_id_prefix(tmp_path: Pa
     deltas_dir.mkdir(parents=True)
     src_dir.mkdir(parents=True)
 
-    (deltas_dir / "dlt-2026-502.adoc").write_text(
+    (deltas_dir / "dlt-2026-502.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-502\n"
@@ -222,7 +222,7 @@ def test_bug_48_audit_regex_tombstone_pattern_with_entity_id_prefix(tmp_path: Pa
         '      pattern: "deprecated CMP-OLD-(AUTH|BILLING) shim"\n'
         '      reason: "Context regex"\n'
         "---\n"
-        "= Regex Tombstone Patterns\n",
+        "# Regex Tombstone Patterns\n",
         encoding="utf-8",
     )
 
@@ -260,13 +260,13 @@ def test_bug_48_audit_regex_tombstone_pattern_with_entity_id_prefix(tmp_path: Pa
 
 
 # ---------------------------------------------------------------------------
-# Bug 45: Doc-relative ../...adoc mutation targets in delta_verifier
+# Bug 45: Doc-relative ../...md mutation targets in delta_verifier
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink test")
 def test_bug_45_delta_verifier_doc_relative_targets_and_conflicts(tmp_path: Path) -> None:
-    """Bug 45: Doc-relative ../...adoc targets resolve cleanly across remove/deprecate/add/modify and detect_delta_conflicts."""
+    """Bug 45: Doc-relative ../...md targets resolve cleanly across remove/deprecate/add/modify and detect_delta_conflicts."""
     repo = tmp_path / "docrel_repo"
     _init_git_repo(repo)
     eidos_dir = repo / "eidos"
@@ -277,13 +277,13 @@ def test_bug_45_delta_verifier_doc_relative_targets_and_conflicts(tmp_path: Path
     for d in (cnt_dir, cmp_dir, deltas_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    (cnt_dir / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n= App\n",
+    (cnt_dir / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n# App\n",
         encoding="utf-8",
     )
-    auth_spec = cmp_dir / "auth.adoc"
+    auth_spec = cmp_dir / "auth.md"
     auth_spec.write_text(
-        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-APP\nstatus: active\n---\n= Auth\n",
+        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\ncontainer: CNT-APP\nstatus: active\n---\n# Auth\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")
@@ -291,27 +291,27 @@ def test_bug_45_delta_verifier_doc_relative_targets_and_conflicts(tmp_path: Path
 
     outside = tmp_path / "outside_spec"
     outside.mkdir()
-    outside_spec = outside / "escape.adoc"
-    outside_spec.write_text("---\ntype: tech/component\nid: CMP-ESC\ntitle: Esc\n---\n= Esc\n", encoding="utf-8")
+    outside_spec = outside / "escape.md"
+    outside_spec.write_text("---\ntype: tech/component\nid: CMP-ESC\ntitle: Esc\n---\n# Esc\n", encoding="utf-8")
     (eidos_dir / "sym_dir").symlink_to(outside)
 
-    dlt_file = deltas_dir / "dlt-2026-510.adoc"
+    dlt_file = deltas_dir / "dlt-2026-510.md"
     dlt_file.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-510\ntitle: Doc Rel Ops\nstatus: proposed\n"
         "intent:\n  kind: refactor\n  motivation: Test doc-relative targets.\n"
         "mutations:\n"
-        "  - operation: remove\n    target: ../architecture/components/auth.adoc\n"
-        "  - operation: deprecate\n    target: ../architecture/components/auth.adoc\n"
-        "  - operation: add\n    target: ../architecture/components/auth.adoc\n"
-        "  - operation: modify\n    target: ../architecture/components/auth.adoc\n"
-        "---\n= Doc Rel Ops\n",
+        "  - operation: remove\n    target: ../architecture/components/auth.md\n"
+        "  - operation: deprecate\n    target: ../architecture/components/auth.md\n"
+        "  - operation: add\n    target: ../architecture/components/auth.md\n"
+        "  - operation: modify\n    target: ../architecture/components/auth.md\n"
+        "---\n# Doc Rel Ops\n",
         encoding="utf-8",
     )
 
     try:
         specs_by_id, _ = _build_spec_catalog_with_invariants(eidos_dir)
         cid, cpath, exists = _resolve_target_path_and_id(
-            "../architecture/components/auth.adoc", eidos_dir, specs_by_id, delta_file=dlt_file
+            "../architecture/components/auth.md", eidos_dir, specs_by_id, delta_file=dlt_file
         )
         assert cid == "CMP-AUTH"
         assert cpath == auth_spec.resolve()
@@ -319,15 +319,15 @@ def test_bug_45_delta_verifier_doc_relative_targets_and_conflicts(tmp_path: Path
 
         # Escaping traversal and symlinks must be rejected
         assert _resolve_target_path_and_id(
-            "../../../outside_spec/escape.adoc", eidos_dir, specs_by_id, delta_file=dlt_file
-        ) == ("../../../outside_spec/escape.adoc", None, False)
-        assert _resolve_target_path_and_id("../sym_dir/escape.adoc", eidos_dir, specs_by_id, delta_file=dlt_file) == (
-            "../sym_dir/escape.adoc",
+            "../../../outside_spec/escape.md", eidos_dir, specs_by_id, delta_file=dlt_file
+        ) == ("../../../outside_spec/escape.md", None, False)
+        assert _resolve_target_path_and_id("../sym_dir/escape.md", eidos_dir, specs_by_id, delta_file=dlt_file) == (
+            "../sym_dir/escape.md",
             None,
             False,
         )
 
-        # While auth.adoc exists & is active & unmodified: remove=STILL_PRESENT, deprecate=ACTIVE_NOT_DEPRECATED, add=FOUND, modify=UNMODIFIED
+        # While auth.md exists & is active & unmodified: remove=STILL_PRESENT, deprecate=ACTIVE_NOT_DEPRECATED, add=FOUND, modify=UNMODIFIED
         ok_pre, _, rep_pre = verify_delta_mutations(eidos_dir, "DLT-2026-510")
         assert ok_pre is False and rep_pre is not None
         assert [m.status for m in rep_pre.mutations] == [
@@ -337,7 +337,7 @@ def test_bug_45_delta_verifier_doc_relative_targets_and_conflicts(tmp_path: Path
             "UNMODIFIED",
         ]
 
-        # Modify & deprecate auth.adoc -> deprecate=DEPRECATED, add=FOUND, modify=MODIFIED
+        # Modify & deprecate auth.md -> deprecate=DEPRECATED, add=FOUND, modify=MODIFIED
         auth_spec.write_text(
             auth_spec.read_text(encoding="utf-8").replace("status: active", "status: deprecated") + "\nUpdated.\n",
             encoding="utf-8",
@@ -346,22 +346,22 @@ def test_bug_45_delta_verifier_doc_relative_targets_and_conflicts(tmp_path: Path
         assert rep_mid is not None
         assert [m.status for m in rep_mid.mutations] == ["STILL_PRESENT", "DEPRECATED", "FOUND", "MODIFIED"]
 
-        # detect_delta_conflicts canonicalizes ../architecture/components/auth.adoc to CMP-AUTH
-        (deltas_dir / "dlt-2026-511.adoc").write_text(
+        # detect_delta_conflicts canonicalizes ../architecture/components/auth.md to CMP-AUTH
+        (deltas_dir / "dlt-2026-511.md").write_text(
             "---\ntype: delta/mutation\nid: DLT-2026-511\ntitle: Direct ID Op\nstatus: proposed\n"
             "intent:\n  kind: feature\n  motivation: Modify CMP-AUTH.\n"
-            "mutations:\n  - operation: modify\n    target: CMP-AUTH\n---\n= Direct ID Op\n",
+            "mutations:\n  - operation: modify\n    target: CMP-AUTH\n---\n# Direct ID Op\n",
             encoding="utf-8",
         )
         conflicts = detect_delta_conflicts(eidos_dir, include_blast_radius=False)
         assert conflicts["has_direct_conflicts"] is True
         assert any(c["target"] == "CMP-AUTH" and c["severity"] == "high" for c in conflicts["direct_target_conflicts"])
-        # Delete auth.adoc -> doc-relative remove now passes as ABSENT_AS_EXPECTED
+        # Delete auth.md -> doc-relative remove now passes as ABSENT_AS_EXPECTED
         auth_spec.unlink()
-        (deltas_dir / "dlt-2026-512.adoc").write_text(
+        (deltas_dir / "dlt-2026-512.md").write_text(
             "---\ntype: delta/mutation\nid: DLT-2026-512\ntitle: Doc Rel Remove Done\nstatus: proposed\n"
             "intent:\n  kind: enabler\n  motivation: Confirm removal.\n"
-            "mutations:\n  - operation: remove\n    target: ../architecture/components/auth.adoc\n---\n= Remove Done\n",
+            "mutations:\n  - operation: remove\n    target: ../architecture/components/auth.md\n---\n# Remove Done\n",
             encoding="utf-8",
         )
         ok_rem, _, rep_rem = verify_delta_mutations(eidos_dir, "DLT-2026-512")
@@ -388,8 +388,8 @@ def test_bug_46_is_delta_ready_to_apply_status_archive_and_nested_schema_errors(
     for d in (cnt_dir, deltas_dir, arch_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    (cnt_dir / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n= App\n",
+    (cnt_dir / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n# App\n",
         encoding="utf-8",
     )
 
@@ -397,13 +397,13 @@ def test_bug_46_is_delta_ready_to_apply_status_archive_and_nested_schema_errors(
         return (
             f"---\ntype: delta/mutation\nid: {dlt_id}\ntitle: Test {dlt_id}\nstatus: {status}\n"
             "intent:\n  kind: feature\n  motivation: Verify ready gate.\n"
-            "mutations:\n  - operation: add\n    target: CNT-APP\n---\n= Delta\n"
+            "mutations:\n  - operation: add\n    target: CNT-APP\n---\n# Delta\n"
         )
 
-    (deltas_dir / "dlt-2026-601.adoc").write_text(_delta_yaml("DLT-2026-601", "applied"), encoding="utf-8")
-    (deltas_dir / "dlt-2026-602.adoc").write_text(_delta_yaml("DLT-2026-602", "rejected"), encoding="utf-8")
-    (arch_dir / "dlt-2026-603.adoc").write_text(_delta_yaml("DLT-2026-603", "proposed"), encoding="utf-8")
-    (deltas_dir / "dlt-2026-604.adoc").write_text(_delta_yaml("DLT-2026-604", "approved"), encoding="utf-8")
+    (deltas_dir / "dlt-2026-601.md").write_text(_delta_yaml("DLT-2026-601", "applied"), encoding="utf-8")
+    (deltas_dir / "dlt-2026-602.md").write_text(_delta_yaml("DLT-2026-602", "rejected"), encoding="utf-8")
+    (arch_dir / "dlt-2026-603.md").write_text(_delta_yaml("DLT-2026-603", "proposed"), encoding="utf-8")
+    (deltas_dir / "dlt-2026-604.md").write_text(_delta_yaml("DLT-2026-604", "approved"), encoding="utf-8")
 
     try:
         # Default calls (delta_status='proposed') must STILL reject applied, rejected, and archived deltas
@@ -422,7 +422,7 @@ def test_bug_46_is_delta_ready_to_apply_status_archive_and_nested_schema_errors(
             is_delta_ready_to_apply(
                 nested_eidos,
                 "DLT-2026-604",
-                schema_error_paths={"docs/eidos/deltas/dlt-2026-604.adoc"},
+                schema_error_paths={"docs/eidos/deltas/dlt-2026-604.md"},
             )
             is None
         )
@@ -430,7 +430,7 @@ def test_bug_46_is_delta_ready_to_apply_status_archive_and_nested_schema_errors(
             is_delta_ready_to_apply(
                 nested_eidos,
                 "DLT-2026-604",
-                schema_error_paths={"eidos/deltas/dlt-2026-604.adoc"},
+                schema_error_paths={"eidos/deltas/dlt-2026-604.md"},
             )
             is None
         )
@@ -439,7 +439,7 @@ def test_bug_46_is_delta_ready_to_apply_status_archive_and_nested_schema_errors(
             is_delta_ready_to_apply(
                 nested_eidos,
                 "DLT-2026-604",
-                schema_error_paths={"docs/eidos/deltas/dlt-2026-999.adoc"},
+                schema_error_paths={"docs/eidos/deltas/dlt-2026-999.md"},
             )
             is not None
         )
@@ -462,35 +462,35 @@ def test_bug_47_detect_delta_conflicts_direct_1hop_overlap(tmp_path: Path) -> No
     for d in (cnt_dir, cmp_dir, deltas_dir):
         d.mkdir(parents=True)
 
-    (cnt_dir / "app.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n= App\n",
+    (cnt_dir / "app.md").write_text(
+        "---\ntype: tech/container\nid: CNT-APP\ntitle: App\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n# App\n",
         encoding="utf-8",
     )
-    (cnt_dir / "other.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-OTHER\ntitle: Other\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n= Other\n",
+    (cnt_dir / "other.md").write_text(
+        "---\ntype: tech/container\nid: CNT-OTHER\ntitle: Other\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n# Other\n",
         encoding="utf-8",
     )
-    (cmp_dir / "comp-a.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-A\ntitle: Comp A\nstatus: active\ncontainer: CNT-APP\n---\n= Comp A\n",
+    (cmp_dir / "comp-a.md").write_text(
+        "---\ntype: tech/component\nid: CMP-A\ntitle: Comp A\nstatus: active\ncontainer: CNT-APP\n---\n# Comp A\n",
         encoding="utf-8",
     )
 
-    (deltas_dir / "dlt-2026-701.adoc").write_text(
+    (deltas_dir / "dlt-2026-701.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-701\ntitle: Modify Child\nstatus: proposed\n"
         "intent:\n  kind: feature\n  motivation: Modify CMP-A.\n"
-        "mutations:\n  - operation: modify\n    target: CMP-A\n---\n= DLT 701\n",
+        "mutations:\n  - operation: modify\n    target: CMP-A\n---\n# DLT 701\n",
         encoding="utf-8",
     )
-    (deltas_dir / "dlt-2026-702.adoc").write_text(
+    (deltas_dir / "dlt-2026-702.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-702\ntitle: Remove Parent\nstatus: proposed\n"
         "intent:\n  kind: enabler\n  motivation: Remove CNT-APP.\n"
-        "mutations:\n  - operation: remove\n    target: CNT-APP\n---\n= DLT 702\n",
+        "mutations:\n  - operation: remove\n    target: CNT-APP\n---\n# DLT 702\n",
         encoding="utf-8",
     )
-    (deltas_dir / "dlt-2026-703.adoc").write_text(
+    (deltas_dir / "dlt-2026-703.md").write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-703\ntitle: Unrelated\nstatus: proposed\n"
         "intent:\n  kind: feature\n  motivation: Modify CNT-OTHER.\n"
-        "mutations:\n  - operation: modify\n    target: CNT-OTHER\n---\n= DLT 703\n",
+        "mutations:\n  - operation: modify\n    target: CNT-OTHER\n---\n# DLT 703\n",
         encoding="utf-8",
     )
 
@@ -510,36 +510,36 @@ def test_bug_47_detect_delta_conflicts_direct_1hop_overlap(tmp_path: Path) -> No
 
 
 # ---------------------------------------------------------------------------
-# Bug 49: find_references_to_spec detects doc-relative .adoc cross-references
+# Bug 49: find_references_to_spec detects doc-relative .md cross-references
 # ---------------------------------------------------------------------------
 
 
 def test_bug_49_find_references_to_spec_doc_relative_adoc_refs(tmp_path: Path) -> None:
-    """Bug 49: find_references_to_spec detects ../containers/core.adoc and ./core.adoc without false-matching unrelated files."""
+    """Bug 49: find_references_to_spec detects ../containers/core.md and ./core.md without false-matching unrelated files."""
     eidos_dir = tmp_path / "eidos"
     cnt_dir = eidos_dir / "architecture" / "containers"
     cmp_dir = eidos_dir / "architecture" / "components"
     cnt_dir.mkdir(parents=True)
     cmp_dir.mkdir(parents=True)
 
-    core_cnt = cnt_dir / "core.adoc"
+    core_cnt = cnt_dir / "core.md"
     core_cnt.write_text(
-        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n= Core\n",
+        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: service\nruntime: Python\n---\n# Core\n",
         encoding="utf-8",
     )
-    auth_cmp = cmp_dir / "auth.adoc"
+    auth_cmp = cmp_dir / "auth.md"
     auth_cmp.write_text(
-        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\nstatus: active\ncontainer: ../containers/core.adoc\n---\n= Auth\n",
+        "---\ntype: tech/component\nid: CMP-AUTH\ntitle: Auth\nstatus: active\ncontainer: ../containers/core.md\n---\n# Auth\n",
         encoding="utf-8",
     )
-    gw_cnt = cnt_dir / "gateway.adoc"
+    gw_cnt = cnt_dir / "gateway.md"
     gw_cnt.write_text(
-        "---\ntype: tech/container\nid: CNT-GW\ntitle: Gateway\nstatus: active\n---\n= Gateway\nSee xref:./core.adoc[Core].\n",
+        "---\ntype: tech/container\nid: CNT-GW\ntitle: Gateway\nstatus: active\n---\n# Gateway\nSee [Core](./core.md).\n",
         encoding="utf-8",
     )
-    unrelated_cmp = cmp_dir / "other.adoc"
+    unrelated_cmp = cmp_dir / "other.md"
     unrelated_cmp.write_text(
-        "---\ntype: tech/component\nid: CMP-OTHER\ntitle: Other\nstatus: active\n---\n= Other\nSee xref:core.adoc[Local Comp Core] and ../../../../outside/core.adoc.\n",
+        "---\ntype: tech/component\nid: CMP-OTHER\ntitle: Other\nstatus: active\n---\n# Other\nSee [Local Comp Core](core.md) and ../../../../outside/core.md.\n",
         encoding="utf-8",
     )
 
@@ -560,30 +560,30 @@ def test_bug_50_resolve_safe_archive_dest_disambiguates_dirs_and_corrupt_files(t
     arch_dir.mkdir()
 
     # 1. Colliding directory with same name
-    (arch_dir / "dlt-2026-001.adoc").mkdir()
-    dest_dir_col = resolve_safe_archive_dest(arch_dir, "dlt-2026-001.adoc", doc_id="DLT-2026-001")
-    assert dest_dir_col.name == "dlt-2026-001-1.adoc"
+    (arch_dir / "dlt-2026-001.md").mkdir()
+    dest_dir_col = resolve_safe_archive_dest(arch_dir, "dlt-2026-001.md", doc_id="DLT-2026-001")
+    assert dest_dir_col.name == "dlt-2026-001-1.md"
 
     # 2. Corrupt YAML file with same stem
-    (arch_dir / "dlt-2026-002.adoc").write_text("---\nid: [unclosed\n---\n= Broken\n", encoding="utf-8")
-    dest_corrupt = resolve_safe_archive_dest(arch_dir, "dlt-2026-002.adoc", doc_id="DLT-2026-002")
-    assert dest_corrupt.name == "dlt-2026-002-1.adoc"
+    (arch_dir / "dlt-2026-002.md").write_text("---\nid: [unclosed\n---\n# Broken\n", encoding="utf-8")
+    dest_corrupt = resolve_safe_archive_dest(arch_dir, "dlt-2026-002.md", doc_id="DLT-2026-002")
+    assert dest_corrupt.name == "dlt-2026-002-1.md"
 
     # 3. Valid YAML frontmatter lacking an explicit id: key (parse_spec_file falls back to stem)
-    (arch_dir / "dlt-2026-003.adoc").write_text(
-        "---\ntype: delta/mutation\ntitle: No ID\n---\n= No ID\n",
+    (arch_dir / "dlt-2026-003.md").write_text(
+        "---\ntype: delta/mutation\ntitle: No ID\n---\n# No ID\n",
         encoding="utf-8",
     )
-    dest_no_id = resolve_safe_archive_dest(arch_dir, "dlt-2026-003.adoc", doc_id="DLT-2026-003")
-    assert dest_no_id.name == "dlt-2026-003-1.adoc"
+    dest_no_id = resolve_safe_archive_dest(arch_dir, "dlt-2026-003.md", doc_id="DLT-2026-003")
+    assert dest_no_id.name == "dlt-2026-003-1.md"
 
     # 4. Positive control: valid spec file with matching explicit frontmatter id IS overwritable
-    (arch_dir / "dlt-2026-004.adoc").write_text(
-        "---\ntype: delta/mutation\nid: DLT-2026-004\ntitle: Matching\nstatus: applied\n---\n= Matching\n",
+    (arch_dir / "dlt-2026-004.md").write_text(
+        "---\ntype: delta/mutation\nid: DLT-2026-004\ntitle: Matching\nstatus: applied\n---\n# Matching\n",
         encoding="utf-8",
     )
-    dest_same = resolve_safe_archive_dest(arch_dir, "dlt-2026-004.adoc", doc_id="DLT-2026-004")
-    assert dest_same == arch_dir / "dlt-2026-004.adoc"
+    dest_same = resolve_safe_archive_dest(arch_dir, "dlt-2026-004.md", doc_id="DLT-2026-004")
+    assert dest_same == arch_dir / "dlt-2026-004.md"
 
 
 # ---------------------------------------------------------------------------
@@ -601,10 +601,10 @@ def test_bug_51_archiver_allows_symlinked_home_tmpdir_cwd_and_blocks_internal_sy
         _write_minimal_eidos(eidos_dir)
         deltas_dir = eidos_dir / "deltas"
         deltas_dir.mkdir(parents=True, exist_ok=True)
-        (deltas_dir / f"{dlt_id.lower()}.adoc").write_text(
+        (deltas_dir / f"{dlt_id.lower()}.md").write_text(
             f"---\ntype: delta/mutation\nid: {dlt_id}\ntitle: Applied Delta\nstatus: applied\n"
             "intent:\n  kind: feature\n  motivation: Done.\n"
-            "mutations:\n  - operation: add\n    target: SYS-DEMO\n---\n= Applied\n",
+            "mutations:\n  - operation: add\n    target: SYS-DEMO\n---\n# Applied\n",
             encoding="utf-8",
         )
 
@@ -803,12 +803,12 @@ def test_bug_39_index_blast_radius_preserves_php_fqcn_queries(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    (cnt_dir / "billing.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-BILLING\ntitle: Billing\nstatus: active\ncontainer_type: service\nruntime: PHP 8.3\nsource_path: src/Billing\n---\n= Billing\n",
+    (cnt_dir / "billing.md").write_text(
+        "---\ntype: tech/container\nid: CNT-BILLING\ntitle: Billing\nstatus: active\ncontainer_type: service\nruntime: PHP 8.3\nsource_path: src/Billing\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (cmp_dir / "invoice-service.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-INVOICE\ntitle: InvoiceService\ncontainer: CNT-BILLING\nstatus: active\nsource_path: src/Billing/InvoiceService.php\n---\n= InvoiceService\n",
+    (cmp_dir / "invoice-service.md").write_text(
+        "---\ntype: tech/component\nid: CMP-INVOICE\ntitle: InvoiceService\ncontainer: CNT-BILLING\nstatus: active\nsource_path: src/Billing/InvoiceService.php\n---\n# InvoiceService\n",
         encoding="utf-8",
     )
 

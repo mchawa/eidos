@@ -3,11 +3,11 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App, parseRouteHash } from "@/App";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { BusinessView } from "@/components/views/BusinessView";
 import { CatalogView } from "@/components/views/CatalogView";
 import { MemoryView } from "@/components/views/MemoryView";
-import { renderAsciiDoc } from "@/lib/asciidoc";
+import { renderMarkdown } from "@/lib/markdown";
 import { sanitizeMermaidCode } from "@/lib/mermaid";
 import { EntityLabelProvider } from "@/lib/presentation";
 import { registerSpecChunks } from "@/lib/specChunks";
@@ -68,7 +68,7 @@ function makePortalFixture(): PortalData {
         id: "CMP-BILLING",
         title: "Billing Engine",
         type: "tech/component",
-        path: "specs/architecture/components/billing.adoc",
+        path: "specs/architecture/components/billing.md",
         is_valid: true,
         frontmatter: { id: "CMP-BILLING", title: "Billing Engine", container: "CNT-API" },
         body: "= Billing Engine\n\nSee <<DOM-BILLING>> for domain context.\n",
@@ -77,7 +77,7 @@ function makePortalFixture(): PortalData {
         id: "DOM-BILLING",
         title: "Billing Domain",
         type: "product/domain",
-        path: "specs/domains/billing/domain.adoc",
+        path: "specs/domains/billing/domain.md",
         is_valid: true,
         frontmatter: { id: "DOM-BILLING", title: "Billing Domain" },
         body: "",
@@ -87,7 +87,7 @@ function makePortalFixture(): PortalData {
         id: "DLT-2026-001",
         title: "Add Invoice Retry",
         type: "delta/mutation",
-        path: "specs/deltas/dlt-2026-001.adoc",
+        path: "specs/deltas/dlt-2026-001.md",
         is_valid: true,
         frontmatter: { id: "DLT-2026-001", status: "approved" },
         body: "= Add Invoice Retry\n\nRetry transient gateway failures.\n",
@@ -96,7 +96,7 @@ function makePortalFixture(): PortalData {
         id: "POL-SEC",
         title: "Security Baseline",
         type: "product/policy",
-        path: "specs/policies/security.adoc",
+        path: "specs/policies/security.md",
         is_valid: true,
         frontmatter: { id: "POL-SEC", title: "Security Baseline", category: "security" },
         body: "= Security Baseline\n\nEnforce TLS everywhere.\n",
@@ -221,33 +221,38 @@ describe("Portal SPA URI decoding, CatalogView filtering, and chunk selection re
     expect(cleanedMermaid).toContain('click C "#spec/CNT-API"');
   });
 
-  test("AsciiDoc fragment links containing raw '%' render and click cleanly without URIError", async () => {
+  test("Markdown fragment links containing raw '%' or malformed percent sequences render and click cleanly without URIError", async () => {
     const doc = [
-      "= Coverage Report",
+      "# Coverage Report",
       "",
-      "== Target Threshold",
+      "## Target Threshold",
       "",
-      "See link:#100%[100% coverage threshold] and link:#%E0%A4%A[malformed anchor].",
+      "See [100% coverage threshold](#100%) and [malformed anchor](#%E0%A4%A).",
       "",
     ].join("\n");
-    const rendered = await renderAsciiDoc(doc);
-    expect(rendered.html).toContain('href="#100%"');
+    const rendered = await renderMarkdown(doc);
+    expect(rendered.html).toMatch(/href="#100%(?:25)?"/);
 
     const container = await mountElement(
       React.createElement(
         EntityLabelProvider,
         { data: makePortalFixture() },
-        React.createElement(AsciiDocRenderer, { content: doc }),
+        React.createElement(MarkdownRenderer, { content: doc }),
       ),
     );
     await React.act(async () => {
       await new Promise((r) => setTimeout(r, 25));
     });
 
-    const pctAnchor = container.querySelector<HTMLAnchorElement>('a[href="#100%"]');
+    const pctAnchor = container.querySelector<HTMLAnchorElement>('a[href^="#100%"]');
     expect(pctAnchor).not.toBeNull();
     expect(() => {
       pctAnchor!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    }).not.toThrow();
+    const badAnchor = container.querySelector<HTMLAnchorElement>('a[href^="#%E0"]');
+    expect(badAnchor).not.toBeNull();
+    expect(() => {
+      badAnchor!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     }).not.toThrow();
   });
 

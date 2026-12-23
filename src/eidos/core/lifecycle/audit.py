@@ -445,7 +445,7 @@ class AuditEngine:
                 has_concrete_primary = bool(
                     primary_target
                     and primary_target != "unspecified_target"
-                    and not primary_target.lower().endswith(".adoc")
+                    and not primary_target.lower().endswith(".md")
                     and "/" not in primary_target
                     and "\\" not in primary_target
                 )
@@ -481,11 +481,11 @@ class AuditEngine:
                     )
                     resolved_cf: Path | None = None
                     if not is_abs_target and resolved_repo_root is not None:
-                        is_adoc_target = raw_target.lower().endswith(".adoc")
+                        is_spec_target = raw_target.lower().endswith(".md")
                         final_bounds: tuple[Path, ...] = (
                             (resolved_repo_root, resolved_eidos_dir)
                             if (
-                                is_adoc_target
+                                is_spec_target
                                 and resolved_eidos_dir is not None
                                 and resolved_eidos_dir.is_relative_to(resolved_repo_root)
                             )
@@ -687,7 +687,7 @@ class AuditEngine:
         """Return True when ``rel_str`` belongs to the spec root (handles empty prefix when ``eidos_dir == repo_root``)."""
         if eidos_prefix:
             return rel_str.startswith(eidos_prefix)
-        return rel_str.lower().endswith(".adoc")
+        return rel_str.lower().endswith(".md")
 
     def _scan_and_classify_references(
         self,
@@ -965,10 +965,8 @@ class AuditEngine:
                 )
 
         # 6. Uninstaller / Cleanup Routines (code/test files only — never active living specs)
-        is_living_spec_file = (
-            self._is_under_eidos_prefix(rel_str, eidos_prefix)
-            or rel_path.suffix.lower() == ".adoc"
-            or bool(doc_type and doc_type not in ("code/source", "code/test"))
+        is_living_spec_file = self._is_under_eidos_prefix(rel_str, eidos_prefix) or bool(
+            doc_type and doc_type not in ("code/source", "code/test")
         )
         cleanup_indicators = (
             "def _remove_",

@@ -56,15 +56,15 @@ def _write(path: Path, text: str) -> Path:
 def _bootstrap_minimal_repo(root: Path, *, eidos_subdir: str = "eidos") -> Path:
     eidos_dir = root / eidos_subdir
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n= Test System\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test System\nstatus: active\n---\n# Test System\n",
     )
     _write(
-        eidos_dir / "domains" / "core" / "domain.adoc",
-        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n= Core Domain\n",
+        eidos_dir / "domains" / "core" / "domain.md",
+        "---\ntype: product/domain\nid: DOM-CORE\ntitle: Core Domain\nstatus: active\n---\n# Core Domain\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "app.adoc",
+        eidos_dir / "architecture" / "containers" / "app.md",
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -75,7 +75,7 @@ def _bootstrap_minimal_repo(root: Path, *, eidos_subdir: str = "eidos") -> Path:
         "status: active\n"
         "source_path: src\n"
         "---\n"
-        "= App Container\n",
+        "# App Container\n",
     )
     return eidos_dir
 
@@ -106,8 +106,8 @@ def test_bug_4_symlink_containment_broken_loops_and_excluded_nested_targets(tmp_
     gen_file = _write(repo / "generated" / "gen_mod.py", "def gen_fn() -> int:\n    return 3\n")
     nested_file = _write(repo / "subproj" / "nested_mod.py", "def nested_fn() -> int:\n    return 4\n")
     _write(
-        repo / "subproj" / "eidos" / "system.adoc",
-        "---\ntype: product/system\nid: SYS-SUB\ntitle: Nested Subproj\nstatus: active\n---\n= Nested\n",
+        repo / "subproj" / "eidos" / "system.md",
+        "---\ntype: product/system\nid: SYS-SUB\ntitle: Nested Subproj\nstatus: active\n---\n# Nested\n",
     )
     _write(repo / "tests" / "test_ok.py", "def test_ok():\n    assert True\n")
 
@@ -160,7 +160,7 @@ def test_bug_4_symlink_containment_broken_loops_and_excluded_nested_targets(tmp_
     )
 
     comp_spec = _write(
-        eidos_dir / "architecture" / "components" / "core.adoc",
+        eidos_dir / "architecture" / "components" / "core.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-CORE\n"
@@ -170,7 +170,7 @@ def test_bug_4_symlink_containment_broken_loops_and_excluded_nested_targets(tmp_
         "status: active\n"
         "source_path: src\n"
         "---\n"
-        "= Core\n",
+        "# Core\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -277,7 +277,7 @@ def test_bug_6_parse_test_binding_and_governance_health_reject_abs_unc_escape(tm
 
     # 3. End-to-end sync + _declared_invariant_test_binding_files + compute_governance_health
     _write(
-        eidos_dir / "domains" / "core" / "capabilities" / "cap_tb.adoc",
+        eidos_dir / "domains" / "core" / "capabilities" / "cap_tb.md",
         "---\n"
         "type: product/capability\n"
         "id: CAP-TB-SEC\n"
@@ -309,7 +309,7 @@ def test_bug_6_parse_test_binding_and_governance_health_reject_abs_unc_escape(tm
         "      rule: Accept valid repo-relative test binding\n"
         "      test_binding: ./tests/test_valid.py::test_ok\n"
         "---\n"
-        "= Test Binding Security\n",
+        "# Test Binding Security\n",
     )
 
     idx = ArchitecturalIndex(db_path=eidos_dir / ".cache" / "index.db", repo_root=repo, eidos_dir=eidos_dir)
@@ -567,7 +567,7 @@ def test_bug_40_41_php_partial_namespace_context_and_traversal_callers(tmp_path:
         ("CMP-FQCN-CALLER", "fqcn_caller", "src/Webhooks/FqcnCaller.php"),
     ):
         _write(
-            eidos_dir / "architecture" / "components" / f"{slug}.adoc",
+            eidos_dir / "architecture" / "components" / f"{slug}.md",
             "---\n"
             "type: tech/component\n"
             f"id: {cid}\n"
@@ -644,36 +644,36 @@ def test_bug_42_resolve_symbol_or_path_active_beats_deprecated_patterns() -> Non
                         "tech/container",
                         "Billing",
                         "active",
-                        "eidos/architecture/containers/billing.adoc",
+                        "eidos/architecture/containers/billing.md",
                     ),
                     (
                         "CMP-OLD-DEEP",
                         "tech/component",
                         "Old Deep Legacy",
                         "deprecated",
-                        "eidos/architecture/components/old_deep.adoc",
+                        "eidos/architecture/components/old_deep.md",
                     ),
                     (
                         "CMP-RETIRED-EXACT",
                         "tech/component",
                         "Retired Exact",
                         "retired",
-                        "eidos/architecture/components/retired_exact.adoc",
+                        "eidos/architecture/components/retired_exact.md",
                     ),
-                    ("CMP-PAY-V2", "tech/component", "Pay V2", "active", "eidos/architecture/components/pay_v2.adoc"),
+                    ("CMP-PAY-V2", "tech/component", "Pay V2", "active", "eidos/architecture/components/pay_v2.md"),
                     (
                         "CMP-PAY-V1",
                         "tech/component",
                         "Pay V1",
                         "deprecated",
-                        "eidos/architecture/components/pay_v1.adoc",
+                        "eidos/architecture/components/pay_v1.md",
                     ),
                     (
                         "CMP-LEGACY-ONLY",
                         "tech/component",
                         "Legacy Only",
                         "retired",
-                        "eidos/architecture/components/legacy_only.adoc",
+                        "eidos/architecture/components/legacy_only.md",
                     ),
                 ],
             )
@@ -728,7 +728,7 @@ def test_bug_43_pop_item_cleans_reasons_on_early_returns_and_anchor_file_path_md
             "type": "tech/component",
             "container": "CNT-APP",
             "source_path": f"src/comp_{i}.py",
-            "file_path": f"eidos/architecture/components/deeply/nested/path/component_spec_document_{i}.adoc",
+            "file_path": f"eidos/architecture/components/deeply/nested/path/component_spec_document_{i}.md",
         }
 
     # 1. Early cache-invalidation return paths in _pop_item must pop matched_reasons & provenance_tags
@@ -831,7 +831,7 @@ def test_bug_44_cochange_ignores_custom_eidos_dir(tmp_path: Path) -> None:
 
     assert (
         _is_static_ignored_cochange_path(
-            "specs/architecture/components/a.adoc",
+            "specs/architecture/components/a.md",
             repo,
             eidos_dir=specs_dir,
             repo_config=None,
@@ -842,7 +842,7 @@ def test_bug_44_cochange_ignores_custom_eidos_dir(tmp_path: Path) -> None:
     )
     assert (
         _is_static_ignored_cochange_path(
-            ".spec/system.adoc",
+            ".spec/system.md",
             repo,
             eidos_dir=dot_spec_dir,
             repo_config=None,
@@ -877,7 +877,7 @@ def test_bug_44_cochange_ignores_custom_eidos_dir(tmp_path: Path) -> None:
     # Standard eidos/ remains ignored even with a custom eidos_dir
     assert (
         _is_static_ignored_cochange_path(
-            "eidos/system.adoc",
+            "eidos/system.md",
             repo,
             eidos_dir=specs_dir,
             repo_config=None,
@@ -890,22 +890,22 @@ def test_bug_44_cochange_ignores_custom_eidos_dir(tmp_path: Path) -> None:
     # 2. End-to-end Git co-change sync with custom specs/ eidos_dir excludes specs/* from co-change tables
     _git(repo, "init", "-b", "main")
     _write(
-        specs_dir / "architecture" / "components" / "comp_a.adoc",
+        specs_dir / "architecture" / "components" / "comp_a.md",
         "---\ntype: tech/component\nid: CMP-A\ntitle: Comp A\ncontainer: CNT-APP\ndomain: DOM-CORE\n"
-        "status: active\nsource_path: src/a.py\n---\n= Comp A\n",
+        "status: active\nsource_path: src/a.py\n---\n# Comp A\n",
     )
     _write(
-        specs_dir / "architecture" / "components" / "comp_b.adoc",
+        specs_dir / "architecture" / "components" / "comp_b.md",
         "---\ntype: tech/component\nid: CMP-B\ntitle: Comp B\ncontainer: CNT-APP\ndomain: DOM-CORE\n"
-        "status: active\nsource_path: src/b.py\n---\n= Comp B\n",
+        "status: active\nsource_path: src/b.py\n---\n# Comp B\n",
     )
     for i in range(6):
         _write(repo / "src" / "a.py", f"def fn_a_{i}() -> int:\n    return {i}\n")
         _write(repo / "src" / "b.py", f"def fn_b_{i}() -> int:\n    return {i}\n")
         _write(
-            specs_dir / "architecture" / "components" / "comp_a.adoc",
+            specs_dir / "architecture" / "components" / "comp_a.md",
             "---\ntype: tech/component\nid: CMP-A\ntitle: Comp A\ncontainer: CNT-APP\ndomain: DOM-CORE\n"
-            f"status: active\nsource_path: src/a.py\n---\n= Comp A\n\nRevision {i}.\n",
+            f"status: active\nsource_path: src/a.py\n---\n# Comp A\n\nRevision {i}.\n",
         )
         _git(repo, "add", ".")
         _git(repo, "commit", "-m", f"coedit {i}", "--quiet")

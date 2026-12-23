@@ -208,9 +208,9 @@ def _build_workspace_command_args(
 
 def _write_minimal_specs(eidos_dir: Path, *, system_id: str = "SYS-DEMO") -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
+    (eidos_dir / "system.md").write_text(
         f"---\ntype: product/system\nid: {system_id}\ntitle: Demo System\nstatus: active\n"
-        "archetypes:\n  - library\n---\n= System: Demo\n\nBody.\n",
+        "archetypes:\n  - library\n---\n# System: Demo\n\nBody.\n",
         encoding="utf-8",
     )
 
@@ -473,12 +473,12 @@ def test_inv_cli_hostile_workspace_matrix(tmp_path: Path, monkeypatch: pytest.Mo
         assert Path(json.loads(res_glob_disc.stdout)["repo_root"]).resolve() == new_mnt_svc.resolve()
         res_glob_init = runner.invoke(app, ["-p", str(mnt_link / "new_svc_global"), "init"])
         assert res_glob_init.exit_code == 0, f"global -p init failed on benign mount:\n{res_glob_init.output}"
-        assert (new_mnt_svc / "eidos" / "system.adoc").is_file()
+        assert (new_mnt_svc / "eidos" / "system.md").is_file()
 
         # Stage 2 P1 regression: normalize_cli_repo_paths must not strip repo_root for escaping symlinks
         esc_repo = tmp_path / "esc_norm_repo"
         esc_repo.mkdir()
-        (esc_repo / "evil_link").symlink_to(outside / "eidos" / "system.adoc")
+        (esc_repo / "evil_link").symlink_to(outside / "eidos" / "system.md")
         norm_esc = cli_shared.normalize_cli_repo_paths([str(esc_repo / "evil_link")], esc_repo)
         assert norm_esc != ["evil_link"], f"Escaping symlink stripped to repo-relative: {norm_esc}"
 
@@ -651,9 +651,9 @@ def test_workspace_chokepoint_modes_and_routing_edges(tmp_path: Path, monkeypatc
     assert cli_workspace.resolve_hint_eidos_dirs([]) == []
     assert cli_workspace.resolve_hint_eidos_dirs(["", "   "]) == []
     monkeypatch.chdir(non_git)
-    assert cli_workspace.resolve_hint_eidos_dirs(["eidos/system.adoc"]) == [(non_git / "eidos").resolve()]
+    assert cli_workspace.resolve_hint_eidos_dirs(["eidos/system.md"]) == [(non_git / "eidos").resolve()]
     assert cli_workspace.resolve_hint_eidos_dirs(["eidos"]) == [(non_git / "eidos").resolve()]
-    # Portal spec root detection on custom dir containing system.adoc
+    # Portal spec root detection on custom dir containing system.md
     assert cli_workspace._is_portal_spec_root(non_git / "eidos") is True
     custom_sys = tmp_path / "custom_sys_dir"
     _write_minimal_specs(custom_sys, system_id="SYS-PORTALCUSTOM")

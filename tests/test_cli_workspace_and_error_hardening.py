@@ -44,13 +44,13 @@ def _seed_minimal_project(repo: Path) -> Path:
     (eidos_dir / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (eidos_dir / "deltas").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\narchetypes:\n  - library\n---\n= Demo\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\narchetypes:\n  - library\n---\n# Demo\n",
         encoding="utf-8",
     )
-    (eidos_dir / "architecture" / "containers" / "app.adoc").write_text(
+    (eidos_dir / "architecture" / "containers" / "app.md").write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\nruntime: Python 3.12\nstatus: active\n"
-        "source_path:\n  - src/\n---\n= App\n\n== Public Surface\n",
+        "source_path:\n  - src/\n---\n# App\n\n## Public Surface\n",
         encoding="utf-8",
     )
     (eidos_dir / "eidos.yaml").write_text(

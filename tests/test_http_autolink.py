@@ -252,11 +252,10 @@ def test_static_frontend_request_to_backend_endpoint_autolink(tmp_path: Path) ->
     d_ev.frontmatter["container"] = "CNT-API"
     d_ev.frontmatter["specification_file"] = "services/api/routes.py"
     ev_body = (
-        "= Contract: Events HTTP JSON\n\n"
-        "|===\n"
-        "| Method | Path | Summary\n"
-        "| `GET` | `/api/events` | Stream live events\n"
-        "|===\n"
+        "# Contract: Events HTTP JSON\n\n"
+        "| Method | Path | Summary |\n"
+        "| --- | --- | --- |\n"
+        "| `GET` | `/api/events` | Stream live events |\n"
     )
     ctr_events.write_text(dump_spec_document(d_ev.frontmatter, ev_body), encoding="utf-8")
 

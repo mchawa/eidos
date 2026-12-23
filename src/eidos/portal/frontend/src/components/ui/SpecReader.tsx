@@ -8,7 +8,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { AsciiDocRenderer, useAsciiDocOutline } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer, useMarkdownOutline } from "@/components/ui/MarkdownRenderer";
 import { requestSpecNavigation } from "@/lib/specNav";
 import { useResolvedSpecBody } from "@/lib/specChunks";
 import {
@@ -77,7 +77,7 @@ export function SpecReader({
     }
     return loadedFrontmatter ? { ...(spec.frontmatter || {}), ...loadedFrontmatter } : spec.frontmatter;
   }, [spec.body_chunk, spec.frontmatter, loadedFrontmatter]);
-  const outline = useAsciiDocOutline(resolvedBody);
+  const outline = useMarkdownOutline(resolvedBody);
 
   // Extract key metadata from frontmatter
   const fm = effectiveFrontmatter || {};
@@ -323,7 +323,7 @@ export function SpecReader({
               Loading document…
             </div>
           ) : resolvedBody ? (
-            <AsciiDocRenderer
+            <MarkdownRenderer
               specId={spec.id}
               sourcePath={spec.path}
               bodyChunk={spec.body_chunk}

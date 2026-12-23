@@ -77,14 +77,14 @@ def test_inv_workspace_context_single_choke_point(tmp_path: Path, monkeypatch: p
     assert "packages/billing/" in ws.nested_prefixes
 
     # Contained path passes; escape fails closed
-    inside_file = repo / "eidos" / "system.adoc"
+    inside_file = repo / "eidos" / "system.md"
     assert ws.validate_path(inside_file) == inside_file.resolve()
-    outside = tmp_path / "outside_secret.adoc"
+    outside = tmp_path / "outside_secret.md"
     outside.write_text("secret", encoding="utf-8")
     with pytest.raises(ValueError, match="escapes repository root"):
         ws.validate_path(outside)
     with pytest.raises(ValueError, match="escapes repository root"):
-        ws.validate_path(repo / "eidos" / ".." / ".." / "outside_secret.adoc")
+        ws.validate_path(repo / "eidos" / ".." / ".." / "outside_secret.md")
 
     # 3. Thread WorkspaceContext directly into SpecValidator.validate_directory and detect_drift
     val_report = SpecValidator().validate_directory(ws.resolved_eidos_dir, workspace=ws)
@@ -116,9 +116,9 @@ def test_inv_workspace_context_single_choke_point(tmp_path: Path, monkeypatch: p
         sym_dir = repo / "sub_sym"
         sym_dir.symlink_to(tmp_path)
         with pytest.raises(ValueError, match="symlink"):
-            validate_contained_path(repo / "sub_sym" / ".." / "eidos" / "system.adoc", root=repo)
+            validate_contained_path(repo / "sub_sym" / ".." / "eidos" / "system.md", root=repo)
         with pytest.raises(ValueError, match="symlink"):
-            check_not_symlink(repo / "sub_sym" / ".." / "eidos" / "system.adoc", root=repo)
+            check_not_symlink(repo / "sub_sym" / ".." / "eidos" / "system.md", root=repo)
 
         # Ambient symlinked $HOME mount parent above a clean repo stays permitted
         real_home = tmp_path / "real_home"

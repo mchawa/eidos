@@ -43,14 +43,14 @@ from eidos.core.spec.contracts.source_parity import (
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
 from eidos.core.spec.parser import (
-    extract_asciidoc_section_summary,
     extract_frontmatter,
+    extract_markdown_section_summary,
     is_root_system_spec_file,
     parse_spec_file,
     resolve_local_schema_ref,
-    scan_asciidoc_h2_sections,
+    scan_markdown_h2_sections,
     split_yaml_inline_comment,
-    strip_asciidoc_comments,
+    strip_markdown_comments,
 )
 from eidos.core.spec.surface_validator import (
     PublicSurfaceValidator,
@@ -105,13 +105,13 @@ def _git_init_with_commit(repo_root: Path) -> str:
 
 def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     """Verify INV-CORE-SHARED-PRIMITIVES-DEDUP across SpecParser, DomainModels, RepoConfig, ProjectResolver, PublicSurfaceValidator, and ContractParityValidator."""
-    # 1. Root system.adoc detection excludes memory/ and nested design/systems/*/system.adoc
-    root_sys = tmp_path / "eidos" / "system.adoc"
-    dot_spec_sys = tmp_path / ".spec" / "system.adoc"
-    mem_sys = tmp_path / "eidos" / "memory" / "system.adoc"
-    mem_arch_sys = tmp_path / "eidos" / "memory" / "archive" / "system.adoc"
-    design_sys = tmp_path / "eidos" / "design" / "systems" / "acme" / "system.adoc"
-    design_named_eidos = tmp_path / "eidos" / "design" / "systems" / "eidos" / "system.adoc"
+    # 1. Root system.md detection excludes memory/ and nested design/systems/*/system.md
+    root_sys = tmp_path / "eidos" / "system.md"
+    dot_spec_sys = tmp_path / ".spec" / "system.md"
+    mem_sys = tmp_path / "eidos" / "memory" / "system.md"
+    mem_arch_sys = tmp_path / "eidos" / "memory" / "archive" / "system.md"
+    design_sys = tmp_path / "eidos" / "design" / "systems" / "acme" / "system.md"
+    design_named_eidos = tmp_path / "eidos" / "design" / "systems" / "eidos" / "system.md"
 
     for p in (root_sys, dot_spec_sys, mem_sys, mem_arch_sys, design_sys, design_named_eidos):
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -123,19 +123,19 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     assert is_root_system_spec_file(mem_arch_sys) is False
     assert is_root_system_spec_file(design_sys) is False
     assert is_root_system_spec_file(design_named_eidos) is False
-    assert is_root_system_spec_file(tmp_path / "eidos" / "architecture" / "arch.adoc") is False
+    assert is_root_system_spec_file(tmp_path / "eidos" / "architecture" / "arch.md") is False
 
-    # Empty root system.adoc hydrates SYS-UNINITIALIZED; empty nested system.adoc reports missing frontmatter
+    # Empty root system.md hydrates SYS-UNINITIALIZED; empty nested system.md reports missing frontmatter
     assert parse_spec_file(root_sys).doc_id == "SYS-UNINITIALIZED"
     nested_doc = parse_spec_file(mem_sys)
     assert nested_doc.doc_type == "unknown"
     assert nested_doc.errors
 
     # Subdir entity inference parity across spec-root-relative and nested paths
-    assert infer_entity_type_from_path("memory/mem-cache-rule-1234.adoc")[:2] == ("MEM-", "agent/memory")
-    assert infer_entity_type_from_path("eidos/memory/mem-cache-rule-1234.adoc")[:2] == ("MEM-", "agent/memory")
-    assert infer_entity_type_from_path("domains/memory/domain.adoc")[:2] == ("DOM-", "product/domain")
-    assert infer_entity_type_from_path("design/clients/web/screens/orders.adoc")[:2] == ("SCR-", "design/screen")
+    assert infer_entity_type_from_path("memory/mem-cache-rule-1234.md")[:2] == ("MEM-", "agent/memory")
+    assert infer_entity_type_from_path("eidos/memory/mem-cache-rule-1234.md")[:2] == ("MEM-", "agent/memory")
+    assert infer_entity_type_from_path("domains/memory/domain.md")[:2] == ("DOM-", "product/domain")
+    assert infer_entity_type_from_path("design/clients/web/screens/orders.md")[:2] == ("SCR-", "design/screen")
 
     # 2. Brace-glob parsing & bounded linear-time deduplicated expansion
     assert parse_first_brace_group("src/{billing,ledger}/api.py") == (4, 19, ["billing", "ledger"])
@@ -158,89 +158,81 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     assert resolved_ref["type"] == "string"
     assert resolved_ref["minLength"] == 1
 
-    # 4. Fence-aware AsciiDoc comment stripping, H2 scanning, and section summary extraction
-    adoc_body = (
-        "= Spec: Billing\n"
-        ":toc: left\n\n"
+    # 4. Fence-aware Markdown comment stripping, H2 scanning, and section summary extraction
+    md_body = (
+        "# Spec: Billing\n\n"
         "Preamble https://acme.example/api//v1 stays intact.\n"
-        "// Full-line comment removed\n"
-        "////\n"
-        "== Hidden Comment Heading\n"
-        "////\n\n"
-        "== Problem Statement\n"
-        "[source,python]\n"
-        "----\n"
-        "== Not A Heading Inside Listing\n"
+        "<!-- Single-line HTML comment removed -->\n"
+        "<!--\n"
+        "## Hidden Comment Heading\n"
+        "-->\n\n"
+        "## Problem Statement\n"
+        "```python\n"
+        "## Not A Heading Inside Listing\n"
         "x = 1\n"
-        "----\n"
+        "```\n"
         "First prose line\n"
         "continues cleanly.\n\n"
         "Second paragraph.\n\n"
-        "== Architectural Boundary\n"
+        "## Architectural Boundary\n"
         "Non-interface prose.\n"
     )
-    stripped = strip_asciidoc_comments(adoc_body)
+    stripped = strip_markdown_comments(md_body)
     assert "https://acme.example/api//v1" in stripped
-    assert "Full-line comment" not in stripped
+    assert "Single-line HTML comment" not in stripped
     assert "Hidden Comment Heading" not in stripped
 
-    sections, has_h2 = scan_asciidoc_h2_sections(stripped)
+    sections, has_h2 = scan_markdown_h2_sections(stripped)
     assert has_h2 is True
     assert [h for h, _ in sections] == ["", "Problem Statement", "Architectural Boundary"]
-    raw_sections, raw_has_h2 = scan_asciidoc_h2_sections(adoc_body)
+    raw_sections, raw_has_h2 = scan_markdown_h2_sections(md_body)
     assert raw_has_h2 is True
     assert [h for h, _ in raw_sections] == ["", "Problem Statement", "Architectural Boundary"]
-    assert extract_asciidoc_section_summary(adoc_body, r"problem\s+statement") == "First prose line continues cleanly."
-    full_sec = extract_asciidoc_section_summary(adoc_body, r"problem\s+statement", first_paragraph_only=False)
+    assert extract_markdown_section_summary(md_body, r"problem\s+statement") == "First prose line continues cleanly."
+    full_sec = extract_markdown_section_summary(md_body, r"problem\s+statement", first_paragraph_only=False)
     assert "Second paragraph." in full_sec
 
     bullet_only_body = (
-        "= Exploration\n\n"
+        "# Exploration\n\n"
         "```yaml\n"
-        "*Context:* ignored inside code fence\n"
+        "**Context:** ignored inside code fence\n"
         "```\n\n"
-        "* *Context:* Chosen architecture summary.\n"
+        "- **Context:** Chosen architecture summary.\n"
     )
     assert (
-        extract_asciidoc_section_summary(bullet_only_body, r"summary", bullet_label_pattern=r"context")
+        extract_markdown_section_summary(bullet_only_body, r"summary", bullet_label_pattern=r"context")
         == "Chosen architecture summary."
     )
 
-    # Fence-aware strip_asciidoc_comments & unclosed-//// guard in strip_asciidoc_comments + scan_asciidoc_h2_sections
-    verbatim_and_unclosed_adoc = (
-        "= Spec: Verbatim & Unclosed Delimiters\n\n"
-        "== Code Listing\n"
-        "[source,csharp]\n"
-        "----\n"
-        "// keep listing line comment\n"
-        "////\n"
+    # Fence-aware strip_markdown_comments preserves comments inside fenced/inline code and strips HTML comments outside
+    verbatim_and_unclosed_md = (
+        "# Spec: Verbatim & Unclosed Delimiters\n\n"
+        "## Code Listing\n"
+        "```csharp\n"
+        "<!-- keep fenced HTML comment -->\n"
         "const int x = 1;\n"
-        "----\n"
+        "```\n"
         "```ts\n"
         "// keep markdown fenced comment\n"
-        "////\n"
         "```\n"
-        "====\n"
-        "// strip comment inside prose example container\n"
-        "Visible prose example.\n"
-        "====\n"
-        "//////\n\n"
-        "== Trailing Section\n"
-        "Preserved after lone unclosed comment delimiter.\n"
+        "<!-- strip comment outside code -->\n"
+        "Visible prose example with `<!-- inline code comment -->`.\n\n"
+        "## Trailing Section\n"
+        "Preserved after comment stripping.\n"
     )
-    stripped_verbatim = strip_asciidoc_comments(verbatim_and_unclosed_adoc)
-    assert "// keep listing line comment" in stripped_verbatim
+    stripped_verbatim = strip_markdown_comments(verbatim_and_unclosed_md)
+    assert "<!-- keep fenced HTML comment -->" in stripped_verbatim
     assert "// keep markdown fenced comment" in stripped_verbatim
-    assert "strip comment inside prose example" not in stripped_verbatim
-    assert "Visible prose example." in stripped_verbatim
-    assert "Preserved after lone unclosed comment delimiter." in stripped_verbatim
-    assert "//////" not in stripped_verbatim
+    assert "`<!-- inline code comment -->`" in stripped_verbatim
+    assert "strip comment outside code" not in stripped_verbatim
+    assert "Visible prose example" in stripped_verbatim
+    assert "Preserved after comment stripping." in stripped_verbatim
 
-    v_sections, v_has_h2 = scan_asciidoc_h2_sections(verbatim_and_unclosed_adoc)
+    v_sections, v_has_h2 = scan_markdown_h2_sections(verbatim_and_unclosed_md)
     assert v_has_h2 is True
     assert [h for h, _ in v_sections] == ["Code Listing", "Trailing Section"]
-    assert extract_asciidoc_section_summary(verbatim_and_unclosed_adoc, r"trailing\s+section") == (
-        "Preserved after lone unclosed comment delimiter."
+    assert extract_markdown_section_summary(verbatim_and_unclosed_md, r"trailing\s+section") == (
+        "Preserved after comment stripping."
     )
 
     # 5. PublicSurfaceValidator derives _PROSE_ENTITY_PREFIXES from ENTITY_ID_PREFIXES (including MEM)
@@ -253,7 +245,7 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     assert resolve_all_source_paths(tmp_path, tmp_path / "eidos", "src/ledger/*.py") == [mod_py]
 
     cmp_doc = SpecDocument(
-        file_path=tmp_path / "eidos" / "architecture" / "components" / "ledger.adoc",
+        file_path=tmp_path / "eidos" / "architecture" / "components" / "ledger.md",
         frontmatter={
             "type": "tech/component",
             "id": "CMP-LEDGER",
@@ -263,10 +255,10 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
             "source_path": "src/ledger/service.py",
         },
         body=(
-            "= Component: Ledger\n\n"
-            "== Key Responsibilities\n"
+            "# Component: Ledger\n\n"
+            "## Key Responsibilities\n"
             "Honors `MEM-CACHE-RULE-1234.guidance` without emitting false prose symbol warnings.\n\n"
-            "== Public Surface\n"
+            "## Public Surface\n"
             "* `post_entry() -> bool`\n"
         ),
         doc_type="tech/component",
@@ -288,16 +280,16 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     assert surf_report.warnings == []
 
     # 6. Single-H2 contract section preservation vs multi-H2 non-interface filtering
-    single_h2 = "= Contract\n\n== Bounded Context API\n|===\n| `/orders` | GET |\n|===\n"
+    single_h2 = "# Contract\n\n## Bounded Context API\n| `/orders` | GET |\n| --- | --- |\n"
     single_chunks = iter_contract_interface_sections(single_h2)
     assert len(single_chunks) == 1
     assert "/orders" in single_chunks[0]
 
     multi_h2 = (
-        "= Contract\n\n"
-        "== Endpoints\n"
-        "|===\n| `/orders` | GET |\n|===\n\n"
-        "== Architectural Context\n"
+        "# Contract\n\n"
+        "## Endpoints\n"
+        "| `/orders` | GET |\n| --- | --- |\n\n"
+        "## Architectural Context\n"
         "Mentions `/legacy-ignored` only as background prose.\n"
     )
     multi_chunks = iter_contract_interface_sections(multi_h2)
@@ -326,7 +318,7 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
     assert collected_files == [live_route]
 
     rest_doc = SpecDocument(
-        file_path=tmp_path / "eidos" / "architecture" / "contracts" / "orders-http.adoc",
+        file_path=tmp_path / "eidos" / "architecture" / "contracts" / "orders-http.md",
         frontmatter={
             "type": "tech/contract",
             "id": "CTR-ORDERS",
@@ -336,7 +328,7 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
             "status": "active",
             "specification_file": "services/orders",
         },
-        body="= Contract: Orders API\n\n== Endpoints\n* `GET /orders`\n",
+        body="# Contract: Orders API\n\n## Endpoints\n* `GET /orders`\n",
         doc_type="tech/contract",
         doc_id="CTR-ORDERS",
     )
@@ -358,7 +350,7 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     ws_doc = SpecDocument(
-        file_path=tmp_path / "eidos" / "architecture" / "contracts" / "orders-ws.adoc",
+        file_path=tmp_path / "eidos" / "architecture" / "contracts" / "orders-ws.md",
         frontmatter={
             "type": "tech/contract",
             "id": "CTR-ORDERS-WS",
@@ -369,11 +361,11 @@ def test_inv_core_shared_primitives_dedup(tmp_path: Path) -> None:
             "specification_file": "OrdersHub.cs",
         },
         body=(
-            "= Contract: Orders Hub\n\n"
-            "== Hub Methods\n"
-            "|===\n"
+            "# Contract: Orders Hub\n\n"
+            "## Hub Methods\n"
+            "| Method | Auth |\n"
+            "| --- | --- |\n"
             '| `BroadcastOrder` | `[Authorize(Policy = "OrdersWrite")]` |\n'
-            "|===\n"
         ),
         doc_type="tech/contract",
         doc_id="CTR-ORDERS-WS",
@@ -535,7 +527,7 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
     init_repository(tmp_path, title="Acme Workspace")
     eidos_dir = tmp_path / "eidos"
 
-    cnt_file = eidos_dir / "architecture" / "containers" / "billing.adoc"
+    cnt_file = eidos_dir / "architecture" / "containers" / "billing.md"
     cnt_file.parent.mkdir(parents=True, exist_ok=True)
     cnt_file.write_text(
         "---\n"
@@ -547,7 +539,7 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
         "source_path:\n"
         "  - services/billing/**\n"
         "---\n"
-        "= Container: Billing Service\n",
+        "# Container: Billing Service\n",
         encoding="utf-8",
     )
     assert discover_container_package_paths(eidos_dir) == ["services/billing"]
@@ -629,7 +621,7 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
     assert any("root must be a mapping" in e for e in map_rep.broken_references)
 
     rows = list(
-        iter_section_lines_with_auth_column("|===\n| Path | Auth |\n| `/a` | `jwt` |\n|===\n", lambda _c, _l: False)
+        iter_section_lines_with_auth_column("| Path | Auth |\n| --- | --- |\n| `/a` | `jwt` |\n", lambda _c, _l: False)
     )
     assert len(rows) == 1 and rows[0][2] == "jwt"
 
@@ -654,9 +646,9 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
     exp_dir = eidos_dir / "explorations"
     exp_dir.mkdir(parents=True, exist_ok=True)
     for idx in range(2):
-        (exp_dir / f"exp-2026-00{idx + 1}-spike.adoc").write_text(
+        (exp_dir / f"exp-2026-00{idx + 1}-spike.md").write_text(
             f"---\ntype: product/exploration\nid: EXP-2026-00{idx + 1}\ntitle: Spike {idx + 1}\nstatus: adopted\n---\n"
-            f"= Exploration: Spike {idx + 1}\n\n== Summary\nAdopted design {idx + 1}.\n",
+            f"# Exploration: Spike {idx + 1}\n\n## Summary\nAdopted design {idx + 1}.\n",
             encoding="utf-8",
         )
     exp_arch = archive_explorations(eidos_dir, keep_recent=1)
@@ -669,7 +661,7 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
     assert ok_rej is True
     dlt_arch_res = archive_deltas(eidos_dir, keep_recent=0, include_explorations=False)
     assert dlt_arch_res["deltas"]["archived_count"] == 1
-    archived_dlt_path = next((eidos_dir / "deltas" / "archive").glob("*dlt-2026-077*.adoc"))
+    archived_dlt_path = next((eidos_dir / "deltas" / "archive").glob("*dlt-2026-077*.md"))
     archived_before = archived_dlt_path.read_text(encoding="utf-8")
     ok_mut_arch, msg_mut_arch, ret_arch_path, prev_arch_status = set_delta_status(eidos_dir, "DLT-2026-077", "approved")
     assert ok_mut_arch is False
@@ -680,20 +672,20 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
 
     # resolve_safe_archive_dest collision fallback & atomic_write_bytes / check_not_symlink / resolve_plugin_root
     arch_dest_dir = tmp_path / "custom_archive"
-    first_dest = resolve_safe_archive_dest(arch_dest_dir, "item.adoc", "EXP-2026-099")
+    first_dest = resolve_safe_archive_dest(arch_dest_dir, "item.md", "EXP-2026-099")
     first_dest.write_text(
         "---\ntype: product/exploration\nid: EXP-2026-098\ntitle: Other\nstatus: adopted\n---\n", encoding="utf-8"
     )
-    second_dest = resolve_safe_archive_dest(arch_dest_dir, "item.adoc", "EXP-2026-099")
+    second_dest = resolve_safe_archive_dest(arch_dest_dir, "item.md", "EXP-2026-099")
     assert second_dest != first_dest
 
-    scratch = tmp_path / "scratch" / "note.adoc"
+    scratch = tmp_path / "scratch" / "note.md"
     atomic_write_bytes(scratch, b"hello\n", root=tmp_path)
     check_not_symlink(scratch, root=tmp_path, stop_at=tmp_path)
     sym_parent = tmp_path / "sym_scratch"
     sym_parent.symlink_to(tmp_path / "scratch", target_is_directory=True)
     with pytest.raises(ValueError, match="symlink"):
-        check_not_symlink(sym_parent / "note.adoc", root=tmp_path)
+        check_not_symlink(sym_parent / "note.md", root=tmp_path)
 
     no_git_dir = tmp_path / "plain_non_git"
     no_git_dir.mkdir()
@@ -754,7 +746,7 @@ def test_wave1_workspace_test_discovery_and_lifecycle_helpers(tmp_path: Path) ->
     assert ok_unl is True
     assert resolve_plugin_root(tmp_path) == tmp_path.resolve()
     assert resolve_spec_and_repo_roots(eidos_dir)[0] == eidos_dir.resolve()
-    fm_parsed, _, fm_err = extract_frontmatter("\ufeff---\nid: SYS-ACME\n---\n= System\n")
+    fm_parsed, _, fm_err = extract_frontmatter("\ufeff---\nid: SYS-ACME\n---\n# System\n")
     assert fm_err is None and fm_parsed == {"id": "SYS-ACME"}
 
 
@@ -797,7 +789,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
 
     # --- DR-02: Memory engine & archiver symlinked eidos_dir / memory dir + atomic writes ---
     eidos_dir = real_repo / "eidos"
-    pol_path = eidos_dir / "policies" / "pol-rounding.adoc"
+    pol_path = eidos_dir / "policies" / "pol-rounding.md"
     pol_path.parent.mkdir(parents=True, exist_ok=True)
     pol_path.write_text(
         "---\n"
@@ -806,7 +798,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
         "title: Ledger Rounding Policy\n"
         "status: active\n"
         "---\n"
-        "= Policy: Ledger Rounding Policy\n\n"
+        "# Policy: Ledger Rounding Policy\n\n"
         "Quantize settlement totals with ROUND_HALF_EVEN.\n",
         encoding="utf-8",
     )
@@ -860,51 +852,51 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
 
     # --- DR-03: is_root_system_spec_file repo names & nested monorepo subprojects ---
     for repo_name in ("systems", "clients", "archive", "memory", "design", "domains"):
-        assert is_root_system_spec_file(tmp_path / repo_name / "eidos" / "system.adoc") is True
-        assert is_root_system_spec_file(tmp_path / repo_name / ".spec" / "system.adoc") is True
+        assert is_root_system_spec_file(tmp_path / repo_name / "eidos" / "system.md") is True
+        assert is_root_system_spec_file(tmp_path / repo_name / ".spec" / "system.md") is True
 
-    assert is_root_system_spec_file(tmp_path / "design" / "systems" / "acme" / "system.adoc") is False
-    assert is_root_system_spec_file(tmp_path / "design" / "systems" / "eidos" / "system.adoc") is False
-    assert is_root_system_spec_file(tmp_path / "design" / "systems" / ".spec" / "system.adoc") is False
-    assert is_root_system_spec_file(tmp_path / "eidos" / "domains" / "eidos" / "system.adoc") is False
+    assert is_root_system_spec_file(tmp_path / "design" / "systems" / "acme" / "system.md") is False
+    assert is_root_system_spec_file(tmp_path / "design" / "systems" / "eidos" / "system.md") is False
+    assert is_root_system_spec_file(tmp_path / "design" / "systems" / ".spec" / "system.md") is False
+    assert is_root_system_spec_file(tmp_path / "eidos" / "domains" / "eidos" / "system.md") is False
 
     mono_named_eidos = tmp_path / "eidos"
     (mono_named_eidos / ".git").mkdir(parents=True)
     (mono_named_eidos / "eidos").mkdir(parents=True)
-    nested_sub_sys = mono_named_eidos / "packages" / "clients" / "app" / "eidos" / "system.adoc"
+    nested_sub_sys = mono_named_eidos / "packages" / "clients" / "app" / "eidos" / "system.md"
     assert is_root_system_spec_file(nested_sub_sys) is True
     mono_named_spec = tmp_path / ".spec"
     (mono_named_spec / ".git").mkdir(parents=True)
     (mono_named_spec / ".spec").mkdir(parents=True)
-    assert is_root_system_spec_file(mono_named_spec / "packages" / "clients" / "app" / ".spec" / "system.adoc") is True
+    assert is_root_system_spec_file(mono_named_spec / "packages" / "clients" / "app" / ".spec" / "system.md") is True
 
-    # --- DR-04: _match_open_md_fence inline ```foo``` and unclosed ``` handling ---
-    inline_and_unclosed_adoc = (
-        "= Spec: Fence Edge Cases\n\n"
-        "== Overview\n"
+    # --- DR-04: match_markdown_fence_open inline ```foo``` and unclosed ``` handling ---
+    inline_and_unclosed_md = (
+        "# Spec: Fence Edge Cases\n\n"
+        "## Overview\n"
         "```inline_token``` introduces the primary paragraph.\n\n"
-        "// comment after inline backticks is stripped\n"
+        "<!-- comment after inline backticks is stripped -->\n"
         "~~~\n\n"
-        "== Followup Section\n"
+        "## Followup Section\n"
         "```\n\n"
         "Summary after lone unclosed fence.\n"
     )
-    cleaned_fences = strip_asciidoc_comments(inline_and_unclosed_adoc)
+    cleaned_fences = strip_markdown_comments(inline_and_unclosed_md)
     assert "comment after inline backticks" not in cleaned_fences
-    f_sections, f_has_h2 = scan_asciidoc_h2_sections(cleaned_fences)
+    f_sections, f_has_h2 = scan_markdown_h2_sections(cleaned_fences)
     assert f_has_h2 is True
     assert [h for h, _ in f_sections] == ["Overview", "Followup Section"]
     assert (
-        extract_asciidoc_section_summary(inline_and_unclosed_adoc, r"overview")
+        extract_markdown_section_summary(inline_and_unclosed_md, r"overview")
         == "```inline_token``` introduces the primary paragraph."
     )
     assert (
-        extract_asciidoc_section_summary(inline_and_unclosed_adoc, r"followup\s+section")
+        extract_markdown_section_summary(inline_and_unclosed_md, r"followup\s+section")
         == "Summary after lone unclosed fence."
     )
-    bullet_unclosed = "= Spike\n\n```inline_code``` preamble.\n\n```\n\n* *Outcome:* Validated cleanly.\n"
+    bullet_unclosed = "# Spike\n\n```inline_code``` preamble.\n\n```\n\n- **Outcome:** Validated cleanly.\n"
     assert (
-        extract_asciidoc_section_summary(bullet_unclosed, r"missing", bullet_label_pattern=r"outcome")
+        extract_markdown_section_summary(bullet_unclosed, r"missing", bullet_label_pattern=r"outcome")
         == "Validated cleanly."
     )
 
@@ -922,7 +914,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
         encoding="utf-8",
     )
     ws_notes_doc = SpecDocument(
-        file_path=tmp_path / "eidos" / "architecture" / "contracts" / "notes-ws.adoc",
+        file_path=tmp_path / "eidos" / "architecture" / "contracts" / "notes-ws.md",
         frontmatter={
             "type": "tech/contract",
             "id": "CTR-NOTES-WS",
@@ -933,13 +925,12 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
             "specification_file": "NotesHub.cs",
         },
         body=(
-            "= Contract: Notes Hub\n\n"
-            "== Hub Methods\n"
-            "|===\n"
+            "# Contract: Notes Hub\n\n"
+            "## Hub Methods\n"
             "| Method | Auth | Notes |\n"
+            "| --- | --- | --- |\n"
             "| `Notes` | `Required` | Publicly callable note sync |\n"
             "| `Status` | `Required` | Authenticated status check |\n"
-            "|===\n"
         ),
         doc_type="tech/contract",
         doc_id="CTR-NOTES-WS",
@@ -955,7 +946,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
 
     headerless_auth_path_rows = list(
         iter_section_lines_with_auth_column(
-            "|===\n| `GET` | `/auth/login` | `[AllowAnonymous]` |\n|===\n",
+            "| `GET` | `/auth/login` | `[AllowAnonymous]` |\n| --- | --- | --- |\n",
             lambda _c, _l: True,
         )
     )
@@ -984,7 +975,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
         "  ---\n"
         "  https://acme.test//keep-in-yaml\n"
         "---\n"
-        "// strip body comment\n"
+        "<!-- strip body comment -->\n"
         "Body prose.\n"
     )
     stripped_bom_spec = _strip_spec_comments(bom_block_spec)
@@ -1029,7 +1020,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
     # Brace-expanded container source_path discovery & broken-symlink skip in os.walk test discovery
     brace_ws = tmp_path / "brace_ws"
     init_repository(brace_ws, title="Brace Workspace")
-    brace_cnt = brace_ws / "eidos" / "architecture" / "containers" / "multi.adoc"
+    brace_cnt = brace_ws / "eidos" / "architecture" / "containers" / "multi.md"
     brace_cnt.parent.mkdir(parents=True, exist_ok=True)
     brace_cnt.write_text(
         "---\n"
@@ -1041,7 +1032,7 @@ def test_wave1_differential_review_dr01_to_dr07_regressions(
         "source_path:\n"
         '  - "services/{billing,ledger}/**"\n'
         "---\n"
-        "= Container: Multi Service\n",
+        "# Container: Multi Service\n",
         encoding="utf-8",
     )
     assert discover_container_package_paths(brace_ws / "eidos") == ["services/billing", "services/ledger"]

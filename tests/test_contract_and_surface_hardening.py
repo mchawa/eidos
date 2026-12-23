@@ -49,7 +49,7 @@ def _make_contract_doc(
     protocol: str,
     body: str,
     *,
-    filename: str = "contract.adoc",
+    filename: str = "contract.md",
     spec_file: str = "spec.yaml",
 ) -> SpecDocument:
     p = tmp_path / filename
@@ -77,8 +77,8 @@ def _init_minimal_spec_repo(ws: Path) -> tuple[Path, Path, Path, Path]:
     ctrs = eidos_dir / "architecture" / "contracts"
     for d in (cnts, cmps, ctrs):
         d.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test\nstatus: active\narchetypes:\n  - api\n---\n= Test\n",
+    (eidos_dir / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-TEST\ntitle: Test\nstatus: active\narchetypes:\n  - api\n---\n# Test\n",
         encoding="utf-8",
     )
     return eidos_dir, cnts, cmps, ctrs
@@ -245,7 +245,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-OA",
         "openapi",
-        "= API\n\n== Endpoints\n* read / write access\n* `GET /api/v1/users`:\n* `DELETE /api/v1/users`\n* `GET /api/v1/items`.\n",
+        "# API\n\n## Endpoints\n* read / write access\n* `GET /api/v1/users`:\n* `DELETE /api/v1/users`\n* `GET /api/v1/items`.\n",
         spec_file="openapi.yaml",
     )
     rep_oa = ValidationReport()
@@ -280,7 +280,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-JS",
         "json_schema",
-        "= Schema\n\n== Fields\n|===\n| Field | Type\n| `id` | string\n| `tenant_id` | string\n| `billing_email` | string\n| `credit_card` | string\n|===\n",
+        "# Schema\n\n## Fields\n| Field | Type |\n| --- | --- |\n| `id` | string |\n| `tenant_id` | string |\n| `billing_email` | string |\n| `credit_card` | string |\n",
         spec_file="schema.json",
     )
     rep_js_clean = ValidationReport()
@@ -291,7 +291,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-JS-MISS",
         "json_schema",
-        "= Schema\n\n== Fields\n|===\n| Field | Type\n| `ghost_field` | string\n|===\n",
+        "# Schema\n\n## Fields\n| Field | Type |\n| --- | --- |\n| `ghost_field` | string |\n",
         spec_file="schema.json",
     )
     rep_js_miss = ValidationReport()
@@ -320,7 +320,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-AA",
         "asyncapi",
-        "= Events\n\n== Channels\n* `orders.created` (`onOrderCreated`)\n",
+        "# Events\n\n## Channels\n* `orders.created` (`onOrderCreated`)\n",
         spec_file="asyncapi.yaml",
     )
     rep_aa = ValidationReport()
@@ -342,7 +342,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-RPC",
         "json_rpc_stdio",
-        "= RPC\n\n== Methods\n|===\n| Method | Description\n| `orders.deleted` | Phantom method\n|===\n",
+        "# RPC\n\n## Methods\n| Method | Description |\n| --- | --- |\n| `orders.deleted` | Phantom method |\n",
         spec_file="openrpc.json",
     )
     rep_rpc = ValidationReport()
@@ -360,7 +360,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-PROTO",
         "protobuf",
-        "= Orders\n\n== RPCs\n* `service billing.v1.OrderService`\n* `rpc OrderService.CreateOrder`\n* `rpc OrderService.DeletedRpc`\n",
+        "# Orders\n\n## RPCs\n* `service billing.v1.OrderService`\n* `rpc OrderService.CreateOrder`\n* `rpc OrderService.DeletedRpc`\n",
         spec_file="orders.proto",
     )
     rep_proto = ValidationReport()
@@ -384,7 +384,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-PYPROTO",
         "python_protocol",
-        "= Adapter\n\n== Interface\n* `PublicAdapter`\n* `run_sync`\n",
+        "# Adapter\n\n## Interface\n* `PublicAdapter`\n* `run_sync`\n",
         spec_file="iface.py",
     )
     rep_pyp = ValidationReport()
@@ -393,12 +393,11 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
 
     # 8. REST HTTP: "no anonymous"/"not public", ASP.NET {id:range(1,10)}, path column isolation
     rest_body = (
-        "= REST\n\n== Endpoints\n"
-        "|===\n"
-        "| Method | Path | Config | Auth\n"
-        "| `GET` | `/orders/{id:range(1,10)}` | `/etc/orders.conf` | no anonymous\n"
-        "| `POST` | `/admin/reset` | `/var/log/reset.log` | not public\n"
-        "|===\n"
+        "# REST\n\n## Endpoints\n"
+        "| Method | Path | Config | Auth |\n"
+        "| --- | --- | --- | --- |\n"
+        "| `GET` | `/orders/{id:range(1,10)}` | `/etc/orders.conf` | no anonymous |\n"
+        "| `POST` | `/admin/reset` | `/var/log/reset.log` | not public |\n"
     )
     rest_routes = validator._extract_documented_rest_http_routes(rest_body)
     assert ("GET", "/orders/{*}") in rest_routes
@@ -431,7 +430,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-SQL",
         "sql_ddl",
-        "= DB\n\n== Tables\n* `table app$v1$users`\n* `table app$v1$ghost`\n",
+        "# DB\n\n## Tables\n* `table app$v1$users`\n* `table app$v1$ghost`\n",
         spec_file="schema.sql",
     )
     rep_sql = ValidationReport()
@@ -447,7 +446,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
     wsdl_utf16.write_bytes("<?xml version='1.0'?><!DOCTYPE xxe><definitions/>".encode("utf-16-le"))
     rep_wsdl_evil = ValidationReport()
     verify_wsdl_contract(
-        _make_contract_doc(tmp_path, "CTR-WSDL", "wsdl", "= WSDL\n", spec_file="evil.wsdl"), wsdl_utf16, rep_wsdl_evil
+        _make_contract_doc(tmp_path, "CTR-WSDL", "wsdl", "# WSDL\n", spec_file="evil.wsdl"), wsdl_utf16, rep_wsdl_evil
     )
     assert any("DTD" in r or "ENTITY" in r for r in rep_wsdl_evil.broken_references)
 
@@ -458,7 +457,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
     )
     rep_wsdl_ok = ValidationReport()
     verify_wsdl_contract(
-        _make_contract_doc(tmp_path, "CTR-WSDL-OK", "wsdl", "= WSDL\n\n== Ops\n* `Ping`\n", spec_file="ok.wsdl"),
+        _make_contract_doc(tmp_path, "CTR-WSDL-OK", "wsdl", "# WSDL\n\n## Ops\n* `Ping`\n", spec_file="ok.wsdl"),
         wsdl_comment,
         rep_wsdl_ok,
     )
@@ -475,7 +474,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-TRPC",
         "trpc",
-        "= tRPC\n\n== Procedures\n* `user.getById`\n",
+        "# tRPC\n\n## Procedures\n* `user.getById`\n",
         spec_file="router.ts",
     )
     rep_trpc = ValidationReport()
@@ -497,7 +496,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-MCP",
         "mcp",
-        "= MCP\n\n== Tools\n* `search_docs`\n* `eidos://items{?q,limit}`\n",
+        "# MCP\n\n## Tools\n* `search_docs`\n* `eidos://items{?q,limit}`\n",
         spec_file="server.py",
     )
     rep_mcp = ValidationReport()
@@ -534,10 +533,10 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-CLI-MULTI",
         "cli_args",
-        "= CLI\n\n"
-        "=== `mycli [OPTIONS] copy <src> [<dst>]`\nCopies files.\n\n"
-        "=== `mycli --verbose net`\n* **Subcommands**:\n- `ping`\n\n"
-        "=== `mycli admin`\n* **Subcommands**:\n- `reset`\n",
+        "# CLI\n\n"
+        "### `mycli [OPTIONS] copy <src> [<dst>]`\nCopies files.\n\n"
+        "### `mycli --verbose net`\n* **Subcommands**:\n- `ping`\n\n"
+        "### `mycli admin`\n* **Subcommands**:\n- `reset`\n",
         spec_file="mycli/root_app.py",
     )
     rep_cli = ValidationReport()
@@ -568,10 +567,10 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-CLICK-HARD",
         "cli_args",
-        "= Click\n\n"
-        "=== `tool db`\n* **Subcommands**:\n- `mig up`\n\n"
-        "=== `tool database`\n* **Subcommands**:\n- `mig up`\n\n"
-        "=== `tool lazy`\n* **Subcommands**:\n- `status`\n",
+        "# Click\n\n"
+        "### `tool db`\n* **Subcommands**:\n- `mig up`\n\n"
+        "### `tool database`\n* **Subcommands**:\n- `mig up`\n\n"
+        "### `tool lazy`\n* **Subcommands**:\n- `status`\n",
         spec_file="click_pkg/main.py",
     )
     rep_click = ValidationReport()
@@ -593,7 +592,7 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         tmp_path,
         "CTR-ARG",
         "cli_args",
-        "= Arg\n\n=== `tool deploy`\n* **Subcommands**:\n- `rollback`\n\n=== `tool dep`\nAlias.\n",
+        "# Arg\n\n### `tool deploy`\n* **Subcommands**:\n- `rollback`\n\n### `tool dep`\nAlias.\n",
         spec_file="arg_cli.py",
     )
     rep_arg = ValidationReport()
@@ -641,22 +640,19 @@ def test_inv_contract_and_surface_hardening(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    (cnts / "core.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Polyglot\nsource_path: src\n---\n= Core\n\n"
-        "== Public Surface\n"
+    (cnts / "core.md").write_text(
+        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Polyglot\nsource_path: src\n---\n# Core\n\n"
+        "## Public Surface\n"
         "* `ExtraExport`\n",
         encoding="utf-8",
     )
-    (cmps / "surface.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-SURF\ntitle: Surface\ncontainer: CNT-CORE\nstatus: active\nsource_path: src\n---\n= Surface\n\n"
+    (cmps / "surface.md").write_text(
+        "---\ntype: tech/component\nid: CMP-SURF\ntitle: Surface\ncontainer: CNT-CORE\nstatus: active\nsource_path: src\n---\n# Surface\n\n"
         "Uses `JSON.parse()`, `HashMap::new()`, `Vec::new()`, and `Worker.unrelated_secret()`.\n\n"
-        "== Public Surface\n"
-        '[cols="1,2"]\n'
-        "|===\n"
-        "| Symbol | Notes\n\n"
-        "a| `GhostTableCell`\n"
-        "| Returns `str \\| int` with prose `not_a_symbol`\n"
-        "|===\n\n"
+        "## Public Surface\n"
+        "| Symbol | Notes |\n"
+        "| --- | --- |\n"
+        "| `GhostTableCell` | Returns `str \\| int` with prose `not_a_symbol` |\n\n"
         "* **Classes**: `GhostBoldList`\n"
         "`GhostDefList`:: Definition list item\n"
         "* `public void GhostMethod()`\n"
@@ -720,7 +716,7 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
             tmp_path,
             "CTR-TRPC-WRAP",
             "trpc",
-            "= tRPC\n\n== Procedures\n* `ping`\n* `getUser`\n",
+            "# tRPC\n\n## Procedures\n* `ping`\n* `getUser`\n",
             spec_file="wrapped_router.ts",
         ),
         trpc_wrap,
@@ -738,18 +734,18 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
     (ws / "src" / "base.py").write_text(
         "class SharedBase:\n    def base_action(self) -> None: pass\n", encoding="utf-8"
     )
-    (cnts / "core.adoc").write_text(
-        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n= Core\n",
+    (cnts / "core.md").write_text(
+        "---\ntype: tech/container\nid: CNT-CORE\ntitle: Core\nstatus: active\ncontainer_type: library\nruntime: Python\nsource_path: src\n---\n# Core\n",
         encoding="utf-8",
     )
-    (cmps / "alpha-child.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-ALPHA-CHILD\ntitle: Child\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/child.py\n---\n= Child\n\n"
-        "== Public Surface\n* `ChildWorker.base_action()`\n* `" + ("int" + "*" * 28 + "!") + "`\n",
+    (cmps / "alpha-child.md").write_text(
+        "---\ntype: tech/component\nid: CMP-ALPHA-CHILD\ntitle: Child\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/child.py\n---\n# Child\n\n"
+        "## Public Surface\n* `ChildWorker.base_action()`\n* `" + ("int" + "*" * 28 + "!") + "`\n",
         encoding="utf-8",
     )
-    (cmps / "zebra-base.adoc").write_text(
-        "---\ntype: tech/component\nid: CMP-ZEBRA-BASE\ntitle: Base\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/base.py\n---\n= Base\n\n"
-        "== Public Surface\n* `SharedBase.base_action()`\n",
+    (cmps / "zebra-base.md").write_text(
+        "---\ntype: tech/component\nid: CMP-ZEBRA-BASE\ntitle: Base\ncontainer: CNT-CORE\nstatus: active\nsource_path: src/base.py\n---\n# Base\n\n"
+        "## Public Surface\n* `SharedBase.base_action()`\n",
         encoding="utf-8",
     )
     ord_rep = SpecValidator().validate_directory(eidos_dir, check_import_boundaries=False)
@@ -779,7 +775,7 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
             tmp_path,
             "CTR-CLI-HYP",
             "cli_args",
-            "= CLI\n\n=== `mycli cp [<src-file> <dst-file>]`\nCopy.\n\n=== `deleted-cmd <target>`\nPhantom.\n",
+            "# CLI\n\n### `mycli cp [<src-file> <dst-file>]`\nCopy.\n\n### `deleted-cmd <target>`\nPhantom.\n",
             spec_file="hyp_cli.py",
         ),
         cli_f,
@@ -814,7 +810,7 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
             tmp_path,
             "CTR-CLK-AL",
             "cli_args",
-            "= CLI\n\n=== `tool ops`\n* **Subcommands**:\n- `primary run`\n\n=== `tool shortcut`\n* **Subcommands**:\n- `ghost`\n",
+            "# CLI\n\n### `tool ops`\n* **Subcommands**:\n- `primary run`\n\n### `tool shortcut`\n* **Subcommands**:\n- `ghost`\n",
             spec_file="clk_alias.py",
         ),
         clk_alias_f,
@@ -841,7 +837,7 @@ def test_stage2_adversarial_review_regressions(tmp_path: Path) -> None:
             tmp_path,
             "CTR-PYP2",
             "python_protocol",
-            "= Proto\n\n== Interface\n* `PublicSvc`\n* `def own_op(self)`\n* `def shared_op(self)`\n",
+            "# Proto\n\n## Interface\n* `PublicSvc`\n* `def own_op(self)`\n* `def shared_op(self)`\n",
             spec_file="inherited_proto.py",
         ),
         pyp_f,
@@ -910,11 +906,11 @@ def test_backticked_root_route_not_skipped_as_multi_verb(tmp_path: Path) -> None
     assert is_multi_verb_backtick_match("`GET / TRACE`", "/")
 
     validator = ContractParityValidator()
-    assert validator._extract_documented_rest_http_routes("== Protocol\n* `GET /`\n") == {("GET", "/"): None}
+    assert validator._extract_documented_rest_http_routes("## Protocol\n* `GET /`\n") == {("GET", "/"): None}
     assert validator._extract_documented_rest_http_routes(
-        "== Protocol\n|===\n| Endpoint | Notes\n| Root probe (`GET /`) | Health\n|===\n"
+        "## Protocol\n| Endpoint | Notes |\n| --- | --- |\n| Root probe (`GET /`) | Health |\n"
     ) == {("GET", "/"): None}
-    assert validator._extract_documented_rest_http_routes("== Protocol\n* Supports `GET / POST` methods.\n") == {}
+    assert validator._extract_documented_rest_http_routes("## Protocol\n* Supports `GET / POST` methods.\n") == {}
 
     # OpenAPI parity must also accept backticked root route `GET /` without false drift
     oa_file = tmp_path / "root_openapi.yaml"
@@ -928,7 +924,7 @@ def test_backticked_root_route_not_skipped_as_multi_verb(tmp_path: Path) -> None
             tmp_path,
             "CTR-ROOT-OA",
             "openapi",
-            "= Root API\n\n== Endpoints\n* `GET /` returns service status.\n",
+            "# Root API\n\n## Endpoints\n* `GET /` returns service status.\n",
             spec_file="root_openapi.yaml",
         ),
         oa_file,
@@ -943,7 +939,7 @@ def test_backticked_root_route_not_skipped_as_multi_verb(tmp_path: Path) -> None
             tmp_path,
             "CTR-ROOT-OA-BAD",
             "openapi",
-            "= Root API\n\n== Endpoints\n* `GET /`\n* `DELETE /`\n",
+            "# Root API\n\n## Endpoints\n* `GET /`\n* `DELETE /`\n",
             spec_file="root_openapi.yaml",
         ),
         oa_file,

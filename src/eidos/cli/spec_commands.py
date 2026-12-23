@@ -169,7 +169,7 @@ def _load_validate_repo_config(target_dir: Path) -> tuple[Any, Path]:
 def validate(
     target_path: Path | None = typer.Argument(
         None,
-        help="Path to the directory containing .adoc specifications (defaults to ./eidos).",
+        help="Path to the directory containing .md specifications (defaults to ./eidos).",
     ),
     fail_on_warnings: bool = typer.Option(
         False,

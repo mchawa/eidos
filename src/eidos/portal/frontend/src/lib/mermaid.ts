@@ -342,7 +342,7 @@ export function getConfiguredMermaid(dark: boolean): Promise<MermaidApi> {
 
 /**
  * Serialize Mermaid v12 SVG rendering through a single module-level queue shared by
- * ArchitectureView C4 diagrams, standalone MermaidDiagram views, and embedded AsciiDoc diagrams.
+ * ArchitectureView C4 diagrams, standalone MermaidDiagram views, and embedded Markdown diagrams.
  *
  * Enforces `sanitizeMermaidCode()`, `securityLevel: "strict"`, empty-input rejection,
  * theme-change-aware initialization, collision-safe monotonic SVG IDs, and orphan `#d<id>`

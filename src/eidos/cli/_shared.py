@@ -589,13 +589,13 @@ def _looks_like_path_hint(raw: str | None) -> bool:
         for verb in ("GET /", "POST /", "PUT /", "PATCH /", "DELETE /", "HEAD /", "OPTIONS /")
     ):
         return False
-    if "/" in val or "\\" in val or val.lower().endswith(".adoc"):
+    if "/" in val or "\\" in val or val.lower().endswith(".md"):
         return True
     return Path(val).exists()
 
 
 def normalize_cli_spec_target(target: str, eidos_dir: Path) -> str:
-    """Strip an outer monorepo prefix from a path-shaped spec/delta/memory target so stem lookups work with or without .adoc."""
+    """Strip an outer monorepo prefix from a path-shaped spec/delta/memory target so stem lookups work with or without .md."""
     raw = target.strip()
     if not raw or not _looks_like_path_hint(raw):
         return target

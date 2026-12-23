@@ -4,7 +4,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { AsciiDocRenderer } from "@/components/ui/AsciiDocRenderer";
+import { MarkdownRenderer } from "@/components/ui/MarkdownRenderer";
 import { ArchitectureView } from "@/components/views/ArchitectureView";
 import {
   applyBlastRadiusSvgHighlight,
@@ -54,7 +54,7 @@ function buildPortalFixture(): PortalData {
         id: "CNT-CHECKOUT-API",
         title: "Checkout Service",
         type: "tech/container",
-        path: "eidos/architecture/containers/checkout.adoc",
+        path: "eidos/architecture/containers/checkout.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "CNT-CHECKOUT-API" },
@@ -64,7 +64,7 @@ function buildPortalFixture(): PortalData {
         id: "CMP-PAYMENT-ROUTER",
         title: "Payment Router",
         type: "tech/component",
-        path: "eidos/architecture/components/payment-router.adoc",
+        path: "eidos/architecture/components/payment-router.md",
         status: "active",
         is_valid: true,
         frontmatter: { id: "CMP-PAYMENT-ROUTER", container: "CNT-CHECKOUT-API" },
@@ -152,15 +152,15 @@ afterEach(async () => {
 });
 
 describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & reader escalation", () => {
-  test("AsciiDocRenderer honors measure='prose' (default) vs measure='full'", () => {
+  test("MarkdownRenderer honors measure='prose' (default) vs measure='full'", () => {
     const proseHtml = renderToStaticMarkup(
-      React.createElement(AsciiDocRenderer, { content: "== Heading\nProse body." })
+      React.createElement(MarkdownRenderer, { content: "== Heading\nProse body." })
     );
     expect(proseHtml).toContain("max-w-4xl");
     expect(proseHtml).toContain("xl:max-w-5xl");
 
     const fullHtml = renderToStaticMarkup(
-      React.createElement(AsciiDocRenderer, {
+      React.createElement(MarkdownRenderer, {
         measure: "full",
         content: "== Heading\nFull width prose body.",
       })
@@ -247,17 +247,17 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
 
   test("INV-PORTAL-DOCUMENT-MERMAID-RENDERING: #c4InspectorDrawer renders embedded [mermaid] blocks without leaking raw IDs and stays SSR-safe", async () => {
     const ssrHtml = renderToStaticMarkup(
-      React.createElement(AsciiDocRenderer, {
+      React.createElement(MarkdownRenderer, {
         specId: "CMP-PAYMENT-ROUTER",
         content: [
-          "== Payment Flow",
+          "## Payment Flow",
           "",
-          ".Gateway Failover",
-          "[mermaid]",
-          "----",
+          "### Gateway Failover",
+          "",
+          "```mermaid",
           "flowchart LR",
           "  Cart --> Gateway",
-          "----",
+          "```",
           "",
         ].join("\n"),
       })
@@ -266,21 +266,21 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
 
     const data = buildPortalFixture();
     data.components[0].internal_components![0].description = [
-      "== Routing Rules",
+      "## Routing Rules",
       "Routes payment intents to active acquiring gateways with failover.",
       "",
-      ".Gateway Failover",
-      "[mermaid]",
-      "----",
+      "### Gateway Failover",
+      "",
+      "```mermaid",
       "flowchart LR",
       "  Cart --> Gateway",
-      "----",
+      "```",
       "",
-      ".Broken Preview",
-      "[mermaid]",
-      "----",
+      "### Broken Preview",
+      "",
+      "```mermaid",
       "INVALID_SYNTAX",
-      "----",
+      "```",
       "",
     ].join("\n");
     const labelIndex = buildEntityLabelIndex(data);
@@ -307,9 +307,9 @@ describe("INV-PORTAL-INSPECTOR-FULL-SPEC-READING: uncramped inspector prose & re
 
     const drawer = document.getElementById("c4InspectorDrawer");
     expect(drawer).not.toBeNull();
+    expect(drawer!.textContent).toContain("Gateway Failover");
     const figures = drawer!.querySelectorAll('[data-document-mermaid="true"]');
     expect(figures).toHaveLength(2);
-    expect(figures[0].textContent).toContain("Gateway Failover");
     expect(figures[0].querySelector('svg[data-mock-mermaid="true"]')).not.toBeNull();
     // Invalid diagram renders single clean alert without leaking raw error text or Eidos IDs
     const alerts = drawer!.querySelectorAll('[data-document-mermaid="true"] [role="alert"]');

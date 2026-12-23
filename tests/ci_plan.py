@@ -247,7 +247,7 @@ def classify_changed_files(paths: list[str]) -> dict[str, bool]:
             flags["run_build_site"] = True
             continue
 
-        # 8. Eidos living specifications (asciidoc.test.ts walks every eidos/**/*.adoc + Mermaid parse)
+        # 8. Eidos living specifications (markdown.test.ts walks every eidos/**/*.md + Mermaid parse)
         if p.startswith("eidos/"):
             flags["run_prek"] = True
             flags["run_validate"] = True

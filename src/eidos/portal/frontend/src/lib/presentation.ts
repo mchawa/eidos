@@ -50,7 +50,7 @@ const RAW_ENTITY_ID_RE =
 const EMBEDDED_ENTITY_ID_RE =
   /(?<![A-Za-z0-9_-])(?:SYS|ARCH|DOM|CAP|POL|PER|INV|DEC|CNT|CMP|CTR|DS|CLT|SCR|UIC|FLOW|DLT|EXP|MEM)-[A-Z0-9][A-Z0-9_-]*(?![A-Za-z0-9_-])/g;
 
-const EMBEDDED_ADOC_PATH_RE = /(?:\.?\/)?[A-Za-z0-9_.*{}\[\],/-]+\.adoc\b/gi;
+const EMBEDDED_SPEC_PATH_RE = /(?:\.?\/)?[A-Za-z0-9_.*{}\[\],/-]+\.md\b/gi;
 const EMBEDDED_TEST_PATH_RE = /(?:[A-Za-z0-9_.-]+\/)*tests\/[^\s,;)]+/gi;
 const EMBEDDED_SRC_PATH_RE = /(?:src|lib|app|packages)\/[^\s,;)]+\.[A-Za-z0-9]+/gi;
 
@@ -74,7 +74,7 @@ export function humanizeToken(raw?: string | null): string {
 
   const withoutPrefix = input.replace(ENTITY_PREFIX_RE, "");
   const spaced = withoutPrefix
-    .replace(/\.adoc$/i, "")
+    .replace(/\.md$/i, "")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .replace(/[_./-]+/g, " ")
@@ -96,7 +96,7 @@ export function humanizeToken(raw?: string | null): string {
 /** Normalize a display title (humanizing single-word CamelCase identifiers or raw slugs). */
 export function formatDisplayTitle(title?: string | null, fallbackId?: string | null): string {
   const raw = String(title || "").trim();
-  if (!raw || looksLikeRawEntityId(raw) || raw.endsWith(".adoc")) {
+  if (!raw || looksLikeRawEntityId(raw) || raw.endsWith(".md")) {
     return humanizeToken(fallbackId || raw) || "Untitled";
   }
   if (!/\s/.test(raw) && (/[a-z][A-Z]/.test(raw) || /^[a-z0-9_-]+$/.test(raw))) {
@@ -304,7 +304,7 @@ export function formatMemoryFreshness(freshness?: string | null): string {
   return MEMORY_FRESHNESS_LABELS[key] || humanizeToken(freshness) || "Fresh";
 }
 
-/** Sanitize prose snippets (summaries, titles, diagnostics) so raw IDs, .adoc paths, backticks, and test paths never leak. */
+/** Sanitize prose snippets (summaries, titles, diagnostics) so raw IDs, .md paths, backticks, and test paths never leak. */
 export function formatHumanProse(
   text?: string | null,
   index?: Map<string, string>
@@ -313,7 +313,7 @@ export function formatHumanProse(
   if (!raw) return "";
   return raw
     .replace(/`/g, "")
-    .replace(EMBEDDED_ADOC_PATH_RE, (match) => {
+    .replace(EMBEDDED_SPEC_PATH_RE, (match) => {
       if (/[*{}[\]]/.test(match)) return "specification files";
       return resolveEntityTitle(match, index) || humanizeToken(match) || "specification";
     })
@@ -342,7 +342,7 @@ export function formatMemoryScopePath(
 ): string {
   const norm = String(rawPath || "").replace(/\\/g, "/").replace(/^\.\//, "").trim();
   if (!norm) return "";
-  if (/\.adoc$/i.test(norm)) {
+  if (/\.md$/i.test(norm)) {
     if (/[*{}[\]]/.test(norm)) {
       const parent = norm.split("/").slice(0, -1).pop() || "";
       return parent ? `${humanizeToken(parent)} specifications` : "Specification files";
@@ -420,11 +420,7 @@ function normalizePathKey(path?: string | null): string {
 
 function cleanSpecPathSegments(path: string): string[] {
   const stack: string[] = [];
-  for (const seg of path
-    .replace(/\\/g, "/")
-    .split("#")[0]
-    .replace(/\.html$/i, ".adoc")
-    .split("/")) {
+  for (const seg of path.replace(/\\/g, "/").split("#")[0].split("/")) {
     if (!seg || seg === ".") continue;
     if (seg === "..") {
       if (stack.length > 0) stack.pop();
@@ -494,7 +490,7 @@ function registerLabel(
     map.set(cleanPath, label);
     const base = cleanPath.split("/").pop() || "";
     if (base) {
-      const stem = base.replace(/\.(?:adoc|html)$/i, "");
+      const stem = base.replace(/\.md$/i, "");
       if (tracker) {
         recordUnambiguousKey(tracker.baseOwners, base, cleanPath, label);
         if (stem) recordUnambiguousKey(tracker.stemOwners, stem, cleanPath, label);
@@ -636,7 +632,7 @@ function lookupSourceRelativeTitle(
   const nestedSameBasenameLabels = new Set<string>();
 
   for (const [key, val] of index.entries()) {
-    if (!/\.(?:adoc|html)$/i.test(key)) continue;
+    if (!/\.md$/i.test(key)) continue;
     const keySegs = cleanSpecPathSegments(key);
     if (keySegs.length === 0) continue;
 
@@ -701,13 +697,12 @@ export function resolveEntityTitle(
   const decodedWithoutFragment = safeDecodeURIComponent(withoutFragment);
   const slashTarget = decodedWithoutFragment.replace(/\\/g, "/").trim();
   const rawNormPath = normalizePathKey(decodedWithoutFragment);
-  const adocNormPath = rawNormPath.replace(/\.html$/i, ".adoc");
-  const base = adocNormPath.split("/").pop() || "";
-  const stem = base.replace(/\.(?:adoc|html)$/i, "");
+  const base = rawNormPath.split("/").pop() || "";
+  const stem = base.replace(/\.md$/i, "");
 
   if (index) {
     const isPathRef =
-      adocNormPath.includes("/") || /\.(?:adoc|html)$/i.test(decodedWithoutFragment);
+      rawNormPath.includes("/") || /\.md$/i.test(decodedWithoutFragment);
     const hasSourcePath = Boolean(sourcePath && sourcePath.trim());
     const isExplicitRelative =
       slashTarget.startsWith("./") || slashTarget.startsWith("../");
@@ -725,18 +720,17 @@ export function resolveEntityTitle(
       index.get(stripped) ||
       index.get(withoutFragment) ||
       index.get(withoutFragment.toUpperCase()) ||
-      index.get(rawNormPath) ||
-      index.get(adocNormPath);
+      index.get(rawNormPath);
     if (direct) return direct;
 
     let hadAmbiguousPathMatch = false;
     if (isPathRef) {
-      const wantedSegs = cleanSpecPathSegments(adocNormPath);
+      const wantedSegs = cleanSpecPathSegments(rawNormPath);
       if (wantedSegs.length > 0) {
         let bestLen = 0;
         const bestLabels = new Set<string>();
         for (const [key, val] of index.entries()) {
-          if (!/\.(?:adoc|html)$/i.test(key)) continue;
+          if (!/\.md$/i.test(key)) continue;
           const haveSegs = cleanSpecPathSegments(key);
           const mLen = suffixMatchLength(haveSegs, wantedSegs);
           if (mLen <= 0) continue;
@@ -765,7 +759,7 @@ export function resolveEntityTitle(
 
   if (
     looksLikeRawEntityId(withoutFragment) ||
-    /\.(?:adoc|html)$/i.test(decodedWithoutFragment) ||
+    /\.md$/i.test(decodedWithoutFragment) ||
     decodedWithoutFragment.includes("/")
   ) {
     return humanizeToken(stem || decodedWithoutFragment) || fallback || "";
@@ -798,11 +792,11 @@ export function isArchivedSpecItem(
   return matchesArchiveDir(item.relative_path) || matchesArchiveDir(item.path);
 }
 
-/** Extract AsciiDoc heading lines (`=...`) from a specification body for full-text search indexing. */
+/** Extract Markdown ATX heading lines (`# ...`) from a specification body for full-text search indexing. */
 export function extractHeadingSearchText(body?: string | null): string {
   return String(body || "")
     .split("\n")
-    .filter((line) => line.startsWith("="))
+    .filter((line) => /^#{1,6}\s/.test(line))
     .join(" ");
 }
 

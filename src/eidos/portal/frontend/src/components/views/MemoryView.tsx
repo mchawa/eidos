@@ -777,7 +777,7 @@ export function MemoryView({
                 </div>
               )}
 
-              {/* Full Rendered AsciiDoc Note */}
+              {/* Full Rendered Markdown Note */}
               <DrawerSpecDocumentSection
                 specId={selectedMem.id}
                 sourcePath={

@@ -60,15 +60,15 @@ def _write_minimal_eidos(
     include_arch: bool = True,
 ) -> None:
     eidos_dir.mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "system.adoc").write_text(
-        f"---\ntype: product/system\nid: {system_id}\ntitle: Acme System\nstatus: active\narchetypes: [service]\n---\n= Acme System\n",
+    (eidos_dir / "system.md").write_text(
+        f"---\ntype: product/system\nid: {system_id}\ntitle: Acme System\nstatus: active\narchetypes: [service]\n---\n# Acme System\n",
         encoding="utf-8",
     )
     if include_arch:
         arch_dir = eidos_dir / "architecture"
         arch_dir.mkdir(parents=True, exist_ok=True)
-        (arch_dir / "system-architecture.adoc").write_text(
-            "---\ntype: tech/architecture\nid: ARCH-ACME\ntitle: Acme Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n= Architecture\n",
+        (arch_dir / "system-architecture.md").write_text(
+            "---\ntype: tech/architecture\nid: ARCH-ACME\ntitle: Acme Architecture\nstatus: active\nc4_context:\n  actors: []\n---\n# Architecture\n",
             encoding="utf-8",
         )
 
@@ -238,12 +238,12 @@ def test_bug_2_2_delta_verifier_does_not_leak_cwd_files_into_snapshot(
     snapshot_eidos.mkdir(parents=True)
 
     monkeypatch.chdir(live_repo)
-    _label, resolved_path, exists = _resolve_target_path_and_id("eidos/system.adoc", snapshot_eidos, {})
+    _label, resolved_path, exists = _resolve_target_path_and_id("eidos/system.md", snapshot_eidos, {})
     assert exists is False
     assert resolved_path is None or resolved_path.resolve().is_relative_to(snapshot_eidos.resolve())
 
     # Path traversal outside snapshot_eidos must also be rejected
-    _label2, resolved_path2, exists2 = _resolve_target_path_and_id("../live/eidos/system.adoc", snapshot_eidos, {})
+    _label2, resolved_path2, exists2 = _resolve_target_path_and_id("../live/eidos/system.md", snapshot_eidos, {})
     assert exists2 is False
     assert resolved_path2 is None
 
@@ -257,7 +257,7 @@ def test_bug_2_3_retired_specs_and_scaffolded_draft_policies_invariants(tmp_path
     pol_dir.mkdir(parents=True, exist_ok=True)
 
     inv_retired = _inv("RET-001")
-    (pol_dir / "retired.adoc").write_text(
+    (pol_dir / "retired.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-RETIRED\n"
@@ -268,7 +268,7 @@ def test_bug_2_3_retired_specs_and_scaffolded_draft_policies_invariants(tmp_path
         "invariants:\n"
         f"  - id: {inv_retired}\n"
         "    rule: Legacy retired rule\n"
-        "---\n= Retired Policy\n",
+        "---\n# Retired Policy\n",
         encoding="utf-8",
     )
 
@@ -288,7 +288,7 @@ def test_bug_2_3_retired_specs_and_scaffolded_draft_policies_invariants(tmp_path
 
 
 def test_bug_2_4_structural_1hop_resolves_adoc_path_container_ref(tmp_path: Path) -> None:
-    """Bug 2.4: _collect_1hop_spec_targets resolves CMP container: when declared as an .adoc file path."""
+    """Bug 2.4: _collect_1hop_spec_targets resolves CMP container: when declared as an .md file path."""
     repo = tmp_path / "repo"
     ed = repo / "eidos"
     _write_minimal_eidos(ed)
@@ -296,11 +296,11 @@ def test_bug_2_4_structural_1hop_resolves_adoc_path_container_ref(tmp_path: Path
     (ed / "architecture" / "components").mkdir(parents=True, exist_ok=True)
     (ed / "domains" / "billing" / "capabilities").mkdir(parents=True, exist_ok=True)
 
-    (ed / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n= Billing\n",
+    (ed / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (ed / "domains" / "billing" / "capabilities" / "charge.adoc").write_text(
+    (ed / "domains" / "billing" / "capabilities" / "charge.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-CHARGE\n"
@@ -309,10 +309,10 @@ def test_bug_2_4_structural_1hop_resolves_adoc_path_container_ref(tmp_path: Path
         "domain: DOM-BILLING\n"
         "technical:\n"
         "  containers: [CNT-CORE]\n"
-        "---\n= Charge\n",
+        "---\n# Charge\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "containers" / "core.adoc").write_text(
+    (ed / "architecture" / "containers" / "core.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-CORE\n"
@@ -322,18 +322,18 @@ def test_bug_2_4_structural_1hop_resolves_adoc_path_container_ref(tmp_path: Path
         "runtime: Python 3.12\n"
         "source_path: [src/core]\n"
         "domain: DOM-BILLING\n"
-        "---\n= Core\n",
+        "---\n# Core\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "engine.adoc").write_text(
+    (ed / "architecture" / "components" / "engine.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-ENGINE\n"
         "title: Billing Engine\n"
         "status: active\n"
-        "container: eidos/architecture/containers/core.adoc\n"
+        "container: eidos/architecture/containers/core.md\n"
         "source_path: [src/core/engine.py]\n"
-        "---\n= Engine\n",
+        "---\n# Engine\n",
         encoding="utf-8",
     )
     (repo / "src" / "core").mkdir(parents=True, exist_ok=True)
@@ -343,10 +343,10 @@ def test_bug_2_4_structural_1hop_resolves_adoc_path_container_ref(tmp_path: Path
     idx.sync()
     try:
         targets, _reasons = _collect_1hop_spec_targets(
-            idx, "src/core/engine.py", "CMP-ENGINE", "eidos/architecture/components/engine.adoc"
+            idx, "src/core/engine.py", "CMP-ENGINE", "eidos/architecture/components/engine.md"
         )
-        assert "eidos/architecture/containers/core.adoc" in targets
-        assert "eidos/domains/billing/capabilities/charge.adoc" in targets
+        assert "eidos/architecture/containers/core.md" in targets
+        assert "eidos/domains/billing/capabilities/charge.md" in targets
     finally:
         idx.close()
 
@@ -369,7 +369,7 @@ def test_bug_3_1_affected_tests_traverses_cmp_cap_pol_invariants(tmp_path: Path)
     (repo / "tests").mkdir(parents=True)
 
     inv_pol = _inv("POL-SEC-1")
-    (ed / "policies" / "sec.adoc").write_text(
+    (ed / "policies" / "sec.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-SEC\n"
@@ -381,14 +381,14 @@ def test_bug_3_1_affected_tests_traverses_cmp_cap_pol_invariants(tmp_path: Path)
         f"  - id: {inv_pol}\n"
         "    rule: Require auth before charging\n"
         "    test_binding: tests/test_sec.py::test_auth_policy\n"
-        "---\n= Sec\n",
+        "---\n# Sec\n",
         encoding="utf-8",
     )
-    (ed / "domains" / "billing" / "domain.adoc").write_text(
-        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n= Billing\n",
+    (ed / "domains" / "billing" / "domain.md").write_text(
+        "---\ntype: product/domain\nid: DOM-BILLING\ntitle: Billing\nstatus: active\n---\n# Billing\n",
         encoding="utf-8",
     )
-    (ed / "domains" / "billing" / "capabilities" / "charge.adoc").write_text(
+    (ed / "domains" / "billing" / "capabilities" / "charge.md").write_text(
         "---\n"
         "type: product/capability\n"
         "id: CAP-CHARGE\n"
@@ -400,10 +400,10 @@ def test_bug_3_1_affected_tests_traverses_cmp_cap_pol_invariants(tmp_path: Path)
         "technical:\n"
         "  containers: [CNT-PAY]\n"
         "  components: [CMP-PAY]\n"
-        "---\n= Charge\n",
+        "---\n# Charge\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "containers" / "pay.adoc").write_text(
+    (ed / "architecture" / "containers" / "pay.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-PAY\n"
@@ -413,10 +413,10 @@ def test_bug_3_1_affected_tests_traverses_cmp_cap_pol_invariants(tmp_path: Path)
         "runtime: Python 3.12\n"
         "source_path: [src/pay.py]\n"
         "domain: DOM-BILLING\n"
-        "---\n= Pay\n",
+        "---\n# Pay\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "pay_cmp.adoc").write_text(
+    (ed / "architecture" / "components" / "pay_cmp.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-PAY\n"
@@ -424,7 +424,7 @@ def test_bug_3_1_affected_tests_traverses_cmp_cap_pol_invariants(tmp_path: Path)
         "status: active\n"
         "container: CNT-PAY\n"
         "source_path: [src/pay.py]\n"
-        "---\n= Pay Cmp\n",
+        "---\n# Pay Cmp\n",
         encoding="utf-8",
     )
     (repo / "src" / "pay.py").write_text("def charge(amount: int) -> int:\n    return amount\n", encoding="utf-8")
@@ -482,7 +482,7 @@ def test_bug_3_3_catalog_preserves_code_symbols_for_non_eidos_spec_dir(tmp_path:
     specs = repo / "specs"
     _write_minimal_eidos(specs)
     (specs / "architecture" / "containers").mkdir(parents=True, exist_ok=True)
-    (specs / "architecture" / "containers" / "app.adoc").write_text(
+    (specs / "architecture" / "containers" / "app.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-APP\n"
@@ -491,7 +491,7 @@ def test_bug_3_3_catalog_preserves_code_symbols_for_non_eidos_spec_dir(tmp_path:
         "container_type: service\n"
         "runtime: Python 3.12\n"
         "source_path: [src/app.py]\n"
-        "---\n= App\n",
+        "---\n# App\n",
         encoding="utf-8",
     )
     (repo / "src").mkdir(parents=True)
@@ -522,7 +522,7 @@ def test_bug_3_4_explicit_nonstandard_test_binding_survives_spec_resync(tmp_path
     (repo / "scripts").mkdir(parents=True)
 
     inv_id = _inv("AUTH-SCRIPT-1")
-    (ed / "policies" / "auth.adoc").write_text(
+    (ed / "policies" / "auth.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-AUTH\n"
@@ -534,7 +534,7 @@ def test_bug_3_4_explicit_nonstandard_test_binding_survives_spec_resync(tmp_path
         f"  - id: {inv_id}\n"
         "    rule: Verify auth via script\n"
         "    test_binding: scripts/verify_auth.py::check_auth\n"
-        "---\n= Auth\n",
+        "---\n# Auth\n",
         encoding="utf-8",
     )
     (repo / "scripts" / "verify_auth.py").write_text(
@@ -554,8 +554,8 @@ def test_bug_3_4_explicit_nonstandard_test_binding_survives_spec_resync(tmp_path
         assert rows1 == [("code/test",)]
 
         # Edit an unrelated spec and run incremental sync
-        (ed / "system.adoc").write_text(
-            "---\ntype: product/system\nid: SYS-ACME\ntitle: Acme System Updated\nstatus: active\narchetypes: [service]\n---\n= Acme\n",
+        (ed / "system.md").write_text(
+            "---\ntype: product/system\nid: SYS-ACME\ntitle: Acme System Updated\nstatus: active\narchetypes: [service]\n---\n# Acme\n",
             encoding="utf-8",
         )
         idx.sync()
@@ -597,7 +597,7 @@ def test_bug_3_5_and_3_6_module_shadowing_superseded_ownership_and_dotted_dirs(t
         encoding="utf-8",
     )
 
-    (ed / "architecture" / "containers" / "orders.adoc").write_text(
+    (ed / "architecture" / "containers" / "orders.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-ORDERS\n"
@@ -606,10 +606,10 @@ def test_bug_3_5_and_3_6_module_shadowing_superseded_ownership_and_dotted_dirs(t
         "container_type: service\n"
         "runtime: Python 3.12\n"
         "source_path: [src/Acme.Orders]\n"
-        "---\n= Orders\n",
+        "---\n# Orders\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "a_old.adoc").write_text(
+    (ed / "architecture" / "components" / "a_old.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-A-OLD\n"
@@ -617,10 +617,10 @@ def test_bug_3_5_and_3_6_module_shadowing_superseded_ownership_and_dotted_dirs(t
         "status: superseded\n"
         "container: CNT-ORDERS\n"
         "source_path: [src/Acme.Orders]\n"
-        "---\n= Old\n",
+        "---\n# Old\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "components" / "z_new.adoc").write_text(
+    (ed / "architecture" / "components" / "z_new.md").write_text(
         "---\n"
         "type: tech/component\n"
         "id: CMP-Z-NEW\n"
@@ -628,7 +628,7 @@ def test_bug_3_5_and_3_6_module_shadowing_superseded_ownership_and_dotted_dirs(t
         "status: active\n"
         "container: CNT-ORDERS\n"
         "source_path: [src/Acme.Orders]\n"
-        "---\n= New\n",
+        "---\n# New\n",
         encoding="utf-8",
     )
 
@@ -654,7 +654,7 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
     ed = repo / "eidos"
     _write_minimal_eidos(ed)
     (ed / "architecture" / "containers").mkdir(parents=True)
-    (ed / "architecture" / "containers" / "billing.adoc").write_text(
+    (ed / "architecture" / "containers" / "billing.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-BILLING\n"
@@ -663,7 +663,7 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
         "container_type: service\n"
         "runtime: PHP 8.3\n"
         "source_path: [src]\n"
-        "---\n= Billing\n",
+        "---\n# Billing\n",
         encoding="utf-8",
     )
     (repo / "src").mkdir(parents=True)
@@ -676,8 +676,8 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
         "class Checkout {\n    public function pay(): int { $s = new InvoiceService(); return $s->charge(); }\n}\n",
         encoding="utf-8",
     )
-    # Also create .adoc specs testing SQLite LIKE wildcard escaping (`_` must not match arbitrary char)
-    (ed / "architecture" / "containers" / "axb.adoc").write_text(
+    # Also create .md specs testing SQLite LIKE wildcard escaping (`_` must not match arbitrary char)
+    (ed / "architecture" / "containers" / "axb.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-AXB\n"
@@ -686,7 +686,7 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
         "container_type: service\n"
         "runtime: Python 3.12\n"
         "source_path: [src/axb.py]\n"
-        "---\n= AXB\n",
+        "---\n# AXB\n",
         encoding="utf-8",
     )
     (repo / "src" / "a_b.py").write_text("def alpha_beta():\n    return 1\n", encoding="utf-8")
@@ -707,14 +707,14 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
         assert len(refs) >= 1
         meth_refs = idx.find_references("App\\Billing\\InvoiceService::charge")
         assert isinstance(meth_refs, list)
-        # Non-matching PHP-like path with .adoc or drive letter must not hijack file lookup
+        # Non-matching PHP-like path with .md or drive letter must not hijack file lookup
         assert idx.resolve_blast_radius_targets("C:\\repo\\missing.php") == []
-        assert idx.resolve_blast_radius_targets("missing\\spec.adoc") == []
+        assert idx.resolve_blast_radius_targets("missing\\spec.md") == []
 
-        # SQL LIKE wildcard `_` in .adoc suffix must NOT match `axb.adoc` (CNT-AXB)
-        br_missing = idx.resolve_blast_radius_targets("a_b.adoc")
+        # SQL LIKE wildcard `_` in .md suffix must NOT match `axb.md` (CNT-AXB)
+        br_missing = idx.resolve_blast_radius_targets("a_b.md")
         assert br_missing == []
-        br_exact = idx.resolve_blast_radius_targets("axb.adoc")
+        br_exact = idx.resolve_blast_radius_targets("axb.md")
         assert br_exact == ["CNT-AXB"]
     finally:
         idx.close()
@@ -751,14 +751,14 @@ def test_bug_3_7_php_fqcn_blast_radius_find_references_like_escape_and_bonus(tmp
 
 
 def test_bug_6_3_archiving_rewrites_adoc_path_references(tmp_path: Path) -> None:
-    """Bug 6.3: Archiving explorations or deltas rewrites .adoc path references so validation stays clean."""
+    """Bug 6.3: Archiving explorations or deltas rewrites .md path references so validation stays clean."""
     repo = tmp_path / "repo"
     ed = repo / "eidos"
     _write_minimal_eidos(ed)
     (ed / "explorations").mkdir(parents=True)
     (ed / "deltas").mkdir(parents=True)
 
-    (ed / "explorations" / "exp-2026-001.adoc").write_text(
+    (ed / "explorations" / "exp-2026-001.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-2026-001\n"
@@ -767,11 +767,11 @@ def test_bug_6_3_archiving_rewrites_adoc_path_references(tmp_path: Path) -> None
         "decision:\n"
         "  outcome: adopted\n"
         "  resulting_deltas:\n"
-        "    - eidos/deltas/dlt-2026-001.adoc\n"
-        "---\n= Spike\n",
+        "    - eidos/deltas/dlt-2026-001.md\n"
+        "---\n# Spike\n",
         encoding="utf-8",
     )
-    (ed / "explorations" / "exp-2026-002.adoc").write_text(
+    (ed / "explorations" / "exp-2026-002.md").write_text(
         "---\n"
         "type: product/exploration\n"
         "id: EXP-2026-002\n"
@@ -780,27 +780,27 @@ def test_bug_6_3_archiving_rewrites_adoc_path_references(tmp_path: Path) -> None
         "decision:\n"
         "  outcome: adopted\n"
         "  resulting_deltas:\n"
-        "    - ../deltas/dlt-2026-001.adoc\n"
-        "---\n= Relative Spike\n",
+        "    - ../deltas/dlt-2026-001.md\n"
+        "---\n# Relative Spike\n",
         encoding="utf-8",
     )
-    (ed / "deltas" / "dlt-2026-001.adoc").write_text(
+    (ed / "deltas" / "dlt-2026-001.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-001\n"
         "title: Apply Spike\n"
         "status: applied\n"
-        "graduated_from: explorations/exp-2026-001.adoc\n"
+        "graduated_from: explorations/exp-2026-001.md\n"
         "intent:\n"
         "  kind: feature\n"
         "  motivation: Apply billing spike\n"
         "mutations:\n"
         "  - operation: modify\n"
         "    target: SYS-ACME\n"
-        "---\n= Apply Spike\n",
+        "---\n# Apply Spike\n",
         encoding="utf-8",
     )
-    (ed / "system.adoc").write_text(
+    (ed / "system.md").write_text(
         "---\n"
         "type: product/system\n"
         "id: SYS-ACME\n"
@@ -812,29 +812,29 @@ def test_bug_6_3_archiving_rewrites_adoc_path_references(tmp_path: Path) -> None
         "    title: Adopt Spike\n"
         "    decision: Adopted spike output\n"
         "    rationale: Cleaner architecture\n"
-        "    graduated_from: eidos/explorations/exp-2026-001.adoc\n"
+        "    graduated_from: eidos/explorations/exp-2026-001.md\n"
         "  - id: DEC-SPIKE-2\n"
         "    title: Relative Spike\n"
         "    decision: Adopted relative spike\n"
         "    rationale: Cleaner relative links\n"
-        "    graduated_from: ./explorations/exp-2026-002.adoc\n"
-        "---\n= Acme\n",
+        "    graduated_from: ./explorations/exp-2026-002.md\n"
+        "---\n# Acme\n",
         encoding="utf-8",
     )
 
     archive_explorations(ed, keep_recent=0)
-    assert "explorations/archive/exp-2026-001.adoc" in (ed / "deltas" / "dlt-2026-001.adoc").read_text(encoding="utf-8")
-    assert "eidos/explorations/archive/exp-2026-001.adoc" in (ed / "system.adoc").read_text(encoding="utf-8")
-    assert "../../deltas/dlt-2026-001.adoc" in (ed / "explorations" / "archive" / "exp-2026-002.adoc").read_text(
+    assert "explorations/archive/exp-2026-001.md" in (ed / "deltas" / "dlt-2026-001.md").read_text(encoding="utf-8")
+    assert "eidos/explorations/archive/exp-2026-001.md" in (ed / "system.md").read_text(encoding="utf-8")
+    assert "../../deltas/dlt-2026-001.md" in (ed / "explorations" / "archive" / "exp-2026-002.md").read_text(
         encoding="utf-8"
     )
     archive_deltas(ed, keep_recent=0, include_explorations=False)
-    assert "eidos/deltas/archive/dlt-2026-001.adoc" in (
-        ed / "explorations" / "archive" / "exp-2026-001.adoc"
-    ).read_text(encoding="utf-8")
-    assert "../../deltas/archive/dlt-2026-001.adoc" in (
-        ed / "explorations" / "archive" / "exp-2026-002.adoc"
-    ).read_text(encoding="utf-8")
+    assert "eidos/deltas/archive/dlt-2026-001.md" in (ed / "explorations" / "archive" / "exp-2026-001.md").read_text(
+        encoding="utf-8"
+    )
+    assert "../../deltas/archive/dlt-2026-001.md" in (ed / "explorations" / "archive" / "exp-2026-002.md").read_text(
+        encoding="utf-8"
+    )
 
     val_res = SpecValidator().validate_directory(ed)
     assert val_res.is_clean, (val_res.schema_errors, val_res.broken_references)
@@ -877,7 +877,7 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
         "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/users')\ndef get_users():\n    return []\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "containers" / "api.adoc").write_text(
+    (ed / "architecture" / "containers" / "api.md").write_text(
         "---\n"
         "type: tech/container\n"
         "id: CNT-API\n"
@@ -886,10 +886,10 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
         "container_type: service\n"
         "runtime: Python 3.12\n"
         "source_path: [src]\n"
-        "---\n= API\n",
+        "---\n# API\n",
         encoding="utf-8",
     )
-    (ed / "architecture" / "contracts" / "api-openapi.adoc").write_text(
+    (ed / "architecture" / "contracts" / "api-openapi.md").write_text(
         "---\n"
         "type: tech/contract\n"
         "id: CTR-API\n"
@@ -897,7 +897,7 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
         "status: active\n"
         "contract_type: openapi\n"
         "container: CNT-API\n"
-        "---\n= API OpenAPI\n",
+        "---\n# API OpenAPI\n",
         encoding="utf-8",
     )
     blueprint = discover_repository_blueprint(sub, ed)
@@ -906,19 +906,19 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
 
     # 2. AuditEngine exempts archived/promoted agent/memory specs from active_spec_leak
     (ed / "memory" / "archive").mkdir(parents=True)
-    (ed / "memory" / "archive" / "mem-old.adoc").write_text(
+    (ed / "memory" / "archive" / "mem-old.md").write_text(
         "---\n"
         "type: agent/memory\n"
         "id: MEM-OLD-1\n"
         "title: Archived Gotcha\n"
         "status: archived\n"
         "category: gotcha\n"
-        "---\n= Archived Gotcha\n"
+        "---\n# Archived Gotcha\n"
         "Reference to DLT-2026-AUDIT-1 in historical note.\n",
         encoding="utf-8",
     )
     (ed / "deltas").mkdir(parents=True, exist_ok=True)
-    (ed / "deltas" / "dlt-2026-audit-1.adoc").write_text(
+    (ed / "deltas" / "dlt-2026-audit-1.md").write_text(
         "---\n"
         "type: delta/mutation\n"
         "id: DLT-2026-AUDIT-1\n"
@@ -930,7 +930,7 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
         "mutations:\n"
         "  - operation: modify\n"
         "    target: SYS-ACME\n"
-        "---\n= Audit Target\n",
+        "---\n# Audit Target\n",
         encoding="utf-8",
     )
     audit_report = AuditEngine(repo_root=sub, eidos_dir=ed).audit_delta("DLT-2026-AUDIT-1")
@@ -939,11 +939,11 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
         for f in getattr(audit_report, "leaks", [])
         if getattr(f, "category", "") == "active_spec_leak"
     ]
-    assert not any("mem-old.adoc" in str(p) for p in leak_paths)
+    assert not any("mem-old.md" in str(p) for p in leak_paths)
 
     # 3. ChangelogGenerator in monorepo subproject with non-ASCII delta filename assigns commit to release tag
     _init_git_repo(repo)
-    non_ascii_delta = ed / "deltas" / "dlt-2026-café.adoc"
+    non_ascii_delta = ed / "deltas" / "dlt-2026-café.md"
     non_ascii_delta.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -956,7 +956,7 @@ def test_bug_6_5_blueprint_container_audit_archived_memory_and_monorepo_changelo
         "mutations:\n"
         "  - operation: modify\n"
         "    target: SYS-ACME\n"
-        "---\n= Cafe\n",
+        "---\n# Cafe\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")

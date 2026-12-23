@@ -35,35 +35,35 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
 
     # 2. Canonical resolve_delta_target_path coverage
     assert (
-        resolve_delta_target_path("../architecture/components/foo.adoc", "eidos/deltas/dlt-1.adoc")
-        == "eidos/architecture/components/foo.adoc"
+        resolve_delta_target_path("../architecture/components/foo.md", "eidos/deltas/dlt-1.md")
+        == "eidos/architecture/components/foo.md"
     )
     assert (
-        resolve_delta_target_path("../../architecture/components/foo.adoc", "eidos/deltas/archive/dlt-1.adoc")
-        == "eidos/architecture/components/foo.adoc"
+        resolve_delta_target_path("../../architecture/components/foo.md", "eidos/deltas/archive/dlt-1.md")
+        == "eidos/architecture/components/foo.md"
     )
     assert (
-        resolve_delta_target_path("eidos/architecture/containers/../components/foo.adoc", "eidos/deltas/dlt-1.adoc")
-        == "eidos/architecture/components/foo.adoc"
+        resolve_delta_target_path("eidos/architecture/containers/../components/foo.md", "eidos/deltas/dlt-1.md")
+        == "eidos/architecture/components/foo.md"
     )
     assert (
-        resolve_delta_target_path("architecture/containers/../components/foo.adoc", "eidos/deltas/dlt-1.adoc")
-        == "eidos/architecture/components/foo.adoc"
+        resolve_delta_target_path("architecture/containers/../components/foo.md", "eidos/deltas/dlt-1.md")
+        == "eidos/architecture/components/foo.md"
     )
-    assert resolve_delta_target_path("CMP-FOO", "eidos/deltas/dlt-1.adoc") is None
-    assert resolve_delta_target_path("../../src/foo.py", "eidos/deltas/dlt-1.adoc") is None
-    assert resolve_delta_target_path("eidos/deltas/../../src/foo.py", "eidos/deltas/dlt-1.adoc") is None
+    assert resolve_delta_target_path("CMP-FOO", "eidos/deltas/dlt-1.md") is None
+    assert resolve_delta_target_path("../../src/foo.py", "eidos/deltas/dlt-1.md") is None
+    assert resolve_delta_target_path("eidos/deltas/../../src/foo.py", "eidos/deltas/dlt-1.md") is None
     assert (
-        resolve_delta_target_path("../architecture/components/foo.adoc", "deltas/dlt-1.adoc", eidos_rel_prefix="")
-        == "architecture/components/foo.adoc"
+        resolve_delta_target_path("../architecture/components/foo.md", "deltas/dlt-1.md", eidos_rel_prefix="")
+        == "architecture/components/foo.md"
     )
     assert (
         resolve_delta_target_path(
-            "../architecture/components/foo.adoc",
-            "docs/specs/deltas/dlt-1.adoc",
+            "../architecture/components/foo.md",
+            "docs/specs/deltas/dlt-1.md",
             eidos_rel_prefix="docs/specs",
         )
-        == "docs/specs/architecture/components/foo.adoc"
+        == "docs/specs/architecture/components/foo.md"
     )
 
     # 3. Non-vacuous empty-list expect.frontmatter post-condition
@@ -71,7 +71,7 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     ok_non_empty = _evaluate_declarative_postcondition(
         {"expect": {"frontmatter": {"depends_on": []}}},
         "CNT-APP",
-        {"CNT-APP": (tmp_path / "app.adoc", "", {"depends_on": ["CNT-LEGACY"]})},
+        {"CNT-APP": (tmp_path / "app.md", "", {"depends_on": ["CNT-LEGACY"]})},
         {},
         diagnostics=diags,
     )
@@ -82,7 +82,7 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     ok_empty = _evaluate_declarative_postcondition(
         {"expect": {"frontmatter": {"depends_on": []}}},
         "CNT-APP",
-        {"CNT-APP": (tmp_path / "app.adoc", "", {"depends_on": []})},
+        {"CNT-APP": (tmp_path / "app.md", "", {"depends_on": []})},
         {},
         diagnostics=diags_ok,
     )
@@ -94,14 +94,14 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     ed = repo / "eidos"
     (ed / "architecture" / "containers").mkdir(parents=True)
     (ed / "deltas").mkdir(parents=True)
-    (ed / "system.adoc").write_text(
-        "---\ntype: tech/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\n---\n= System: Demo\n",
+    (ed / "system.md").write_text(
+        "---\ntype: tech/system\nid: SYS-DEMO\ntitle: Demo\nstatus: active\n---\n# System: Demo\n",
         encoding="utf-8",
     )
-    cnt_path = ed / "architecture" / "containers" / "app.adoc"
+    cnt_path = ed / "architecture" / "containers" / "app.md"
     cnt_path.write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\n"
-        "status: active\ndepends_on:\n  - CNT-LEGACY\n---\n= Container: App\n",
+        "status: active\ndepends_on:\n  - CNT-LEGACY\n---\n# Container: App\n",
         encoding="utf-8",
     )
     _git(repo, "init")
@@ -113,16 +113,16 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     # Modify container so delta mutations would verify if not rejected
     cnt_path.write_text(
         "---\ntype: tech/container\nid: CNT-APP\ntitle: App\ncontainer_type: service\n"
-        "status: active\ndepends_on: []\n---\n= Container: App\n\nUpdated body.\n",
+        "status: active\ndepends_on: []\n---\n# Container: App\n\nUpdated body.\n",
         encoding="utf-8",
     )
 
-    rejected_delta = ed / "deltas" / "dlt-2026-001-rej-aaaa.adoc"
+    rejected_delta = ed / "deltas" / "dlt-2026-001-rej-aaaa.md"
     rejected_delta.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-001-REJ-AAAA\ntitle: Rejected Delta\n"
         "status: rejected\nintent:\n  kind: enabler\n  motivation: Test rejected guard\n"
         "mutations:\n  - operation: modify\n    target: CNT-APP\n    details: Drop legacy dep\n"
-        "    expect:\n      frontmatter:\n        depends_on: []\n---\n= Delta\n",
+        "    expect:\n      frontmatter:\n        depends_on: []\n---\n# Delta\n",
         encoding="utf-8",
     )
 
@@ -136,11 +136,11 @@ def test_inv_delta_empty_list_and_state_guard(tmp_path: Path) -> None:
     assert "rejected" in msg_apply.lower()
 
     # Empty mutations: [] also rejected by set_delta_status(..., 'applied')
-    empty_delta = ed / "deltas" / "dlt-2026-002-empty-bbbb.adoc"
+    empty_delta = ed / "deltas" / "dlt-2026-002-empty-bbbb.md"
     empty_delta.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-002-EMPTY-BBBB\ntitle: Empty Delta\n"
         "status: proposed\nintent:\n  kind: enabler\n  motivation: Empty mutations\n"
-        "mutations: []\n---\n= Delta\n",
+        "mutations: []\n---\n# Delta\n",
         encoding="utf-8",
     )
     ok_empty_st, msg_empty_st, _, _ = set_delta_status(ed, "DLT-2026-002-EMPTY-BBBB", "applied")
@@ -160,31 +160,31 @@ def test_track2_delta_target_and_postcondition_edge_cases() -> None:
 
     # 1. resolve_delta_target_path edge cases
     assert (
-        resolve_delta_target_path("../architecture/components/foo.adoc", "deltas/dlt-1.adoc", eidos_rel_prefix=".")
-        == "architecture/components/foo.adoc"
+        resolve_delta_target_path("../architecture/components/foo.md", "deltas/dlt-1.md", eidos_rel_prefix=".")
+        == "architecture/components/foo.md"
     )
     assert (
-        resolve_delta_target_path("architecture/components/foo.adoc", "deltas/dlt-1.adoc", eidos_rel_prefix=".")
-        == "architecture/components/foo.adoc"
+        resolve_delta_target_path("architecture/components/foo.md", "deltas/dlt-1.md", eidos_rel_prefix=".")
+        == "architecture/components/foo.md"
     )
     assert (
-        resolve_delta_target_path("../architecture/components/foo.adoc", "dlt-1.adoc", eidos_rel_prefix="")
-        == "architecture/components/foo.adoc"
+        resolve_delta_target_path("../architecture/components/foo.md", "dlt-1.md", eidos_rel_prefix="")
+        == "architecture/components/foo.md"
     )
-    assert resolve_delta_target_path("../", "eidos/deltas/dlt-1.adoc", eidos_rel_prefix="eidos") is None
-    assert resolve_delta_target_path("eidos/", "eidos/deltas/dlt-1.adoc", eidos_rel_prefix="eidos") is None
+    assert resolve_delta_target_path("../", "eidos/deltas/dlt-1.md", eidos_rel_prefix="eidos") is None
+    assert resolve_delta_target_path("eidos/", "eidos/deltas/dlt-1.md", eidos_rel_prefix="eidos") is None
     assert (
         resolve_delta_target_path(
-            "architecture/components/../../eidos/architecture/foo.adoc",
-            "eidos/deltas/dlt-1.adoc",
+            "architecture/components/../../eidos/architecture/foo.md",
+            "eidos/deltas/dlt-1.md",
             eidos_rel_prefix="eidos",
         )
-        == "eidos/eidos/architecture/foo.adoc"
+        == "eidos/eidos/architecture/foo.md"
     )
 
     # 2. Dotted list-projection with [] and null on empty list vs non-dotted / nested empty lists
     empty_fm = {"type": "tech/component", "id": "CMP-A", "title": "A", "decisions": [], "description": "Real prose"}
-    specs_empty = {"CMP-A": (Path("cmp-a.adoc"), "tech/component", empty_fm)}
+    specs_empty = {"CMP-A": (Path("cmp-a.md"), "tech/component", empty_fm)}
     assert (
         _evaluate_declarative_postcondition({"expect": {"frontmatter": {"decisions.id": []}}}, "CMP-A", specs_empty, {})
         is True
@@ -223,7 +223,7 @@ def test_track2_delta_target_and_postcondition_edge_cases() -> None:
         "title": "A",
         "decisions": [{"id": "DEC-1", "decision": "Use X", "rationale": "Real rationale", "tags": []}],
     }
-    specs_nonempty = {"CMP-A": (Path("cmp-a.adoc"), "tech/component", nonempty_fm)}
+    specs_nonempty = {"CMP-A": (Path("cmp-a.md"), "tech/component", nonempty_fm)}
     assert (
         _evaluate_declarative_postcondition(
             {"expect": {"frontmatter": {"decisions.tags": None}}}, "CMP-A", specs_nonempty, {}

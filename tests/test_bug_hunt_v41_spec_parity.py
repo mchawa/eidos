@@ -49,7 +49,7 @@ def _make_contract_doc(
     body: str,
 ) -> SpecDocument:
     return SpecDocument(
-        file_path=tmp_path / f"{doc_id.lower()}.adoc",
+        file_path=tmp_path / f"{doc_id.lower()}.md",
         doc_id=doc_id,
         doc_type="tech/contract",
         frontmatter={
@@ -78,11 +78,11 @@ def test_bug_5_1_component_deny_ratchet_granularity(tmp_path: Path) -> None:
     ) -> tuple[list[dict], list[dict]]:
         ed = repo / "eidos"
         _write(
-            ed / "system.adoc",
-            "---\ntype: product/system\nid: SYS-BOUND\ntitle: Boundary Sys\nstatus: active\narchetypes: [library]\n---\n= Sys\n",
+            ed / "system.md",
+            "---\ntype: product/system\nid: SYS-BOUND\ntitle: Boundary Sys\nstatus: active\narchetypes: [library]\n---\n# Sys\n",
         )
         _write(
-            ed / "architecture" / "arch-core.adoc",
+            ed / "architecture" / "arch-core.md",
             f"---\n"
             f"type: tech/architecture\n"
             f"id: ARCH-CORE\n"
@@ -95,18 +95,18 @@ def test_bug_5_1_component_deny_ratchet_granularity(tmp_path: Path) -> None:
             f"      target: {ratchet_target}\n"
             f"      max_imports: {ratchet_max}\n"
             f"      reason: Legacy migration\n"
-            f"---\n= Arch\n",
+            f"---\n# Arch\n",
         )
         _write(
-            ed / "architecture" / "containers" / "cnt-a.adoc",
-            "---\ntype: tech/container\nid: CNT-A\ntitle: Cnt A\nstatus: active\ncontainer_type: library\nruntime: python\nsource_path: src/a\n---\n= A\n",
+            ed / "architecture" / "containers" / "cnt-a.md",
+            "---\ntype: tech/container\nid: CNT-A\ntitle: Cnt A\nstatus: active\ncontainer_type: library\nruntime: python\nsource_path: src/a\n---\n# A\n",
         )
         _write(
-            ed / "architecture" / "containers" / "cnt-b.adoc",
-            "---\ntype: tech/container\nid: CNT-B\ntitle: Cnt B\nstatus: active\ncontainer_type: library\nruntime: python\nsource_path: src/b\n---\n= B\n",
+            ed / "architecture" / "containers" / "cnt-b.md",
+            "---\ntype: tech/container\nid: CNT-B\ntitle: Cnt B\nstatus: active\ncontainer_type: library\nruntime: python\nsource_path: src/b\n---\n# B\n",
         )
         _write(
-            ed / "architecture" / "components" / "cmp-a.adoc",
+            ed / "architecture" / "components" / "cmp-a.md",
             f"---\n"
             f"type: tech/component\n"
             f"id: CMP-A\n"
@@ -116,17 +116,17 @@ def test_bug_5_1_component_deny_ratchet_granularity(tmp_path: Path) -> None:
             f"source_path: src/a\n"
             f"import_boundary:\n"
             f"  deny: [{cmp_a_deny}]\n"
-            f"---\n= Cmp A\n",
+            f"---\n# Cmp A\n",
         )
         _write(
-            ed / "architecture" / "components" / "cmp-b.adoc",
-            "---\ntype: tech/component\nid: CMP-B\ntitle: Cmp B\nstatus: active\ncontainer: CNT-B\nsource_path: src/b/mod_b.py\n---\n= Cmp B\n",
+            ed / "architecture" / "components" / "cmp-b.md",
+            "---\ntype: tech/component\nid: CMP-B\ntitle: Cmp B\nstatus: active\ncontainer: CNT-B\nsource_path: src/b/mod_b.py\n---\n# Cmp B\n",
         )
         _write(repo / "src" / "b" / "mod_b.py", "def helper_b() -> int:\n    return 1\n")
         if extra_b2 is True:
             _write(
-                ed / "architecture" / "components" / "cmp-b2.adoc",
-                "---\ntype: tech/component\nid: CMP-B2\ntitle: Cmp B2\nstatus: active\ncontainer: CNT-B\nsource_path: src/b/mod_b2.py\n---\n= Cmp B2\n",
+                ed / "architecture" / "components" / "cmp-b2.md",
+                "---\ntype: tech/component\nid: CMP-B2\ntitle: Cmp B2\nstatus: active\ncontainer: CNT-B\nsource_path: src/b/mod_b2.py\n---\n# Cmp B2\n",
             )
             _write(repo / "src" / "b" / "mod_b2.py", "def helper_b2() -> int:\n    return 2\n")
         _write(repo / "src" / "a" / "mod_a.py", cmp_a_src)
@@ -203,12 +203,12 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
     repo = tmp_path / "reexport_repo"
     eidos_dir = repo / "eidos"
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-REEXP\ntitle: Reexport Sys\nstatus: active\narchetypes: [library]\n---\n= Sys\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-REEXP\ntitle: Reexport Sys\nstatus: active\narchetypes: [library]\n---\n# Sys\n",
     )
     _write(
-        eidos_dir / "architecture" / "containers" / "cnt-sdk.adoc",
-        "---\ntype: tech/container\nid: CNT-SDK\ntitle: SDK\nstatus: active\ncontainer_type: library\nruntime: polyglot\nsource_path: src\n---\n= SDK\n",
+        eidos_dir / "architecture" / "containers" / "cnt-sdk.md",
+        "---\ntype: tech/container\nid: CNT-SDK\ntitle: SDK\nstatus: active\ncontainer_type: library\nruntime: polyglot\nsource_path: src\n---\n# SDK\n",
     )
 
     # TS barrel file with aliased re-exports, local re-exports, type re-exports, and namespace re-export
@@ -240,7 +240,7 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
     )
 
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-web.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-web.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-WEB\n"
@@ -249,8 +249,8 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
         "container: CNT-SDK\n"
         "source_path: src/index.ts\n"
         "---\n"
-        "= Web Barrel\n\n"
-        "== Public Surface\n\n"
+        "# Web Barrel\n\n"
+        "## Public Surface\n\n"
         "* `createClient()`\n"
         "* `runApp()`\n"
         "* `DefaultClient`\n"
@@ -263,7 +263,7 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
         "* `exposedVal`\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-cjs.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-cjs.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-CJS\n"
@@ -272,14 +272,14 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
         "container: CNT-SDK\n"
         "source_path: src/cjs_barrel.js\n"
         "---\n"
-        "= CJS Barrel\n\n"
-        "== Public Surface\n\n"
+        "# CJS Barrel\n\n"
+        "## Public Surface\n\n"
         "* `makeStore()`\n"
         "* `aliasFn()`\n"
         "* `extraExport`\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-rs.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-rs.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-RS\n"
@@ -288,8 +288,8 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
         "container: CNT-SDK\n"
         "source_path: src/lib.rs\n"
         "---\n"
-        "= Rust Barrel\n\n"
-        "== Public Surface\n\n"
+        "# Rust Barrel\n\n"
+        "## Public Surface\n\n"
         "* `Engine`\n"
         "* `NewName`\n"
         "* `Alpha`\n"
@@ -306,7 +306,7 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
 
     # Negative check: original pre-alias names and private Rust `use` must STILL trigger drift
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-web.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-web.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-WEB\n"
@@ -315,12 +315,12 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
         "container: CNT-SDK\n"
         "source_path: src/index.ts\n"
         "---\n"
-        "= Web Barrel\n\n"
-        "== Public Surface\n\n"
+        "# Web Barrel\n\n"
+        "## Public Surface\n\n"
         "* `publicRun()`\n",
     )
     _write(
-        eidos_dir / "architecture" / "components" / "cmp-rs.adoc",
+        eidos_dir / "architecture" / "components" / "cmp-rs.md",
         "---\n"
         "type: tech/component\n"
         "id: CMP-RS\n"
@@ -329,8 +329,8 @@ def test_bug_5_2_public_surface_ts_js_and_rust_reexports(tmp_path: Path) -> None
         "container: CNT-SDK\n"
         "source_path: src/lib.rs\n"
         "---\n"
-        "= Rust Barrel\n\n"
-        "== Public Surface\n\n"
+        "# Rust Barrel\n\n"
+        "## Public Surface\n\n"
         "* `SecretItem`\n"
         "* `OldName`\n",
     )
@@ -360,12 +360,11 @@ def test_bug_5_3_signalr_unannotated_hub_methods_auth_drift(tmp_path: Path) -> N
         "CTR-WS-DRIFT",
         "websocket",
         "ChatHub.cs",
-        "= Chat Hub\n\n"
-        "|===\n"
-        "| Method | Auth | Description\n"
-        "| `SendMessage` | Authenticated ([Authorize]) | Send chat\n"
-        "| `AdminAlert` | Authenticated ([Authorize]) | Admin alert\n"
-        "|===\n",
+        "# Chat Hub\n\n"
+        "| Method | Auth | Description |\n"
+        "| --- | --- | --- |\n"
+        "| `SendMessage` | Authenticated ([Authorize]) | Send chat |\n"
+        "| `AdminAlert` | Authenticated ([Authorize]) | Admin alert |\n",
     )
     rep_drift = ValidationReport()
     verify_websocket_contract(
@@ -385,12 +384,11 @@ def test_bug_5_3_signalr_unannotated_hub_methods_auth_drift(tmp_path: Path) -> N
         "CTR-WS-ANON",
         "websocket",
         "ChatHub.cs",
-        "= Chat Hub\n\n"
-        "|===\n"
-        "| Method | Auth | Description\n"
-        "| `SendMessage` | Anonymous | Send chat\n"
-        "| `AdminAlert` | Authenticated | Admin alert\n"
-        "|===\n",
+        "# Chat Hub\n\n"
+        "| Method | Auth | Description |\n"
+        "| --- | --- | --- |\n"
+        "| `SendMessage` | Anonymous | Send chat |\n"
+        "| `AdminAlert` | Authenticated | Admin alert |\n",
     )
     rep_anon = ValidationReport()
     verify_websocket_contract(
@@ -407,7 +405,7 @@ def test_bug_5_3_signalr_unannotated_hub_methods_auth_drift(tmp_path: Path) -> N
         "CTR-WS-NOAUTH",
         "websocket",
         "ChatHub.cs",
-        "= Chat Hub\n\n|===\n| Method | Description\n| `SendMessage` | Send chat\n| `AdminAlert` | Admin alert\n|===\n",
+        "# Chat Hub\n\n| Method | Description |\n| --- | --- |\n| `SendMessage` | Send chat |\n| `AdminAlert` | Admin alert |\n",
     )
     rep_no_auth = ValidationReport()
     verify_websocket_contract(
@@ -465,11 +463,11 @@ def test_bug_5_4_cli_sibling_tree_dotted_resolution_and_cache(tmp_path: Path) ->
         "CTR-CLI-OK",
         "cli_args",
         "src/myapp/cli.py",
-        "= CLI\n\n"
-        "=== `users`\n"
+        "# CLI\n\n"
+        "### `users`\n"
         "* **Sub-commands**:\n"
         "  - `list-users`: List users\n\n"
-        "=== `admin-users`\n"
+        "### `admin-users`\n"
         "* **Sub-commands**:\n"
         "  - `ban-user`: Ban user\n",
     )
@@ -482,11 +480,11 @@ def test_bug_5_4_cli_sibling_tree_dotted_resolution_and_cache(tmp_path: Path) ->
         "CTR-CLI-MISS",
         "cli_args",
         "src/myapp/cli.py",
-        "= CLI\n\n"
-        "=== `users`\n"
+        "# CLI\n\n"
+        "### `users`\n"
         "* **Sub-commands**:\n"
         "  - `list-users`: List users\n\n"
-        "=== `admin-users`\n"
+        "### `admin-users`\n"
         "* **Sub-commands**:\n"
         "  - `list-users`: Wrong subcommand\n",
     )
@@ -512,11 +510,11 @@ def test_bug_5_5_is_entity_id_and_check_eidos_ref_non_id_strings(tmp_path: Path)
     # Full SpecValidator flow with allow_non_id_string: true fields (steps[].screen and steps[].client)
     eidos_dir = tmp_path / "eidos"
     _write(
-        eidos_dir / "system.adoc",
-        "---\ntype: product/system\nid: SYS-FLOW\ntitle: Flow Sys\nstatus: active\narchetypes: [web_app]\n---\n= Sys\n",
+        eidos_dir / "system.md",
+        "---\ntype: product/system\nid: SYS-FLOW\ntitle: Flow Sys\nstatus: active\narchetypes: [web_app]\n---\n# Sys\n",
     )
     flow_path = _write(
-        eidos_dir / "design" / "flows" / "onboarding.adoc",
+        eidos_dir / "design" / "flows" / "onboarding.md",
         "---\n"
         "type: design/flow\n"
         "id: FLOW-ONBOARDING\n"
@@ -531,7 +529,7 @@ def test_bug_5_5_is_entity_id_and_check_eidos_ref_non_id_strings(tmp_path: Path)
         "    title: Reader preview\n"
         "    screen: Scr-reader view\n"
         "    client: clt-desktop\n"
-        "---\n= Onboarding\n",
+        "---\n# Onboarding\n",
     )
     validator = SpecValidator()
     rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)
@@ -550,7 +548,7 @@ def test_bug_5_5_is_entity_id_and_check_eidos_ref_non_id_strings(tmp_path: Path)
         "    title: Missing screen\n"
         "    screen: SCR-MISSING\n"
         "    client: PER-WRONG\n"
-        "---\n= Onboarding\n",
+        "---\n# Onboarding\n",
     )
     bad_rep = validator.validate_directory(eidos_dir, check_import_boundaries=False)
     joined = "\n".join(bad_rep.broken_references)
@@ -589,7 +587,7 @@ def test_bug_5_6_extract_brace_body_strings_and_trpc_fallback(tmp_path: Path) ->
         "CTR-HUB",
         "websocket",
         "RoomHub.cs",
-        "= Room Hub\n\n|===\n| Method | Description\n| `SendMessage` | Send\n| `LeaveRoom` | Leave\n|===\n",
+        "# Room Hub\n\n| Method | Description |\n| --- | --- |\n| `SendMessage` | Send |\n| `LeaveRoom` | Leave |\n",
     )
     ws_rep = ValidationReport()
     verify_websocket_contract(ws_doc, hub_cs, ws_rep)
@@ -605,7 +603,7 @@ def test_bug_5_6_extract_brace_body_strings_and_trpc_fallback(tmp_path: Path) ->
         "CTR-TRPC-BAD",
         "trpc",
         "userRouter.ts",
-        "= User Router\n\n* `query nonexistent`\n",
+        "# User Router\n\n* `query nonexistent`\n",
     )
     bad_trpc_rep = ValidationReport()
     verify_trpc_contract(bad_trpc_doc, trpc_custom, bad_trpc_rep)
@@ -630,7 +628,7 @@ def test_bug_5_6_extract_brace_body_strings_and_trpc_fallback(tmp_path: Path) ->
         "CTR-TRPC-OK",
         "trpc",
         "plainRouter.ts",
-        "= Plain Router\n\n* `query listItems`\n* `mutation updateItem`\n* `subscription watchEvents`\n",
+        "# Plain Router\n\n* `query listItems`\n* `mutation updateItem`\n* `subscription watchEvents`\n",
     )
     ok_trpc_rep = ValidationReport()
     verify_trpc_contract(ok_trpc_doc, trpc_obj, ok_trpc_rep)
@@ -639,70 +637,69 @@ def test_bug_5_6_extract_brace_body_strings_and_trpc_fallback(tmp_path: Path) ->
 
 def test_bug_5_7_infer_entity_type_from_path_eidos_slugs_and_custom_roots() -> None:
     """5.7: infer_entity_type_from_path handles 'eidos' entity slugs and custom spec roots under repos named 'eidos'."""
-    assert infer_entity_type_from_path("design/systems/eidos/system.adoc") == ("DS-", "design/system", "DS-EIDOS")
-    assert infer_entity_type_from_path("design/systems/eidos/components/button.adoc") == (
+    assert infer_entity_type_from_path("design/systems/eidos/system.md") == ("DS-", "design/system", "DS-EIDOS")
+    assert infer_entity_type_from_path("design/systems/eidos/components/button.md") == (
         "UIC-",
         "design/ui-component",
         "UIC-BUTTON",
     )
-    assert infer_entity_type_from_path("domains/eidos/domain.adoc") == ("DOM-", "product/domain", "DOM-EIDOS")
-    assert infer_entity_type_from_path("/workspaces/eidos/specs/domains/auth/domain.adoc") == (
+    assert infer_entity_type_from_path("domains/eidos/domain.md") == ("DOM-", "product/domain", "DOM-EIDOS")
+    assert infer_entity_type_from_path("/workspaces/eidos/specs/domains/auth/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-AUTH",
     )
-    assert infer_entity_type_from_path("/workspaces/eidos/specs/domains/eidos/domain.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/eidos/specs/domains/eidos/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-EIDOS",
     )
-    assert infer_entity_type_from_path("/workspaces/eidos/eidos/domains/eidos/domain.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/eidos/eidos/domains/eidos/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-EIDOS",
     )
-    assert infer_entity_type_from_path("/workspaces/eidos/eidos/design/systems/eidos/system.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/eidos/eidos/design/systems/eidos/system.md") == (
         "DS-",
         "design/system",
         "DS-EIDOS",
     )
-    assert infer_entity_type_from_path("/workspaces/eidos/eidos/system.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/eidos/eidos/system.md") == (
         "SYS-",
         "product/system",
         "SYS-SYSTEM",
     )
-    assert infer_entity_type_from_path("/workspaces/memory/myrepo/eidos/system.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/memory/myrepo/eidos/system.md") == (
         "SYS-",
         "product/system",
         "SYS-SYSTEM",
     )
-    assert infer_entity_type_from_path("/workspaces/eidos/specs/memory/deltas/mem-x.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/eidos/specs/memory/deltas/mem-x.md") == (
         "MEM-",
         "agent/memory",
         "MEM-X",
     )
-    assert infer_entity_type_from_path("systems/eidos/system.adoc") == ("DS-", "design/system", "DS-EIDOS")
-    assert infer_entity_type_from_path("clients/eidos/client.adoc") == ("CLT-", "design/client", "CLT-EIDOS")
+    assert infer_entity_type_from_path("systems/eidos/system.md") == ("DS-", "design/system", "DS-EIDOS")
+    assert infer_entity_type_from_path("clients/eidos/client.md") == ("CLT-", "design/client", "CLT-EIDOS")
 
 
 def test_bug_5_8_extract_mermaid_blocks_inline_and_unclosed_fences() -> None:
-    """5.8: extract_mermaid_blocks ignores line-leading inline backtick spans and unclosed fences without swallowing subsequent diagrams."""
-    inline_body = "```mermaid``` is Markdown syntax.\n\n[mermaid]\n----\nflowchart TD\n  A --> --> B\n----\n"
+    """5.8: extract_mermaid_blocks ignores line-leading inline backtick spans, comments, and nested outer fences."""
+    inline_body = "```mermaid``` is Markdown syntax.\n\n```mermaid\nflowchart TD\n  A --> --> B\n```\n"
     inline_blocks = extract_mermaid_blocks(inline_body)
     assert len(inline_blocks) == 1
     assert "A --> --> B" in inline_blocks[0].code
 
-    unclosed_md_body = "```text\nunclosed markdown fence\n\n[mermaid]\n----\nflowchart TD\n  X --> Y\n----\n"
-    assert len(extract_mermaid_blocks(unclosed_md_body)) == 1
+    commented_body = "<!--\n```mermaid\nflowchart TD\n  X -.- Y\n```\n-->\n\n```mermaid\nflowchart TD\n  P --> Q\n```\n"
+    commented_blocks = extract_mermaid_blocks(commented_body)
+    assert len(commented_blocks) == 1
+    assert "P --> Q" in commented_blocks[0].code
 
-    unclosed_passthrough_body = "++++\nunclosed passthrough\n\n[mermaid]\n----\nflowchart TD\n  P --> Q\n----\n"
-    assert len(extract_mermaid_blocks(unclosed_passthrough_body)) == 1
+    tilde_body = "~~~mermaid\nflowchart TD\n  L --> M\n~~~\n"
+    assert len(extract_mermaid_blocks(tilde_body)) == 1
 
-    unclosed_literal_body = "....\nunclosed literal\n\n[mermaid]\n----\nflowchart TD\n  L --> M\n----\n"
-    assert len(extract_mermaid_blocks(unclosed_literal_body)) == 1
-
-    # Properly closed Markdown and AsciiDoc fences MUST still skip embedded examples
-    closed_md_body = "```asciidoc\n[mermaid]\n----\nflowchart TD\n  A --> B\n----\n```\n"
+    # Properly closed outer Markdown fences MUST skip embedded mermaid examples
+    closed_md_body = "````markdown\n```mermaid\nflowchart TD\n  A --> B\n```\n````\n"
     assert extract_mermaid_blocks(closed_md_body) == []
 
 
@@ -732,7 +729,7 @@ def test_bug_5_9_graphql_empty_root_stub_does_not_bleed(tmp_path: Path) -> None:
         "CTR-GQL-FED",
         "graphql",
         "federated.graphql",
-        "= Federated GraphQL\n\n* `getUser`\n* `userUpdated`\n",
+        "# Federated GraphQL\n\n* `getUser`\n* `userUpdated`\n",
     )
     rep = ValidationReport()
     ContractParityValidator()._verify_graphql_contract(doc, sdl, rep)
@@ -744,7 +741,7 @@ def test_bug_5_9_graphql_empty_root_stub_does_not_bleed(tmp_path: Path) -> None:
         "CTR-GQL-MISS",
         "graphql",
         "federated.graphql",
-        "= Federated GraphQL\n\n* `getUser`\n",
+        "# Federated GraphQL\n\n* `getUser`\n",
     )
     rep_miss = ValidationReport()
     ContractParityValidator()._verify_graphql_contract(doc_miss, sdl, rep_miss)
@@ -775,7 +772,7 @@ def test_bug_5_10_grpc_proto_string_literals_ignored(tmp_path: Path) -> None:
         "CTR-GRPC",
         "grpc_proto",
         "billing.proto",
-        "= Billing gRPC\n\n* `service BillingService`\n* `rpc Charge`\n* `message ChargeRequest`\n* `message ChargeReply`\n",
+        "# Billing gRPC\n\n* `service BillingService`\n* `rpc Charge`\n* `message ChargeRequest`\n* `message ChargeReply`\n",
     )
     rep = ValidationReport()
     ContractParityValidator()._verify_grpc_proto_contract(doc, proto, rep)
@@ -799,13 +796,12 @@ def test_bug_5_11_code_interface_default_params_and_qualified_names(tmp_path: Pa
         "CTR-CS-IFACE",
         "code_interface",
         "IPaymentGateway.cs",
-        "= Payment Gateway\n\n"
-        "|===\n"
-        "| Method | Description\n"
-        "| `IPaymentGateway.ChargeAsync(amount)` | Charge card\n"
-        "| `IPaymentGateway.RefundAsync(id)` | Refund card\n"
-        "| `IPaymentGateway.VerifyAsync(id)` | Verify txn\n"
-        "|===\n",
+        "# Payment Gateway\n\n"
+        "| Method | Description |\n"
+        "| --- | --- |\n"
+        "| `IPaymentGateway.ChargeAsync(amount)` | Charge card |\n"
+        "| `IPaymentGateway.RefundAsync(id)` | Refund card |\n"
+        "| `IPaymentGateway.VerifyAsync(id)` | Verify txn |\n",
     )
     cs_rep = ValidationReport()
     verify_code_interface_contract(cs_doc, cs_iface, cs_rep)
@@ -823,12 +819,11 @@ def test_bug_5_11_code_interface_default_params_and_qualified_names(tmp_path: Pa
         "CTR-KT-IFACE",
         "code_interface",
         "OrderRepository.kt",
-        "= Order Repository\n\n"
-        "|===\n"
-        "| Method | Description\n"
-        "| `OrderRepository.findOrders(ids)` | Find orders\n"
-        "| `OrderRepository.count()` | Count orders\n"
-        "|===\n",
+        "# Order Repository\n\n"
+        "| Method | Description |\n"
+        "| --- | --- |\n"
+        "| `OrderRepository.findOrders(ids)` | Find orders |\n"
+        "| `OrderRepository.count()` | Count orders |\n",
     )
     kt_rep = ValidationReport()
     verify_code_interface_contract(kt_doc, kt_iface, kt_rep)
@@ -844,7 +839,7 @@ def test_bug_5_11_code_interface_default_params_and_qualified_names(tmp_path: Pa
         "CTR-TS-OK",
         "code_interface",
         "payment.ts",
-        "= Payment\n\n|===\n| Method | Desc\n| `PaymentGateway.charge(amount)` | Charge\n| `PaymentGateway.refund(id)` | Refund\n|===\n",
+        "# Payment\n\n| Method | Desc |\n| --- | --- |\n| `PaymentGateway.charge(amount)` | Charge |\n| `PaymentGateway.refund(id)` | Refund |\n",
     )
     ts_ok_rep = ValidationReport()
     verify_code_interface_contract(ts_ok_doc, ts_iface, ts_ok_rep)
@@ -855,7 +850,7 @@ def test_bug_5_11_code_interface_default_params_and_qualified_names(tmp_path: Pa
         "CTR-TS-BAD",
         "code_interface",
         "payment.ts",
-        "= Payment\n\n|===\n| Method | Desc\n| `PaymentGateway.charge(amount)` | Charge\n| `PaymentGateway.void(id)` | Phantom\n|===\n",
+        "# Payment\n\n| Method | Desc |\n| --- | --- |\n| `PaymentGateway.charge(amount)` | Charge |\n| `PaymentGateway.void(id)` | Phantom |\n",
     )
     ts_bad_rep = ValidationReport()
     verify_code_interface_contract(ts_bad_doc, ts_iface, ts_bad_rep)
@@ -872,7 +867,7 @@ def test_bug_5_11_code_interface_default_params_and_qualified_names(tmp_path: Pa
         "CTR-RS-TRAIT",
         "code_interface",
         "store.rs",
-        "= Store\n\n|===\n| Method | Desc\n| `Store::put(key)` | Put\n| `Store::get(key)` | Get\n|===\n",
+        "# Store\n\n| Method | Desc |\n| --- | --- |\n| `Store::put(key)` | Put |\n| `Store::get(key)` | Get |\n",
     )
     rs_rep = ValidationReport()
     verify_code_interface_contract(rs_doc, rs_trait, rs_rep)
@@ -910,7 +905,7 @@ def test_bug_5_12_mcp_stacked_decorators_and_glob_multi_target(tmp_path: Path) -
         "CTR-MCP-OK",
         "mcp",
         "src/**",
-        "= MCP Server\n\n|===\n| Tool | Desc\n| `search_docs` | Search\n| `docs.fetch` | Fetch\n|===\n",
+        "# MCP Server\n\n| Tool | Desc |\n| --- | --- |\n| `search_docs` | Search |\n| `docs.fetch` | Fetch |\n",
     )
     rep_ok = ValidationReport()
     verify_mcp_contract(doc_ok, [data_json, server_py], rep_ok)
@@ -922,7 +917,7 @@ def test_bug_5_12_mcp_stacked_decorators_and_glob_multi_target(tmp_path: Path) -
         "CTR-MCP-BAD",
         "mcp",
         "src/**",
-        "= MCP Server\n\n|===\n| Tool | Desc\n| `search_docs` | Search\n| `docs.fetch` | Fetch\n| `ghost_tool` | Ghost\n|===\n",
+        "# MCP Server\n\n| Tool | Desc |\n| --- | --- |\n| `search_docs` | Search |\n| `docs.fetch` | Fetch |\n| `ghost_tool` | Ghost |\n",
     )
     rep_bad = ValidationReport()
     verify_mcp_contract(doc_bad, [data_json, server_py], rep_bad)
@@ -949,7 +944,7 @@ def test_bug_5_13_websocket_python_hash_comments_stripped(tmp_path: Path) -> Non
         "CTR-WS-PY",
         "websocket",
         "ws.py",
-        "= WS\n\n|===\n| Event | Desc\n| `order_created` | Order\n| `channel#1` | Channel\n|===\n",
+        "# WS\n\n| Event | Desc |\n| --- | --- |\n| `order_created` | Order |\n| `channel#1` | Channel |\n",
     )
     rep = ValidationReport()
     verify_websocket_contract(doc, ws_py, rep)
@@ -983,13 +978,12 @@ def test_bug_5_14_polyglot_cli_rust_multiline_variants_and_builtin_flags(tmp_pat
         "CTR-CLI-RS-OK",
         "cli_args",
         "cli.rs",
-        "= Rust CLI\n\n"
-        "|===\n"
-        "| Command | Description\n"
-        "| `deploy` | Deploy\n"
-        "| `build` | Build\n"
-        "| `run` | Run\n"
-        "|===\n\n"
+        "# Rust CLI\n\n"
+        "| Command | Description |\n"
+        "| --- | --- |\n"
+        "| `deploy` | Deploy |\n"
+        "| `build` | Build |\n"
+        "| `run` | Run |\n\n"
         "Flags: `--verbose`, `--help`, `-h`, `--version`, `-V`.\n",
     )
     rep_ok = ValidationReport()
@@ -1002,7 +996,7 @@ def test_bug_5_14_polyglot_cli_rust_multiline_variants_and_builtin_flags(tmp_pat
         "CTR-CLI-RS-BAD",
         "cli_args",
         "cli.rs",
-        "= Rust CLI\n\n* `command deploy`\n* `command build`\n* `command run`\nFlags: `--verbose`, `--help`, `--phantom-flag`.\n",
+        "# Rust CLI\n\n* `command deploy`\n* `command build`\n* `command run`\nFlags: `--verbose`, `--help`, `--phantom-flag`.\n",
     )
     rep_bad = ValidationReport()
     verify_polyglot_cli_contract(doc_bad, cli_rs, rep_bad)
@@ -1031,7 +1025,7 @@ def test_bug_5_15_cli_multi_side_effect_hidden_command_ignored(tmp_path: Path) -
         "CTR-CLI-MULTI",
         "cli_args",
         "cli/",
-        "= CLI\n\n|===\n| Command | Desc\n| `status` | Status\n| `sync-data` | Sync\n|===\n",
+        "# CLI\n\n| Command | Desc |\n| --- | --- |\n| `status` | Status |\n| `sync-data` | Sync |\n",
     )
     rep = ValidationReport()
     verify_cli_contract_commands_multi(doc, [app_py, extra_py], rep)
@@ -1083,11 +1077,10 @@ def test_bug_5_16_parse_doc_auth_expectation_auth_cell_precedence(tmp_path: Path
         "CTR-FA-ANON",
         "rest_http",
         "routes.py",
-        "= Items API\n\n"
-        "|===\n"
-        "| Method | Path | Description | Auth\n"
-        "| `GET` | `/items` | Lists items via `Depends(get_db)` | Anonymous\n"
-        "|===\n",
+        "# Items API\n\n"
+        "| Method | Path | Description | Auth |\n"
+        "| --- | --- | --- | --- |\n"
+        "| `GET` | `/items` | Lists items via `Depends(get_db)` | Anonymous |\n",
     )
     rep = ValidationReport()
     ContractParityValidator()._verify_rest_http_contract(doc, fa_py, rep)
@@ -1115,7 +1108,7 @@ def test_review_b_rust_clap_multiline_raw_strings_and_py_mcp_hash_comments(tmp_p
         "CTR-CLI-RS-RAW",
         "cli_args",
         "cli_raw.rs",
-        "= Rust CLI Raw\n\n* `command deploy`\n* `command rollback`\n",
+        "# Rust CLI Raw\n\n* `command deploy`\n* `command rollback`\n",
     )
     rep_rs = ValidationReport()
     verify_polyglot_cli_contract(doc_rs, cli_rs, rep_rs)
@@ -1164,7 +1157,7 @@ def test_review_b_rust_clap_multiline_raw_strings_and_py_mcp_hash_comments(tmp_p
         "CTR-CS-VERB",
         "code_interface",
         "IVerbatim.cs",
-        "= Verbatim\n\n* `IVerbatim.Emit(sep, raw)`\n",
+        "# Verbatim\n\n* `IVerbatim.Emit(sep, raw)`\n",
     )
     cs_v_rep = ValidationReport()
     verify_code_interface_contract(cs_v_doc, cs_verbatim_iface, cs_v_rep)
@@ -1179,7 +1172,7 @@ def test_review_b_rust_clap_multiline_raw_strings_and_py_mcp_hash_comments(tmp_p
         "CTR-KT-SEMI",
         "code_interface",
         "ISemi.kt",
-        "= Semi\n\n* `ISemi.label()`\n",
+        "# Semi\n\n* `ISemi.label()`\n",
     )
     kt_s_rep = ValidationReport()
     verify_code_interface_contract(kt_s_doc, kt_semi_iface, kt_s_rep)

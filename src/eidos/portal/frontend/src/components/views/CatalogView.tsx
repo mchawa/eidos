@@ -193,7 +193,7 @@ export function CatalogView({ data, focusSpecId, focusNonce, onFocusHandled }: C
     }
   }, [pendingExpandSpecId, orderedSpecs]);
 
-  // Open the spec targeted by an xref:/<<ID>>/link:*.adoc[] or mode='reader' click
+  // Open the spec targeted by a relative .md link, #SPEC-ID, or mode='reader' click
   React.useEffect(() => {
     if (!focusSpecId) return;
     const target = resolveSpecTarget(data.specs, focusSpecId);

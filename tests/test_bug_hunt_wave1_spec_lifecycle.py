@@ -33,7 +33,7 @@ from eidos.core.lifecycle.memory import (
     add_memory,
     find_memory_by_id_or_path,
     infer_memory_entities_for_paths,
-    sanitize_memory_asciidoc_body,
+    sanitize_memory_markdown_body,
 )
 from eidos.core.lifecycle.scaffolder import (
     create_spec,
@@ -60,7 +60,7 @@ from eidos.core.spec.contracts.source_parity import (
 from eidos.core.spec.mermaid_validator import (
     _validate_mermaid_structural,
     extract_mermaid_blocks,
-    resolve_adoc_line_offset,
+    resolve_spec_line_offset,
 )
 from eidos.core.spec.models import SpecDocument, ValidationReport, infer_entity_type_from_path
 from eidos.core.spec.parser import dump_spec_document, parse_spec_file, safe_load_yaml
@@ -81,7 +81,7 @@ from eidos.plugin.version import (
 
 
 def _make_contract_doc(tmp_path: Path, doc_id: str, protocol: str, spec_file_rel: str, body: str) -> SpecDocument:
-    p = tmp_path / f"{doc_id.lower()}.adoc"
+    p = tmp_path / f"{doc_id.lower()}.md"
     fm = {
         "type": "tech/contract",
         "id": doc_id,
@@ -175,7 +175,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-PROTO",
         "protobuf",
         "billing.proto",
-        "= Proto\n\n* `service BillingService`\n* `rpc ChargeCard`\n* `message ChargeReq`\n* `message ChargeRes`\n",
+        "# Proto\n\n* `service BillingService`\n* `rpc ChargeCard`\n* `message ChargeReq`\n* `message ChargeRes`\n",
     )
     proto_rep = ValidationReport()
     ContractParityValidator()._verify_grpc_proto_contract(proto_doc, proto_file, proto_rep)
@@ -215,16 +215,16 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     (cli_pkg / "helpers.py").write_text("def internal_helper() -> int:\n    return 1\n", encoding="utf-8")
 
     cli_body = (
-        "= CLI\n\n"
-        "== Commands\n"
-        "=== `status`\n"
-        "=== `audit-log`\n"
-        "=== `sync-ledger`\n"
-        "=== `ping-check`\n"
-        "=== `users`\n"
+        "# CLI\n\n"
+        "## Commands\n"
+        "### `status`\n"
+        "### `audit-log`\n"
+        "### `sync-ledger`\n"
+        "### `ping-check`\n"
+        "### `users`\n"
         "* **Sub-commands**:\n"
         "  - `users create-user`\n"
-        "=== `orders`\n"
+        "### `orders`\n"
         "* **Sub-commands**:\n"
         "  - `orders refund`\n"
     )
@@ -243,7 +243,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-CLI-BAD",
         "cli_args",
         "mycli",
-        cli_body + "=== `nonexistent-cmd`\n",
+        cli_body + "### `nonexistent-cmd`\n",
     )
     cli_bad_rep = ValidationReport()
     verify_polyglot_cli_contract(cli_bad_doc, cli_pkg, cli_bad_rep)
@@ -284,7 +284,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "        return bool(inner_tmp)\n",
         encoding="utf-8",
     )
-    cmp_ok_path = surf_repo / "eidos" / "architecture" / "components" / "billing.adoc"
+    cmp_ok_path = surf_repo / "eidos" / "architecture" / "components" / "billing.md"
     cmp_ok_path.write_text(
         "---\n"
         "type: tech/component\n"
@@ -294,8 +294,8 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "status: active\n"
         "source_path: src/billing.py\n"
         "---\n"
-        "= Billing\n\n"
-        "== Public Surface\n"
+        "# Billing\n\n"
+        "## Public Surface\n"
         "* `CONDITIONAL_CONST`\n"
         "* `WITH_SCOPED_CONST`\n"
         "* `MATCH_SCOPED_CONST`\n"
@@ -310,7 +310,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     assert rep_surf_ok.broken_references == []
 
     for leaked_sym in ("leaked_local", "nested_helper()", "json", "secret_method()", "inner_tmp"):
-        cmp_leak = surf_repo / "eidos" / "architecture" / "components" / "leak.adoc"
+        cmp_leak = surf_repo / "eidos" / "architecture" / "components" / "leak.md"
         cmp_leak.write_text(
             "---\n"
             "type: tech/component\n"
@@ -320,7 +320,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
             "status: active\n"
             "source_path: src/billing.py\n"
             "---\n"
-            f"= Leak\n\n== Public Surface\n* `{leaked_sym}`\n",
+            f"# Leak\n\n## Public Surface\n* `{leaked_sym}`\n",
             encoding="utf-8",
         )
         rep_leak = ValidationReport()
@@ -344,7 +344,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     ]
     assert psv._resolve_entry_code_files("/src/*.py", surf_repo, surf_repo / "eidos") == []
 
-    # 6. H20: Doc-relative .adoc paths in boundary_validator
+    # 6. H20: Doc-relative .md paths in boundary_validator
     bnd_repo = tmp_path / "bnd_repo"
     init_repository(bnd_repo, title="Boundary Repo")
     bnd_eidos = bnd_repo / "eidos"
@@ -352,18 +352,18 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     (bnd_repo / "src" / "worker").mkdir(parents=True)
     (bnd_repo / "src" / "api" / "handler.py").write_text("from worker.jobs import enqueue\n", encoding="utf-8")
     (bnd_repo / "src" / "worker" / "jobs.py").write_text("def enqueue() -> None:\n    pass\n", encoding="utf-8")
-    cnt_api = bnd_eidos / "architecture" / "containers" / "cnt-api.adoc"
-    cnt_worker = bnd_eidos / "architecture" / "containers" / "cnt-worker.adoc"
+    cnt_api = bnd_eidos / "architecture" / "containers" / "cnt-api.md"
+    cnt_worker = bnd_eidos / "architecture" / "containers" / "cnt-worker.md"
     cnt_api.parent.mkdir(parents=True, exist_ok=True)
     cnt_worker.write_text(
         "---\ntype: tech/container\nid: CNT-WORKER\ntitle: Worker\nstatus: active\n"
-        "container_type: service\nruntime: Python\nsource_path: src/worker\n---\n= Worker\n",
+        "container_type: service\nruntime: Python\nsource_path: src/worker\n---\n# Worker\n",
         encoding="utf-8",
     )
     cnt_api.write_text(
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
         "container_type: service\nruntime: Python\nsource_path: src/api\n"
-        "import_boundary:\n  allow: [CNT-WORKER]\n  deny: [./cnt-worker.adoc]\n---\n= API\n",
+        "import_boundary:\n  allow: [CNT-WORKER]\n  deny: [./cnt-worker.md]\n---\n# API\n",
         encoding="utf-8",
     )
     rep_bnd = spec_val.validate_directory(bnd_eidos, check_import_boundaries=False)
@@ -375,15 +375,15 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     cnt_api.write_text(
         "---\ntype: tech/container\nid: CNT-API\ntitle: API\nstatus: active\n"
         "container_type: service\nruntime: Python\nsource_path: src/api\n"
-        "import_boundary:\n  deny: [cnt-worker.adoc]\n---\n= API\n",
+        "import_boundary:\n  deny: [cnt-worker.md]\n---\n# API\n",
         encoding="utf-8",
     )
-    cmp_api = bnd_eidos / "architecture" / "components" / "cmp-api.adoc"
+    cmp_api = bnd_eidos / "architecture" / "components" / "cmp-api.md"
     cmp_api.parent.mkdir(parents=True, exist_ok=True)
     cmp_api.write_text(
         "---\ntype: tech/component\nid: CMP-API\ntitle: API Handler\n"
-        "container: ../containers/cnt-api.adoc\nstatus: active\nsource_path: src/api/handler.py\n"
-        "import_boundary:\n  deny: [../containers/cnt-worker.adoc]\n---\n= API Handler\n",
+        "container: ../containers/cnt-api.md\nstatus: active\nsource_path: src/api/handler.py\n"
+        "import_boundary:\n  deny: [../containers/cnt-worker.md]\n---\n# API Handler\n",
         encoding="utf-8",
     )
     violations, _ = evaluate_import_boundaries(bnd_eidos, repo_root=bnd_repo)
@@ -392,7 +392,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
     assert ("CMP-API", "CNT-WORKER", "CMP-API.import_boundary.deny") in rules_hit
 
     # 7. M29: Mermaid line offset (BOM + block scalar --- + blank line after ---) and structural fallback
-    merm_adoc = tmp_path / "bom_mermaid.adoc"
+    merm_adoc = tmp_path / "bom_mermaid.md"
     merm_adoc.write_text(
         "\ufeff---\n"  # line 1
         "type: product/system\n"  # line 2
@@ -404,18 +404,17 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "status: active\n"  # line 8
         "---\n"  # line 9
         "\n"  # line 10 (blank line immediately after closing ---)
-        "= Acme\n"  # line 11
-        "[mermaid]\n"  # line 12
-        "----\n"  # line 13
-        "flowchart TD\n"  # line 14 <- exact start of diagram content!
-        "  A --> B\n"  # line 15
-        "----\n",
+        "# Acme\n"  # line 11
+        "```mermaid\n"  # line 12
+        "flowchart TD\n"  # line 13 <- exact start of diagram content!
+        "  A --> B\n"  # line 14
+        "```\n",
         encoding="utf-8",
     )
     parsed_merm = parse_spec_file(merm_adoc)
     m_blocks = extract_mermaid_blocks(parsed_merm.body)
     assert len(m_blocks) == 1
-    assert resolve_adoc_line_offset(merm_adoc, m_blocks[0].body_line) == 14
+    assert resolve_spec_line_offset(merm_adoc, m_blocks[0].body_line) == 13
 
     assert _validate_mermaid_structural("---\ntitle: Order Flow\n---\nflowchart LR\n  A --> B")[0] is True
     assert _validate_mermaid_structural("---\ntitle: Header Only\n---")[0] is False
@@ -462,19 +461,22 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-GQL",
         "graphql",
         "schema.graphql",
-        "= GQL\n\n* `listInvoices`\n* `healthCheck`\n* `payInvoice`\n",
+        "# GQL\n\n* `listInvoices`\n* `healthCheck`\n* `payInvoice`\n",
     )
     gql_rep = ValidationReport()
     ContractParityValidator()._verify_graphql_contract(gql_doc, gql_file, gql_rep)
     assert gql_rep.broken_references == []
 
-    fenced_sample = "Keep before\n-----\ninside 5-dash\n----\nstill inside\n-----\nKeep middle\n----\n```json\n{}\n```\n----\nKeep after\n"
+    fenced_sample = (
+        "Keep before\n````\ninside 4-tick\n```\nstill inside\n````\n"
+        "Keep middle\n~~~~\n```json\n{}\n```\n~~~~\nKeep after\n"
+    )
     stripped_fences = strip_fenced_code_blocks(fenced_sample)
     assert "Keep before" in stripped_fences and "Keep middle" in stripped_fences and "Keep after" in stripped_fences
     assert "still inside" not in stripped_fences and "{}" not in stripped_fences
 
     sec_chunks = iter_contract_interface_sections(
-        "Preamble `record ValidRec`\n\n== Interface\n* `record ValidRec`\n\n== Non-Goals\n=== Legacy V1\n* `record PhantomLegacy`\n"
+        "Preamble `record ValidRec`\n\n## Interface\n* `record ValidRec`\n\n## Non-Goals\n### Legacy V1\n* `record PhantomLegacy`\n"
     )
     joined_secs = "\n".join(sec_chunks)
     assert "Preamble" in joined_secs and "PhantomLegacy" not in joined_secs
@@ -510,7 +512,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     rpc_doc = _make_contract_doc(
-        tmp_path, "CTR-RPC", "json_rpc_stdio", "rpc_server.py", "= RPC\n\n* `compute_tax`\n* `billing.quote`\n"
+        tmp_path, "CTR-RPC", "json_rpc_stdio", "rpc_server.py", "# RPC\n\n* `compute_tax`\n* `billing.quote`\n"
     )
     rpc_rep = ValidationReport()
     t_rpc = time.perf_counter()
@@ -528,7 +530,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-AVRO",
         "avro",
         "event.avsc",
-        "= Avro\n\n`record InvoicePaid`\n\n|===\n| Type | Name | Description\n| string | invoice_id | ID\n| long | amount_cents | Cents\n|===\n",
+        "# Avro\n\n`record InvoicePaid`\n\n| Type | Name | Description |\n| --- | --- | --- |\n| string | invoice_id | ID |\n| long | amount_cents | Cents |\n",
     )
     avro_rep = ValidationReport()
     verify_avro_contract(avro_doc, avro_file, avro_rep)
@@ -538,7 +540,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-AVRO-TYPECOL",
         "avro",
         "event.avsc",
-        "= Avro\n\n|===\n| Type | Description\n| InvoicePaid | Paid event\n| invoice_id | ID\n| amount_cents | Cents\n|===\n",
+        "# Avro\n\n| Type | Description |\n| --- | --- |\n| InvoicePaid | Paid event |\n| invoice_id | ID |\n| amount_cents | Cents |\n",
     )
     avro_tc_rep = ValidationReport()
     verify_avro_contract(avro_type_col_doc, avro_file, avro_tc_rep)
@@ -569,7 +571,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-IFACE",
         "code_interface",
         "api.ts",
-        "= Interfaces\n\n* `InvoiceId`\n* `BillingGateway`\n* `submitInvoice`\n* `IBilling`\n* `CaptureAsync`\n* `LedgerApi`\n* `postEntry`\n",
+        "# Interfaces\n\n* `InvoiceId`\n* `BillingGateway`\n* `submitInvoice`\n* `IBilling`\n* `CaptureAsync`\n* `LedgerApi`\n* `postEntry`\n",
     )
     iface_rep = ValidationReport()
     verify_code_interface_contract(iface_doc, [ts_iface, cs_iface, java_iface], iface_rep)
@@ -585,7 +587,7 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "CTR-WS",
         "websocket",
         "OrderHub.cs",
-        '= WS\n\n* `BroadcastOrder` — `[Authorize(Policy = "AdminOnly", Roles = "Admin")]`\n',
+        '# WS\n\n* `BroadcastOrder` — `[Authorize(Policy = "AdminOnly", Roles = "Admin")]`\n',
     )
     ws_rep = ValidationReport()
     verify_websocket_contract(
@@ -602,11 +604,11 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
         "<?php\nnamespace App\\Billing;\nclass InternalOnly {\n    private function hidden() {}\n}\n",
         encoding="utf-8",
     )
-    php_cmp = surf_repo / "eidos" / "architecture" / "components" / "php-billing.adoc"
+    php_cmp = surf_repo / "eidos" / "architecture" / "components" / "php-billing.md"
     php_cmp.write_text(
         "---\ntype: tech/component\nid: CMP-PHP-BILLING\ntitle: PHP Billing\ncontainer: CNT-API\n"
         "status: active\nsource_path: src/EmptyBilling.php\n---\n"
-        "= PHP Billing\n\n== Public Surface\n* `App\\Billing\\Invoice::create()`\n",
+        "# PHP Billing\n\n## Public Surface\n* `App\\Billing\\Invoice::create()`\n",
         encoding="utf-8",
     )
     php_rep = ValidationReport()
@@ -615,57 +617,57 @@ def test_inv_spec_validation_and_parity_hardening(tmp_path: Path) -> None:
 
     assert infer_entity_type_from_path("") is None
     assert infer_entity_type_from_path("./") is None
-    assert infer_entity_type_from_path("./domains/clients/domain.adoc") == ("DOM-", "product/domain", "DOM-CLIENTS")
-    assert infer_entity_type_from_path("domains/contracts/capabilities/cap-sign.adoc") == (
+    assert infer_entity_type_from_path("./domains/clients/domain.md") == ("DOM-", "product/domain", "DOM-CLIENTS")
+    assert infer_entity_type_from_path("domains/contracts/capabilities/cap-sign.md") == (
         "CAP-",
         "product/capability",
         "CAP-SIGN",
     )
-    assert infer_entity_type_from_path("/workspaces/clients/myrepo/eidos/domains/auth/domain.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/clients/myrepo/eidos/domains/auth/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-AUTH",
     )
-    assert infer_entity_type_from_path("/workspaces/memory/myrepo/specs/domains/auth/domain.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/memory/myrepo/specs/domains/auth/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-AUTH",
     )
-    assert infer_entity_type_from_path("/workspaces/memory/myrepo/specs/domains/memory/domain.adoc") == (
+    assert infer_entity_type_from_path("/workspaces/memory/myrepo/specs/domains/memory/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-MEMORY",
     )
-    assert infer_entity_type_from_path("domains/memory/domain.adoc") == (
+    assert infer_entity_type_from_path("domains/memory/domain.md") == (
         "DOM-",
         "product/domain",
         "DOM-MEMORY",
     )
-    assert infer_entity_type_from_path("design/systems/brand/components/btn.adoc") == (
+    assert infer_entity_type_from_path("design/systems/brand/components/btn.md") == (
         "UIC-",
         "design/ui-component",
         "UIC-BTN",
     )
-    assert infer_entity_type_from_path("design/clients/web/screens/home.adoc") == (
+    assert infer_entity_type_from_path("design/clients/web/screens/home.md") == (
         "SCR-",
         "design/screen",
         "SCR-HOME",
     )
-    assert infer_entity_type_from_path("design/flows/checkout.adoc") == ("FLOW-", "design/flow", "FLOW-CHECKOUT")
-    assert infer_entity_type_from_path("systems/brand/components/card.adoc") == (
+    assert infer_entity_type_from_path("design/flows/checkout.md") == ("FLOW-", "design/flow", "FLOW-CHECKOUT")
+    assert infer_entity_type_from_path("systems/brand/components/card.md") == (
         "UIC-",
         "design/ui-component",
         "UIC-CARD",
     )
-    assert infer_entity_type_from_path("systems/brand/system.adoc") == ("DS-", "design/system", "DS-BRAND")
-    assert infer_entity_type_from_path("clients/web/client.adoc") == ("CLT-", "design/client", "CLT-WEB")
-    assert infer_entity_type_from_path("components/billing.adoc") == ("CMP-", "tech/component", "CMP-BILLING")
-    assert infer_entity_type_from_path("containers/api.adoc") == ("CNT-", "tech/container", "CNT-API")
-    assert infer_entity_type_from_path("contracts/cli.adoc") == ("CTR-", "tech/contract", "CTR-CLI")
-    assert infer_entity_type_from_path("capabilities/pay.adoc") == ("CAP-", "product/capability", "CAP-PAY")
+    assert infer_entity_type_from_path("systems/brand/system.md") == ("DS-", "design/system", "DS-BRAND")
+    assert infer_entity_type_from_path("clients/web/client.md") == ("CLT-", "design/client", "CLT-WEB")
+    assert infer_entity_type_from_path("components/billing.md") == ("CMP-", "tech/component", "CMP-BILLING")
+    assert infer_entity_type_from_path("containers/api.md") == ("CNT-", "tech/container", "CNT-API")
+    assert infer_entity_type_from_path("contracts/cli.md") == ("CTR-", "tech/contract", "CTR-CLI")
+    assert infer_entity_type_from_path("capabilities/pay.md") == ("CAP-", "product/capability", "CAP-PAY")
 
-    dumped_crlf = dump_spec_document({"type": "product/system", "id": "SYS-ACME"}, "\r\n\r\n= Acme\r\n")
-    assert "---\n= Acme\r\n" in dumped_crlf
+    dumped_crlf = dump_spec_document({"type": "product/system", "id": "SYS-ACME"}, "\r\n\r\n# Acme\r\n")
+    assert "---\n# Acme\r\n" in dumped_crlf
 
 
 def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -684,7 +686,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "  - operation: modify\n"
         "    target: CMP-BILLING\n"
         "---\n"
-        "= Body\n"
+        "# Body\n"
     )
     updated_status = _set_frontmatter_scalar(raw_spec, "status", "approved")
     fm_after_status, _ = updated_status.split("\n---\n", 1)
@@ -712,7 +714,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "meta: &m {tags: [a, 'b''c', \"d\\\"e\"], nested: {k: 1}}\n"
         "status: draft\n"
         "---\n"
-        "= Flow\n"
+        "# Flow\n"
     )
     flow_updated = _set_frontmatter_scalar(flow_spec, "status", "active")
     assert "status: active" in flow_updated and "meta: &m" in flow_updated
@@ -726,13 +728,13 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "  'tis a bug\n"
         "status: proposed\n"
         "---\n"
-        "= Body\n"
+        "# Body\n"
     )
     cont_updated = _set_frontmatter_scalar(cont_quote_spec, "status", "approved")
     assert cont_updated.count("status:") == 1
     assert safe_load_yaml(cont_updated.split("\n---\n", 1)[0].removeprefix("---\n"))["status"] == "approved"
 
-    quoted_key_spec = '---\ntype: product/policy\nid: POL-QUOTED\n"status": draft\n---\n= Quoted\n'
+    quoted_key_spec = '---\ntype: product/policy\nid: POL-QUOTED\n"status": draft\n---\n# Quoted\n'
     quoted_updated = _set_frontmatter_scalar(quoted_key_spec, "status", "active")
     assert '"status"' not in quoted_updated and quoted_updated.count("status:") == 1
     assert safe_load_yaml(quoted_updated.split("\n---\n", 1)[0].removeprefix("---\n"))["status"] == "active"
@@ -799,12 +801,12 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     # Symlinked destination file is rejected before write (both outside-escaping and intra-eidos symlinks)
     pol_dir = eidos_dir / "policies"
     pol_dir.mkdir(parents=True, exist_ok=True)
-    sym_pol = pol_dir / "sym-pol.adoc"
-    os.symlink(tmp_path / "outside_pol.adoc", sym_pol)
+    sym_pol = pol_dir / "sym-pol.md"
+    os.symlink(tmp_path / "outside_pol.md", sym_pol)
     with pytest.raises(ValueError, match="escapes"):
         create_spec(eidos_dir, "policy", "POL-SYM-POL", "Sym Policy")
     sym_pol.unlink()
-    os.symlink(eidos_dir / "system.adoc", sym_pol)
+    os.symlink(eidos_dir / "system.md", sym_pol)
     with pytest.raises(ValueError, match="symbolic link"):
         create_spec(eidos_dir, "policy", "POL-SYM-POL", "Sym Policy")
     sym_pol.unlink()
@@ -815,7 +817,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     orig_safe_write_text = scaffolder_mod.safe_write_text
 
     def _fail_system_adoc_write(path: Path, text: str, *args: object, **kwargs: object) -> Path:
-        if path.name == "system.adoc" and "rollbackbrand" in path.as_posix():
+        if path.name == "system.md" and "rollbackbrand" in path.as_posix():
             raise OSError("simulated disk full")
         return orig_safe_write_text(path, text, *args, **kwargs)  # type: ignore[arg-type]
 
@@ -828,10 +830,10 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     # 3. C5: _unique_archive_dest refuses symlinked arch_dir and dangling symlink destinations
     mem_arch = eidos_dir / "memory" / "archive"
     mem_arch.mkdir(parents=True, exist_ok=True)
-    outside_target = tmp_path / "outside_victim.adoc"
-    dangling_link = mem_arch / "mem-note-1234.adoc"
+    outside_target = tmp_path / "outside_victim.md"
+    dangling_link = mem_arch / "mem-note-1234.md"
     os.symlink(outside_target, dangling_link)
-    src_mem = eidos_dir / "memory" / "mem-note-1234.adoc"
+    src_mem = eidos_dir / "memory" / "mem-note-1234.md"
     src_mem.parent.mkdir(parents=True, exist_ok=True)
     src_mem.write_text("placeholder", encoding="utf-8")
 
@@ -845,12 +847,12 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     sym_arch = eidos_dir / "memory" / "sym_archive"
     os.symlink(tmp_path, sym_arch)
     with pytest.raises(ValueError, match="symlink"):
-        _unique_archive_dest(sym_arch, eidos_dir / "memory" / "mem-a.adoc")
-    assert _has_symlink_component(sym_arch / "mem-a.adoc", sym_arch) is True
+        _unique_archive_dest(sym_arch, eidos_dir / "memory" / "mem-a.md")
+    assert _has_symlink_component(sym_arch / "mem-a.md", sym_arch) is True
     sym_arch.unlink()
     with pytest.raises(ValueError, match="Invalid memory filename"):
         _unique_archive_dest(mem_arch, Path("."))
-    existing_in_arch = mem_arch / "mem-same-1111.adoc"
+    existing_in_arch = mem_arch / "mem-same-1111.md"
     existing_in_arch.write_text("same", encoding="utf-8")
     assert _unique_archive_dest(mem_arch, existing_in_arch) == existing_in_arch.resolve()
     existing_in_arch.unlink()
@@ -875,8 +877,8 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     assert _has_symlink_component(resolved_mem, Path("eidos/memory")) is False
 
     # Exercise sanitize_memory_asciidoc_body, extra_sections, and infer_memory_entities_for_paths (>200 files & brace fallback)
-    sanitized_md = sanitize_memory_asciidoc_body(
-        "Intro line\n----\nBody\n# Section One\nText\n== Section Two\nMore\n1. Step one\n"
+    sanitized_md = sanitize_memory_markdown_body(
+        "Intro line\n----\nBody\n# Section One\nText\n## Section Two\nMore\n1. Step one\n"
     )
     assert "*Section One*" in sanitized_md and "*Section Two*" in sanitized_md and ". Step one" in sanitized_md
     rendered_extra = _render_memory_body_from_sections(
@@ -885,16 +887,16 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "Why body",
         extra_sections=[("References", "See CMP-BILLING.")],
     )
-    assert "== References" in rendered_extra and "See CMP-BILLING." in rendered_extra
+    assert "## References" in rendered_extra and "See CMP-BILLING." in rendered_extra
 
     bulk_dir = archive_parent / "src" / "bulk_comp"
     bulk_dir.mkdir(parents=True, exist_ok=True)
     for idx_b in range(205):
         (bulk_dir / f"mod_{idx_b:03d}.py").write_text(f"VAL_{idx_b} = {idx_b}\n", encoding="utf-8")
     (eidos_dir / "architecture" / "components").mkdir(parents=True, exist_ok=True)
-    (eidos_dir / "architecture" / "components" / "bulk-comp.adoc").write_text(
+    (eidos_dir / "architecture" / "components" / "bulk-comp.md").write_text(
         "---\ntype: tech/component\nid: CMP-BULK-COMP\ntitle: BulkComp\ncontainer: CNT-ACME\n"
-        "status: active\nsource_path: src/bulk_comp\n---\n= BulkComp\n",
+        "status: active\nsource_path: src/bulk_comp\n---\n# BulkComp\n",
         encoding="utf-8",
     )
     inferred_bulk = infer_memory_entities_for_paths(
@@ -907,25 +909,27 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     # 5. M28b: find_spec_by_id_or_path inside a parent path containing 'archive' prefers active over archived specs
     arch_deltas = eidos_dir / "deltas" / "archive"
     arch_deltas.mkdir(parents=True, exist_ok=True)
-    archived_dlt = arch_deltas / "dlt-2026-050-billing-aaaa.adoc"
+    archived_dlt = arch_deltas / "dlt-2026-050-billing-aaaa.md"
     archived_dlt.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-050-BILLING-AAAA\ntitle: Old\nstatus: applied\n"
-        "intent:\n  kind: bug\n  motivation: Old\nmutations:\n  - operation: modify\n    target: CMP-BILLING\n---\n= Old\n",
+        "intent:\n  kind: bug\n  motivation: Old\nmutations:\n  - operation: modify\n    target: CMP-BILLING\n---\n# Old\n",
         encoding="utf-8",
     )
-    active_dlt = eidos_dir / "deltas" / "dlt-2026-050-billing-bbbb.adoc"
+    active_dlt = eidos_dir / "deltas" / "dlt-2026-050-billing-bbbb.md"
     active_dlt.write_text(
         "---\ntype: delta/mutation\nid: DLT-2026-050-BILLING-BBBB\ntitle: Active\nstatus: proposed\n"
-        "intent:\n  kind: bug\n  motivation: Active\nmutations:\n  - operation: modify\n    target: CMP-BILLING\n---\n= Active\n",
+        "intent:\n  kind: bug\n  motivation: Active\nmutations:\n  - operation: modify\n    target: CMP-BILLING\n---\n# Active\n",
         encoding="utf-8",
     )
     assert find_spec_by_id_or_path(eidos_dir, "DLT-2026-050") == active_dlt.resolve()
     archived_dlt.unlink()
     active_dlt.unlink()
 
-    # 6. H22 & M31(a),(b): Baseline INV-* block-scalar normalization, 0-byte Git blobs, empty expect, and pure /{4,} comments
-    assert "Visible line" in _strip_spec_comments("//// single-line banner comment\nVisible line\n////\nhidden\n////\n")
-    assert "hidden" not in _strip_spec_comments("////\nhidden\n////\n")
+    # 6. H22 & M31(a),(b): Baseline INV-* block-scalar normalization, 0-byte Git blobs, empty expect, and HTML comments
+    assert "Visible line" in _strip_spec_comments(
+        "<!-- single-line banner comment -->\nVisible line\n<!--\nhidden\n-->\n"
+    )
+    assert "hidden" not in _strip_spec_comments("<!--\nhidden\n-->\n")
     assert (
         _evaluate_declarative_postcondition(
             {"expect": {"frontmatter": {}, "body": {"contains": []}}},
@@ -942,8 +946,8 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     (zero_repo / "eidos" / "deltas").mkdir(parents=True)
     (zero_repo / "tests").mkdir(parents=True)
     (zero_repo / "tests" / "test_pay.py").write_text("def test_rule() -> None:\n    assert True\n", encoding="utf-8")
-    (zero_repo / "eidos" / "system.adoc").write_bytes(b"")  # 0-byte Git blob!
-    (zero_repo / "eidos" / "policies" / "pol-pay.adoc").write_text(
+    (zero_repo / "eidos" / "system.md").write_bytes(b"")  # 0-byte Git blob!
+    (zero_repo / "eidos" / "policies" / "pol-pay.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-PAY\n"
@@ -956,13 +960,13 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "      Enforce idempotent payment capture.\n"
         "    test_binding: tests/test_pay.py::test_rule\n"
         "---\n"
-        "= Payment Policy\n",
+        "# Payment Policy\n",
         encoding="utf-8",
     )
     base_sha = _git_init_and_commit(zero_repo, "zero blob and folded invariant")
 
     # Create delta modifying SYS-ACME (currently 0-byte!) and INV-PAY-GUARD with an empty expect sub-dict  # eidos:fixture
-    dlt_zero = zero_repo / "eidos" / "deltas" / "dlt-2026-001-verify-1111.adoc"
+    dlt_zero = zero_repo / "eidos" / "deltas" / "dlt-2026-001-verify-1111.md"
     dlt_zero.write_text(
         "---\n"
         "type: delta/mutation\n"
@@ -974,7 +978,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "  motivation: Test 0-byte and folded INV baseline.\n"
         "mutations:\n"
         "  - operation: modify\n"
-        "    target: eidos/system.adoc\n"
+        "    target: eidos/system.md\n"
         "  - operation: modify\n"
         "    target: INV-PAY-GUARD\n"  # eidos:fixture
         "    expect:\n"
@@ -983,20 +987,20 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "  branch: main\n"
         f"  base_commit: {base_sha}\n"
         "---\n"
-        "= Delta\n",
+        "# Delta\n",
         encoding="utf-8",
     )
-    # Neither 0-byte system.adoc nor folded INV-PAY-GUARD was modified yet -> BOTH must fail UNMODIFIED!  # eidos:fixture
+    # Neither 0-byte system.md nor folded INV-PAY-GUARD was modified yet -> BOTH must fail UNMODIFIED!  # eidos:fixture
     ok_before, _, rep_before = verify_delta_mutations(zero_repo / "eidos", "DLT-2026-001")
     assert ok_before is False and rep_before is not None
     assert [m.status for m in rep_before.mutations] == ["UNMODIFIED", "UNMODIFIED"]
 
-    # Now populate system.adoc and update INV-PAY-GUARD -> BOTH must pass MODIFIED!  # eidos:fixture
-    (zero_repo / "eidos" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-PAY\ntitle: Pay\nstatus: active\narchetypes: [service]\n---\n= Pay\n",
+    # Now populate system.md and update INV-PAY-GUARD -> BOTH must pass MODIFIED!  # eidos:fixture
+    (zero_repo / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-PAY\ntitle: Pay\nstatus: active\narchetypes: [service]\n---\n# Pay\n",
         encoding="utf-8",
     )
-    (zero_repo / "eidos" / "policies" / "pol-pay.adoc").write_text(
+    (zero_repo / "eidos" / "policies" / "pol-pay.md").write_text(
         "---\n"
         "type: product/policy\n"
         "id: POL-PAY\n"
@@ -1008,14 +1012,14 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         "    rule: Enforce strict idempotent payment capture with replay tokens.\n"
         "    test_binding: tests/test_pay.py::test_rule\n"
         "---\n"
-        "= Payment Policy\n",
+        "# Payment Policy\n",
         encoding="utf-8",
     )
     idx_zero = get_architectural_index(eidos_dir=zero_repo / "eidos", repo_root=zero_repo)
     try:
         idx_zero.get_spec_catalog(eidos_dir=zero_repo / "eidos", bypass_debounce=True)
         # Colliding working-tree filename + unsafe flag-like base_commit must never break or inject git options
-        decoy_path = zero_repo / f"{base_sha}:eidos" / "system.adoc"
+        decoy_path = zero_repo / f"{base_sha}:eidos" / "system.md"
         decoy_path.parent.mkdir(parents=True, exist_ok=True)
         decoy_path.write_text("decoy\n", encoding="utf-8")
         ok_after, _, rep_after = verify_delta_mutations(zero_repo / "eidos", "DLT-2026-001")
@@ -1025,7 +1029,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         assert [m.status for m in rep_after.mutations] == ["MODIFIED", "MODIFIED"]
 
         pwn_delta_out = tmp_path / "pwn_delta_out.txt"
-        dlt_unsafe = zero_repo / "eidos" / "deltas" / "dlt-2026-002-unsafe-2222.adoc"
+        dlt_unsafe = zero_repo / "eidos" / "deltas" / "dlt-2026-002-unsafe-2222.md"
         dlt_unsafe.write_text(
             dlt_zero.read_text(encoding="utf-8")
             .replace("DLT-2026-001-VERIFY-1111", "DLT-2026-002-UNSAFE-2222")
@@ -1042,40 +1046,38 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     exp_dir = zero_repo / "eidos" / "explorations"
     exp_arch = exp_dir / "archive"
     exp_arch.mkdir(parents=True, exist_ok=True)
-    (exp_arch / "spike.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: First Spike\nstatus: adopted\n---\n= Exploration: First Spike\n",
+    (exp_arch / "spike.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-001\ntitle: First Spike\nstatus: adopted\n---\n# Exploration: First Spike\n",
         encoding="utf-8",
     )
-    (exp_dir / "spike.adoc").write_text(
-        "---\ntype: product/exploration\nid: EXP-2026-002\ntitle: Second Spike\nstatus: adopted\n---\n= Exploration: Second Spike\n",
+    (exp_dir / "spike.md").write_text(
+        "---\ntype: product/exploration\nid: EXP-2026-002\ntitle: Second Spike\nstatus: adopted\n---\n# Exploration: Second Spike\n",
         encoding="utf-8",
     )
     arch_res = archive_explorations(zero_repo / "eidos", keep_recent=0)
     assert arch_res["archived_ids"] == ["EXP-2026-002"]
-    assert parse_spec_file(exp_arch / "spike.adoc").doc_id == "EXP-2026-001"
-    assert any(parse_spec_file(p).doc_id == "EXP-2026-002" for p in exp_arch.glob("*.adoc") if p.name != "spike.adoc")
+    assert parse_spec_file(exp_arch / "spike.md").doc_id == "EXP-2026-001"
+    assert any(parse_spec_file(p).doc_id == "EXP-2026-002" for p in exp_arch.glob("*.md") if p.name != "spike.md")
 
     sym_dlt_arch = zero_repo / "eidos" / "deltas" / "archive"
     os.symlink(tmp_path, sym_dlt_arch)
     with pytest.raises(ValueError, match="symbolic link"):
-        _resolve_safe_archive_dest(sym_dlt_arch, "d.adoc", "DLT-2026-001", create_dir=False)
+        _resolve_safe_archive_dest(sym_dlt_arch, "d.md", "DLT-2026-001", create_dir=False)
     with pytest.raises(ValueError, match="symbolic link"):
         archive_deltas(zero_repo / "eidos", keep_recent=0, include_explorations=False)
     sym_dlt_arch.unlink()
-    sym_fallback = exp_arch / "exp-2026-099.adoc"
-    os.symlink(tmp_path / "outside_fb.adoc", sym_fallback)
-    alt_resolved = _resolve_safe_archive_dest(exp_arch, "spike.adoc", "EXP-2026-099", create_dir=False)
+    sym_fallback = exp_arch / "exp-2026-099.md"
+    os.symlink(tmp_path / "outside_fb.md", sym_fallback)
+    alt_resolved = _resolve_safe_archive_dest(exp_arch, "spike.md", "EXP-2026-099", create_dir=False)
     assert alt_resolved != sym_fallback and alt_resolved.parent == exp_arch
     sym_fallback.unlink()
     with pytest.raises(ValueError, match="Invalid archive filename"):
-        _resolve_safe_archive_dest(exp_arch, "../escape.adoc", "EXP-2026-009", create_dir=False)
-    assert (
-        _resolve_safe_archive_dest(exp_arch, "spike.adoc", "EXP-2026-001", create_dir=False) == exp_arch / "spike.adoc"
-    )
-    sym_spike = exp_arch / "sym-spike.adoc"
-    os.symlink(tmp_path / "outside_exp.adoc", sym_spike)
+        _resolve_safe_archive_dest(exp_arch, "../escape.md", "EXP-2026-009", create_dir=False)
+    assert _resolve_safe_archive_dest(exp_arch, "spike.md", "EXP-2026-001", create_dir=False) == exp_arch / "spike.md"
+    sym_spike = exp_arch / "sym-spike.md"
+    os.symlink(tmp_path / "outside_exp.md", sym_spike)
     with pytest.raises(ValueError, match="symbolic link"):
-        _resolve_safe_archive_dest(exp_arch, "sym-spike.adoc", "EXP-2026-010", create_dir=False)
+        _resolve_safe_archive_dest(exp_arch, "sym-spike.md", "EXP-2026-010", create_dir=False)
     sym_spike.unlink()
 
     # Parent symlink rejection on eidos/explorations and eidos/deltas
@@ -1101,7 +1103,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         line_number=3,
         line_text="uses CMP-OLD",
         matched_term="CMP-OLD",
-        delta_rel=Path("eidos/deltas/dlt-2026-099.adoc"),
+        delta_rel=Path("eidos/deltas/dlt-2026-099.md"),
         allowed_reasons=allowed,
         prev_line="",
     )
@@ -1112,7 +1114,7 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
         line_number=5,
         line_text="CMP-OLD",
         matched_term="CMP-OLD",
-        delta_rel=Path("eidos/deltas/dlt-2026-099.adoc"),
+        delta_rel=Path("eidos/deltas/dlt-2026-099.md"),
         allowed_reasons=allowed,
         prev_line="",
     )
@@ -1121,8 +1123,8 @@ def test_inv_lifecycle_and_delta_hardening(tmp_path: Path, monkeypatch: pytest.M
     # 9. L10: delete_spec & delete_delta protect relative Path("eidos") root; discover_repository_blueprint skips broken symlinks
     del_repo = tmp_path / "del_repo"
     (del_repo / "eidos").mkdir(parents=True)
-    (del_repo / "eidos" / "system.adoc").write_text(
-        "---\ntype: product/system\nid: SYS-DEL\ntitle: Del\nstatus: draft\narchetypes: [cli]\n---\n= Del\n",
+    (del_repo / "eidos" / "system.md").write_text(
+        "---\ntype: product/system\nid: SYS-DEL\ntitle: Del\nstatus: draft\narchetypes: [cli]\n---\n# Del\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(del_repo)
