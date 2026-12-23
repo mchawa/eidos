@@ -5,7 +5,7 @@ license: MIT
 metadata:
   author: mchawa
   version: "6.0.0"
-  min_cli_version: "0.41.0"
+  min_cli_version: "1.0.0"
 ---
 # Eidos Operations: Bootstrap, Brownfield Extraction, Index & Web Portal (`eidos-ops`)
 
